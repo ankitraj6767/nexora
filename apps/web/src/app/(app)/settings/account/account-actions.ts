@@ -170,6 +170,33 @@ export async function downloadExport(
   }
 }
 
+const lifecycleUnconfirmed =
+  'Could not confirm your account change. Check your account status before trying again.';
+
+function isLifecycleInstant(value: unknown): boolean {
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)
+  ) {
+    return false;
+  }
+  const seconds = value.slice(0, 19);
+  const ms = Date.parse(seconds + 'Z');
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === seconds;
+}
+
+function lifecycleFailure(error: unknown): ActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  ) {
+    return failure(error, lifecycleUnconfirmed);
+  }
+  return { ok: false, error: lifecycleUnconfirmed };
+}
+
 /**
  * Deactivates the account.
  *
@@ -179,12 +206,27 @@ export async function downloadExport(
  */
 export async function deactivateAccount(reason: string): Promise<ActionResult> {
   try {
-    await api<unknown>('/api/v1/users/me/deactivate', {
-      method: 'POST',
-      body: { ...(reason.trim() !== '' ? { reason: reason.trim() } : {}) },
-    });
+    const receipt = await api<{ signedOutEverywhere?: unknown; sessionsEnded?: unknown } | null>(
+      '/api/v1/users/me/deactivate',
+      {
+        method: 'POST',
+        expectedStatus: 200,
+        noRetry: true,
+        body: { ...(reason.trim() !== '' ? { reason: reason.trim() } : {}) },
+      },
+    );
+    const ended = receipt?.sessionsEnded;
+    if (
+      receipt?.signedOutEverywhere !== true ||
+      typeof ended !== 'number' ||
+      !Number.isInteger(ended) ||
+      ended < 0 ||
+      ended > 2_147_483_647
+    ) {
+      return { ok: false, error: lifecycleUnconfirmed };
+    }
   } catch (error) {
-    return failure(error, 'We could not deactivate your account.');
+    return lifecycleFailure(error);
   }
 
   await clearSession();
@@ -205,15 +247,26 @@ export async function deleteAccount(password: string, reason: string): Promise<A
   }
 
   try {
-    await api<unknown>('/api/v1/users/me/deletion', {
+    const receipt = await api<{
+      requestId?: unknown;
+      effectiveAt?: unknown;
+      deactivatedNow?: unknown;
+    } | null>('/api/v1/users/me/deletion', {
       method: 'POST',
-      body: {
-        password,
-        ...(reason.trim() !== '' ? { reason: reason.trim() } : {}),
-      },
+      expectedStatus: 202,
+      noRetry: true,
+      body: { password, ...(reason.trim() !== '' ? { reason: reason.trim() } : {}) },
     });
+    if (
+      receipt?.deactivatedNow !== true ||
+      typeof receipt.requestId !== 'string' ||
+      !requestUuid.test(receipt.requestId) ||
+      !isLifecycleInstant(receipt.effectiveAt)
+    ) {
+      return { ok: false, error: lifecycleUnconfirmed };
+    }
   } catch (error) {
-    return failure(error, 'We could not schedule deletion.');
+    return lifecycleFailure(error);
   }
 
   await clearSession();
@@ -223,9 +276,13 @@ export async function deleteAccount(password: string, reason: string): Promise<A
 /** Calls off a scheduled deletion. Takes no password: the worst outcome is that an account survives. */
 export async function cancelDeletion(): Promise<ActionResult> {
   try {
-    await api<void>('/api/v1/users/me/deletion', { method: 'DELETE' });
+    await api<void>('/api/v1/users/me/deletion', {
+      method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+    });
   } catch (error) {
-    return failure(error, 'We could not cancel the deletion.');
+    return lifecycleFailure(error);
   }
 
   revalidatePath('/settings/account');
