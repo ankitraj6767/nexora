@@ -1517,6 +1517,13 @@ jobs:
           if ((status == 1)); then printf '%s\n' 'over_budget=true' >> "$GITHUB_OUTPUT"; fi
           exit "$status"
 
+      - name: Check the release APK native layout
+        # Check the same debug-signed universal release APK as the size gate.
+        # Do not rebuild, sign for the store, or upload the artifact.
+        if: steps.release_apk_budget.outcome == 'success'
+        working-directory: apps/mobile
+        run: python3 -B tool/check_apk_16k.py build/app/outputs/flutter-apk/app-release.apk --require-x86-64
+
       - name: Diagnose local per-ABI release sizes after the original budget failure
         if: ${{ failure() && steps.android_debug.outcome == 'success' &&
           steps.release_apk_budget.outcome == 'failure' && steps.release_apk_budget.outputs.over_budget == 'true' &&
