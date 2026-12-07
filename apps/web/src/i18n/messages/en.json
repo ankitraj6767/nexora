@@ -539,6 +539,7 @@
       "other": "{count} unread"
     },
     "markAllRead": "Mark all read",
+    "markAllReadError": "Could not confirm that all notifications were marked as read. Check the tray before trying again.",
     "unreadRow": "Unread",
     "markRead": "Mark as read",
     "markReadError": "Could not mark this notification as read. Try again.",

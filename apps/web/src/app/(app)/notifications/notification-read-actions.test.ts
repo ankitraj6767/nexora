@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
-import { markNotificationRead } from './notification-read-actions';
+import { markAllNotificationsRead, markNotificationRead } from './notification-read-actions';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({
@@ -64,4 +64,34 @@ it.each(['', 'not-an-id', `${id}/more`, ` ${id}`, null, { id }])(
 it('does not treat an unknown tab as a redirect destination', async () => {
   vi.mocked(api).mockResolvedValueOnce(undefined);
   await expect(markNotificationRead(id, 'unknown')).rejects.toThrow(`/notifications${focus}`);
+});
+
+it.each([0, 2])('confirms the whole-tray acknowledgement with count %s and keeps the current tab', async (marked) => {
+  vi.mocked(api).mockResolvedValueOnce({ marked });
+  await expect(markAllNotificationsRead('security')).rejects.toThrow('/notifications?tab=security');
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/notifications/read-all', { method: 'POST' });
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/notifications');
+  expect(redirect).toHaveBeenCalledExactlyOnceWith('/notifications?tab=security');
+});
+
+it.each([null, {}, { marked: '2' }, { marked: -1 }, { marked: 2.5 }])(
+  'does not assume success on an unconfirmed acknowledgement %#',
+  async (receipt) => {
+    vi.mocked(api).mockResolvedValueOnce(receipt);
+    await expect(markAllNotificationsRead('requests')).rejects.toThrow(
+      '/notifications?tab=requests&readError=all',
+    );
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+
+it('shows receipt uncertainty after a failed bulk write without retry or an arbitrary redirect', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new ApiError(503, undefined, 'Fixture refusal.'));
+  await expect(markAllNotificationsRead('https://invalid.example')).rejects.toThrow(
+    '/notifications?readError=all',
+  );
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(revalidatePath).not.toHaveBeenCalled();
+  expect(redirect).toHaveBeenCalledExactlyOnceWith('/notifications?readError=all');
 });

@@ -4,7 +4,7 @@ import { createElement, type ReactNode } from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { eventDiscussionCopy, eventDiscussionHref } from '@/lib/notification-rows';
@@ -37,6 +37,7 @@ const dependencies: Record<string, unknown> = {
       createElement('a', props, children),
   },
   'next/cache': { revalidatePath: vi.fn() },
+  './notification-read-actions': { markAllNotificationsRead: vi.fn() },
   '@/lib/api': { api: read, ApiError },
   '@/lib/format': { absoluteTime, relativeTime },
   '@/lib/notification-rows': { eventDiscussionCopy, eventDiscussionHref },
@@ -83,6 +84,10 @@ load(compiled, (specifier) => {
   return dependencies[specifier];
 });
 
+beforeEach(() => {
+  read.mockClear();
+});
+
 it('binds each Security row to its exact read state and a unique accessible description, without writes', async () => {
   const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
   const html = renderToStaticMarkup(page);
@@ -100,4 +105,15 @@ it('binds each Security row to its exact read state and a unique accessible desc
   expect(html).not.toContain(outOfTab);
   expect(read.mock.calls).toEqual([[listApi], [countApi]]);
   expect(html.match(/href="\/settings\/security\/sessions"/g)).toHaveLength(2);
+});
+
+it('shows a bulk acknowledgement error alongside the same freshly read Security tray', async () => {
+  const page = await compiled.default({
+    searchParams: Promise.resolve({ tab: 'security', readError: 'all' }),
+  });
+  const html = renderToStaticMarkup(page);
+  expect(html).toContain('Could not confirm that all notifications were marked as read.');
+  expect(html).not.toContain('Could not mark this notification as read.');
+  expect(html).toContain(`data-fixture-id="${ownUnread}" data-fixture-read="false"`);
+  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
 });

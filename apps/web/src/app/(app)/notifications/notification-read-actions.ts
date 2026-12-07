@@ -33,3 +33,29 @@ export async function markNotificationRead(notificationId: string, tab: string):
   // A fresh GET confirms the view and badge, without coupling acknowledgement to a streamed render.
   redirect(`/notifications${query}${focus}`);
 }
+
+/** The backend marks the viewer's whole tray, not only the visible tab. */
+export async function markAllNotificationsRead(tab: string): Promise<never> {
+  const params = new URLSearchParams();
+  if (typeof tab === 'string' && FILTERS.has(tab)) params.set('tab', tab);
+
+  let acknowledged = false;
+  try {
+    const receipt = await api<unknown>('/api/v1/notifications/read-all', { method: 'POST' });
+    acknowledged =
+      typeof receipt === 'object' &&
+      receipt !== null &&
+      'marked' in receipt &&
+      typeof receipt.marked === 'number' &&
+      Number.isSafeInteger(receipt.marked) &&
+      receipt.marked >= 0;
+  } catch {
+    // Show the refreshed tray and localised uncertainty without replaying the POST.
+  }
+  if (acknowledged) {
+    revalidatePath('/notifications');
+  } else {
+    params.set('readError', 'all');
+  }
+  redirect(`/notifications${params.size > 0 ? `?${params}` : ''}`);
+}

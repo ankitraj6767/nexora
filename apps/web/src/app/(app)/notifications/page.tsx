@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type { EventView, NotificationGroupView, NotificationView } from '@/lib/types';
 import { eventDiscussionCopy, eventDiscussionHref } from '@/lib/notification-rows';
@@ -10,6 +9,7 @@ import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
 import { NotificationClicks } from '@/app/_analytics/TrackEvent';
 import { NotificationReadControl } from './NotificationReadControl';
+import { markAllNotificationsRead } from './notification-read-actions';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('notifications.title') };
@@ -140,16 +140,6 @@ function describe(
   return t(`notifications.category.${category}` as MessageKey, { name });
 }
 
-async function markAllRead(): Promise<void> {
-  'use server';
-  try {
-    await api<{ marked: number }>('/api/v1/notifications/read-all', { method: 'POST' });
-  } catch {
-    // Nothing to recover: the page re-renders and the counts speak for themselves.
-  }
-  revalidatePath('/notifications');
-}
-
 export default async function NotificationsPage({
   searchParams,
 }: {
@@ -195,7 +185,7 @@ export default async function NotificationsPage({
         </h1>
 
         {unread > 0 ? (
-          <form action={markAllRead}>
+          <form action={markAllNotificationsRead.bind(null, active.key)}>
             <button type="submit" className="nx-btn-secondary px-12 text-sm">
               {t('notifications.markAllRead')}
             </button>
@@ -228,9 +218,9 @@ export default async function NotificationsPage({
         })}
       </nav>
 
-      {readError === '1' ? (
+      {readError === '1' || readError === 'all' ? (
         <p role="alert" className="nx-card p-16 text-sm text-danger">
-          {t('notifications.markReadError')}
+          {t(readError === 'all' ? 'notifications.markAllReadError' : 'notifications.markReadError')}
         </p>
       ) : null}
 
