@@ -9,6 +9,7 @@ import { absoluteTime } from '@/lib/format';
 import * as limits from '@/lib/invites';
 import en from '@/i18n/messages/en.json';
 import { createTranslator } from '@/i18n/translate';
+import * as revokeView from './invite-revoke-view';
 import type { InviteListRead, InviteListRecovery } from './invite-readback';
 
 const inviteId = '00000000-0000-4000-8000-000000000001';
@@ -89,11 +90,15 @@ function hooks() {
     react: {
       useState(initial: unknown) {
         const k = offset++;
-        if (!(k in slots)) slots[k] = initial;
+        if (!(k in slots))
+          slots[k] = typeof initial === 'function' ? (initial as () => unknown)() : initial;
         return [
           slots[k],
           (value: unknown) => {
-            slots[k] = value;
+            slots[k] =
+              typeof value === 'function'
+                ? (value as (prior: unknown) => unknown)(slots[k])
+                : value;
           },
         ];
       },
@@ -164,6 +169,7 @@ it('shows the one-time URL after exactly one confirmed mint and passes only ID w
 
 function panelFixture(first = true) {
   let created: ((id: string) => void) | undefined;
+  const acknowledgements = new Map<string, () => void>();
   const location = boundary();
   const fixture = hooks();
   const body = deferred<Awaited<ReturnType<InviteListRecovery>>>();
@@ -183,7 +189,19 @@ function panelFixture(first = true) {
           return createElement('span', null, 'stable separate form');
         },
       },
-      './RevokeInviteButton': { RevokeInviteButton: () => null },
+      './invite-revoke-view': revokeView,
+      './RevokeInviteButton': {
+        RevokeInviteButton: ({
+          inviteId: id,
+          onRevoked,
+        }: {
+          inviteId: string;
+          onRevoked?: () => void;
+        }) => {
+          if (onRevoked) acknowledgements.set(id, onRevoked);
+          return null;
+        },
+      },
     },
     location,
   );
@@ -200,6 +218,7 @@ function panelFixture(first = true) {
     mint: () => created?.(inviteId),
     body,
     recover,
+    acknowledgeRevoke: (id: string) => acknowledgements.get(id)?.(),
   };
 }
 
@@ -296,4 +315,24 @@ it('drops a completing list result after its mounted route disappears', async ()
   await flush();
   expect(s.render()).not.toContain('0 of 5 uses');
   expect(s.recover).toHaveBeenCalledTimes(1);
+});
+
+it('keeps an exact confirmed revoke visible even while the recovered mint snapshot still says active', async () => {
+  const s = panelFixture();
+  s.render();
+  s.mint();
+  s.render();
+  const list = canonical.page!;
+  const other = { ...list.items[0]!, id: '00000000-0000-4000-8000-000000000002', maxUses: 2 };
+  s.body.resolve({ ...list, items: [list.items[0]!, other] });
+  await flush();
+  expect(s.render()).not.toContain('>Revoked<');
+  s.acknowledgeRevoke(inviteId);
+  const sameSnapshot = s.render();
+  expect(sameSnapshot).toContain('>Revoked<');
+  expect(sameSnapshot).toContain('>Active<');
+  expect(sameSnapshot).toContain('stable separate form');
+  expect(sameSnapshot).not.toContain(URL_ONLY_IN_FORM);
+  expect(s.recover).toHaveBeenCalledExactlyOnceWith(inviteId);
+  expect(list.items[0]!.status).toBe('ACTIVE');
 });

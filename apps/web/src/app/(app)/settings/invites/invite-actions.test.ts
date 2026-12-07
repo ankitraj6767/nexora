@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { createInvite, revokeInvite } from './invite-actions';
 import { recoverOwnedInviteList } from './invite-readback';
 
@@ -86,6 +86,23 @@ it('returns no list on an unavailable read or a canonical list omitting the exac
 it('keeps existing revoke authorization, mutation and revalidation', async () => {
   vi.mocked(api).mockResolvedValueOnce(undefined);
   expect(await revokeInvite(invite.id)).toEqual({ ok: true });
-  expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/invites/${invite.id}`, { method: 'DELETE' });
+  expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/invites/${invite.id}`, {
+    method: 'DELETE',
+    expectedStatus: 204,
+  });
   expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/settings/invites');
+});
+
+it('never acknowledges an unconfirmed revocation from another 2xx or a denied request', async () => {
+  for (const status of [200, 202, 205, 403, 404]) {
+    vi.mocked(api)
+      .mockClear()
+      .mockRejectedValueOnce(new ApiError(status, undefined, 'unconfirmed'));
+    expect(await revokeInvite(invite.id)).toMatchObject({ ok: false });
+    expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/invites/${invite.id}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  }
 });

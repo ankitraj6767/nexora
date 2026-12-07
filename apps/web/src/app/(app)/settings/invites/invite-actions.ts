@@ -95,7 +95,10 @@ export async function revokeInvite(inviteId: string): Promise<ActionResult> {
     return { ok: false, error: t('invites.revokeFailed') };
   }
   try {
-    await api<void>(`/api/v1/invites/${encodeURIComponent(inviteId)}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/invites/${encodeURIComponent(inviteId)}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+    });
   } catch (error) {
     return failure(error);
   }

@@ -7,11 +7,16 @@ import { revokeInvite } from './invite-actions';
 /**
  * Revokes one link, after asking.
  *
- * Not optimistic: the row's status comes from the server, which re-renders the list when the action
- * revalidates the route. Asks first because a revoked link cannot be revived — the owner would have to mint
+ * Not optimistic: the owner row is notified only after the server confirms the revocation. Asks first because a revoked link cannot be revived — the owner would have to mint
  * and re-share a new one.
  */
-export function RevokeInviteButton({ inviteId }: { inviteId: string }) {
+export function RevokeInviteButton({
+  inviteId,
+  onRevoked,
+}: {
+  inviteId: string;
+  onRevoked: () => void;
+}) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,10 +24,12 @@ export function RevokeInviteButton({ inviteId }: { inviteId: string }) {
 
   const revoke = () => {
     setError(null);
+    const path = window.location.pathname + window.location.search;
     startTransition(async () => {
       const result = await revokeInvite(inviteId);
       if (result.ok) {
         setConfirming(false);
+        if (window.location.pathname + window.location.search === path) onRevoked();
         return;
       }
       setError(result.error ?? t('invites.revokeFailed'));

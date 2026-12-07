@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey, Translator } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
+import { inviteRowAfterRevoke } from './invite-revoke-view';
 import type { InviteStatus, InviteView } from '@/lib/types';
 import { CreateInviteForm } from './CreateInviteForm';
 import { RevokeInviteButton } from './RevokeInviteButton';
@@ -29,10 +30,11 @@ function isStatus(value: string): value is InviteStatus {
 }
 
 /** The line under a link: when it ends (or ended), or when it was revoked. */
-function lifetime(t: Translator, invite: InviteView, locale: string): string {
+function lifetime(t: Translator, invite: InviteView, locale: string): string | null {
   if (invite.revokedAt) {
     return t('invites.revokedOn', { date: absoluteTime(invite.revokedAt, locale) });
   }
+  if (invite.status === 'REVOKED') return null;
   if (!invite.expiresAt) {
     return t('invites.noExpiry');
   }
@@ -79,6 +81,7 @@ export function InviteLinksPanel({
   locale: string;
 }) {
   const t = useT();
+  const [revokedIds, setRevokedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [ticket, setTicket] = useState<ReadTicket | null>(null);
   const [refreshed, setRefreshed] = useState<{ ticket: ReadTicket; value: InviteListRead } | null>(
     null,
@@ -147,7 +150,12 @@ export function InviteLinksPanel({
         {!pending && page && page.items.length > 0 ? (
           <>
             <ul className="nx-card divide-y divide-border">
-              {page.items.map((invite) => {
+              {page.items.map((record) => {
+                // A freshly minted row may still come from the earlier owner
+                // read when Flight returns the new page. A confirmed revoke for
+                // its exact UUID must dominate that stale local snapshot.
+                const invite = inviteRowAfterRevoke(record, revokedIds);
+                const duration = lifetime(t, invite, locale);
                 const status: InviteStatus = isStatus(invite.status) ? invite.status : 'EXPIRED';
                 return (
                   <li key={invite.id} className="space-y-8 p-16">
@@ -170,10 +178,19 @@ export function InviteLinksPanel({
                       <time dateTime={invite.createdAt}>
                         {t('invites.createdOn', { date: absoluteTime(invite.createdAt, locale) })}
                       </time>
-                      <span aria-hidden="true"> · </span>
-                      {lifetime(t, invite, locale)}
+                      {duration ? (
+                        <>
+                          <span aria-hidden="true"> · </span>
+                          {duration}
+                        </>
+                      ) : null}
                     </p>
-                    {status === 'ACTIVE' ? <RevokeInviteButton inviteId={invite.id} /> : null}
+                    {status === 'ACTIVE' ? (
+                      <RevokeInviteButton
+                        inviteId={invite.id}
+                        onRevoked={() => setRevokedIds((prior) => new Set(prior).add(invite.id))}
+                      />
+                    ) : null}
                   </li>
                 );
               })}
