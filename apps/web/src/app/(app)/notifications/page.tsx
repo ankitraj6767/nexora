@@ -220,7 +220,9 @@ export default async function NotificationsPage({
 
       {readError === '1' || readError === 'all' ? (
         <p role="alert" className="nx-card p-16 text-sm text-danger">
-          {t(readError === 'all' ? 'notifications.markAllReadError' : 'notifications.markReadError')}
+          {t(
+            readError === 'all' ? 'notifications.markAllReadError' : 'notifications.markReadError',
+          )}
         </p>
       ) : null}
 

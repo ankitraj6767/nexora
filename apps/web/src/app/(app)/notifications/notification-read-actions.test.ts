@@ -66,13 +66,20 @@ it('does not treat an unknown tab as a redirect destination', async () => {
   await expect(markNotificationRead(id, 'unknown')).rejects.toThrow(`/notifications${focus}`);
 });
 
-it.each([0, 2])('confirms the whole-tray acknowledgement with count %s and keeps the current tab', async (marked) => {
-  vi.mocked(api).mockResolvedValueOnce({ marked });
-  await expect(markAllNotificationsRead('security')).rejects.toThrow('/notifications?tab=security');
-  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/notifications/read-all', { method: 'POST' });
-  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/notifications');
-  expect(redirect).toHaveBeenCalledExactlyOnceWith('/notifications?tab=security');
-});
+it.each([0, 2])(
+  'confirms the whole-tray acknowledgement with count %s and keeps the current tab',
+  async (marked) => {
+    vi.mocked(api).mockResolvedValueOnce({ marked });
+    await expect(markAllNotificationsRead('security')).rejects.toThrow(
+      '/notifications?tab=security',
+    );
+    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/notifications/read-all', {
+      method: 'POST',
+    });
+    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/notifications');
+    expect(redirect).toHaveBeenCalledExactlyOnceWith('/notifications?tab=security');
+  },
+);
 
 it.each([null, {}, { marked: '2' }, { marked: -1 }, { marked: 2.5 }])(
   'does not assume success on an unconfirmed acknowledgement %#',
