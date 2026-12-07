@@ -103,8 +103,45 @@ it('does not write birthday visibility or invalidate anything when the profile w
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
+const birthday = {
+  key: 'privacy.profile.birthday_visibility',
+  value: 'NO_ONE',
+  kind: 'LEVEL',
+  explicit: true,
+};
+
+it.each([
+  undefined,
+  { settings: [] },
+  { settings: [null, { ...birthday, key: 'privacy.profile.visibility' }] },
+  { settings: [{ ...birthday, value: 'EVERYONE' }] },
+  { settings: [{ ...birthday, explicit: false }] },
+  { settings: [{ ...birthday, kind: 'FLAG' }] },
+  { settings: [birthday, birthday] },
+])(
+  'does not confirm a birthday change without one exact explicit setting (%j)',
+  async (receipt) => {
+    vi.mocked(api).mockResolvedValueOnce(self).mockResolvedValueOnce(receipt);
+    expect(await updateProfile({ ok: true }, form())).toEqual({
+      ok: false,
+      field: 'birthday',
+      profileSaved: true,
+      error: 'settings.profilePage.birthday.visibilityUnconfirmed',
+    });
+    expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path, privacy]);
+    expect(vi.mocked(revalidatePath).mock.calls).toEqual([
+      ['/settings/privacy'],
+      ['/settings/profile'],
+      ['/u/exact-profile-fixture'],
+      ['/', 'layout'],
+    ]);
+  },
+);
+
 it('keeps the normal full confirmation and privacy revalidation after both saves', async () => {
-  vi.mocked(api).mockResolvedValueOnce(self).mockResolvedValueOnce({});
+  vi.mocked(api)
+    .mockResolvedValueOnce(self)
+    .mockResolvedValueOnce({ settings: [birthday], minor: false });
   expect(await updateProfile({ ok: true }, form())).toEqual({ ok: true, saved: true });
   expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path, privacy]);
   expect(vi.mocked(revalidatePath).mock.calls).toEqual([

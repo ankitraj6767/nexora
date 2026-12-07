@@ -792,6 +792,7 @@
         }
       },
       "birthday": {
+        "visibilityUnconfirmed": "We couldn’t confirm your birthday visibility changed. Reload to see who can view it before trying again.",
         "partialSave": "Your profile changes were saved. Check birthday visibility before trying again.",
         "title": "Birthday",
         "date": "Your birthday: {date}",

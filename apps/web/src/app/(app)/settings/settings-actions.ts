@@ -92,6 +92,32 @@ function invalidateProfileViews(data: FormData) {
   }
 }
 
+const birthdayVisibilityKey = 'privacy.profile.birthday_visibility';
+
+function confirmsBirthdayVisibility(response: unknown, expected: string): boolean {
+  if (
+    !response ||
+    typeof response !== 'object' ||
+    !('settings' in response) ||
+    !Array.isArray(response.settings)
+  )
+    return false;
+  const entries: unknown[] = response.settings;
+  const exact = entries.filter(
+    (entry): entry is Record<string, unknown> =>
+      entry !== null &&
+      typeof entry === 'object' &&
+      'key' in entry &&
+      entry.key === birthdayVisibilityKey,
+  );
+  return (
+    exact.length === 1 &&
+    exact[0]?.kind === 'LEVEL' &&
+    exact[0].value === expected &&
+    exact[0].explicit === true
+  );
+}
+
 export async function updateProfile(
   _previous: ProfileActionResult,
   data: FormData,
@@ -167,10 +193,11 @@ export async function updateProfile(
   const birthdayVisibility = data.get('birthdayVisibility');
   const birthdayInitial = data.get('birthdayVisibilityInitial');
   if (typeof birthdayVisibility === 'string' && birthdayVisibility !== birthdayInitial) {
+    let receipt: unknown;
     try {
-      await api<unknown>('/api/v1/privacy/settings', {
+      receipt = await api<unknown>('/api/v1/privacy/settings', {
         method: 'PATCH',
-        body: { changes: { 'privacy.profile.birthday_visibility': birthdayVisibility } },
+        body: { changes: { [birthdayVisibilityKey]: birthdayVisibility } },
       });
     } catch (error) {
       // The profile write and privacy write are separate transactions. Refresh the committed
@@ -185,6 +212,17 @@ export async function updateProfile(
       };
     }
     revalidatePath('/settings/privacy');
+    // The native PATCH returns its own settings snapshot. Neither a bodyless
+    // success nor an inherited/default value proves the requested change.
+    if (!confirmsBirthdayVisibility(receipt, birthdayVisibility)) {
+      invalidateProfileViews(data);
+      return {
+        ok: false,
+        field: 'birthday',
+        profileSaved: true,
+        error: (await getT())('settings.profilePage.birthday.visibilityUnconfirmed'),
+      };
+    }
   }
 
   invalidateProfileViews(data);
