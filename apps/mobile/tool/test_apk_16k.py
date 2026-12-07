@@ -1,4 +1,6 @@
 from pathlib import Path
+import subprocess
+import sys
 import struct
 import tempfile
 import unittest
@@ -49,6 +51,23 @@ class ApkNativeLayoutTest(unittest.TestCase):
                 info.extra = struct.pack("<HH", 0xFEEE, padding) + b"\0" * padding
                 z.writestr(info, elf())
             self.assertEqual(inspect(path)[1], [])
+
+    def test_universal_check_requires_x86_64_without_breaking_arm64_split(self):
+        checker = Path(__file__).with_name("check_apk_16k.py")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d, "app.apk")
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("lib/arm64-v8a/libapp.so", elf())
+            command = [sys.executable, str(checker), str(path)]
+            split = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(split.returncode, 0, split.stderr)
+            universal = subprocess.run(command + ["--require-x86-64"], capture_output=True, text=True)
+            self.assertEqual(universal.returncode, 1)
+            self.assertIn("does not contain any x86_64", universal.stderr)
+            with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("lib/x86_64/libapp.so", elf(62))
+            universal = subprocess.run(command + ["--require-x86-64"], capture_output=True, text=True)
+            self.assertEqual(universal.returncode, 0, universal.stderr)
 
     def test_missing_arm64_and_duplicate_entry_do_not_pass(self):
         with tempfile.TemporaryDirectory() as d:

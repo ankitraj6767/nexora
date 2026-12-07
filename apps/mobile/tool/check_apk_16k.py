@@ -98,6 +98,10 @@ def inspect(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", help="Path to an existing APK (no build or signing is performed)")
+    parser.add_argument(
+        "--require-x86-64", action="store_true",
+        help="Require x86_64 in addition to the default ARM64 check for universal APKs",
+    )
     args = parser.parse_args()
     try:
         totals, errors = inspect(args.apk)
@@ -106,6 +110,8 @@ def main():
         return 1
     for abi, count in sorted(totals.items()):
         print(f"{abi}: checked {count} native libraries")
+    if args.require_x86_64 and not totals["x86_64"]:
+        errors.append("Universal APK does not contain any x86_64 native library")
     if errors:
         for error in errors:
             print(error, file=sys.stderr)
