@@ -50,6 +50,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
 
   // Which request is having its password collected. Null when no form is open.
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -111,8 +112,8 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
   );
 
   // Pending work is already queued. Its next step is a fresh authenticated read, not another POST.
-  const checkStatus = inFlight || notice !== null || requests === null;
-  const canRequest = !inFlight && notice === null;
+  const checkStatus = inFlight || notice !== null || unconfirmed || requests === null;
+  const canRequest = requests !== null && !inFlight && notice === null && !unconfirmed;
 
   return (
     <section aria-labelledby="export-heading" className="nx-card p-16">
@@ -132,7 +133,12 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                 setNotice(null);
                 const result = await requestExport();
                 if (!result.ok) {
-                  setError(result.error ?? t('accountData.exportStartFailed'));
+                  if ('unconfirmed' in result) {
+                    setUnconfirmed(true);
+                    setError(t('accountData.exportUnconfirmed'));
+                  } else {
+                    setError(result.error);
+                  }
                 } else if (result.alreadyQueued) {
                   // Not an error: the server returned the export that was already queued rather than
                   // making a second one. Saying so prevents somebody pressing it repeatedly.

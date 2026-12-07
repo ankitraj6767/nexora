@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { ExportDownload, ExportRequestResponse } from '@/lib/types';
+import type { ExportDownload } from '@/lib/types';
 import { clearSession } from '@/lib/session';
 import type { ActionResult } from '../../actions';
 
@@ -13,17 +13,53 @@ function failure(error: unknown, fallback: string): ActionResult {
   return { ok: false, error: fallback };
 }
 
-/** Queues a data export. Returns `created: false` when one was already queued. */
-export async function requestExport(): Promise<ActionResult & { alreadyQueued?: boolean }> {
+/** `true` means the request may have committed, so the UI must read status before offering another POST. */
+type ExportRequestResult =
+  | { ok: true; alreadyQueued: boolean }
+  | { ok: false; unconfirmed: true }
+  | { ok: false; error: string; code?: string };
+
+/** Queues a data export. Only a canonical accepted receipt confirms the result. */
+export async function requestExport(): Promise<ExportRequestResult> {
+  let response: unknown;
   try {
-    const response = await api<ExportRequestResponse>('/api/v1/users/me/export', {
+    response = await api<unknown>('/api/v1/users/me/export', {
       method: 'POST',
+      expectedStatus: 202,
     });
-    revalidatePath('/settings/account');
-    return { ok: true, alreadyQueued: !response.created };
   } catch (error) {
-    return failure(error, 'We could not start your export.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
+      return { ok: false, error: error.message, code: error.code };
+    }
+    return { ok: false, unconfirmed: true };
   }
+
+  if (
+    !response ||
+    typeof response !== 'object' ||
+    !('requestId' in response) ||
+    typeof response.requestId !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      response.requestId,
+    ) ||
+    !('created' in response) ||
+    typeof response.created !== 'boolean' ||
+    !('status' in response) ||
+    !(
+      response.status === 'RECEIVED' ||
+      (!response.created && (response.status === 'VERIFIED' || response.status === 'IN_PROGRESS'))
+    )
+  ) {
+    return { ok: false, unconfirmed: true };
+  }
+
+  revalidatePath('/settings/account');
+  return { ok: true, alreadyQueued: !response.created };
 }
 
 /**

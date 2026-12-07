@@ -2107,6 +2107,7 @@
     "exportStartFailed": "We could not start your export.",
     "exportAlreadyQueued": "An export is already being prepared. We have not started a second one.",
     "exportStarted": "Started. It will appear below when it is ready.",
+    "exportUnconfirmed": "We couldn’t confirm your export request. Check its status before requesting another one.",
     "working": "Working…",
     "requestExport": "Request an export",
     "exportInFlight": "An export is being prepared. Check its status in a few minutes.",
