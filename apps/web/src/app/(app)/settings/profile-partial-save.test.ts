@@ -51,15 +51,33 @@ it('returns profile-only acknowledgment and invalidates the committed profile af
   ]);
 });
 
-it.each([null, { ...self, isSelf: false }])(
-  'does not claim a profile-only receipt from unexpected native data (%j)',
+it.each([
+  undefined,
+  null,
+  { ...self, isSelf: false },
+  { ...self, userId: 'not-a-user-id' },
+  { ...self, handle: 'different-profile' },
+])(
+  'does not confirm or write a second setting without a usable self receipt (%j)',
   async (receipt) => {
-    vi.mocked(api).mockResolvedValueOnce(receipt).mockRejectedValueOnce(refused);
-    const result = await updateProfile({ ok: true }, form());
-    expect(result).toEqual({ ok: false, field: 'birthday', error: 'Check birthday visibility.' });
-    expect(api).toHaveBeenCalledTimes(2);
+    vi.mocked(api).mockResolvedValueOnce(receipt);
+    await expect(updateProfile({ ok: true }, form())).resolves.toEqual({
+      ok: false,
+      error: 'settings.profilePage.saveUnconfirmed',
+    });
+    expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path]);
+    expect(revalidatePath).not.toHaveBeenCalled();
   },
 );
+
+it('does not show Saved when a profile-only update has no receipt', async () => {
+  vi.mocked(api).mockResolvedValueOnce(undefined);
+  await expect(updateProfile({ ok: true }, form('CLOSE_FRIENDS'))).resolves.toEqual({
+    ok: false,
+    error: 'settings.profilePage.saveUnconfirmed',
+  });
+  expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path]);
+});
 
 it('does not write birthday visibility or invalidate anything when the profile write was refused', async () => {
   vi.mocked(api).mockRejectedValueOnce(

@@ -146,6 +146,22 @@ export async function updateProfile(
     return failure(error, (await getT())('settings.profilePage.saveFailed'));
   }
 
+  // A 2xx proxy response without a usable native self view cannot establish
+  // whether the profile committed. Do not start a second write or claim Saved.
+  const expectedHandle = data.get('handle');
+  if (
+    profileReceipt?.isSelf !== true ||
+    typeof profileReceipt.userId !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(profileReceipt.userId) ||
+    typeof profileReceipt.handle !== 'string' ||
+    profileReceipt.handle.trim() === '' ||
+    (typeof expectedHandle === 'string' &&
+      expectedHandle !== '' &&
+      profileReceipt.handle !== expectedHandle)
+  ) {
+    return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
+  }
+
   // Who can see the birthday is a privacy setting, saved separately and only when it moved: sending it unchanged
   // would mark it explicit and opt it out of any future default (see updatePrivacySettings).
   const birthdayVisibility = data.get('birthdayVisibility');
@@ -161,14 +177,10 @@ export async function updateProfile(
       // profile surfaces even though this second setting could not be confirmed.
       invalidateProfileViews(data);
       const message = error instanceof ApiError ? error.message : undefined;
-      const profileConfirmed =
-        profileReceipt?.isSelf === true &&
-        typeof profileReceipt.userId === 'string' &&
-        profileReceipt.userId.length > 0;
       return {
         ok: false,
         field: 'birthday',
-        ...(profileConfirmed ? { profileSaved: true } : {}),
+        profileSaved: true,
         error: message ?? (await getT())('privacySettings.saveFailed'),
       };
     }
