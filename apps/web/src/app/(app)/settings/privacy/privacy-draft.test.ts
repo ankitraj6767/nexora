@@ -4,6 +4,16 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { api } from '@/lib/api';
+import { revalidatePath } from 'next/cache';
+import { updatePrivacySettings as saveSettingsAction } from '../settings-actions';
+
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('@/i18n/server', () => ({ getT: () => Promise.resolve((key: string) => key) }));
+vi.mock('@/lib/api', async (original) => ({
+  ...(await original<typeof import('@/lib/api')>()),
+  api: vi.fn(),
+}));
 
 type Component = typeof import('./PrivacyForm').PrivacyForm;
 type Setting = Parameters<Component>[0]['settings'][number];
@@ -52,14 +62,14 @@ function elements(node: ReactNode): ReactElement<Props>[] {
   return [node, ...Children.toArray(node.props.children).flatMap(elements)];
 }
 
-function mount() {
+function mount(actionImpl?: typeof saveSettingsAction) {
   const slots: unknown[] = [];
   let index = 0;
   let changed = false;
   let pending: Promise<void> | undefined;
   const updatePrivacySettings = vi.fn<
     (patch: Record<string, string | boolean>) => Promise<{ ok: boolean; error?: string }>
-  >(() => Promise.resolve({ ok: true }));
+  >(actionImpl ?? (() => Promise.resolve({ ok: true })));
   const dependencies: Record<string, unknown> = {
     react: {
       useState: (initial: unknown) => {
@@ -240,4 +250,28 @@ it('uses the existing authoritative viewer to keep the draft mount scoped to one
   expect(getViewer).toHaveBeenCalledTimes(5);
   expect(api).toHaveBeenCalledTimes(3);
   expect(api).toHaveBeenNthCalledWith(1, '/api/v1/privacy/settings');
+});
+
+it('keeps the actual settings draft unsaved when the PATCH cannot confirm it', async () => {
+  vi.mocked(api)
+    .mockReset()
+    .mockResolvedValueOnce({
+      minor: false,
+      settings: [{ ...bool(suggestions, false), explicit: false }],
+    });
+  vi.mocked(revalidatePath).mockClear();
+  const form = mount(saveSettingsAction);
+  const current = [bool(suggestions, true)];
+  form.render(current).edit(suggestions, 'false');
+  await form.render(current).submit();
+  const latest = form.render(current);
+  expect(latest.canSave).toBe(true);
+  expect(latest.current(suggestions)).toBe('false');
+  expect(latest.error).toBe('privacySettings.saveUnconfirmed');
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/privacy/settings', {
+    method: 'PATCH',
+    expectedStatus: 200,
+    body: { changes: { [suggestions]: false } },
+  });
+  expect(revalidatePath).not.toHaveBeenCalled();
 });

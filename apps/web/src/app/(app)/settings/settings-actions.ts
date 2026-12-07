@@ -229,6 +229,46 @@ export async function updateProfile(
   return { ok: true, saved: true };
 }
 
+function confirmsPrivacyChanges(
+  response: unknown,
+  requested: [string, string | boolean][],
+): boolean {
+  if (
+    !response ||
+    typeof response !== 'object' ||
+    !('minor' in response) ||
+    typeof response.minor !== 'boolean' ||
+    !('settings' in response) ||
+    !Array.isArray(response.settings)
+  ) {
+    return false;
+  }
+
+  const entries: unknown[] = response.settings;
+  return requested.every(([key, expected]) => {
+    if (typeof expected !== 'string' && typeof expected !== 'boolean') return false;
+    // The native catalogue has one AUDIENCE setting. Other enum-valued
+    // settings are standing LEVEL rules, including similarly named levels.
+    const kind =
+      typeof expected === 'boolean'
+        ? 'BOOLEAN'
+        : key === 'privacy.content.default_post_audience'
+          ? 'AUDIENCE'
+          : 'LEVEL';
+    const value = typeof expected === 'boolean' ? String(expected) : expected.trim().toUpperCase();
+    const exact = entries.filter(
+      (entry): entry is Record<string, unknown> =>
+        entry !== null && typeof entry === 'object' && 'key' in entry && entry.key === key,
+    );
+    return (
+      exact.length === 1 &&
+      exact[0]?.kind === kind &&
+      exact[0].value === value &&
+      exact[0].explicit === true
+    );
+  });
+}
+
 /**
  * Applies a sparse privacy-settings update.
  *
@@ -244,19 +284,35 @@ export async function updateProfile(
 async function savePrivacySettings(
   changes: Record<string, string | boolean>,
 ): Promise<ActionResult> {
-  if (Object.keys(changes).length === 0) {
+  const requested = Object.entries(changes);
+  if (requested.length === 0) {
     return { ok: true };
   }
 
+  let receipt: unknown;
   try {
-    await api<unknown>('/api/v1/privacy/settings', {
+    receipt = await api<unknown>('/api/v1/privacy/settings', {
       method: 'PATCH',
       body: { changes },
+      expectedStatus: 200,
     });
   } catch (error) {
-    return failure(error, (await getT())('privacySettings.saveFailed'));
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
+      return failure(error, (await getT())('privacySettings.saveFailed'));
+    }
+    // An unexpected status or unreadable response cannot tell us whether
+    // the mutation committed. Leave recovery to the user, not a replay.
+    return { ok: false, error: (await getT())('privacySettings.saveUnconfirmed') };
   }
 
+  if (!confirmsPrivacyChanges(receipt, requested)) {
+    return { ok: false, error: (await getT())('privacySettings.saveUnconfirmed') };
+  }
   return { ok: true };
 }
 

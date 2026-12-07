@@ -17,9 +17,24 @@ vi.mock('@/lib/api', async (original) => ({
   api: vi.fn(),
 }));
 
+vi.mock('@/i18n/server', () => ({ getT: () => Promise.resolve((key: string) => key) }));
+
 const destination = '/onboarding/notifications';
 const origin = 'http://fixture.test/onboarding/privacy';
 const update = { 'privacy.profile.visibility': 'FRIENDS' };
+const baseReceipt = {
+  minor: false,
+  settings: [
+    {
+      key: 'privacy.profile.visibility',
+      kind: 'LEVEL',
+      value: 'FRIENDS',
+      defaultValue: 'EVERYONE',
+      explicit: true,
+    },
+  ],
+};
+const unconfirmed = { ok: false, error: 'privacySettings.saveUnconfirmed' };
 const current = {
   'privacy.profile.visibility': 'EVERYONE',
   'privacy.profile.searchability': 'FRIENDS',
@@ -31,19 +46,24 @@ const current = {
 beforeEach(() => vi.resetAllMocks());
 
 it('saves the exact onboarding changes once without inducing a Flight revalidation', async () => {
+  vi.mocked(api).mockResolvedValueOnce(baseReceipt);
   const received = await applyOnboardingPrivacyPreset(update);
   expect(received).toEqual({ ok: true });
   expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/privacy/settings', {
     method: 'PATCH',
     body: { changes: update },
+    expectedStatus: 200,
   });
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
 it('keeps settings-screen invalidations unchanged and does not write an empty diff', async () => {
+  vi.mocked(api).mockResolvedValueOnce(baseReceipt);
   expect(await updatePrivacySettings(update)).toEqual({ ok: true });
   expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/settings/privacy'], ['/feed']]);
   await expect(updatePrivacySettings({})).resolves.toEqual({ ok: true });
+  expect(api).toHaveBeenCalledTimes(1);
+  await expect(applyOnboardingPrivacyPreset({})).resolves.toEqual({ ok: true });
   expect(api).toHaveBeenCalledTimes(1);
   expect(revalidatePath).toHaveBeenCalledTimes(2);
 });
@@ -58,6 +78,78 @@ it('discloses an API refusal rather than reporting an accepted onboarding update
     error: 'Preference refused.',
   });
   expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['empty body', undefined],
+  ['missing minor indicator', { settings: baseReceipt.settings }],
+  ['missing requested key', { minor: false, settings: [] }],
+  [
+    'unexpected value',
+    { minor: false, settings: [{ ...baseReceipt.settings[0], value: 'EVERYONE' }] },
+  ],
+  [
+    'ambiguous enum kind',
+    { minor: false, settings: [{ ...baseReceipt.settings[0], kind: 'AUDIENCE' }] },
+  ],
+  [
+    'duplicate matching rows',
+    { minor: false, settings: [...baseReceipt.settings, ...baseReceipt.settings] },
+  ],
+  [
+    'matching but inherited default',
+    {
+      minor: false,
+      settings: [{ ...baseReceipt.settings[0], defaultValue: 'FRIENDS', explicit: false }],
+    },
+  ],
+])('refuses to confirm %s for either entry point', async (_label, response) => {
+  vi.mocked(api).mockResolvedValue(response);
+  await expect(updatePrivacySettings(update)).resolves.toEqual(unconfirmed);
+  await expect(applyOnboardingPrivacyPreset(update)).resolves.toEqual(unconfirmed);
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['wrong success status', new ApiError(202, undefined, 'unexpected status')],
+  ['gateway error', new ApiError(502, undefined, 'Bad gateway')],
+  ['unreadable receipt', new SyntaxError('not JSON')],
+])('does not retry or claim that a %s rejected the write', async (_label, failure) => {
+  vi.mocked(api).mockRejectedValueOnce(failure);
+  await expect(applyOnboardingPrivacyPreset(update)).resolves.toEqual(unconfirmed);
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('requires every touched key but does not copy unrelated defaults back into the sparse request', async () => {
+  const boolKey = 'privacy.profile.suggest_to_others';
+  const audienceKey = 'privacy.content.default_post_audience';
+  const changes = { [boolKey]: false, [audienceKey]: 'FRIENDS' };
+  const selected = [
+    { key: boolKey, kind: 'BOOLEAN', value: 'false', defaultValue: 'false', explicit: true },
+    {
+      key: audienceKey,
+      kind: 'AUDIENCE',
+      value: 'FRIENDS',
+      defaultValue: 'FRIENDS',
+      explicit: true,
+    },
+  ];
+  const untouched = { ...baseReceipt.settings[0], explicit: false };
+  vi.mocked(api)
+    .mockResolvedValueOnce({ minor: true, settings: [...selected.slice(0, 1), untouched] })
+    .mockResolvedValueOnce({ minor: true, settings: [untouched, ...selected] });
+
+  await expect(updatePrivacySettings(changes)).resolves.toEqual(unconfirmed);
+  expect(revalidatePath).not.toHaveBeenCalled();
+  await expect(updatePrivacySettings(changes)).resolves.toEqual({ ok: true });
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/privacy/settings', {
+    method: 'PATCH',
+    expectedStatus: 200,
+    body: { changes },
+  });
+  expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/settings/privacy'], ['/feed']]);
 });
 
 const output = ts.transpileModule(
@@ -76,11 +168,11 @@ type Form = typeof import('./PrivacyPresetForm').PrivacyPresetForm;
 type Receipt = Awaited<ReturnType<typeof applyOnboardingPrivacyPreset>>;
 type Entry = { type: string; props: Record<string, unknown> };
 
-function fixture() {
+function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
   const location = { href: origin, assign: vi.fn() };
   const push = vi.fn();
   let resolve!: (receipt: Receipt) => void;
-  const action = vi.fn(() => new Promise<Receipt>((settle) => (resolve = settle)));
+  const action = vi.fn(actionImpl ?? (() => new Promise<Receipt>((settle) => (resolve = settle))));
   const state: unknown[] = [];
   let cursor = 0;
   let cleanup: (() => void) | undefined;
@@ -160,6 +252,11 @@ function fixture() {
     action,
     push,
     detach: () => cleanup?.(),
+    settleActual: async () => {
+      await action.mock.results.at(-1)?.value;
+      // The component's async save continuation is part of the same microtask queue.
+      await Promise.resolve();
+    },
     reply: async (receipt: Receipt) => {
       resolve(receipt);
       await Promise.resolve();
@@ -213,4 +310,16 @@ it('keeps a definite refusal on the form with a recoverable, visible alert', asy
   expect(f.render().disabled).toBe(false);
   expect(f.location.assign).not.toHaveBeenCalled();
   expect(f.push).not.toHaveBeenCalled();
+});
+
+it('keeps the real onboarding form in place after an empty save response', async () => {
+  vi.mocked(api).mockResolvedValueOnce(undefined);
+  const f = fixture(applyOnboardingPrivacyPreset);
+  f.render().makePrivate();
+  f.render().submit();
+  await f.settleActual();
+  expect(f.render().alert).toBe('privacySettings.saveUnconfirmed');
+  expect(f.location.assign).not.toHaveBeenCalled();
+  expect(f.push).not.toHaveBeenCalled();
+  expect(api).toHaveBeenCalledTimes(1);
 });

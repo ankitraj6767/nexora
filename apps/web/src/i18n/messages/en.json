@@ -2307,6 +2307,7 @@
       "misc": "Other"
     },
     "saveFailed": "We could not save those settings.",
+    "saveUnconfirmed": "We couldn’t confirm these privacy changes. Reload to check your settings before trying again.",
     "noUnsaved": "No unsaved changes.",
     "unsaved": {
       "one": "{count} unsaved change.",
