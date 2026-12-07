@@ -2,9 +2,25 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { ExportDownload } from '@/lib/types';
 import { clearSession } from '@/lib/session';
 import type { ActionResult } from '../../actions';
+
+const requestUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const downloadFailed = 'We could not prepare your download.';
+
+function isArchiveUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value !== value.trim()) return false;
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === 'https:' || url.protocol === 'http:') &&
+      url.username === '' &&
+      url.password === ''
+    );
+  } catch {
+    return false;
+  }
+}
 
 function failure(error: unknown, fallback: string): ActionResult {
   if (error instanceof ApiError) {
@@ -44,9 +60,7 @@ export async function requestExport(): Promise<ExportRequestResult> {
     typeof response !== 'object' ||
     !('requestId' in response) ||
     typeof response.requestId !== 'string' ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      response.requestId,
-    ) ||
+    !requestUuid.test(response.requestId) ||
     !('created' in response) ||
     typeof response.created !== 'boolean' ||
     !('status' in response) ||
@@ -92,27 +106,67 @@ export async function downloadExport(
   if (password === '') {
     return { ok: false, error: 'Enter your password to confirm.' };
   }
+  if (!requestUuid.test(requestId)) {
+    return { ok: false, error: downloadFailed };
+  }
   // 1-based. Each part is its own capability and its own password check, server-side.
   if (!Number.isInteger(part) || part < 1 || part > 10_000) {
     return { ok: false, error: 'We could not prepare that part.' };
   }
 
   try {
-    const download = await api<ExportDownload>(
+    const download = await api<unknown>(
       `/api/v1/users/me/export/${requestId}/download?part=${part}`,
-      { method: 'POST', body: { password } },
+      { method: 'POST', body: { password }, expectedStatus: 200 },
     );
+    if (
+      !download ||
+      typeof download !== 'object' ||
+      !('requestId' in download) ||
+      typeof download.requestId !== 'string' ||
+      download.requestId.toLowerCase() !== requestId.toLowerCase() ||
+      !('part' in download) ||
+      download.part !== part ||
+      !('partCount' in download) ||
+      typeof download.partCount !== 'number' ||
+      !Number.isInteger(download.partCount) ||
+      download.partCount < part ||
+      download.partCount > 10_000 ||
+      !('url' in download) ||
+      !isArchiveUrl(download.url) ||
+      !('urlExpiresAt' in download) ||
+      typeof download.urlExpiresAt !== 'string' ||
+      !Number.isFinite(Date.parse(download.urlExpiresAt)) ||
+      !('archiveExpiresAt' in download) ||
+      typeof download.archiveExpiresAt !== 'string' ||
+      !Number.isFinite(Date.parse(download.archiveExpiresAt))
+    ) {
+      return { ok: false, error: downloadFailed };
+    }
+
+    const hash = 'manifestSha256' in download ? download.manifestSha256 : null;
+    const size = 'partBytes' in download ? download.partBytes : null;
+    if (
+      (hash != null && (typeof hash !== 'string' || !/^[0-9a-f]{64}$/i.test(hash))) ||
+      (size != null && (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0))
+    ) {
+      return { ok: false, error: downloadFailed };
+    }
+    // Preserve exact signed URL bytes (no normalization or indirection).
     return {
       ok: true,
       url: download.url,
       archiveExpiresAt: download.archiveExpiresAt,
-      manifestSha256: download.manifestSha256,
-      part: download.part,
+      manifestSha256: hash ?? undefined,
+      part,
       partCount: download.partCount,
-      partBytes: download.partBytes ?? null,
+      partBytes: size ?? null,
     };
   } catch (error) {
-    return failure(error, 'We could not prepare your download.');
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      return failure(error, downloadFailed);
+    }
+    return { ok: false, error: downloadFailed };
   }
 }
 
