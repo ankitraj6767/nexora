@@ -10,6 +10,10 @@ import java.util.jar.JarFile;
 
 // Takes the selected upload alias public certificate on stdin. Never reads a private key.
 class VerifyBundleUploadSigner {
+    // Minimum structure of this Android app (not a full bundletool validation).
+    private static final Set<String> REQUIRED_RELEASE_ENTRIES = Set.of(
+        "BundleConfig.pb", "base/manifest/AndroidManifest.xml", "base/dex/classes.dex");
+
     public static void main(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("Expected one signed bundle path");
         var certs = CertificateFactory.getInstance("X.509").generateCertificates(System.in);
@@ -17,14 +21,16 @@ class VerifyBundleUploadSigner {
         var expected = sha256(certs.iterator().next().getEncoded());
         int payloadCount = 0;
         Set<String> seen = new HashSet<>();
+        var missingRequired = new HashSet<>(REQUIRED_RELEASE_ENTRIES);
         try (var bundle = new JarFile(Path.of(args[0]).toFile(), true)) {
             var entries = bundle.entries();
             while (entries.hasMoreElements()) {
                 var entry = entries.nextElement();
                 if (!seen.add(entry.getName())) throw new SecurityException("Duplicate bundle entry");
                 if (entry.isDirectory() || isSignatureMetadata(entry.getName())) continue;
+                long payloadBytes;
                 try (InputStream stream = bundle.getInputStream(entry)) {
-                    stream.transferTo(OutputStream.nullOutputStream());
+                    payloadBytes = stream.transferTo(OutputStream.nullOutputStream());
                 }
                 // The JDK exposes the verified signers only after reaching the end of the entry.
                 var signers = entry.getCodeSigners();
@@ -35,11 +41,15 @@ class VerifyBundleUploadSigner {
                 if (chain.isEmpty() || !MessageDigest.isEqual(expected, sha256(chain.get(0).getEncoded()))) {
                     throw new SecurityException("Bundle signer does not match the configured upload key");
                 }
+                if (payloadBytes > 0) missingRequired.remove(entry.getName());
                 payloadCount++;
             }
         }
         if (payloadCount == 0) throw new SecurityException("Bundle contained no signed payload");
-        System.out.println("Bundle payload verified against the configured upload certificate.");
+        if (!missingRequired.isEmpty()) {
+            throw new SecurityException("Missing nonempty signed bundle entries");
+        }
+        System.out.println("Bundle payload and required entries verified against the configured upload certificate.");
     }
 
     private static byte[] sha256(byte[] value) throws Exception {

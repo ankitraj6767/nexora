@@ -20,10 +20,22 @@ from pathlib import Path
 from zipfile import ZipFile
 import sys
 p=Path(sys.argv[1])
-with ZipFile(p/'unsigned.aab','w') as z:
-    z.writestr('base/manifest/AndroidManifest.xml','synthetic manifest')
-    z.writestr('base/dex/classes.dex','synthetic bytecode')
-    z.writestr('META-INF/services/NexoraFixture','synthetic service')
+payload = {
+    'BundleConfig.pb': 'synthetic config',
+    'base/manifest/AndroidManifest.xml': 'synthetic manifest',
+    'base/dex/classes.dex': 'synthetic bytecode',
+    'META-INF/services/NexoraFixture': 'synthetic service',
+}
+for name, entries in {
+    'unsigned': payload,
+    'ordinary-archive': {'fixture/readme.txt': 'synthetic signed archive'},
+    'no-manifest': {k:v for k,v in payload.items() if k != 'base/manifest/AndroidManifest.xml'},
+    'no-base-dex': {k:v for k,v in payload.items() if k != 'base/dex/classes.dex'},
+    'empty-config': {**payload, 'BundleConfig.pb': ''},
+}.items():
+    with ZipFile(p/f'{name}.aab','w') as z:
+        for path, contents in entries.items():
+            z.writestr(path, contents)
 with ZipFile(p/'empty.aab','w') as z:
     z.writestr('META-INF/MANIFEST.MF','Manifest-Version: 1.0\r\n\r\n')
 PY
@@ -31,6 +43,9 @@ sign() { java "$root/FixtureSigner.java" "$tmp/synthetic.p12" "$1" "$tmp/$2.aab"
 sign expected unsigned valid
 sign other unsigned wrong-signer
 sign other valid two-signers
+for name in ordinary-archive no-manifest no-base-dex empty-config; do
+  sign expected "$name" "signed-$name"
+done
 python3 - "$tmp" <<'PY'
 from pathlib import Path
 from zipfile import ZipFile
@@ -62,4 +77,13 @@ for pair in 'unsigned expected' 'wrong-signer expected' 'two-signers expected' '
   fi
   grep -Eq 'SecurityException|CertificateException|IllegalArgumentException' "$tmp/check.log"
   printf 'Rejected %s / %s\n' "$archive" "$cert"
+done
+
+for name in ordinary-archive no-manifest no-base-dex empty-config; do
+  if run "signed-$name" expected >"$tmp/check.log" 2>&1; then
+    printf 'Incorrect acceptance of a correctly signed but incomplete bundle: %s\n' "$name" >&2
+    exit 1
+  fi
+  grep -Fq 'Missing nonempty signed bundle entries' "$tmp/check.log"
+  printf 'Rejected correctly signed but incomplete %s\n' "$name"
 done
