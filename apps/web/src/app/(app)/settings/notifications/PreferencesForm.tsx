@@ -143,7 +143,12 @@ export function PreferencesForm({ initial }: { initial: NotificationPreferencesV
           return;
         }
         const confirmed = result.view?.categories.find((row) => row.category === category);
-        if (!result.view || !confirmed) {
+        const returnedCategories = new Set(result.view?.categories.map((row) => row.category));
+        if (
+          !result.view ||
+          !confirmed ||
+          !rows.every((row) => returnedCategories.has(row.category))
+        ) {
           restore(t('notificationPrefs.saveUnconfirmed'));
           return;
         }

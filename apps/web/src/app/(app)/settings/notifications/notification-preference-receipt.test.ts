@@ -11,8 +11,21 @@ import {
   type NotificationPreferencesView,
 } from './notification-actions';
 
+const { mockTransport } = vi.hoisted(() => ({
+  mockTransport:
+    vi.fn<
+      (
+        path: string,
+        options?: { onHeaders?: (headers: Headers) => void },
+      ) => Promise<NotificationPreferencesView>
+    >(),
+}));
 vi.mock('@/lib/api', () => ({
-  api: vi.fn(),
+  api: vi.fn(async (path: string, options?: { onHeaders?: (headers: Headers) => void }) => {
+    const body = await mockTransport(path, options);
+    options?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
+    return body;
+  }),
   ApiError: class extends Error {},
 }));
 
@@ -139,12 +152,15 @@ function mount() {
   return { render, getPending: () => pending };
 }
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockTransport.mockReset();
+});
 
 describe('notification settings use confirmed server readback', () => {
   it('learns an existing opt-out returned for another row and does not re-enable it in the next save', async () => {
     const form = mount();
-    vi.mocked(api)
+    mockTransport
       .mockResolvedValueOnce(
         projection([row('FOLLOW', { email: false }), row('MESSAGE', { email: false })]),
       )
@@ -159,6 +175,10 @@ describe('notification settings use confirmed server readback', () => {
     await latest.channel('MESSAGE', 'InApp').choose();
     expect(api).toHaveBeenNthCalledWith(2, '/api/v1/users/me/notification-preferences', {
       method: 'PATCH',
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: expect.any(Function) as unknown,
       body: { categories: { MESSAGE: ['PUSH'] } },
     });
     expect(latest.channel('MESSAGE', 'Email').checked).toBe(false);
@@ -167,7 +187,7 @@ describe('notification settings use confirmed server readback', () => {
 
   it('does not label an unconfirmed change saved when the returned row is different', async () => {
     const form = mount();
-    vi.mocked(api).mockResolvedValueOnce(initial);
+    mockTransport.mockResolvedValueOnce(initial);
     await form.render().channel('FOLLOW', 'Email').choose();
     const latest = form.render();
     expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
@@ -177,7 +197,7 @@ describe('notification settings use confirmed server readback', () => {
 
   it('keeps the last known preference and gives an unconfirmed message when a success has no matching row', async () => {
     const form = mount();
-    vi.mocked(api).mockResolvedValueOnce(projection([row('MESSAGE')]));
+    mockTransport.mockResolvedValueOnce(projection([row('MESSAGE')]));
     await form.render().channel('FOLLOW', 'Email').choose();
     const latest = form.render();
     expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
@@ -185,9 +205,20 @@ describe('notification settings use confirmed server readback', () => {
     expect(api).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps all last known rows when only the updated category comes back', async () => {
+    const form = mount();
+    mockTransport.mockResolvedValueOnce(projection([row('FOLLOW', { email: false })]));
+    await form.render().channel('FOLLOW', 'Email').choose();
+    const latest = form.render();
+    expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
+    expect(latest.channel('MESSAGE', 'Email').checked).toBe(true);
+    expect(latest.error).toBe('notificationPrefs.saveUnconfirmed');
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves actual provider availability from the returned view without adding writes', async () => {
     const form = mount();
-    vi.mocked(api).mockResolvedValueOnce(
+    mockTransport.mockResolvedValueOnce(
       projection([row('FOLLOW', { email: false }), row('MESSAGE')], { emailAvailable: false }),
     );
     await form.render().channel('FOLLOW', 'Email').choose();
@@ -201,7 +232,7 @@ describe('notification settings use confirmed server readback', () => {
   it('serializes changes if two controls dispatch before the pending UI is painted', async () => {
     const form = mount();
     let finish!: (view: NotificationPreferencesView) => void;
-    vi.mocked(api)
+    mockTransport
       .mockReturnValueOnce(
         new Promise((resolve) => {
           finish = resolve;
@@ -215,13 +246,17 @@ describe('notification settings use confirmed server readback', () => {
     await form.getPending();
     expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me/notification-preferences', {
       method: 'PATCH',
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: expect.any(Function) as unknown,
       body: { categories: { FOLLOW: ['IN_APP', 'PUSH'] } },
     });
   });
 
   it('still rolls back a refused existing action without silently retrying', async () => {
     const form = mount();
-    vi.mocked(api).mockRejectedValueOnce(new Error('Synthetic failure'));
+    mockTransport.mockRejectedValueOnce(new Error('Synthetic failure'));
     await form.render().channel('FOLLOW', 'Email').choose();
     const refused = form.render();
     expect(refused.channel('FOLLOW', 'Email').checked).toBe(true);
