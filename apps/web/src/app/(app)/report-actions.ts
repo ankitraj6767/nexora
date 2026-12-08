@@ -1,7 +1,7 @@
 'use server';
 
 import { api, ApiError } from '@/lib/api';
-import type { ReasonOption, ReportReceipt } from '@/lib/types';
+import type { ReasonOption } from '@/lib/types';
 import type { ActionResult } from './actions';
 
 /**
@@ -24,6 +24,24 @@ import type { ActionResult } from './actions';
  *
  * So the acknowledgement is deliberately plain: we have it, a person will look at it.
  */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UNCONFIRMED = 'We could not confirm whether your report was received.';
+
+function confirmsReceipt(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const receipt = value as Record<string, unknown>;
+  return (
+    typeof receipt.reportId === 'string' &&
+    UUID.test(receipt.reportId) &&
+    typeof receipt.caseId === 'string' &&
+    UUID.test(receipt.caseId) &&
+    typeof receipt.severity === 'number' &&
+    Number.isInteger(receipt.severity) &&
+    typeof receipt.escalated === 'boolean' &&
+    typeof receipt.contentLimited === 'boolean'
+  );
+}
 
 /** The reasons a client may offer. Static per deployment, so this is safe to cache briefly. */
 export async function reportReasons(): Promise<ReasonOption[]> {
@@ -61,8 +79,17 @@ export async function fileReport(
   }
 
   try {
-    await api<ReportReceipt>('/api/v1/reports', {
+    let completeJson = false;
+    const receipt = await api<unknown>('/api/v1/reports', {
       method: 'POST',
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        completeJson =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
       body: {
         reason,
         targetType,
@@ -74,11 +101,12 @@ export async function fileReport(
         sourceSurface,
       },
     });
+    if (!completeJson || !confirmsReceipt(receipt)) return { ok: false, error: UNCONFIRMED };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
       return { ok: false, error: error.message, code: error.code };
     }
-    return { ok: false, error: 'We could not send that report. Try again.' };
+    return { ok: false, error: UNCONFIRMED };
   }
 
   // No revalidation. Reporting changes nothing the reporter can see — that is the point of the

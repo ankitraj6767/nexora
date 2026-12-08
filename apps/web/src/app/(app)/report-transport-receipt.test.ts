@@ -1,0 +1,115 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fileReport } from './report-actions';
+
+vi.mock('@/lib/session', () => ({
+  getAccessToken: vi.fn(() => Promise.resolve('synthetic-session')),
+  getRefreshToken: vi.fn(() => Promise.resolve('must-not-refresh')),
+  clearSession: vi.fn(),
+  setSession: vi.fn(),
+  toSessionTokens: vi.fn(),
+}));
+
+const target = '10000000-0000-4000-8000-000000000001';
+const receipt = {
+  reportId: '10000000-0000-4000-8000-000000000002',
+  caseId: '10000000-0000-4000-8000-000000000003',
+  severity: 2,
+  escalated: false,
+  contentLimited: false,
+};
+const unconfirmed = {
+  ok: false,
+  error: 'We could not confirm whether your report was received.',
+};
+const fetchMock = vi.fn<typeof fetch>();
+beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal('fetch', fetchMock);
+});
+afterEach(() => vi.unstubAllGlobals());
+const file = () => fileReport('POST', target, 'SPAM', ' private fixture text ', false, 'POST');
+
+it('confirms only the submission, without exposing receipt or moderation fields', async () => {
+  fetchMock.mockResolvedValueOnce(
+    Response.json(receipt, {
+      status: 201,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+    }),
+  );
+  expect(await file()).toEqual({ ok: true });
+  expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining('/api/v1/reports'),
+    expect.objectContaining({
+      method: 'POST',
+      redirect: 'error',
+      cache: 'no-store',
+      body: JSON.stringify({
+        reason: 'SPAM',
+        targetType: 'POST',
+        targetId: target,
+        detail: 'private fixture text',
+        alsoBlock: false,
+        sourceSurface: 'POST',
+      }),
+    }),
+  );
+});
+
+const wrongResponses: ResponseInit[] = [
+  { status: 200 },
+  { status: 202 },
+  { status: 206 },
+  { status: 502 },
+  { status: 201, headers: { 'content-type': 'text/plain' } },
+  { status: 201, headers: { 'content-range': 'bytes 0-5/18' } },
+];
+it.each(wrongResponses)('does not confirm ambiguous status or headers: %o', async (init) => {
+  fetchMock.mockResolvedValueOnce(Response.json(receipt, init));
+  expect(await file()).toEqual(unconfirmed);
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it.each([
+  null,
+  {},
+  { reportId: receipt.reportId },
+  { ...receipt, reportId: null },
+  { ...receipt, reportId: '../unrelated' },
+  { ...receipt, caseId: 'not-a-uuid' },
+  { ...receipt, severity: 3.5 },
+  { ...receipt, escalated: 'false' },
+  { ...receipt, contentLimited: null },
+])('does not confirm malformed receipt: %o', async (body) => {
+  fetchMock.mockResolvedValueOnce(Response.json(body, { status: 201 }));
+  expect(await file()).toEqual(unconfirmed);
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it.each([401, 409, 429])('does not refresh or replay a refused POST (%s)', async (status) => {
+  fetchMock.mockResolvedValueOnce(
+    Response.json(
+      { error: { code: 'REFUSED', message: 'Could not file this report.' } },
+      { status },
+    ),
+  );
+  expect(await file()).toEqual({
+    ok: false,
+    error: 'Could not file this report.',
+    code: 'REFUSED',
+  });
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it('leaves an interrupted request unconfirmed, with a single call', async () => {
+  fetchMock.mockRejectedValueOnce(new TypeError('interrupted'));
+  expect(await file()).toEqual(unconfirmed);
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it('does not send a report with no reason', async () => {
+  expect(await fileReport('POST', target, ' ', '', false, 'POST')).toEqual({
+    ok: false,
+    error: 'Choose a reason so we know what to look for.',
+  });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
