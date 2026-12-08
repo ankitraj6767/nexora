@@ -119,6 +119,8 @@ interface RequestOptions {
   noRetry?: boolean;
   /** The documented success status when success itself is a mutation receipt. */
   expectedStatus?: number;
+  /** Do not follow a redirect when the exact mutation endpoint must provide its receipt. */
+  rejectRedirect?: boolean;
   /**
    * Receives the headers of a successful response — for lists whose body must stay a bare array and whose
    * next-page cursor therefore travels in `X-Next-Cursor` (the comment thread).
@@ -250,6 +252,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     ...(signal ? { signal } : {}),
+    ...(options.rejectRedirect ? { redirect: 'error' as const } : {}),
     cache,
   });
 
