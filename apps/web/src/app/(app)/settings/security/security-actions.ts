@@ -153,12 +153,27 @@ export async function confirmTotp(code: string): Promise<ActionResult & { codes?
 }
 
 export async function removeTotp(): Promise<ActionResult> {
+  const unconfirmed =
+    'Could not confirm your authenticator change. Reload this page before trying again.';
   try {
-    await api<void>('/api/v1/auth/mfa/totp', { method: 'DELETE' });
+    let complete = false;
+    await api<void>('/api/v1/auth/mfa/totp', {
+      method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        complete = !headers.has('content-range');
+      },
+    });
+    if (!complete) return { ok: false, error: unconfirmed };
     revalidatePath(PATH);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not turn off your authenticator app.');
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      return failure(error, unconfirmed);
+    }
+    return { ok: false, error: unconfirmed };
   }
 }
 
