@@ -1200,9 +1200,8 @@ jobs:
         # installed first — producing an analysis of a fraction of the code and
         # reporting success.
         if: matrix.language == 'java-kotlin'
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+        # Keep the same traced reactor build. Retry only the exact known install-plugin 429.
+        run: bash scripts/ci-build-staff-console-backend.sh
 
       - name: Analyze
         uses: github/codeql-action/analyze@v3
