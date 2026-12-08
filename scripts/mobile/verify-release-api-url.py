@@ -1,0 +1,63 @@
+"""Reject invalid signed-mobile backend URLs without printing the URL."""
+import ipaddress
+import os
+import re
+import sys
+from urllib.parse import urlsplit
+
+_LABEL = re.compile(r"[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?", re.ASCII | re.IGNORECASE)
+
+
+def valid_release_api_url(raw: str) -> bool:
+    # ApiClient appends absolute API paths to this value. Reject separators
+    # that would change their meaning instead of silently normalizing input.
+    if (
+        not raw
+        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw)
+        or any(c in raw for c in "\\?#")
+        or raw.endswith("/")
+    ):
+        return False
+    try:
+        url = urlsplit(raw)
+        host = url.hostname
+        port = url.port
+    except ValueError:
+        return False
+    if (
+        url.scheme != "https"
+        or not host
+        or "@" in url.netloc
+        or not re.fullmatch(r"(?:\[[^\[\]]+\]|[^:\[\]/]+)(?::[0-9]+)?", url.netloc)
+        or port == 0
+    ):
+        return False
+
+    host = host.removesuffix(".").lower()
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        # A numeric-only hostname might be interpreted as an alternate IPv4
+        # form by a client. Only accept a canonical address or DNS labels.
+        return (
+            not url.netloc.startswith("[")
+            and bool(host)
+            and len(host) <= 253
+            and "%" not in host
+            and ":" not in host
+            and re.match(r"[A-Za-z]", host.rsplit(".", 1)[-1]) is not None
+            and all(_LABEL.fullmatch(part) for part in host.split("."))
+            and not (host == "localhost" or host.endswith(".localhost"))
+        )
+    if isinstance(addr, ipaddress.IPv6Address):
+        # A scope identifier has no stable meaning on other users' devices.
+        if addr.scope_id is not None:
+            return False
+        addr = addr.ipv4_mapped or addr
+    return not (addr.is_loopback or addr.is_unspecified or addr.is_link_local or str(addr) == "10.0.2.2")
+
+
+if __name__ == "__main__":
+    if not valid_release_api_url(os.environ.get("MOBILE_API_URL", "")):
+        print("::error::MOBILE_API_URL must be a non-loopback HTTPS base URL without a trailing slash, credentials, query, or fragment", file=sys.stderr)
+        raise SystemExit(1)

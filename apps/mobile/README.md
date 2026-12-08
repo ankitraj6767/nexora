@@ -337,7 +337,7 @@ Repository variables:
 
 | Variable                    | Required | Meaning                                                                                            |
 | --------------------------- | -------- | -------------------------------------------------------------------------------------------------- |
-| `MOBILE_API_URL`            | yes      | `NEXORA_API_URL` for the release. The build refuses to run without it rather than ship `localhost` |
+| `MOBILE_API_URL`            | yes      | `NEXORA_API_URL` for the release. Use a non-loopback HTTPS base URL without a trailing slash, credentials, query, or fragment. |
 | `IOS_TEAM_ID`               | for iOS  | Apple Developer team id                                                                            |
 | `MOBILE_REALTIME_URL`       | no       | `NEXORA_REALTIME_URL`; derived from the API when unset                                             |
 | `MOBILE_WEB_URL`            | no       | `NEXORA_WEB_URL`                                                                                   |

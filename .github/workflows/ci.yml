@@ -1458,6 +1458,10 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         run: bash scripts/mobile/tests/test-release-extra-defines.sh
 
+      - name: Verify signed mobile API URL validation
+        if: steps.probe.outputs.found == 'true'
+        run: python3 -I -m unittest discover -s scripts/mobile/tests -p test_release_api_url.py -v
+
       - name: Verify Android bundle signer with synthetic keys
         if: steps.probe.outputs.found == 'true'
         run: bash scripts/mobile/tests/test-bundle-upload-signer.sh
