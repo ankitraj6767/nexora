@@ -2084,9 +2084,7 @@ jobs:
 
       - name: Build backend
         if: steps.probe.outputs.found == 'true'
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+        run: bash scripts/ci-build-staff-console-backend.sh
 
       - name: Start the API
         if: steps.probe.outputs.found == 'true'
