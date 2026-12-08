@@ -2273,9 +2273,9 @@ jobs:
           sudo apt-get install -y -qq postgresql-client redis-tools
 
       - name: Build
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+        # Retry the same narrowly recognized Maven Central install-plugin 429
+        # already handled by the staff-console fixture; never retry the k6 tests.
+        run: bash scripts/ci-build-staff-console-backend.sh
 
       - name: Start the API
         run: |
