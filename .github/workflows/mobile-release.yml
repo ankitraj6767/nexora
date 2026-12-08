@@ -200,17 +200,23 @@ jobs:
           flutter build appbundle --release \
             --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" "${defines[@]}"
 
-      - name: The bundle is signed with the upload key, not the debug key
-        # Play would reject a debug-signed bundle anyway; failing here says why.
+      - name: Verify every bundle payload entry against the configured upload key
+        env:
+          NEXORA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          NEXORA_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           set -euo pipefail
           aab=apps/mobile/build/app/outputs/bundle/release/app-release.aab
-          jarsigner -verify "$aab" > /dev/null
-          if keytool -printcert -jarfile "$aab" | grep -q 'CN=Android Debug'; then
-            echo "::error::the bundle is signed with the debug key; the release signing config was not applied"
+          keytool -exportcert \
+            -alias "$NEXORA_ANDROID_KEY_ALIAS" \
+            -keystore "$NEXORA_ANDROID_KEYSTORE_PATH" \
+            -storepass:env NEXORA_ANDROID_KEYSTORE_PASSWORD \
+            | java scripts/mobile/VerifyBundleUploadSigner.java "$aab"
+          signer_summary="$(keytool -J-Duser.language=en -printcert -jarfile "$aab")"
+          if grep -Fq 'CN=Android Debug' <<< "$signer_summary"; then
+            echo "::error::the bundle is signed with the Android debug key"
             exit 1
           fi
-          keytool -printcert -jarfile "$aab" | grep -E 'Owner:|SHA256:' | head -2
 
       - name: Upload to the Play internal track
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
