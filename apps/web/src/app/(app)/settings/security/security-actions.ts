@@ -139,21 +139,18 @@ async function requestRecoveryCodes(
   body?: { code: string },
 ): Promise<string[] | null> {
   let completeJson = false;
-  const result = await api<{ codes?: unknown; shownOnce?: unknown } | null>(
-    path,
-    {
-      method: 'POST',
-      ...(body ? { body } : {}),
-      expectedStatus: 200,
-      noRetry: true,
-      rejectRedirect: true,
-      onHeaders: (headers) => {
-        completeJson =
-          !headers.has('content-range') &&
-          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
-      },
+  const result = await api<{ codes?: unknown; shownOnce?: unknown } | null>(path, {
+    method: 'POST',
+    ...(body ? { body } : {}),
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    onHeaders: (headers) => {
+      completeJson =
+        !headers.has('content-range') &&
+        headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
     },
-  );
+  });
   if (!completeJson || result?.shownOnce !== true || !Array.isArray(result.codes)) return null;
   const codes: unknown[] = result.codes;
   // Match the native one-time response and code alphabet. Never present an incomplete set.
