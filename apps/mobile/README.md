@@ -335,15 +335,15 @@ decodes the files into the runner's temp directory and deletes them at the end o
 
 Repository variables:
 
-| Variable                    | Required | Meaning                                                                                            |
-| --------------------------- | -------- | -------------------------------------------------------------------------------------------------- |
+| Variable                    | Required | Meaning                                                                                                                        |
+| --------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `MOBILE_API_URL`            | yes      | `NEXORA_API_URL` for the release. Use a non-loopback HTTPS base URL without a trailing slash, credentials, query, or fragment. |
-| `IOS_TEAM_ID`               | for iOS  | Apple Developer team id                                                                            |
-| `MOBILE_REALTIME_URL`       | no       | `NEXORA_REALTIME_URL`; derived from the API when unset                                             |
-| `MOBILE_WEB_URL`            | no       | `NEXORA_WEB_URL`                                                                                   |
-| `MOBILE_EXTRA_DART_DEFINES` | no       | Whitespace-separated `KEY=VALUE` pairs for the provider defines above (Firebase, Google, passkey)  |
-| `ANDROID_PACKAGE_NAME`      | no       | Default `com.nexora.nexora_mobile` (the `applicationId`)                                           |
-| `PLAY_RELEASE_STATUS`       | no       | Default `draft`, which Play requires until the app's first review completes; then `completed`      |
+| `IOS_TEAM_ID`               | for iOS  | Apple Developer team id                                                                                                        |
+| `MOBILE_REALTIME_URL`       | no       | `NEXORA_REALTIME_URL`; derived from the API when unset                                                                         |
+| `MOBILE_WEB_URL`            | no       | `NEXORA_WEB_URL`                                                                                                               |
+| `MOBILE_EXTRA_DART_DEFINES` | no       | Whitespace-separated `KEY=VALUE` pairs for the provider defines above (Firebase, Google, passkey)                              |
+| `ANDROID_PACKAGE_NAME`      | no       | Default `com.nexora.nexora_mobile` (the `applicationId`)                                                                       |
+| `PLAY_RELEASE_STATUS`       | no       | Default `draft`, which Play requires until the app's first review completes; then `completed`                                  |
 
 Android release signing is read from the environment in `android/app/build.gradle.kts`
 (`NEXORA_ANDROID_KEYSTORE_PATH`, `NEXORA_ANDROID_KEYSTORE_PASSWORD`, `NEXORA_ANDROID_KEY_ALIAS`,
