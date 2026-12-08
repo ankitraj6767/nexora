@@ -74,6 +74,10 @@ describe('account export download acknowledgement', () => {
     { ...receipt, partBytes: -1 },
     { ...receipt, manifestSha256: 'not-a-digest' },
     { ...receipt, archiveExpiresAt: null },
+    { ...receipt, urlExpiresAt: '2001-01-01T00:00:00Z' },
+    { ...receipt, archiveExpiresAt: '2001-01-01T00:00:00Z' },
+    { ...receipt, urlExpiresAt: '2099-02-30T00:00:00Z' },
+    { ...receipt, archiveExpiresAt: '2099-01-02' },
     { ...receipt, url: '/unbound-target.zip' },
   ])('rejects a missing or inconsistent receipt without exposing its URL', async (bad) => {
     action.mockResolvedValueOnce(bad);
@@ -83,6 +87,34 @@ describe('account export download acknowledgement', () => {
     });
     expect(action).toHaveBeenCalledTimes(1);
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('refuses a link at its expiry boundary', async () => {
+    const now = new Date('2026-12-08T05:31:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now.getTime());
+    try {
+      action.mockResolvedValueOnce({ ...receipt, urlExpiresAt: now.toISOString() });
+      expect(await downloadExport(requestId, password, 2)).toEqual({
+        ok: false,
+        error: 'We could not prepare your download.',
+      });
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(revalidatePath).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps an unexpired archive that expires before its link', async () => {
+    action.mockResolvedValueOnce({
+      ...receipt,
+      urlExpiresAt: '2099-01-03T00:00:00.123456Z',
+    });
+    expect(await downloadExport(requestId, password, 2)).toMatchObject({
+      ok: true,
+      url: receipt.url,
+      archiveExpiresAt: receipt.archiveExpiresAt,
+    });
   });
 
   it('does not send a password when the archive ID is not a UUID', async () => {

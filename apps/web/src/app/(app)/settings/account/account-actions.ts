@@ -119,6 +119,7 @@ export async function downloadExport(
       `/api/v1/users/me/export/${requestId}/download?part=${part}`,
       { method: 'POST', body: { password }, expectedStatus: 200 },
     );
+    const checkedAt = Date.now();
     if (
       !download ||
       typeof download !== 'object' ||
@@ -135,11 +136,11 @@ export async function downloadExport(
       !('url' in download) ||
       !isArchiveUrl(download.url) ||
       !('urlExpiresAt' in download) ||
-      typeof download.urlExpiresAt !== 'string' ||
-      !Number.isFinite(Date.parse(download.urlExpiresAt)) ||
+      !isUtcInstant(download.urlExpiresAt) ||
+      Date.parse(download.urlExpiresAt) <= checkedAt ||
       !('archiveExpiresAt' in download) ||
-      typeof download.archiveExpiresAt !== 'string' ||
-      !Number.isFinite(Date.parse(download.archiveExpiresAt))
+      !isUtcInstant(download.archiveExpiresAt) ||
+      Date.parse(download.archiveExpiresAt) <= checkedAt
     ) {
       return { ok: false, error: downloadFailed };
     }
@@ -173,7 +174,7 @@ export async function downloadExport(
 const lifecycleUnconfirmed =
   'Could not confirm your account change. Check your account status before trying again.';
 
-function isLifecycleInstant(value: unknown): boolean {
+function isUtcInstant(value: unknown): value is string {
   if (
     typeof value !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)
@@ -261,7 +262,7 @@ export async function deleteAccount(password: string, reason: string): Promise<A
       receipt?.deactivatedNow !== true ||
       typeof receipt.requestId !== 'string' ||
       !requestUuid.test(receipt.requestId) ||
-      !isLifecycleInstant(receipt.effectiveAt)
+      !isUtcInstant(receipt.effectiveAt)
     ) {
       return { ok: false, error: lifecycleUnconfirmed };
     }
