@@ -178,14 +178,47 @@ export async function removeTotp(): Promise<ActionResult> {
 }
 
 export async function regenerateRecoveryCodes(): Promise<ActionResult & { codes?: string[] }> {
+  const unconfirmed =
+    'Could not confirm your new recovery codes. Previous codes may no longer work.';
   try {
-    const result = await api<{ codes: string[] }>('/api/v1/auth/mfa/recovery-codes', {
-      method: 'POST',
-    });
+    let completeJson = false;
+    const result = await api<{ codes?: unknown; shownOnce?: unknown } | null>(
+      '/api/v1/auth/mfa/recovery-codes',
+      {
+        method: 'POST',
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          completeJson =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
+      },
+    );
+    const codes = result?.codes;
+    // Match the native one-time response and code alphabet. Never present an incomplete set.
+    const codeFormat =
+      /^(?:[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-){2}[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/;
+    if (
+      !completeJson ||
+      result?.shownOnce !== true ||
+      !Array.isArray(codes) ||
+      codes.length !== 10 ||
+      !codes.every(
+        (code) => typeof code === 'string' && code.length === 14 && codeFormat.test(code),
+      ) ||
+      new Set(codes).size !== codes.length
+    ) {
+      return { ok: false, error: unconfirmed };
+    }
     revalidatePath(PATH);
-    return { ok: true, codes: result.codes };
+    return { ok: true, codes };
   } catch (error) {
-    return failure(error, 'We could not create new recovery codes.');
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      return failure(error, unconfirmed);
+    }
+    return { ok: false, error: unconfirmed };
   }
 }
 
