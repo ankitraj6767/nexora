@@ -187,6 +187,7 @@ jobs:
           MOBILE_EXTRA_DART_DEFINES: ${{ vars.MOBILE_EXTRA_DART_DEFINES }}
         run: |
           set -euo pipefail
+          bash "$GITHUB_WORKSPACE/scripts/mobile/verify-release-extra-defines.sh"
           defines=(--dart-define="NEXORA_API_URL=$MOBILE_API_URL"
                    --dart-define="NEXORA_APP_VERSION=$BUILD_NAME")
           [ -n "$MOBILE_REALTIME_URL" ] && defines+=(--dart-define="NEXORA_REALTIME_URL=$MOBILE_REALTIME_URL")
@@ -301,6 +302,7 @@ jobs:
           MOBILE_EXTRA_DART_DEFINES: ${{ vars.MOBILE_EXTRA_DART_DEFINES }}
         run: |
           set -euo pipefail
+          bash "$GITHUB_WORKSPACE/scripts/mobile/verify-release-extra-defines.sh"
           defines=(--dart-define="NEXORA_API_URL=$MOBILE_API_URL"
                    --dart-define="NEXORA_APP_VERSION=$BUILD_NAME")
           [ -n "$MOBILE_REALTIME_URL" ] && defines+=(--dart-define="NEXORA_REALTIME_URL=$MOBILE_REALTIME_URL")

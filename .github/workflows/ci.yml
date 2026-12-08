@@ -1454,6 +1454,10 @@ jobs:
             apps/mobile/android/*.gradle*
             apps/mobile/android/gradle/wrapper/gradle-wrapper.properties
 
+      - name: Verify shared mobile release configuration
+        if: steps.probe.outputs.found == 'true'
+        run: bash scripts/mobile/tests/test-release-extra-defines.sh
+
       - name: Verify Android bundle signer with synthetic keys
         if: steps.probe.outputs.found == 'true'
         run: bash scripts/mobile/tests/test-bundle-upload-signer.sh
