@@ -36,15 +36,42 @@ export async function changePassword(
   if (!currentPassword || !newPassword) {
     return { ok: false, error: 'Enter your current password and a new one.' };
   }
+  const unconfirmed =
+    'Could not confirm your password change. Check that you can sign in before trying again.';
   try {
-    const result = await api<{ otherSessionsEnded: number }>('/api/v1/auth/password/change', {
-      method: 'POST',
-      body: { currentPassword, newPassword },
-    });
+    let completeJson = false;
+    const result = await api<{ otherSessionsEnded?: unknown } | null>(
+      '/api/v1/auth/password/change',
+      {
+        method: 'POST',
+        body: { currentPassword, newPassword },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          completeJson =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
+      },
+    );
+    const otherSessionsEnded = result?.otherSessionsEnded;
+    if (
+      !completeJson ||
+      typeof otherSessionsEnded !== 'number' ||
+      !Number.isInteger(otherSessionsEnded) ||
+      otherSessionsEnded < 0 ||
+      otherSessionsEnded > 2_147_483_647
+    ) {
+      return { ok: false, error: unconfirmed };
+    }
     revalidatePath(PATH);
-    return { ok: true, otherSessionsEnded: result.otherSessionsEnded };
+    return { ok: true, otherSessionsEnded };
   } catch (error) {
-    return failure(error, 'We could not change your password.');
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      return failure(error, unconfirmed);
+    }
+    return { ok: false, error: unconfirmed };
   }
 }
 
