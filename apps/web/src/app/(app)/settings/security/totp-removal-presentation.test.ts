@@ -20,9 +20,13 @@ const output = ts.transpileModule(
 ).outputText;
 
 type Totp = typeof import('./TotpPanel').TotpPanel;
-type Result = { ok: boolean; error?: string };
+type Result = { ok: boolean; error?: string; code?: string; codes?: string[] };
 type HookEffect = { deps: unknown[]; cleanup?: () => void };
-type Clickable = { children?: ReactNode; onClick?: () => void };
+type Clickable = {
+  children?: ReactNode;
+  onClick?: () => void;
+  onChange?: (event: { target: { value: string } }) => void;
+};
 
 function nodes(node: ReactNode): ReactElement<Clickable>[] {
   if (!isValidElement<Clickable>(node)) return [];
@@ -31,6 +35,7 @@ function nodes(node: ReactNode): ReactElement<Clickable>[] {
 
 function fixture() {
   const writes = vi.fn<() => Promise<Result>>();
+  const confirm = vi.fn<(code: string) => Promise<Result>>();
   const refresh = vi.fn();
   const location = { href: origin, reload: vi.fn() };
   const slots: unknown[] = [];
@@ -72,8 +77,20 @@ function fixture() {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/navigation': { useRouter: () => ({ refresh }) },
     '@/i18n/client': { useT: () => (key: string) => key },
-    './security-actions': { removeTotp: writes },
-    './RecoveryCodes': { RecoveryCodes: () => null },
+    './security-actions': {
+      removeTotp: writes,
+      confirmTotp: confirm,
+      beginTotp: () =>
+        Promise.resolve({
+          ok: true,
+          enrolment: {
+            provisioningUri: 'otpauth://totp/Fixture',
+            secret: 'SYNTHETIC',
+            issuer: 'Fixture',
+          },
+        }),
+    },
+    './RecoveryCodes': { RecoveryCodes: () => jsx('p', { children: 'fixture one-time codes' }) },
     './QrCode': { QrCode: () => null },
     './useStepUp': {
       useStepUp: () => ({ guard: (run: () => Promise<Result>) => run(), prompt: null }),
@@ -107,8 +124,28 @@ function fixture() {
     return button.props.onClick;
   }
 
+  function button(key: string) {
+    const match = nodes(render(false)).find(
+      (item) => item.type === 'button' && renderToStaticMarkup(item).includes(key),
+    );
+    if (!match?.props.onClick) throw Error('Missing expected button: ' + key);
+    return match.props.onClick;
+  }
+
+  async function enterConfirmation() {
+    button('security.totp.setUp')();
+    await completion;
+    const input = nodes(render(false)).find((item) => item.type === 'input');
+    if (!input?.props.onChange) throw Error('Missing authenticator input');
+    input.props.onChange({ target: { value: '123456' } });
+    return button('security.totp.turnOn');
+  }
+
   return {
     removal,
+    confirm,
+    button,
+    enterConfirmation,
     html: (enrolled: boolean) => renderToStaticMarkup(render(enrolled)),
     location,
     writes,
@@ -188,4 +225,47 @@ it('surfaces a server refusal in the enrolled panel, without navigating or synth
   expect(test.html(true)).not.toContain('security.totp.setUp');
   expect(test.location.reload).not.toHaveBeenCalled();
   expect(test.refresh).not.toHaveBeenCalled();
+});
+
+it.each(['unverified receipt', 'interrupted action'])(
+  'hides the old setup and requires a deliberate reload after %s',
+  async (outcome) => {
+    const test = fixture();
+    const click = await test.enterConfirmation();
+    if (outcome === 'unverified receipt') {
+      test.confirm.mockResolvedValue({ ok: false, code: 'TOTP_CONFIRM_UNCONFIRMED' });
+    } else {
+      test.confirm.mockRejectedValue(new Error('response interrupted'));
+    }
+    click();
+    click();
+    await test.completed();
+    click();
+    expect(test.confirm).toHaveBeenCalledExactlyOnceWith('123456');
+    const html = test.html(false);
+    expect(html).toContain('security.totp.enrolmentUnconfirmed');
+    expect(html).not.toContain('security.totp.turnOn');
+    expect(html).not.toContain('security.totp.setUp');
+    expect(html).not.toContain('fixture one-time codes');
+    expect(test.location.reload).not.toHaveBeenCalled();
+    test.button('security.totp.reloadSettings')();
+    expect(test.location.reload).toHaveBeenCalledOnce();
+  },
+);
+
+it('allows a fresh confirmation only after the native handler explicitly rejected the code', async () => {
+  const test = fixture();
+  const click = await test.enterConfirmation();
+  test.confirm
+    .mockResolvedValueOnce({ ok: false, code: 'OTP_INVALID' })
+    .mockResolvedValueOnce({ ok: true, codes: ['fixture'] });
+  click();
+  await test.completed();
+  expect(test.html(false)).toContain('security.totp.mismatch');
+  expect(test.html(false)).toContain('security.totp.turnOn');
+  test.button('security.totp.turnOn')();
+  await test.completed();
+  expect(test.confirm).toHaveBeenCalledTimes(2);
+  expect(test.html(false)).toContain('fixture one-time codes');
+  expect(test.location.reload).not.toHaveBeenCalled();
 });

@@ -134,6 +134,44 @@ export async function beginTotp(): Promise<ActionResult & { enrolment?: TotpEnro
   }
 }
 
+async function requestRecoveryCodes(
+  path: '/api/v1/auth/mfa/totp/confirm' | '/api/v1/auth/mfa/recovery-codes',
+  body?: { code: string },
+): Promise<string[] | null> {
+  let completeJson = false;
+  const result = await api<{ codes?: unknown; shownOnce?: unknown } | null>(
+    path,
+    {
+      method: 'POST',
+      ...(body ? { body } : {}),
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        completeJson =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
+    },
+  );
+  if (!completeJson || result?.shownOnce !== true || !Array.isArray(result.codes)) return null;
+  const codes: unknown[] = result.codes;
+  // Match the native one-time response and code alphabet. Never present an incomplete set.
+  const codeFormat =
+    /^(?:[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-){2}[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/;
+  if (
+    codes.length !== 10 ||
+    !codes.every(
+      (code): code is string =>
+        typeof code === 'string' && code.length === 14 && codeFormat.test(code),
+    ) ||
+    new Set(codes).size !== codes.length
+  ) {
+    return null;
+  }
+  return codes;
+}
+
 /** Confirms enrolment with the first code, and returns the recovery codes — shown once, never again. */
 export async function confirmTotp(code: string): Promise<ActionResult & { codes?: string[] }> {
   const cleaned = code.replace(/\s/g, '');
@@ -141,15 +179,23 @@ export async function confirmTotp(code: string): Promise<ActionResult & { codes?
     return { ok: false, error: 'Enter the six-digit code your authenticator app shows.' };
   }
   try {
-    const result = await api<{ codes: string[] }>('/api/v1/auth/mfa/totp/confirm', {
-      method: 'POST',
-      body: { code: cleaned },
-    });
-    revalidatePath(PATH);
-    return { ok: true, codes: result.codes };
+    const codes = await requestRecoveryCodes('/api/v1/auth/mfa/totp/confirm', { code: cleaned });
+    if (codes) {
+      revalidatePath(PATH);
+      return { ok: true, codes };
+    }
   } catch (error) {
-    return failure(error, 'That code did not match. Check the time on your phone and try again.');
+    // The native handler rejects this exact code before recording enrolment. Other responses
+    // don't establish that the write did not happen, so don't label them "incorrect code."
+    if (error instanceof ApiError && error.status === 401 && error.code === 'OTP_INVALID') {
+      return failure(error, 'That code did not match.');
+    }
   }
+  return {
+    ok: false,
+    error: 'Could not confirm authenticator setup. Reload to check whether it is on.',
+    code: 'TOTP_CONFIRM_UNCONFIRMED',
+  };
 }
 
 export async function removeTotp(): Promise<ActionResult> {
@@ -181,37 +227,8 @@ export async function regenerateRecoveryCodes(): Promise<ActionResult & { codes?
   const unconfirmed =
     'Could not confirm your new recovery codes. Previous codes may no longer work.';
   try {
-    let completeJson = false;
-    const result = await api<{ codes?: unknown; shownOnce?: unknown } | null>(
-      '/api/v1/auth/mfa/recovery-codes',
-      {
-        method: 'POST',
-        expectedStatus: 200,
-        noRetry: true,
-        rejectRedirect: true,
-        onHeaders: (headers) => {
-          completeJson =
-            !headers.has('content-range') &&
-            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
-        },
-      },
-    );
-    const codes = result?.codes;
-    // Match the native one-time response and code alphabet. Never present an incomplete set.
-    const codeFormat =
-      /^(?:[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-){2}[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/;
-    if (
-      !completeJson ||
-      result?.shownOnce !== true ||
-      !Array.isArray(codes) ||
-      codes.length !== 10 ||
-      !codes.every(
-        (code) => typeof code === 'string' && code.length === 14 && codeFormat.test(code),
-      ) ||
-      new Set(codes).size !== codes.length
-    ) {
-      return { ok: false, error: unconfirmed };
-    }
+    const codes = await requestRecoveryCodes('/api/v1/auth/mfa/recovery-codes');
+    if (!codes) return { ok: false, error: unconfirmed };
     revalidatePath(PATH);
     return { ok: true, codes };
   } catch (error) {

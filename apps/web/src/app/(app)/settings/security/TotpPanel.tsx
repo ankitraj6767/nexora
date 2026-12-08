@@ -47,6 +47,8 @@ export function TotpPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const { guard, prompt } = useStepUp(factors);
+  const confirming = useRef(false);
+  const [enrolmentUnconfirmed, setEnrolmentUnconfirmed] = useState(false);
   const [removalReceipt, setRemovalReceipt] = useState<RemovalReceipt | null>(null);
   const activeRemoval = useRef<RemovalReceipt | null>(null);
   const requestedFreshPage = useRef<RemovalReceipt | null>(null);
@@ -84,21 +86,42 @@ export function TotpPanel({
         setError(result.error ?? t('security.totp.startError'));
         return;
       }
+      confirming.current = false;
       setEnrolment(result.enrolment);
     });
   };
 
   const confirm = () => {
+    if (confirming.current || enrolmentUnconfirmed) return;
+    if (!/^\d{6,8}$/.test(code.replace(/\s/g, ''))) {
+      setError(t('security.totp.mismatch'));
+      return;
+    }
+    confirming.current = true;
     setError(null);
     startTransition(async () => {
-      const result = await confirmTotp(code);
-      if (!result.ok || !result.codes) {
-        setError(result.error ?? t('security.totp.mismatch'));
-        return;
+      let allowRetry = false;
+      try {
+        const result = await confirmTotp(code);
+        if (result.ok && result.codes) {
+          setEnrolment(null);
+          setCode('');
+          setCodes(result.codes);
+          return;
+        }
+        if (result.code === 'OTP_INVALID') {
+          allowRetry = true;
+          setError(result.error ?? t('security.totp.mismatch'));
+          return;
+        }
+      } catch {
+        // The action response itself can be lost after the server committed the change.
+      } finally {
+        if (allowRetry) confirming.current = false;
       }
       setEnrolment(null);
       setCode('');
-      setCodes(result.codes);
+      setEnrolmentUnconfirmed(true);
     });
   };
 
@@ -145,7 +168,20 @@ export function TotpPanel({
         {t('security.totp.heading')}
       </h2>
 
-      {codes ? (
+      {enrolmentUnconfirmed ? (
+        <>
+          <p role="alert" className="mt-12 text-sm text-danger">
+            {t('security.totp.enrolmentUnconfirmed')}
+          </p>
+          <button
+            type="button"
+            className="nx-btn-secondary mt-12"
+            onClick={() => window.location.reload()}
+          >
+            {t('security.totp.reloadSettings')}
+          </button>
+        </>
+      ) : codes ? (
         <RecoveryCodes
           codes={codes}
           onDone={() => {
