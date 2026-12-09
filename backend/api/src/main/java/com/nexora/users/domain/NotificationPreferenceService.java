@@ -27,7 +27,7 @@ import java.util.UUID;
  * the notification write path should not be able to read preview modes or quiet hours, because it has no
  * business with either and a wider interface is a wider blast radius on the hottest path in the module.
  *
- * <h2>Fails open</h2>
+ * <h2>In-app creation and critical notices fail open</h2>
  * If preferences cannot be read, the notification is delivered. That is the opposite of the choice made for
  * restriction checks, and for a reason: the harm of an unwanted notification is annoyance, and the harm of a
  * suppressed one is somebody missing that their friend request was accepted — or, in the critical categories,
@@ -67,17 +67,23 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
 
     @Override
     @Transactional(readOnly = true)
-    public DeliveryProfile deliveryProfile(UUID recipientId, NotificationCategory category) {
+    public java.util.Optional<DeliveryProfile> deliveryProfile(UUID recipientId, NotificationCategory category) {
+        java.util.Optional<NotificationPreferences> verified;
+        if (category.isCritical()) {
+            try {
+                verified = java.util.Optional.of(store.load(recipientId));
+            } catch (RuntimeException e) {
+                log.warn("Using default preferences for critical delivery ({})", e.getClass().getSimpleName());
+                verified = java.util.Optional.of(NotificationPreferences.defaults());
+            }
+        } else {
+            verified = store.loadForDelivery(recipientId);
+        }
+        if (verified.isEmpty()) return java.util.Optional.empty();
+        NotificationPreferences preferences = verified.orElseThrow();
         var account = accounts.findById(recipientId).orElse(null);
         String locale = account == null ? "en" : account.locale();
         String address = accounts.primaryEmailAddress(recipientId).orElse(null);
-        NotificationPreferences preferences;
-        try {
-            preferences = store.load(recipientId);
-        } catch (RuntimeException e) {
-            log.warn("Could not read notification preferences for {}; using defaults", recipientId);
-            preferences = NotificationPreferences.defaults();
-        }
         boolean quiet = false;
         if (account != null && !category.isCritical()) {
             try {
@@ -88,13 +94,13 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
                 quiet = false;
             }
         }
-        return new DeliveryProfile(
+        return java.util.Optional.of(new DeliveryProfile(
                 preferences.allows(category, NotificationPreferences.Channel.PUSH),
                 preferences.allows(category, NotificationPreferences.Channel.EMAIL),
                 quiet,
                 preferences.previewMode().name(),
                 locale,
-                address);
+                address));
     }
 
     @Override

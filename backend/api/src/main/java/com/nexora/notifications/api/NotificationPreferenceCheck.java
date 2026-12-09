@@ -2,6 +2,7 @@ package com.nexora.notifications.api;
 
 import java.util.Collection;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -19,7 +20,7 @@ import java.util.UUID;
  * belong to whatever eventually renders a push — and a wider interface would put them one autocomplete away on
  * the hottest path in the module.
  *
- * <h2>Implementations must fail open</h2>
+ * <h2>In-app creation and critical notices fail open</h2>
  * If preferences cannot be read, deliver. The harm of an unwanted notification is annoyance; the harm of a
  * suppressed one is somebody not learning their friend request was accepted, or — in the critical categories —
  * that their password changed. Silence is the more dangerous failure, so it must not be the fallback.
@@ -53,9 +54,10 @@ public interface NotificationPreferenceCheck {
      * nothing. Resolved at send time rather than when the notification was created, so a person who turns email off
      * or enters quiet hours in the meantime is honoured.
      *
-     * <p>Fails open for critical categories, as {@link #allowsInApp} does.
+     * <p>Fails open for critical categories, as {@link #allowsInApp} does. Empty means a discretionary
+     * outbound preference could not be verified; the worker may retry without contacting a provider.
      */
-    DeliveryProfile deliveryProfile(UUID recipientId, NotificationCategory category);
+    Optional<DeliveryProfile> deliveryProfile(UUID recipientId, NotificationCategory category);
 
     /** Display names for actors, for push and email copy. Missing ids are omitted. */
     Map<UUID, String> displayNames(Collection<UUID> userIds);

@@ -8,9 +8,12 @@ import com.nexora.notifications.api.NotificationCategory;
 import com.nexora.users.api.NotificationPreferences;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.EnumMap;
@@ -59,23 +62,64 @@ public class NotificationSettingStore {
      */
     public NotificationPreferences load(UUID userId) {
         try {
-            return jdbc.query("""
-                            SELECT preferences::text, preview_mode, quiet_hours_start, quiet_hours_end
-                              FROM users_notification_setting
-                             WHERE user_id = ?
-                            """,
-                    rs -> {
-                        if (!rs.next()) {
-                            return NotificationPreferences.defaults();
-                        }
-                        return parse(rs.getString(1), rs.getString(2),
-                                (Integer) rs.getObject(3), (Integer) rs.getObject(4));
-                    },
-                    userId);
+            return readStored(userId, false);
         } catch (RuntimeException e) {
             log.error("Could not read notification preferences for {}; using defaults", userId, e);
             return NotificationPreferences.defaults();
         }
+    }
+
+    /** Reads for optional outbound delivery: a missing row is known defaults; a failed read is not. */
+    public Optional<NotificationPreferences> loadForDelivery(UUID userId) {
+        try {
+            return Optional.ofNullable(jdbc.execute((ConnectionCallback<NotificationPreferences>) connection -> {
+                // A PostgreSQL statement failure poisons the enclosing transaction unless it rolls back to
+                // a savepoint. Use the bound primary connection; never allocate a second pool connection.
+                Savepoint beforeRead = connection.getAutoCommit() ? null : connection.setSavepoint();
+                NotificationPreferences result;
+                try (var statement = connection.prepareStatement(READ_ONE)) {
+                    statement.setObject(1, userId);
+                    try (var rows = statement.executeQuery()) {
+                        result = rows.next() ? parse(rows.getString(1), rows.getString(2),
+                                (Integer) rows.getObject(3), (Integer) rows.getObject(4), true)
+                                : NotificationPreferences.defaults();
+                    }
+                } catch (SQLException | RuntimeException failed) {
+                    if (beforeRead != null) {
+                        try {
+                            connection.rollback(beforeRead);
+                            connection.releaseSavepoint(beforeRead);
+                        } catch (SQLException recoveryFailure) {
+                            failed.addSuppressed(recoveryFailure);
+                        }
+                    }
+                    throw failed;
+                }
+                if (beforeRead != null) {
+                    connection.releaseSavepoint(beforeRead);
+                }
+                return result;
+            }));
+        } catch (RuntimeException e) {
+            log.warn("Notification preferences unavailable for outbound delivery ({})", e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    private static final String READ_ONE = """
+            SELECT preferences::text, preview_mode, quiet_hours_start, quiet_hours_end
+              FROM users_notification_setting
+             WHERE user_id = ?
+            """;
+
+    private NotificationPreferences readStored(UUID userId, boolean strict) {
+        return jdbc.query(READ_ONE, rs -> {
+            if (!rs.next()) {
+                return NotificationPreferences.defaults();
+            }
+            return parse(rs.getString(1), rs.getString(2),
+                    (Integer) rs.getObject(3), (Integer) rs.getObject(4), strict);
+        }, userId);
     }
 
     /**
@@ -103,7 +147,7 @@ public class NotificationSettingStore {
                         resolved.put(
                                 rs.getObject(1, UUID.class),
                                 parse(rs.getString(2), rs.getString(3),
-                                        (Integer) rs.getObject(4), (Integer) rs.getObject(5)));
+                                        (Integer) rs.getObject(4), (Integer) rs.getObject(5), false));
                     },
                     userIds.toArray());
         } catch (RuntimeException e) {
@@ -168,12 +212,15 @@ public class NotificationSettingStore {
     // ------------------------------------------------------------------ internals
 
     private NotificationPreferences parse(String json, String previewMode,
-                                          Integer quietStart, Integer quietEnd) {
+                                          Integer quietStart, Integer quietEnd, boolean strict) {
         Map<NotificationCategory, Set<NotificationPreferences.Channel>> channels =
                 new EnumMap<>(NotificationCategory.class);
 
         try {
             JsonNode document = objectMapper.readTree(json == null ? "{}" : json);
+            if (strict && (document == null || !document.isObject())) {
+                throw new IllegalStateException("Invalid preference document");
+            }
             document.properties().forEach(field -> {
                 NotificationCategory category;
                 try {
@@ -191,6 +238,9 @@ public class NotificationSettingStore {
                     // could be bypassed by a data fix.
                     return;
                 }
+                if (strict && !field.getValue().isArray()) {
+                    throw new IllegalStateException("Invalid notification channel list");
+                }
                 Set<NotificationPreferences.Channel> enabled = new HashSet<>();
                 for (JsonNode element : field.getValue()) {
                     try {
@@ -202,6 +252,7 @@ public class NotificationSettingStore {
                 channels.put(category, Set.copyOf(enabled));
             });
         } catch (Exception e) {
+            if (strict) throw new IllegalStateException("Notification preferences could not be parsed", e);
             // See the class comment: defaults plus a loud log, because the alternatives are a broken account or
             // suppressed security alerts.
             log.error("Notification preference document could not be parsed; using defaults", e);
@@ -214,6 +265,7 @@ public class NotificationSettingStore {
                     ? NotificationPreferences.PreviewMode.SENDER_ONLY
                     : NotificationPreferences.PreviewMode.valueOf(previewMode);
         } catch (IllegalArgumentException e) {
+            if (strict) throw e;
             preview = NotificationPreferences.PreviewMode.SENDER_ONLY;
         }
 

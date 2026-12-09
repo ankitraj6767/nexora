@@ -122,8 +122,12 @@ public class NotificationDeliveryService {
             return;
         }
 
-        NotificationPreferenceCheck.DeliveryProfile profile =
-                preferences.deliveryProfile(note.getRecipientId(), note.getCategory());
+        var resolved = preferences.deliveryProfile(note.getRecipientId(), note.getCategory());
+        if (resolved.isEmpty()) {
+            delivery.retryLater("PREFERENCES_UNAVAILABLE", clock.instant());
+            return;
+        }
+        NotificationPreferenceCheck.DeliveryProfile profile = resolved.orElseThrow();
         String actorName = note.getActorId() == null ? null
                 : preferences.displayNames(List.of(note.getActorId())).get(note.getActorId());
         NotificationCopy.Copy copy = NotificationCopy.of(note.getCategory(), actorName, profile.previewMode(),
