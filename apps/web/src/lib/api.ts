@@ -280,7 +280,9 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   }
 
   if (options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
-    await response.body?.cancel().catch(() => {});
+    // Next may tee the response body. Cancellation can wait for the other branch, so do not
+    // wait for it before returning an unconfirmed outcome. Never decode the rejected body.
+    void response.body?.cancel().catch(() => {});
     throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
   }
 
