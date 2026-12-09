@@ -32,6 +32,78 @@ function failure(error: unknown, field: string, fallback: string): ActionResult 
 
 // ------------------------------------------------------------------ muted keywords
 
+const UNCONFIRMED_MUTE =
+  'Could not confirm that the word was muted. Reload this page before trying again.';
+
+// Match the existing native MutedKeywordMatcher receipt, not the raw input.
+// Only these diacritic blocks are stripped: other marks (such as Hindi vowel signs) stay.
+function canonicalMuteKeyword(keyword: string): string {
+  // The API's String.strip also removes Java whitespace left by JavaScript trim.
+  const javaSpace = (cp: number) =>
+    (cp >= 9 && cp <= 13) ||
+    (cp >= 0x1c && cp <= 0x20) ||
+    cp === 0x1680 ||
+    (cp >= 0x2000 && cp <= 0x200a && cp !== 0x2007) ||
+    cp === 0x2028 ||
+    cp === 0x2029 ||
+    cp === 0x205f ||
+    cp === 0x3000;
+  let start = 0;
+  let end = keyword.length;
+  while (start < end && javaSpace(keyword.charCodeAt(start))) start++;
+  while (end > start && javaSpace(keyword.charCodeAt(end - 1))) end--;
+  const stripped = keyword.slice(start, end);
+  const folded = Array.from(stripped.normalize('NFKD'))
+    .filter((char) => {
+      const cp = char.codePointAt(0) ?? 0;
+      return !(
+        (cp >= 0x0300 && cp <= 0x036f) ||
+        (cp >= 0x1ab0 && cp <= 0x1aff) ||
+        (cp >= 0x1dc0 && cp <= 0x1dff) ||
+        (cp >= 0x20d0 && cp <= 0x20ff) ||
+        (cp >= 0xfe20 && cp <= 0xfe2f)
+      );
+    })
+    .join('')
+    .normalize('NFC')
+    .toLowerCase();
+  const tokens = folded.match(/[\p{L}\p{Nd}\p{M}_]+/gu) ?? [];
+  return tokens.length === 1 && /^[#＃]/u.test(stripped) ? '#' + tokens[0] : tokens.join(' ');
+}
+
+function confirmedMute(
+  receipt: unknown,
+  keyword: string,
+  scope: MuteScope,
+  days: number | undefined,
+): MutedKeywordView | undefined {
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return;
+  const view = receipt as Record<string, unknown>;
+  const canonical = canonicalMuteKeyword(keyword);
+  if (
+    !canonical ||
+    view.keyword !== canonical ||
+    view.scope !== scope ||
+    typeof view.createdAt !== 'string'
+  )
+    return;
+  const createdAt = Date.parse(view.createdAt);
+  if (
+    !Number.isFinite(createdAt) ||
+    (days === undefined
+      ? view.expiresAt != null
+      : typeof view.expiresAt !== 'string' ||
+        Date.parse(view.expiresAt) - createdAt !== days * 86_400_000)
+  )
+    return;
+  return {
+    keyword: canonical,
+    scope,
+    createdAt: view.createdAt,
+    ...(typeof view.expiresAt === 'string' ? { expiresAt: view.expiresAt } : {}),
+  };
+}
+
 /**
  * Mutes a word, phrase or `#hashtag`. Re-muting an existing one replaces its scope and expiry.
  *
@@ -42,18 +114,40 @@ export async function muteKeyword(
   scope: MuteScope,
   days?: number,
 ): Promise<ActionResult & { muted?: MutedKeywordView }> {
-  if (keyword.trim() === '') {
+  const submitted = keyword.trim();
+  if (!submitted) {
     return { ok: false, code: 'REQUIRED' };
   }
+  const duration = days == null || days === 0 || Number.isNaN(days) ? undefined : days;
   try {
-    const muted = await api<MutedKeywordView>('/api/v1/graph/muted-keywords', {
+    let completeJson = false;
+    const receipt = await api<unknown>('/api/v1/graph/muted-keywords', {
       method: 'POST',
-      body: { keyword: keyword.trim(), scope, ...(days ? { days } : {}) },
+      body: { keyword: submitted, scope, ...(duration !== undefined ? { days: duration } : {}) },
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        completeJson =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ===
+            'application/json';
+      },
     });
+    const muted = completeJson ? confirmedMute(receipt, submitted, scope, duration) : undefined;
+    if (!muted) return { ok: false, error: UNCONFIRMED_MUTE };
     revalidatePath('/settings/muted-words');
     return { ok: true, muted };
   } catch (error) {
-    return failure(error, 'keyword', 'We could not mute that word.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
+      return failure(error, 'keyword', UNCONFIRMED_MUTE);
+    }
+    return { ok: false, error: UNCONFIRMED_MUTE };
   }
 }
 

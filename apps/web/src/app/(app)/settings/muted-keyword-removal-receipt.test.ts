@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
-import { unmuteKeyword } from './safety-actions';
+import { muteKeyword, unmuteKeyword } from './safety-actions';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/session', () => ({
@@ -69,6 +69,66 @@ it('keeps a known permission refusal without repeating the action', async () => 
     code: 'FORBIDDEN',
     error: 'Not allowed.',
   });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+const addUnconfirmed = {
+  ok: false,
+  error: 'Could not confirm that the word was muted. Reload this page before trying again.',
+};
+const createdAt = '2026-12-09T02:31:00.123Z';
+const muteCreated = { keyword: '#cafe', scope: 'FEED', createdAt };
+
+it.each([
+  ['＃Café', '#cafe'],
+  ['\u001c#Café', '#cafe'],
+  ['#Café! au lait', 'cafe au lait'],
+  ['नमस्ते', 'नमस्ते'],
+  [' ＨＥＬＬＯ_42 ', 'hello_42'],
+])('confirms the canonical muted word %s and its selected scope', async (submitted, canonical) => {
+  const view = { ...muteCreated, keyword: canonical };
+  fetchMock.mockResolvedValueOnce(Response.json(view, { status: 201 }));
+  expect(await muteKeyword(submitted, 'FEED')).toEqual({ ok: true, muted: view });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith(path);
+});
+
+it.each([
+  () => Response.json(muteCreated),
+  () => Response.json(muteCreated, { status: 201, headers: { 'Content-Range': 'bytes 0-99/200' } }),
+  () =>
+    new Response(JSON.stringify(muteCreated), {
+      status: 201,
+      headers: { 'Content-Type': 'text/plain' },
+    }),
+  () => Response.json({ ...muteCreated, keyword: '#different' }, { status: 201 }),
+  () => Response.json({ ...muteCreated, scope: 'ALL' }, { status: 201 }),
+  () => Response.json({ ...muteCreated, expiresAt: '2026-12-10T02:31:00.123Z' }, { status: 201 }),
+  () => Response.json({ ...muteCreated, createdAt: 'invalid' }, { status: 201 }),
+])('never confirms a mismatched or incomplete create receipt', async (receipt) => {
+  fetchMock.mockResolvedValueOnce(receipt());
+  expect(await muteKeyword('#Café', 'FEED')).toEqual(addUnconfirmed);
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('requires the precise duration from the native creation time', async () => {
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ ...muteCreated, expiresAt: '2026-12-10T02:31:00.123Z' }, { status: 201 }),
+  );
+  expect(await muteKeyword('#Café', 'FEED', 1)).toMatchObject({ ok: true });
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ ...muteCreated, expiresAt: '2026-12-16T02:31:00.123Z' }, { status: 201 }),
+  );
+  expect(await muteKeyword('#Café', 'FEED', 1)).toEqual(addUnconfirmed);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(revalidatePath).toHaveBeenCalledOnce();
+});
+
+it('keeps native field validation and never resends a refused create', async () => {
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  expect(await muteKeyword('#Café', 'FEED')).toMatchObject({ ok: false });
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(revalidatePath).not.toHaveBeenCalled();
 });
