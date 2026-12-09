@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
-import { api, ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/api';
+import { readNotificationPreferences } from './notification-read';
 import type { NotificationPreferencesView } from './notification-actions';
 import { PreferencesForm } from './PreferencesForm';
 
@@ -14,7 +15,7 @@ export default async function NotificationSettingsPage() {
   let view: NotificationPreferencesView | null = null;
   let error: string | null = null;
   try {
-    view = await api<NotificationPreferencesView>('/api/v1/users/me/notification-preferences');
+    view = await readNotificationPreferences();
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('notificationPrefs.loadError');
   }
