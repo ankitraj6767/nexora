@@ -12,7 +12,7 @@ import type { ActionResult } from '../actions';
 export interface AccountPreferences {
   locale: string;
   timezone: string;
-  countryCode?: string;
+  countryCode?: string | null;
   region: string;
   /** ISO-639-1 codes, most preferred first (V1073). Absent from a server that predates them. */
   contentLanguages?: string[];
@@ -23,16 +23,70 @@ export interface AccountPreferences {
   translateAutomatically?: boolean;
 }
 
+type LanguageChanges = Pick<
+  AccountPreferences,
+  'locale' | 'timezone' | 'contentLanguages' | 'translateAutomatically'
+>;
+type LanguageUpdate = Partial<LanguageChanges>;
+
+const LANGUAGE_UNCONFIRMED =
+  'We could not confirm your language and region changes. Reload to check what was saved.';
+
+function confirmsLanguageChanges(
+  receipt: unknown,
+  changes: LanguageUpdate,
+): receipt is AccountPreferences {
+  if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt)) return false;
+  const view = receipt as Record<string, unknown>;
+  if (
+    typeof view.locale !== 'string' ||
+    !view.locale.trim() ||
+    typeof view.timezone !== 'string' ||
+    !view.timezone.trim() ||
+    typeof view.region !== 'string' ||
+    !view.region.trim() ||
+    (view.countryCode != null && typeof view.countryCode !== 'string') ||
+    (view.translateAutomatically !== undefined &&
+      typeof view.translateAutomatically !== 'boolean') ||
+    (view.contentLanguages !== undefined &&
+      (!Array.isArray(view.contentLanguages) ||
+        view.contentLanguages.some(
+          (code: unknown) => typeof code !== 'string' || !/^[a-z]{2}$/.test(code),
+        )))
+  )
+    return false;
+  if (changes.locale && view.locale.toLowerCase() !== changes.locale.trim().toLowerCase())
+    return false;
+  if (changes.timezone && view.timezone !== changes.timezone.trim()) return false;
+  if (
+    changes.translateAutomatically !== undefined &&
+    view.translateAutomatically !== changes.translateAutomatically
+  )
+    return false;
+  if (changes.contentLanguages !== undefined) {
+    // Native stores the lower-case primary language subtag, deduplicated in the submitted order.
+    const expected = [
+      ...new Set(
+        changes.contentLanguages.map((tag) => tag.trim().split(/[-_]/, 1)[0]?.toLowerCase()),
+      ),
+    ];
+    if (
+      !Array.isArray(view.contentLanguages) ||
+      view.contentLanguages.length !== expected.length ||
+      view.contentLanguages.some((code, index) => code !== expected[index])
+    )
+      return false;
+  }
+  return true;
+}
+
 /**
  * Saves language, timezone, reading languages and/or the translation choice on the account. Only what changed is
  * sent: an absent field is left alone by the server, and an empty `contentLanguages` clears the list.
  */
-export async function saveLocalePreferences(changes: {
-  locale?: string;
-  timezone?: string;
-  contentLanguages?: string[];
-  translateAutomatically?: boolean;
-}): Promise<ActionResult & { view?: AccountPreferences }> {
+export async function saveLocalePreferences(
+  changes: LanguageUpdate,
+): Promise<ActionResult & { view?: AccountPreferences }> {
   if (
     !changes.locale &&
     !changes.timezone &&
@@ -42,10 +96,23 @@ export async function saveLocalePreferences(changes: {
     return { ok: true };
   }
   try {
-    const view = await api<AccountPreferences>('/api/v1/users/me/preferences', {
+    let completeJson = false;
+    const view = await api<unknown>('/api/v1/users/me/preferences', {
       method: 'PATCH',
       body: changes,
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        completeJson =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ===
+            'application/json';
+      },
     });
+    if (!completeJson || !confirmsLanguageChanges(view, changes)) {
+      return { ok: false, error: LANGUAGE_UNCONFIRMED };
+    }
     // Mirrored into the device cookie so the screens stay in this language after signing out. The account
     // value still wins while signed in (i18n/server.ts), so another device changing it is not overridden.
     if (view?.locale) {
@@ -55,10 +122,15 @@ export async function saveLocalePreferences(changes: {
     revalidatePath('/', 'layout');
     return { ok: true, view };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
       return { ok: false, error: error.message, code: error.code };
     }
-    return { ok: false, error: 'We could not save your language and region.' };
+    return { ok: false, error: LANGUAGE_UNCONFIRMED };
   }
 }
 
