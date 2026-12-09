@@ -127,6 +127,15 @@ export async function updateProfile(
     return typeof value === 'string' ? value.trim() : '';
   };
 
+  const displayName = data.has('displayName') ? field('displayName') : undefined;
+  // Native DisplayNames.normalise uses Java String.strip after the web form's trim.
+  // Match its edge whitespace without folding or otherwise changing the submitted name.
+  /* eslint-disable no-control-regex */
+  const nativeWhitespace =
+    /^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$/g;
+  /* eslint-enable no-control-regex */
+  const expectedName = displayName?.replace(nativeWhitespace, '');
+
   // The links editor submits one JSON field (V1074); when it is present the list replaces the old single website.
   const links = parseLinks(data.get('links'));
 
@@ -135,7 +144,7 @@ export async function updateProfile(
     profileReceipt = await api<ProfileView>('/api/v1/users/me/profile', {
       method: 'PATCH',
       body: {
-        ...(data.has('displayName') ? { displayName: field('displayName') } : {}),
+        ...(displayName === undefined ? {} : { displayName }),
         bio: field('bio'),
         pronouns: field('pronouns'),
         locationText: field('locationText'),
@@ -181,6 +190,8 @@ export async function updateProfile(
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(profileReceipt.userId) ||
     typeof profileReceipt.handle !== 'string' ||
     profileReceipt.handle.trim() === '' ||
+    (expectedName !== undefined &&
+      (expectedName === '' || profileReceipt.displayName !== expectedName)) ||
     (typeof expectedHandle === 'string' &&
       expectedHandle !== '' &&
       profileReceipt.handle !== expectedHandle)

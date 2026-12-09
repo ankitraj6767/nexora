@@ -70,6 +70,47 @@ it.each([
   },
 );
 
+it.each([
+  { ...self, displayName: 'Unrelated previous name' },
+  { ...self, displayName: undefined },
+])(
+  'does not confirm a display name or continue to privacy without its matching receipt (%j)',
+  async (receipt) => {
+    vi.mocked(api).mockResolvedValueOnce(receipt);
+    await expect(updateProfile({ ok: true }, form())).resolves.toEqual({
+      ok: false,
+      error: 'settings.profilePage.saveUnconfirmed',
+    });
+    expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path]);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+
+it('accepts the exact trimmed name returned by the native save', async () => {
+  const data = form('CLOSE_FRIENDS');
+  data.set('displayName', '\u001c  Reviewed name  \u001f');
+  vi.mocked(api).mockResolvedValueOnce(self);
+  await expect(updateProfile({ ok: true }, data)).resolves.toEqual({ ok: true, saved: true });
+  expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path]);
+});
+
+it('does not claim a profile-only rename saved when the old name comes back', async () => {
+  vi.mocked(api).mockResolvedValueOnce({ ...self, displayName: 'Previous name' });
+  await expect(updateProfile({ ok: true }, form('CLOSE_FRIENDS'))).resolves.toEqual({
+    ok: false,
+    error: 'settings.profilePage.saveUnconfirmed',
+  });
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('retains the existing behavior for a profile update that did not request a rename', async () => {
+  const data = form('CLOSE_FRIENDS');
+  data.delete('displayName');
+  vi.mocked(api).mockResolvedValueOnce(self);
+  await expect(updateProfile({ ok: true }, data)).resolves.toEqual({ ok: true, saved: true });
+  expect(vi.mocked(api).mock.calls[0]?.[1]?.body).not.toHaveProperty('displayName');
+});
+
 it('does not show Saved when a profile-only update has no receipt', async () => {
   vi.mocked(api).mockResolvedValueOnce(undefined);
   await expect(updateProfile({ ok: true }, form('CLOSE_FRIENDS'))).resolves.toEqual({
