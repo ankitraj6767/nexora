@@ -1828,6 +1828,7 @@
     "create": "Create link",
     "creating": "Creating…",
     "createFailed": "We couldn’t create that link.",
+    "createUnconfirmed": "We couldn’t confirm whether the link was created. Check your links before trying again.",
     "rateLimited": "You’ve created a lot of invite links today. Try again tomorrow.",
     "createdTitle": "Your new invite link",
     "createdOnce": "Copy it now. For your security it’s shown only this once — if you lose it, revoke it and create another.",

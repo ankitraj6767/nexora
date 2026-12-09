@@ -5,7 +5,7 @@ import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { absoluteUrl } from '@/lib/seo';
 import { INVITE_EXPIRY_DAYS, INVITE_MAX_USES, joinPath } from '@/lib/invites';
-import type { CreatedInvite, InviteView } from '@/lib/types';
+import type { InviteView } from '@/lib/types';
 import { getT } from '@/i18n/server';
 import type { ActionResult } from '../../actions';
 
@@ -38,6 +38,54 @@ async function failure(error: unknown): Promise<ActionResult> {
   }
   const t = await getT();
   return { ok: false, error: t('common.unreachable', { brand: brand.name }) };
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Native InviteLinkService mints 16 random bytes, unpadded base64url.
+const INVITE_TOKEN = /^[A-Za-z0-9_-]{22}$/;
+
+function exactMint(
+  data: unknown,
+  maxUses: number | undefined,
+  expiresAt: string | undefined,
+): { token: string; invite: InviteView } | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const { token, invite } = data as { token?: unknown; invite?: unknown };
+  if (
+    typeof token !== 'string' ||
+    !INVITE_TOKEN.test(token) ||
+    !invite ||
+    typeof invite !== 'object' ||
+    Array.isArray(invite)
+  )
+    return null;
+  const view = invite as Record<string, unknown>;
+  if (
+    typeof view.id !== 'string' ||
+    !UUID.test(view.id) ||
+    typeof view.createdAt !== 'string' ||
+    !Number.isFinite(Date.parse(view.createdAt)) ||
+    view.useCount !== 0 ||
+    view.status !== 'ACTIVE' ||
+    view.revokedAt != null ||
+    (view.maxUses ?? undefined) !== maxUses ||
+    (expiresAt === undefined
+      ? view.expiresAt != null
+      : typeof view.expiresAt !== 'string' || Date.parse(view.expiresAt) !== Date.parse(expiresAt))
+  )
+    return null;
+
+  return {
+    token,
+    invite: {
+      id: view.id,
+      useCount: 0,
+      status: 'ACTIVE',
+      createdAt: view.createdAt,
+      ...(maxUses !== undefined ? { maxUses } : {}),
+      ...(typeof view.expiresAt === 'string' ? { expiresAt: view.expiresAt } : {}),
+    },
+  };
 }
 
 /**
@@ -74,17 +122,39 @@ export async function createInvite(input: {
       ? undefined
       : new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000).toISOString();
 
+  const unconfirmed = { ok: false, error: t('invites.createUnconfirmed'), code: 'UNCONFIRMED' };
   try {
-    const created = await api<CreatedInvite>('/api/v1/invites', {
+    let completeJson = false;
+    const receipt = await api<unknown>('/api/v1/invites', {
       method: 'POST',
       body: {
         ...(maxUses !== undefined ? { maxUses } : {}),
         ...(expiresAt ? { expiresAt } : {}),
       },
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        completeJson =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ===
+            'application/json';
+      },
     });
-    return { ok: true, url: absoluteUrl(joinPath(created.token)), invite: created.invite };
+    const created = completeJson ? exactMint(receipt, maxUses, expiresAt) : null;
+    return created
+      ? { ok: true, url: absoluteUrl(joinPath(created.token)), invite: created.invite }
+      : unconfirmed;
   } catch (error) {
-    return failure(error);
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
+      return failure(error);
+    }
+    return unconfirmed;
   }
 }
 

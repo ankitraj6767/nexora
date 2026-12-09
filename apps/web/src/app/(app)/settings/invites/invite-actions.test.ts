@@ -24,14 +24,23 @@ const invite = {
 beforeEach(() => vi.resetAllMocks());
 
 it('returns the one-time mint result without waiting on listing or triggering route revalidation', async () => {
-  vi.mocked(api).mockResolvedValueOnce({ token: 'ordinary-synthetic-token', invite });
+  vi.mocked(api).mockImplementationOnce((_path, options) => {
+    options?.onHeaders?.(new Headers({ 'Content-Type': 'application/json' }));
+    return Promise.resolve({ token: 'SyntheticInviteToken00', invite });
+  });
   const result = await createInvite({ maxUses: 5 });
   expect(result).toMatchObject({ ok: true, invite });
-  expect(result.url).toBe('https://fixture.invalid/join/ordinary-synthetic-token');
-  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/invites', {
-    method: 'POST',
-    body: { maxUses: 5 },
-  });
+  expect(result.url).toBe('https://fixture.invalid/join/SyntheticInviteToken00');
+  expect(api).toHaveBeenCalledExactlyOnceWith(
+    '/api/v1/invites',
+    expect.objectContaining({
+      method: 'POST',
+      body: { maxUses: 5 },
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
+    }),
+  );
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
