@@ -16,7 +16,11 @@ function fixture() {
   };
   const refresh = vi.fn();
   const launch = (
-    receipt = { ok: true, publishedPostId: id, publishedFeedPending: true as const },
+    receipt: Parameters<typeof startHomeRecheck>[0]['receipt'] = {
+      ok: true,
+      publishedPostId: id,
+      publishedFeedPending: true,
+    },
   ) =>
     startHomeRecheck(
       { receipt, currentHome: () => state.page, refresh },
@@ -56,8 +60,8 @@ function fixture() {
   };
 }
 
-describe('pending Home publication recheck', () => {
-  it('only rechecks valid exact pending receipts on the first Home route', () => {
+describe('Home publication recheck', () => {
+  it('only rechecks valid exact receipts on the first Home route', () => {
     const f = fixture();
     for (const path of [
       '/p/' + id,
@@ -84,6 +88,34 @@ describe('pending Home publication recheck', () => {
     for (const at of [1200, 3600, 8500, 13000]) f.advance(at);
     expect(f.refresh).toHaveBeenCalledTimes(3);
     expect(f.timer()).toBe(false);
+  });
+  it('allows one recovery read when the server saw the post but Home did not', () => {
+    const f = fixture();
+    expect(f.launch({ ok: true, publishedPostId: id })).toBeTypeOf('function');
+    f.advance(1199);
+    expect(f.refresh).not.toHaveBeenCalled();
+    f.advance(1200);
+    f.advance(3600);
+    f.advance(8500);
+    expect(f.refresh).toHaveBeenCalledTimes(1);
+    expect(f.timer()).toBe(false);
+  });
+  it('does not spend the recovery read once the exact post renders or the viewer changes', () => {
+    for (const change of [
+      (f: ReturnType<typeof fixture>) => {
+        f.state.page.ids = [id];
+      },
+      (f: ReturnType<typeof fixture>) => {
+        f.state.page.viewerId = 'different';
+      },
+    ]) {
+      const f = fixture();
+      expect(f.launch({ ok: true, publishedPostId: id })).toBeTypeOf('function');
+      change(f);
+      f.advance(1200);
+      expect(f.refresh).not.toHaveBeenCalled();
+      expect(f.timer()).toBe(false);
+    }
   });
   it('hash-only navigation keeps the scope, exact post presence stops future reads', () => {
     const f = fixture();

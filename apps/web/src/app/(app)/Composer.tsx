@@ -232,7 +232,7 @@ export function Composer({
       setCustom([]);
     }
 
-    // Always preserve the first refresh. Only a confirmed pending receipt can ask for extra reads.
+    // Preserve the first refresh. Only an exact committed receipt can ask for bounded rechecks.
     if (online && state.code !== 'SCHEDULED') {
       stopHomeRecheck.current?.();
       stopHomeRecheck.current = startHomeRecheck({

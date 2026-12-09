@@ -1,6 +1,7 @@
 // A confirmed write can reach the author before its async fanout reaches the first Home feed.
 // Retry only read-only refreshes. A receipt never establishes that the post was rendered.
-const delays = [1_200, 3_600, 8_500] as const;
+const pendingDelays = [1_200, 3_600, 8_500] as const;
+const renderConfirmationDelay = [1_200] as const;
 const lifetime = 12_000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -64,7 +65,7 @@ export function startHomeRecheck(
   scope = browserScope(),
 ): (() => void) | null {
   const id = receipt.publishedPostId;
-  if (receipt.ok !== true || receipt.publishedFeedPending !== true || !id || !uuid.test(id)) {
+  if (receipt.ok !== true || !id || !uuid.test(id)) {
     return null;
   }
   const owner = currentHome();
@@ -74,6 +75,10 @@ export function startHomeRecheck(
   const route = firstHome(scope.href());
   if (!route) return null;
 
+  // Feed fanout can be confirmed without the browser applying the Flight response.
+  // Allow one read-only recovery when the committed post still has not rendered.
+  const delays: readonly number[] =
+    receipt.publishedFeedPending === true ? pendingDelays : renderConfirmationDelay;
   const begin = scope.now();
   let tick = 0;
   let stopped = false;
