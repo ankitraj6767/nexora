@@ -1889,8 +1889,7 @@ jobs:
       NEXORA_API_URL: http://localhost:8080
       NEXORA_API_LOG: /tmp/boot.log
 
-      # e2e/helpers/staff.ts prefers a direct client and falls back to `docker exec`
-      # against the local stack's container name, which does not exist here.
+      # The staff fixture can use the known service container when psql is absent.
       NEXORA_PG_HOST: localhost
       NEXORA_PG_PORT: '5432'
       NEXORA_PG_USER: nexora
@@ -1916,10 +1915,28 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
-      - name: Install psql and redis-cli
+      - name: Verify clients in the staff test services
+        env:
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
+          NEXORA_REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client redis-tools
+          set -euo pipefail
+          [[ "$NEXORA_PG_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$NEXORA_REDIS_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$(docker exec "$NEXORA_PG_CONTAINER" psql -U "$NEXORA_PG_USER" -d "$NEXORA_PG_DB" -tAc 'SELECT 1')" == 1 ]]
+          dir="$(mktemp -d "$RUNNER_TEMP/nexora-staff-clients.XXXXXX")"
+          cat > "$dir/redis-cli" <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          [[ "${NEXORA_REDIS_CONTAINER:-}" =~ ^[a-f0-9]{64}$ ]]
+          # The fixture always uses the mapped port of this one job service.
+          [[ "$#" -ge 5 && "$1" == -h && "$2" == localhost && "$3" == -p && "$4" == 6379 ]]
+          shift 4
+          exec docker exec -i "$NEXORA_REDIS_CONTAINER" redis-cli "$@"
+          SCRIPT
+          chmod 0700 "$dir/redis-cli"
+          [[ "$("$dir/redis-cli" -h localhost -p 6379 PING)" == PONG ]]
+          printf '%s\n' "$dir" >> "$GITHUB_PATH"
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
@@ -1952,6 +1969,9 @@ jobs:
         run: pnpm --filter @nexora/admin exec playwright install --with-deps chromium
 
       - name: Run the staff console suite
+        env:
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
+          NEXORA_REDIS_CONTAINER: ${{ job.services.redis.id }}
         # playwright.config.ts starts the console itself, as a production build on
         # port 3201 with NEXORA_ADMIN_COOKIE_SECURE=false — the suite runs over plain
         # HTTP, and a Secure cookie would silently never be stored.
