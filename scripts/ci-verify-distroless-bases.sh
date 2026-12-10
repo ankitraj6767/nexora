@@ -54,6 +54,24 @@ if type(desc.get("size")) is not int or desc["size"]<1: raise SystemExit("invali
 print(value)
 PYINDEX
 }
+# A containerd image store names a concrete image by its manifest digest.
+# When available, the engine's platform-specific manifest descriptor must
+# agree with the signed child; a classic store instead names the config.
+check_container() {
+  python3 - "$@" <<'PYCONTAINER'
+import json,pathlib,sys
+file,child_ref,expected_config=sys.argv[1:]
+sealed_child=child_ref.rsplit("@",1)[1]
+observed=json.loads(pathlib.Path(file).read_bytes())
+if observed.get("requested")!=child_ref: raise SystemExit("created image reference differs from signed child")
+manifest=observed.get("manifest")
+if manifest is None:
+    if observed.get("image")!=expected_config: raise SystemExit("classic store image ID differs from signed configuration")
+else:
+    if manifest.get("digest")!=sealed_child: raise SystemExit("container platform descriptor differs from signed child")
+    if observed.get("image") not in (sealed_child,expected_config): raise SystemExit("container image ID differs from signed child and configuration")
+PYCONTAINER
+}
 # Public registry inspection only. Do not publish images or use repository write credentials.
 for pair in 'java:java21-debian13' 'node:nodejs22-debian13'; do
   kind=${pair%%:*}
@@ -79,11 +97,8 @@ for pair in 'java:java21-debian13' 'node:nodejs22-debian13'; do
     docker pull --platform "$platform" "$child_ref" >"$tmp/pull.log"
     container=$(docker create --platform "$platform" "$child_ref" /this-check-does-not-run-containers)
     [[ "$container" =~ ^[0-9a-f]{64}$ ]]
-    image_id=$(docker container inspect --format '{{.Image}}' "$container")
-    if [[ "$image_id" != "$expected_config" ]]; then
-      printf 'Created container image ID does not match the signed %s config\n' "$platform" >&2
-      exit 1
-    fi
+    docker container inspect --format '{"image":{{json .Image}},"requested":{{json .Config.Image}},"manifest":{{json .ImageManifestDescriptor}}}' "$container" >"$tmp/container.json"
+    check_container "$tmp/container.json" "$child_ref" "$expected_config"
     docker image inspect --format '{"architecture":{{json .Architecture}},"os":{{json .Os}},"config":{"User":{{json .Config.User}}}}' "$child_ref" >"$tmp/config.json"
     docker export --output "$tmp/rootfs.tar" "$container"
     python3 "$script_dir/ci-inspect-distroless-rootfs.py" "$kind" "$arch" "$tmp/rootfs.tar" "$tmp/config.json"
