@@ -1945,12 +1945,21 @@ jobs:
         run: pnpm build:packages
 
       - name: Build backend
-        run: bash scripts/ci-build-staff-console-backend.sh
+        working-directory: backend
+        # Package the executable API without installing the Maven reactor into the local repository.
+        run: mvn -B --no-transfer-progress -pl api -am package -DskipTests
 
       - name: Start the API
         run: |
+          set -euo pipefail
           cd backend/api
-          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          shopt -s nullglob
+          jars=(target/nexora-api-*-app.jar)
+          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" ]]; then
+            echo "::error::expected exactly one executable Nexora API jar"
+            exit 1
+          fi
+          nohup java -jar "${jars[0]}" > "$NEXORA_API_LOG" 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
