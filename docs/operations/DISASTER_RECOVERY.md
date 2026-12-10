@@ -193,7 +193,7 @@ scripts/dr/restore-drill.sh --source-instance nexora-production-postgres --mode 
 | ------------------------------------------------ | ----------------------- | ------------------------------------------------------------------------ |
 | Pick the recovery point, start the restore, wait | ✓                       |                                                                          |
 | Row counts on core tables, Flyway head           | ✓                       | Judging the counts plausible against the source                          |
-| Database timing and selected point age          | ✓ (printed, `--report`) | Verify recovered transactions before recording achieved RPO            |
+| Database timing and selected point age           | ✓ (printed, `--report`) | Verify recovered transactions before recording achieved RPO              |
 | Delete the drill instance                        | ✓ (trap, also on error) | Checking nothing tagged `Purpose=restore-drill` is left running          |
 | Audit chain verification, deletion replay        |                         | ✓ — needs the application against the restored data                      |
 | Restore from an AWS Backup vault recovery point  |                         | ✓ — `aws backup start-restore-job` with `backup_role_arn` from Terraform |
