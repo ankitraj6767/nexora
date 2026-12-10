@@ -85,6 +85,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$SOURCE" ]] || die "--source-instance is required"
+valid_instance_id() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z][A-Za-z0-9-]{0,62}$ && "$1" != *--* && "$1" != *- ]]
+}
+valid_instance_id "$SOURCE" || die "--source-instance must be a valid RDS instance identifier"
 [[ "$MODE" == "snapshot" || "$MODE" == "pitr" ]] || die "--mode must be snapshot or pitr"
 [[ "$TIMEOUT_MIN" =~ ^[0-9]{1,4}$ ]] || die "--timeout must be 1 to 1440 decimal minutes"
 # Normalize before any cloud call. Bash otherwise treats a leading zero as octal in the wait calculation.
@@ -97,6 +102,7 @@ done
 
 command -v aws > /dev/null || die "aws CLI not found"
 command -v jq > /dev/null || die "jq not found"
+command -v python3 > /dev/null || die "python3 not found"
 if [[ $EXECUTE -eq 1 && $SKIP_SQL -eq 0 ]]; then
   command -v psql > /dev/null || die "psql not found (install postgresql-client, or pass --skip-sql)"
 fi
@@ -127,8 +133,16 @@ else
   log "no AWS credentials: dry-run shows the plan with placeholders"
 fi
 
-DRILL_ID="${SOURCE}-drill-$(date -u +%Y%m%d%H%M)"
-DRILL_ID="${DRILL_ID:0:63}"
+# Keep the drill suffix within RDS's 63-character limit even for a long source.
+# A per-run nonce separates independent drills begun in the same minute.
+DRILL_PREFIX="${SOURCE:0:31}"
+DRILL_PREFIX="${DRILL_PREFIX%-}"
+NONCE="$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+DRILL_ID="${DRILL_PREFIX}-drill-$(date -u +%Y%m%d%H%M)-${NONCE}"
+valid_instance_id "$DRILL_ID" || die "invalid generated restore target"
+if (shopt -s nocasematch; [[ "$DRILL_ID" == "$SOURCE" ]]); then
+  die "restore target must differ from the source"
+fi
 STARTED_EPOCH="$(date -u +%s)"
 STARTED_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
@@ -167,18 +181,18 @@ if [[ "$MODE" == "snapshot" ]]; then
   fi
   log "recovery point: snapshot ${SNAPSHOT} (${RESTORE_POINT_ISO:-unknown time})"
   restore_cmd=(aws rds restore-db-instance-from-db-snapshot
-    --db-snapshot-identifier "$SNAPSHOT")
+    --db-snapshot-identifier "$SNAPSHOT" --db-instance-identifier "$DRILL_ID")
 else
   if [[ -n "$RESTORE_TIME" ]]; then
     RESTORE_POINT_ISO="$RESTORE_TIME"
     restore_cmd=(aws rds restore-db-instance-to-point-in-time
-      --source-db-instance-identifier "$SOURCE" --restore-time "$RESTORE_TIME")
+      --source-db-instance-identifier "$SOURCE" --target-db-instance-identifier "$DRILL_ID" --restore-time "$RESTORE_TIME")
   else
     # The latest restorable time is typically within five minutes of now; recording it before the
     # restore starts is what makes the RPO below a measurement rather than a quote from the docs.
     RESTORE_POINT_ISO="${LATEST_RESTORABLE:-}"
     restore_cmd=(aws rds restore-db-instance-to-point-in-time
-      --source-db-instance-identifier "$SOURCE" --use-latest-restorable-time)
+      --source-db-instance-identifier "$SOURCE" --target-db-instance-identifier "$DRILL_ID" --use-latest-restorable-time)
   fi
   log "recovery point: PITR to ${RESTORE_POINT_ISO:-latest restorable time}"
 fi
@@ -187,7 +201,6 @@ fi
 sg_args=($SGS)
 # shellcheck disable=SC2054 # the commas are inside --tags values (Key=…,Value=…), not separators.
 restore_cmd+=(
-  --db-instance-identifier "$DRILL_ID"
   --db-instance-class "$CLASS"
   --db-subnet-group-name "$SUBNET_GROUP"
   --db-parameter-group-name "$PARAM_GROUP"

@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -31,13 +32,26 @@ elif action == 'delete-db-instance':
     assert not Path(os.environ['DRILL_REPORT']).exists(), 'premature result'
     sys.exit(42 if case == 'failed-delete' else 0)
 elif action == 'restore-db-instance-from-db-snapshot':
+    assert '--db-instance-identifier' in sys.argv and '--target-db-instance-identifier' not in sys.argv
     sys.exit(43 if case == 'rejected-restore' else 0)
+elif action == 'restore-db-instance-to-point-in-time':
+    assert '--db-instance-identifier' not in sys.argv and '--db-snapshot-identifier' not in sys.argv
+    source = sys.argv[sys.argv.index('--source-db-instance-identifier') + 1]
+    target = sys.argv[sys.argv.index('--target-db-instance-identifier') + 1]
+    assert source == 'fixture' and target.startswith('fixture-drill-') and source != target
+    if case == 'pitr-explicit':
+        assert '--use-latest-restorable-time' not in sys.argv
+        assert sys.argv[sys.argv.index('--restore-time') + 1] == '2020-01-01T00:00:00Z'
+    else:
+        assert '--use-latest-restorable-time' in sys.argv and '--restore-time' not in sys.argv
+else:
+    raise AssertionError(action)
 """
 TOOLS = {"bash": shutil.which("bash"), "date": shutil.which("date"),
          "jq": shutil.which("jq"), "python3": shutil.which("python3")}
 
 class RestoreLifecycle(unittest.TestCase):
-    def run_case(self, case, *flags):
+    def run_case(self, case, *flags, source='fixture'):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name, command in TOOLS.items():
@@ -48,7 +62,7 @@ class RestoreLifecycle(unittest.TestCase):
             report = root / 'report.json'
             trace = root / 'trace'
             proc = subprocess.run([TOOLS['bash'], str(SCRIPT), '--source-instance',
-                                   'fixture', '--skip-sql', '--report', str(report), *flags],
+                                   source, '--skip-sql', '--report', str(report), *flags],
                 env={'PATH': tmp, 'DRILL_CASE': case, 'DRILL_TRACE': str(trace),
                      'DRILL_REPORT': str(report), 'LC_ALL': 'C'},
                 capture_output=True, text=True, timeout=10)
@@ -92,6 +106,46 @@ class RestoreLifecycle(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(trace, ['get-caller-identity'])
         self.assertFalse(r['executed'])
+
+    def test_long_source_keeps_the_drill_id_separate(self):
+        source = 'x' * 30 + '-' + 'y' * 32
+        target_ids = []
+        for _ in range(2):
+            proc, trace, result = self.run_case('dry', source=source)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(trace, ['get-caller-identity'])
+            self.assertFalse(result['executed'])
+            found = re.search(r'restoring into ([A-Za-z0-9-]+)', proc.stdout)
+            self.assertIsNotNone(found, proc.stdout)
+            target = found.group(1)
+            self.assertNotEqual(target, source)
+            self.assertLessEqual(len(target), 63)
+            self.assertNotIn('--', target)
+            self.assertRegex(target, r'^x{30}-drill-[0-9]{12}-[0-9a-f]{12}$')
+            target_ids.append(target)
+        self.assertNotEqual(*target_ids)
+
+    def test_pitr_uses_separate_source_and_target_flags(self):
+        for case, flags in [
+            ('pitr-latest', ('--mode', 'pitr')),
+            ('pitr-explicit', ('--restore-time', '2020-01-01T00:00:00Z')),
+        ]:
+            with self.subTest(case=case):
+                proc, trace, result = self.run_case(case, '--execute', *flags)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(trace, ['get-caller-identity', 'describe-db-instances',
+                    'restore-db-instance-to-point-in-time', 'describe-db-instances',
+                    'describe-db-instances', 'delete-db-instance'])
+                self.assertTrue(result['executed'])
+
+    def test_invalid_instance_identifier_stops_before_any_cloud_call(self):
+        for source in ['1fixture', 'a--b', 'a-b-', 'x' * 64, 'a b', 'aé']:
+            with self.subTest(source=source):
+                proc, trace, result = self.run_case('dry', source=source)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn('valid RDS instance identifier', proc.stderr)
+                self.assertEqual(trace, [])
+                self.assertIsNone(result)
 
     def test_invalid_timeout_fails_before_any_cloud_call(self):
         for args in [
