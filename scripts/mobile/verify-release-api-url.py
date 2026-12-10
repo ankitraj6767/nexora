@@ -1,4 +1,4 @@
-"""Validate signed-mobile API and optional realtime URLs without logging them."""
+"""Validate signed-mobile API, realtime and web URLs without logging their values."""
 import ipaddress
 import os
 import re
@@ -61,6 +61,12 @@ def valid_release_api_url(raw: str) -> bool:
     return _valid_release_url(raw, "https")
 
 
+def valid_release_web_origin(raw: str) -> bool:
+    # Shared posts and invitations append their own paths. A deployment path
+    # here would silently point recipients to a different route.
+    return _valid_release_url(raw, "https") and urlsplit(raw).path == ""
+
+
 if __name__ == "__main__":
     if not valid_release_api_url(os.environ.get("MOBILE_API_URL", "")):
         print("::error::MOBILE_API_URL must be a non-loopback HTTPS base URL without a trailing slash, credentials, query, or fragment", file=sys.stderr)
@@ -68,4 +74,8 @@ if __name__ == "__main__":
     realtime = os.environ.get("MOBILE_REALTIME_URL", "")
     if realtime and not _valid_release_url(realtime, "wss", allow_trailing_slash=True):
         print("::error::MOBILE_REALTIME_URL must be a non-loopback WSS URL without credentials, query, or fragment", file=sys.stderr)
+        raise SystemExit(1)
+    web = os.environ.get("MOBILE_WEB_URL", "")
+    if web and not valid_release_web_origin(web):
+        print("::error::MOBILE_WEB_URL must be a non-loopback HTTPS origin without a path, trailing slash, credentials, query, or fragment", file=sys.stderr)
         raise SystemExit(1)
