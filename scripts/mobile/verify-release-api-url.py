@@ -1,4 +1,4 @@
-"""Reject invalid signed-mobile backend URLs without printing the URL."""
+"""Validate signed-mobile API and optional realtime URLs without logging them."""
 import ipaddress
 import os
 import re
@@ -8,14 +8,14 @@ from urllib.parse import urlsplit
 _LABEL = re.compile(r"[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?", re.ASCII | re.IGNORECASE)
 
 
-def valid_release_api_url(raw: str) -> bool:
+def _valid_release_url(raw: str, scheme: str, *, allow_trailing_slash: bool = False) -> bool:
     # ApiClient appends absolute API paths to this value. Reject separators
     # that would change their meaning instead of silently normalizing input.
     if (
         not raw
         or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw)
         or any(c in raw for c in "\\?#")
-        or raw.endswith("/")
+        or (not allow_trailing_slash and raw.endswith("/"))
     ):
         return False
     try:
@@ -25,7 +25,7 @@ def valid_release_api_url(raw: str) -> bool:
     except ValueError:
         return False
     if (
-        url.scheme != "https"
+        url.scheme != scheme
         or not host
         or "@" in url.netloc
         or not re.fullmatch(r"(?:\[[^\[\]]+\]|[^:\[\]/]+)(?::[0-9]+)?", url.netloc)
@@ -57,7 +57,15 @@ def valid_release_api_url(raw: str) -> bool:
     return not (addr.is_loopback or addr.is_unspecified or addr.is_link_local or str(addr) == "10.0.2.2")
 
 
+def valid_release_api_url(raw: str) -> bool:
+    return _valid_release_url(raw, "https")
+
+
 if __name__ == "__main__":
     if not valid_release_api_url(os.environ.get("MOBILE_API_URL", "")):
         print("::error::MOBILE_API_URL must be a non-loopback HTTPS base URL without a trailing slash, credentials, query, or fragment", file=sys.stderr)
+        raise SystemExit(1)
+    realtime = os.environ.get("MOBILE_REALTIME_URL", "")
+    if realtime and not _valid_release_url(realtime, "wss", allow_trailing_slash=True):
+        print("::error::MOBILE_REALTIME_URL must be a non-loopback WSS URL without credentials, query, or fragment", file=sys.stderr)
         raise SystemExit(1)

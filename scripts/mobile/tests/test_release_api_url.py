@@ -7,9 +7,12 @@ import unittest
 HELPER = Path(__file__).resolve().parents[1] / "verify-release-api-url.py"
 
 
-def validation(url):
+def validation(url, realtime=None):
     env = dict(os.environ)
     env.pop("MOBILE_API_URL", None)
+    env.pop("MOBILE_REALTIME_URL", None)
+    if realtime is not None:
+        env["MOBILE_REALTIME_URL"] = realtime
     if url is not None:
         env["MOBILE_API_URL"] = url
     return subprocess.run([sys.executable, "-I", str(HELPER)], env=env, capture_output=True)
@@ -46,3 +49,26 @@ class ReleaseApiUrl(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
                 self.assertIn(b"MOBILE_API_URL must be", result.stderr)
                 self.assertNotIn(b"private_test", result.stderr)
+
+    def test_realtime_override_is_optional_and_must_use_secure_transport(self):
+        for good in (None, "", "wss://realtime.example.test/ws", "WSS://realtime.example.test:8443/gateway/ws/", "wss://[2001:db8::1]/ws"):
+            with self.subTest(good=good):
+                result = validation("https://api.example.test", good)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        for bad in (
+            "ws://realtime.example.test/ws", "https://realtime.example.test/ws",
+            "wss:realtime.example.test/ws", "wss://localhost/ws", "wss://[::1]/ws",
+            "wss://10.0.2.2/ws", "wss://realtime.example.test:0/ws",
+            "wss://private_fixture@realtime.example.test/ws",
+            "wss://realtime.example.test/ws?value=private_fixture",
+            "wss://realtime.example.test/ws#private_fixture",
+            "wss://realtime.example.test/ws\\private_fixture",
+        ):
+            with self.subTest(bad=bad):
+                result = validation("https://api.example.test", bad)
+                self.assertEqual((result.returncode, result.stdout), (1, b""))
+                self.assertIn(b"MOBILE_REALTIME_URL must be", result.stderr)
+                self.assertNotIn(b"private_fixture", result.stderr)
+        invalid_api = validation("http://api.example.test", "wss://realtime.example.test/ws")
+        self.assertEqual(invalid_api.returncode, 1)
+        self.assertIn(b"MOBILE_API_URL must be", invalid_api.stderr)
