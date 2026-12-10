@@ -62,6 +62,8 @@ _Targets, not built:_ SBOM attached to each image, a pre-deploy production snaps
 authenticated DAST against staging, and a 30-minute watch window with automatic rollback on the
 error-rate alarm. The CloudWatch alarms exist (`modules/alarms`); nothing connects them to a rollback.
 
+For changes to notification preference writes, run the [notification preference rollout check](NOTIFICATION_PREFERENCE_ROLLOUT.md) before rollout. CI health and signed-out smoke tests do not cover overlapping client versions.
+
 ## 2a. Images and ECR
 
 | Image            | Dockerfile                                         | Repository (`modules/registry`) | Port |
