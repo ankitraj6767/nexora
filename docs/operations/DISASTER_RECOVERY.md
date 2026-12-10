@@ -164,9 +164,15 @@ empty state while it rebuilds; feed and messaging are unaffected (`SYSTEM_ARCHIT
 ### 4.1 The automated database drill
 
 `scripts/dr/restore-drill.sh` restores the newest recovery point into a throwaway instance, waits for
-it, counts rows in the core tables over TLS, reports the **achieved RPO** (drill start minus the
-recovery point's timestamp) and the database restore time, and deletes the instance — on failure too.
-It is **dry-run by default**: without `--execute` it prints every mutating AWS call and changes nothing.
+it, counts rows in the core tables over TLS, and requests deletion of the instance, including after
+a failed check. A snapshot or explicit point-in-time restore reports the selected timestamp's age,
+not verified data loss. With `--mode pitr` and no explicit time, RDS chooses the actual point;
+`observedLatestRestorableTime` is only the pre-restore observation. In both modes
+`achievedRpoSeconds` stays null until recovered transactions are independently verified outside
+this script. Do not use timestamps alone to pass the RPO gate. The report separates request time,
+submission-to-database-available time, and elapsed database check time, none of which establish
+application recovery time. Without `--execute`, the script prints its plan and reports no
+achieved RPO or measured durations.
 
 ```bash
 # 1. Plan (safe anywhere with read-only credentials):
@@ -187,7 +193,7 @@ scripts/dr/restore-drill.sh --source-instance nexora-production-postgres --mode 
 | ------------------------------------------------ | ----------------------- | ------------------------------------------------------------------------ |
 | Pick the recovery point, start the restore, wait | ✓                       |                                                                          |
 | Row counts on core tables, Flyway head           | ✓                       | Judging the counts plausible against the source                          |
-| Achieved RPO and database restore time           | ✓ (printed, `--report`) | Copying them into §1 and the drill log                                   |
+| Database timing and selected point age          | ✓ (printed, `--report`) | Verify recovered transactions before recording achieved RPO            |
 | Delete the drill instance                        | ✓ (trap, also on error) | Checking nothing tagged `Purpose=restore-drill` is left running          |
 | Audit chain verification, deletion replay        |                         | ✓ — needs the application against the restored data                      |
 | Restore from an AWS Backup vault recovery point  |                         | ✓ — `aws backup start-restore-job` with `backup_role_arn` from Terraform |
@@ -198,9 +204,9 @@ DevOps/SRE engineer (§5), with the on-call SRE as executor. The production run 
 and done in business hours; the restored copy holds real personal data, so it is deleted as soon as the
 checks finish (no `--keep`) and nobody queries it beyond the counts.
 
-**RPO/RTO targets it measures against** (§1): PITR RPO < 5 min, restore-to-available within the 90 min
-PITR RTO. A snapshot-mode drill shows the worst case for the daily path (RPO up to 24 h), which is the
-region-loss number.
+**Targets** (§1): PITR RPO < 5 min and service recovery within 90 min. Verify recovered
+transactions and application readiness separately. The daily snapshot path has a 24-hour design
+target; the script reports snapshot age, not a verified loss window.
 
 ### 4.2 Drill schedule
 

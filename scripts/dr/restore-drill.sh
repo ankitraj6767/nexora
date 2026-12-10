@@ -155,6 +155,7 @@ SGS="<source-security-groups>"
 CLASS="${INSTANCE_CLASS:-<source-class>}"
 DB_NAME="nexora"
 RESTORE_POINT_ISO=""
+OBSERVED_LATEST_RESTORABLE=""
 
 if [[ $HAVE_CREDS -eq 1 ]]; then
   src="$(aws rds describe-db-instances --db-instance-identifier "$SOURCE" --output json)" \
@@ -188,11 +189,13 @@ else
     restore_cmd=(aws rds restore-db-instance-to-point-in-time
       --source-db-instance-identifier "$SOURCE" --target-db-instance-identifier "$DRILL_ID" --restore-time "$RESTORE_TIME")
   else
-    # The latest restorable time is typically within five minutes of now; recording it before the
-    # restore starts is what makes the RPO below a measurement rather than a quote from the docs.
-    RESTORE_POINT_ISO="${LATEST_RESTORABLE:-}"
+    # RDS selects the actual point at execution; our earlier observation is not that result.
+    OBSERVED_LATEST_RESTORABLE="${LATEST_RESTORABLE:-}"
     restore_cmd=(aws rds restore-db-instance-to-point-in-time
       --source-db-instance-identifier "$SOURCE" --target-db-instance-identifier "$DRILL_ID" --use-latest-restorable-time)
+    if [[ -n "$OBSERVED_LATEST_RESTORABLE" ]]; then
+      log "latest restorable time observed before restore: ${OBSERVED_LATEST_RESTORABLE}"
+    fi
   fi
   log "recovery point: PITR to ${RESTORE_POINT_ISO:-latest restorable time}"
 fi
@@ -242,9 +245,10 @@ trap on_exit EXIT
 # ---------------------------------------------------------------------------- 3. restore and wait
 RESTORE_STARTED=0
 log "restoring into ${DRILL_ID} (${CLASS})"
+RESTORE_START_EPOCH="$(date -u +%s)"
 mutate "${restore_cmd[@]}"
 [[ $EXECUTE -eq 1 ]] && RESTORE_STARTED=1
-RESTORE_START_EPOCH="$(date -u +%s)"
+RESTORE_ACCEPTED_EPOCH="$(date -u +%s)"
 
 ADDRESS="<drill-endpoint>"
 PORT=5432
@@ -253,7 +257,10 @@ if [[ $EXECUTE -eq 1 ]]; then
   while :; do
     status="$(aws rds describe-db-instances --db-instance-identifier "$DRILL_ID" \
       --query 'DBInstances[0].DBInstanceStatus' --output text 2> /dev/null || echo pending)"
-    [[ "$status" == "available" ]] && break
+    if [[ "$status" == "available" ]]; then
+      AVAILABLE_EPOCH="$(date -u +%s)"
+      break
+    fi
     [[ "$status" == "failed" || "$status" == "incompatible-restore" || "$status" == "incompatible-parameters" ]] \
       && fail "${DRILL_ID} entered status ${status}"
     (( $(date -u +%s) < deadline )) || fail "${DRILL_ID} not available after ${TIMEOUT_MIN} minutes (last status: ${status})"
@@ -267,9 +274,11 @@ if [[ $EXECUTE -eq 1 ]]; then
 else
   log "DRY-RUN: would poll describe-db-instances until ${DRILL_ID} is available (timeout ${TIMEOUT_MIN} min)"
 fi
-AVAILABLE_EPOCH="$(date -u +%s)"
-RESTORE_SECONDS=$((AVAILABLE_EPOCH - RESTORE_START_EPOCH))
-log "available at ${ADDRESS}:${PORT} after ${RESTORE_SECONDS}s"
+RESTORE_SECONDS=""
+if [[ $EXECUTE -eq 1 ]]; then
+  RESTORE_SECONDS=$((AVAILABLE_EPOCH - RESTORE_START_EPOCH))
+  log "available at ${ADDRESS}:${PORT} after ${RESTORE_SECONDS}s"
+fi
 
 # ---------------------------------------------------------------------------- 4. row counts
 # JSON object of table → count, built with jq. Not an associative array: macOS still ships bash 3.2.
@@ -292,6 +301,7 @@ else
   # The parameter group forces TLS (rds.force_ssl), so the drill connects the way the application does.
   conn="host=${ADDRESS} port=${PORT} dbname=${DB_NAME} sslmode=require connect_timeout=10"
 
+  SQL_STARTED_EPOCH="$(date -u +%s)"
   bad=0
   for t in $TABLES; do
     if ! n="$(psql "$conn" -XAtq -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM ${t}" 2>&1)"; then
@@ -311,14 +321,23 @@ else
   log "flyway head in the restore: V${flyway_head:-?}"
   unset PGPASSWORD
   [[ $bad -eq 0 ]] || fail "row-count checks failed"
+  SQL_FINISHED_EPOCH="$(date -u +%s)"
 fi
 
 # ---------------------------------------------------------------------------- 5. report
 cleanup_drill || fail "no completed drill report: deletion was not confirmed"
 
-RPO_SECONDS=""
-if [[ -n "$RESTORE_POINT_ISO" ]]; then
-  RPO_SECONDS=$((STARTED_EPOCH - $(to_epoch "$RESTORE_POINT_ISO")))
+POINT_AGE_SECONDS=""
+if [[ $EXECUTE -eq 1 && -n "$RESTORE_POINT_ISO" ]]; then
+  POINT_AGE_SECONDS=$((STARTED_EPOCH - $(to_epoch "$RESTORE_POINT_ISO")))
+fi
+RESTORE_REQUEST_SECONDS=""
+DATABASE_READY_SECONDS=""
+DATABASE_CHECK_SECONDS=""
+if [[ $EXECUTE -eq 1 ]]; then
+  RESTORE_REQUEST_SECONDS=$((RESTORE_ACCEPTED_EPOCH - RESTORE_START_EPOCH))
+  DATABASE_READY_SECONDS="$RESTORE_SECONDS"
+  [[ $SKIP_SQL -eq 1 ]] || DATABASE_CHECK_SECONDS=$((SQL_FINISHED_EPOCH - SQL_STARTED_EPOCH))
 fi
 
 echo
@@ -326,24 +345,33 @@ echo "Restore drill ${DRILL_ID}"
 echo "  mode            ${MODE}"
 echo "  source          ${SOURCE}"
 echo "  recovery point  ${RESTORE_POINT_ISO:-unknown}"
-if [[ -n "$RPO_SECONDS" ]]; then
-  # What a real restore started at the same moment would have lost: the gap between the drill starting
-  # (standing in for the incident) and the newest data the recovery point holds.
-  printf '  achieved RPO    %dm %02ds\n' $((RPO_SECONDS / 60)) $((RPO_SECONDS % 60))
-else
-  echo "  achieved RPO    unknown (no credentials to resolve the recovery point)"
+if [[ -n "$POINT_AGE_SECONDS" ]]; then
+  printf '  selected point age %dm %02ds (timestamp only; not verified data loss)\n'     $((POINT_AGE_SECONDS / 60)) $((POINT_AGE_SECONDS % 60))
 fi
-printf '  restore time    %dm %02ds (restore call to available; the database part of RTO)\n' \
-  $((RESTORE_SECONDS / 60)) $((RESTORE_SECONDS % 60))
+if [[ $EXECUTE -eq 0 ]]; then
+  echo "  achieved RPO    not measured (dry run)"
+elif [[ "$MODE" == "pitr" && -z "$RESTORE_TIME" ]]; then
+  echo "  achieved RPO    unknown (RDS chooses the actual recovery time)"
+else
+  echo "  achieved RPO    unknown (recovered transactions were not independently verified)"
+fi
+if [[ -n "$DATABASE_READY_SECONDS" ]]; then
+  printf '  database ready  %dm %02ds (submission to available; not app recovery)\n'     $((DATABASE_READY_SECONDS / 60)) $((DATABASE_READY_SECONDS % 60))
+fi
 echo "  executed        $([[ $EXECUTE -eq 1 ]] && echo yes || echo 'no (dry-run; pass --execute)')"
 
 if [[ -n "$REPORT" ]]; then
   jq -n \
     --arg drill "$DRILL_ID" --arg mode "$MODE" --arg source "$SOURCE" --arg started "$STARTED_ISO" \
-    --arg point "$RESTORE_POINT_ISO" --arg rpo "${RPO_SECONDS}" --argjson restore "$RESTORE_SECONDS" \
+    --arg point "$RESTORE_POINT_ISO" --arg observedLatest "$OBSERVED_LATEST_RESTORABLE" \
+    --arg age "$POINT_AGE_SECONDS" --arg request "$RESTORE_REQUEST_SECONDS" --arg restore "$DATABASE_READY_SECONDS" \
+    --arg check "$DATABASE_CHECK_SECONDS" \
     --argjson executed "$([[ $EXECUTE -eq 1 ]] && echo true || echo false)" --argjson counts "$COUNTS_JSON" \
-    '{drill: $drill, mode: $mode, source: $source, started: $started, recoveryPoint: $point,
-      achievedRpoSeconds: ($rpo | if . == "" then null else tonumber end),
-      restoreSeconds: $restore, executed: $executed, rowCounts: $counts}' > "$REPORT"
+    'def seconds: if . == "" then null else tonumber end;
+    {drill: $drill, mode: $mode, source: $source, started: $started, recoveryPoint: $point,
+      observedLatestRestorableTime: ($observedLatest | if . == "" then null else . end),
+      selectedPointAgeSeconds: ($age | seconds), achievedRpoSeconds: null,
+      restoreRequestSeconds: ($request | seconds), restoreSeconds: ($restore | seconds),
+      databaseChecksSeconds: ($check | seconds), executed: $executed, rowCounts: $counts}' > "$REPORT"
   log "report written to ${REPORT}"
 fi

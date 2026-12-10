@@ -23,7 +23,7 @@ if action == 'describe-db-instances':
     elif '.Endpoint' in ' '.join(sys.argv):
         print('{"Address":"fixture.invalid","Port":5432}')
     else:
-        print('{"DBInstances":[{"DBSubnetGroup":{"DBSubnetGroupName":"fixture"},"DBParameterGroups":[{"DBParameterGroupName":"fixture"}],"VpcSecurityGroups":[{"VpcSecurityGroupId":"fixture"}],"DBInstanceClass":"fixture"}]}')
+        print('{"DBInstances":[{"DBSubnetGroup":{"DBSubnetGroupName":"fixture"},"DBParameterGroups":[{"DBParameterGroupName":"fixture"}],"VpcSecurityGroups":[{"VpcSecurityGroupId":"fixture"}],"DBInstanceClass":"fixture","LatestRestorableTime":"2020-01-02T00:00:00Z"}]}')
 elif action == 'describe-db-snapshots':
     print('{"DBSnapshotIdentifier":"fixture","SnapshotCreateTime":"2020-01-01T00:00:00Z"}')
 elif action == 'delete-db-instance':
@@ -47,11 +47,44 @@ elif action == 'restore-db-instance-to-point-in-time':
 else:
     raise AssertionError(action)
 """
+DATE = r"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+key = sys.argv[-1]
+if key == '+%s':
+    path = Path(os.environ['DRILL_CLOCK'])
+    index = int(path.read_text()) if path.exists() else 0
+    print([1800000000, 1800000005, 1800000012, 1800000025, 1800000030, 1800000037][index])
+    path.write_text(str(index + 1))
+elif key == '+%Y%m%d%H%M':
+    print('202701150800')
+elif key == '+%Y-%m-%dT%H:%M:%SZ':
+    print('2027-01-15T08:00:00Z')
+elif key == '+%H:%M:%S':
+    print('08:00:00')
+else:
+    raise AssertionError(key)
+"""
+
+PSQL = r"""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+assert 'host=fixture.invalid' in sys.argv[1] and 'sslmode=require' in sys.argv[1]
+assert os.environ['PGUSER'] == 'fixture' and os.environ['PGPASSWORD'] == 'fixture'
+with open(os.environ['DRILL_TRACE'], 'a') as f:
+    f.write('psql\n')
+if 'SELECT count(*) FROM' in sys.argv[-1]:
+    print('3')
+elif 'SELECT max(version)' in sys.argv[-1]:
+    print('101')
+else:
+    raise AssertionError(sys.argv[-1])
+"""
 TOOLS = {"bash": shutil.which("bash"), "date": shutil.which("date"),
          "jq": shutil.which("jq"), "python3": shutil.which("python3")}
 
 class RestoreLifecycle(unittest.TestCase):
-    def run_case(self, case, *flags, source='fixture'):
+    def run_case(self, case, *flags, source='fixture', exact_clock=False, check_sql=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for name, command in TOOLS.items():
@@ -59,12 +92,21 @@ class RestoreLifecycle(unittest.TestCase):
             aws = root / 'aws'
             aws.write_text(AWS)
             aws.chmod(0o700)
+            if exact_clock:
+                (root / 'date').unlink()
+                (root / 'date').write_text(DATE)
+                (root / 'date').chmod(0o700)
+            if check_sql:
+                (root / 'psql').write_text(PSQL)
+                (root / 'psql').chmod(0o700)
+            sql_flags = [] if check_sql else ['--skip-sql']
             report = root / 'report.json'
             trace = root / 'trace'
             proc = subprocess.run([TOOLS['bash'], str(SCRIPT), '--source-instance',
-                                   source, '--skip-sql', '--report', str(report), *flags],
+                                   source, *sql_flags, '--report', str(report), *flags],
                 env={'PATH': tmp, 'DRILL_CASE': case, 'DRILL_TRACE': str(trace),
-                     'DRILL_REPORT': str(report), 'LC_ALL': 'C'},
+                     'DRILL_REPORT': str(report), 'DRILL_CLOCK': str(root / 'clock'), 'LC_ALL': 'C',
+                     'PGUSER': 'fixture', 'PGPASSWORD': 'fixture'},
                 capture_output=True, text=True, timeout=10)
             return proc, trace.read_text().splitlines() if trace.exists() else [], json.loads(report.read_text()) if report.exists() else None
 
@@ -73,6 +115,12 @@ class RestoreLifecycle(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(trace.count('delete-db-instance'), 1)
         self.assertTrue(r['executed'])
+        self.assertEqual(r['recoveryPoint'], '2020-01-01T00:00:00Z')
+        self.assertIsNone(r['achievedRpoSeconds'])
+        self.assertGreater(r['selectedPointAgeSeconds'], 0)
+        self.assertGreaterEqual(r['restoreSeconds'], r['restoreRequestSeconds'])
+        self.assertIsNone(r['databaseChecksSeconds'])
+        self.assertIsNone(r.get('observedLatestRestorableTime'))
         self.assertIn('deletion itself may be pending', p.stdout)
 
     def test_unconfirmed_delete_fails_without_success_or_retry(self):
@@ -137,6 +185,47 @@ class RestoreLifecycle(unittest.TestCase):
                     'restore-db-instance-to-point-in-time', 'describe-db-instances',
                     'describe-db-instances', 'delete-db-instance'])
                 self.assertTrue(result['executed'])
+
+    def test_latest_pitr_reports_observation_not_achieved_rpo(self):
+        proc, trace, report = self.run_case('pitr-latest', '--execute', '--mode', 'pitr')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(trace.count('restore-db-instance-to-point-in-time'), 1)
+        self.assertIsNone(report['achievedRpoSeconds'])
+        self.assertEqual(report['recoveryPoint'], '')
+        self.assertIsNone(report['selectedPointAgeSeconds'])
+        self.assertEqual(report['observedLatestRestorableTime'], '2020-01-02T00:00:00Z')
+        self.assertIn("RDS chooses the actual recovery time", proc.stdout)
+
+    def test_resolved_dry_run_does_not_claim_achieved_rpo(self):
+        proc, trace, report = self.run_case('normal')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn('describe-db-snapshots', trace)
+        self.assertNotIn('restore-db-instance-from-db-snapshot', trace)
+        self.assertEqual(report['recoveryPoint'], '2020-01-01T00:00:00Z')
+        self.assertIsNone(report['achievedRpoSeconds'])
+        self.assertIsNone(report['restoreSeconds'])
+        self.assertIsNone(report['restoreRequestSeconds'])
+        self.assertIsNone(report['databaseChecksSeconds'])
+        self.assertIn('not measured (dry run)', proc.stdout)
+
+    def test_explicit_pitr_records_point_age_without_claiming_rpo(self):
+        proc, _, report = self.run_case('pitr-explicit', '--execute', '--restore-time', '2020-01-01T00:00:00Z')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(report['recoveryPoint'], '2020-01-01T00:00:00Z')
+        self.assertIsNone(report['achievedRpoSeconds'])
+        self.assertGreater(report['selectedPointAgeSeconds'], 0)
+        self.assertIsNone(report.get('observedLatestRestorableTime'))
+
+    def test_real_entrypoint_times_restore_request_readiness_and_sql_separately(self):
+        proc, trace, report = self.run_case('normal', '--execute', exact_clock=True, check_sql=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(trace.count('psql'), 5)
+        self.assertEqual(trace[-1], 'delete-db-instance')
+        self.assertEqual(report['restoreRequestSeconds'], 7)
+        self.assertEqual(report['restoreSeconds'], 20)
+        self.assertEqual(report['databaseChecksSeconds'], 7)
+        self.assertEqual(report['rowCounts']['identity_user'], 3)
+        self.assertIsNone(report['achievedRpoSeconds'])
 
     def test_invalid_instance_identifier_stops_before_any_cloud_call(self):
         for source in ['1fixture', 'a--b', 'a-b-', 'x' * 64, 'a b', 'aé']:
