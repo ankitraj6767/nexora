@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { test, expect, type Frame, type Page, type Request, type Response } from '@playwright/test';
 import { createVerifiedAccount, signIn } from './helpers/account';
 import { tokenFor } from './helpers/graph';
@@ -170,11 +171,12 @@ test.describe('comments: sort and pin', () => {
     if (testInfo.status === testInfo.expectedStatus) return;
     try {
       const state = observation.state();
+      const dom = await visibleNewestSnapshot(page).catch(() => null);
+      // CI uses list and GitHub reporters. Save the evidence under test-results so the artifact contains it.
+      const evidence = testInfo.outputPath('newest-comment-navigation.json');
+      await writeFile(evidence, JSON.stringify({ ...state, dom }), 'utf8');
       await testInfo.attach('newest-comment-navigation', {
-        body: JSON.stringify({
-          ...state,
-          dom: await visibleNewestSnapshot(page),
-        }),
+        path: evidence,
         contentType: 'application/json',
       });
     } catch {
