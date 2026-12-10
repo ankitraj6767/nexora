@@ -216,6 +216,12 @@ jobs:
             exit 1
           fi
 
+      - name: Check 16 KiB ELF alignment in the signed Android bundle
+        # Static preflight only. Play-generated split layout and device runs are separate gates.
+        run: >-
+          python3 apps/mobile/tool/check_aab_elf_16k.py
+          apps/mobile/build/app/outputs/bundle/release/app-release.aab
+
       - name: Upload to the Play internal track
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
