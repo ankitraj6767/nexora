@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { createVerifiedAccount, signIn } from './helpers/account';
 import { tokenFor } from './helpers/graph';
 import { apiAs } from './helpers/api';
+import { observePostEditOrdering } from './helpers/post-edit-ordering';
 
 /**
  * Editing a post from its page: `PATCH /posts/{postId}` with only the fields that changed.
@@ -12,7 +13,7 @@ import { apiAs } from './helpers/api';
 test.describe('post edit', () => {
   test('the author edits the text, adds a place and a feeling, and readers see "edited"', async ({
     page,
-  }) => {
+  }, testInfo) => {
     test.slow();
     const author = await createVerifiedAccount('e2eedit');
     const token = await tokenFor(author);
@@ -35,24 +36,31 @@ test.describe('post edit', () => {
     await dialog.getByLabel('Post text').fill(revised);
     await dialog.getByLabel('Location').fill('Pune');
     await dialog.getByLabel('How are you feeling?').selectOption('GRATEFUL');
-    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(dialog).toBeHidden({ timeout: 15_000 });
+    const ordering = observePostEditOrdering(page);
+    try {
+      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(dialog).toBeHidden({ timeout: 15_000 });
+      ordering.dialogHidden();
 
-    await expect(page.getByText(revised)).toBeVisible();
-    await expect(page.getByText(original)).toHaveCount(0);
-    await expect(page.getByText(/feeling grateful · at Pune/)).toBeVisible();
-    await expect(page.getByText(/^edited/)).toBeVisible();
+      await expect(page.getByText(revised)).toBeVisible();
+      ordering.revisedVisible();
+      await expect(page.getByText(original)).toHaveCount(0);
+      await expect(page.getByText(/feeling grateful · at Pune/)).toBeVisible();
+      await expect(page.getByText(/^edited/)).toBeVisible();
 
-    const saved = await apiAs<{
-      body: string;
-      locationName?: string;
-      feeling?: string;
-      editedAt?: string;
-    }>(token, 'GET', `/api/v1/posts/${post.id}`);
-    expect(saved.body).toBe(revised);
-    expect(saved.locationName).toBe('Pune');
-    expect(saved.feeling).toBe('GRATEFUL');
-    expect(saved.editedAt).toBeTruthy();
+      const saved = await apiAs<{
+        body: string;
+        locationName?: string;
+        feeling?: string;
+        editedAt?: string;
+      }>(token, 'GET', `/api/v1/posts/${post.id}`);
+      expect(saved.body).toBe(revised);
+      expect(saved.locationName).toBe('Pune');
+      expect(saved.feeling).toBe('GRATEFUL');
+      expect(saved.editedAt).toBeTruthy();
+    } finally {
+      ordering.save(testInfo);
+    }
   });
 
   test('clearing the place and feeling sends the clear flags, and Escape discards a draft', async ({
