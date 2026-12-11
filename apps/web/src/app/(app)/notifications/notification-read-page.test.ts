@@ -49,6 +49,10 @@ const dependencies: Record<string, unknown> = {
   '@/app/_analytics/TrackEvent': {
     NotificationClicks: ({ children }: { children: ReactNode }) => children,
   },
+  './RetryNotificationsButton': {
+    RetryNotificationsButton: ({ label }: { label: string }) =>
+      createElement('button', { type: 'button', 'data-fixture-refresh': true }, label),
+  },
   './NotificationReadControl': {
     NotificationReadControl: ({
       notificationId,
@@ -91,6 +95,7 @@ beforeEach(() => {
 it('binds each Security row to its exact read state and a unique accessible description, without writes', async () => {
   const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
   const html = renderToStaticMarkup(page);
+  expect(html).not.toContain('data-fixture-refresh');
   for (const [id, knownRead] of [
     [ownUnread, false],
     [ownRead, true],
@@ -117,3 +122,28 @@ it('shows a bulk acknowledgement error alongside the same freshly read Security 
   expect(html).toContain(`data-fixture-id="${ownUnread}" data-fixture-read="false"`);
   expect(read.mock.calls).toEqual([[listApi], [countApi]]);
 });
+
+it.each(['security', 'mentions', 'requests', 'all'] as const)(
+  'offers exactly one in-place refresh when the %s tray fails to load',
+  async (tab) => {
+    read.mockRejectedValueOnce(new Error('Synthetic transient failure'));
+    const page = await compiled.default({
+      searchParams: Promise.resolve({ tab, readError: 'all' }),
+    });
+    const html = renderToStaticMarkup(page);
+    const pattern = /<a[^>]*href="\/notifications"[^>]*>Try again<\/a>/;
+    expect(html).not.toMatch(pattern);
+    expect(html.match(/data-fixture-refresh="true"/g)).toHaveLength(1);
+    expect(html).toContain('>Try again</button>');
+    expect(html).toContain('Could not confirm that all notifications were marked as read.');
+    expect(html).not.toContain('data-fixture-id');
+    expect(read.mock.calls).toEqual([
+      [
+        tab === 'all'
+          ? '/api/v1/notifications?limit=30'
+          : `/api/v1/notifications?limit=30&tab=${tab.toUpperCase()}`,
+      ],
+      [countApi],
+    ]);
+  },
+);

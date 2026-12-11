@@ -9,6 +9,7 @@ import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
 import { NotificationClicks } from '@/app/_analytics/TrackEvent';
 import { NotificationReadControl } from './NotificationReadControl';
+import { RetryNotificationsButton } from './RetryNotificationsButton';
 import { markAllNotificationsRead } from './notification-read-actions';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -229,9 +230,7 @@ export default async function NotificationsPage({
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
-          <Link href="/notifications" className="nx-btn-secondary mt-16">
-            {t('common.retry')}
-          </Link>
+          <RetryNotificationsButton label={t('common.retry')} />
         </div>
       ) : null}
 
