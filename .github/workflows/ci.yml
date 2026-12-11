@@ -483,7 +483,6 @@ jobs:
           fi
           echo "no unhandled exceptions"
 
-
   # --------------------------------------------------------------------------
   # Dependency vulnerabilities. Brief §37 and §53.
   #
