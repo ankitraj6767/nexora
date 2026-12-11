@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { suggestTags, suggestUsers, type Suggestion } from '../../_ui/suggest-actions';
 
 /**
@@ -13,9 +13,8 @@ import { suggestTags, suggestUsers, type Suggestion } from '../../_ui/suggest-ac
  * one. Two characters minimum, which is also the server's minimum.
  *
  * <h2>Budget</h2>
- * Debounced, and stale responses are dropped by sequence number, so fast typing costs one request per pause
- * and a slow reply to an old prefix can never overwrite the list for the current one. Every request draws on
- * the same search rate limit as a real query.
+ * Debounced, so fast typing costs one request per pause. Each result belongs to a specific token
+ * and caret position. Every request draws on the same search rate limit as a real query.
  *
  * <h2>Keys</h2>
  * Down/Up move (wrapping), Enter or Tab accept, Escape dismisses until the token changes. With the list
@@ -23,6 +22,7 @@ import { suggestTags, suggestUsers, type Suggestion } from '../../_ui/suggest-ac
  */
 const TOKEN = /(^|\s)([@#])([\p{L}\p{M}\p{N}_.]{2,50})$/u;
 const DEBOUNCE_MS = 200;
+const NO_SUGGESTIONS: Suggestion[] = [];
 
 interface Token {
   sigil: '@' | '#';
@@ -44,62 +44,68 @@ function tokenAt(text: string, caret: number): Token | null {
   return { sigil, query, start: caret - query.length - 1, end: caret };
 }
 
+function readToken(element: HTMLTextAreaElement): Token | null {
+  const caret = element.selectionStart;
+  return caret === element.selectionEnd ? tokenAt(element.value, caret) : null;
+}
+
+function tokenKey(token: Token | null): string | null {
+  return token ? `${token.sigil}${token.query}@${token.start}` : null;
+}
+
 export function useTokenAutocomplete(
   ref: React.RefObject<HTMLTextAreaElement | null>,
   text: string,
   setText: (value: string) => void,
 ) {
   const [token, setToken] = useState<Token | null>(null);
-  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [result, setResult] = useState<{ key: string; items: Suggestion[] } | null>(null);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const sequence = useRef(0);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const onInput = useCallback((element: HTMLTextAreaElement) => {
-    const caret = element.selectionStart ?? element.value.length;
-    setToken(
-      element.selectionStart === element.selectionEnd ? tokenAt(element.value, caret) : null,
-    );
+    setToken(readToken(element));
   }, []);
 
-  const key = token ? `${token.sigil}${token.query}@${token.start}` : null;
+  const key = tokenKey(token);
 
   useEffect(() => {
-    if (timer.current) {
-      clearTimeout(timer.current);
-    }
-    if (!token || key === dismissed) {
-      setSuggestions([]);
+    if (!token || key === null || key === dismissed) {
+      setResult(null);
       return;
     }
-    const current = ++sequence.current;
-    timer.current = setTimeout(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
       const request = token.sigil === '@' ? suggestUsers(token.query) : suggestTags(token.query);
-      void request.then((results) => {
-        if (current === sequence.current) {
-          setSuggestions(results);
+      void request.then((items) => {
+        if (!cancelled) {
+          setResult({ key, items });
           setActive(0);
         }
       });
     }, DEBOUNCE_MS);
     return () => {
-      if (timer.current) clearTimeout(timer.current);
+      cancelled = true;
+      clearTimeout(timer);
     };
-    // `key` captures everything about the token that matters.
+    // The key encodes the token's start, sigil and full query.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, dismissed]);
 
-  const open = token !== null && suggestions.length > 0 && key !== dismissed;
+  const suggestions = key !== null && result?.key === key ? result.items : NO_SUGGESTIONS;
+  const open = suggestions.length > 0 && key !== dismissed;
 
   const choose = useCallback(
     (suggestion: Suggestion) => {
-      if (!token) return;
+      const element = ref.current;
+      if (!token || element?.value !== text || tokenKey(readToken(element)) !== key) {
+        return;
+      }
       const insert = suggestion.kind === 'user' ? `@${suggestion.handle} ` : `#${suggestion.tag} `;
       const next = text.slice(0, token.start) + insert + text.slice(token.end);
       setText(next);
       setToken(null);
-      setSuggestions([]);
+      setResult(null);
       const caret = token.start + insert.length;
       requestAnimationFrame(() => {
         const element = ref.current;
@@ -109,12 +115,17 @@ export function useTokenAutocomplete(
         }
       });
     },
-    [token, text, setText, ref],
+    [token, text, setText, ref, key],
   );
 
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (!open) return;
+      if (!open || event.nativeEvent.isComposing) return;
+      const current = readToken(event.currentTarget);
+      if (event.currentTarget.value !== text || tokenKey(current) !== key) {
+        setToken(current);
+        return;
+      }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const step = event.key === 'ArrowDown' ? 1 : -1;
@@ -130,7 +141,7 @@ export function useTokenAutocomplete(
         setDismissed(key);
       }
     },
-    [open, suggestions, active, choose, key],
+    [open, suggestions, active, choose, key, text],
   );
 
   const close = useCallback(() => {

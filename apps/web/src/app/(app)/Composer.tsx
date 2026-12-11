@@ -302,6 +302,7 @@ export function Composer({
           }}
           onKeyDown={autocomplete.onKeyDown}
           onClick={(event) => autocomplete.onInput(event.currentTarget)}
+          onSelect={(event) => autocomplete.onInput(event.currentTarget)}
           onBlur={autocomplete.close}
           placeholder={t('composer.placeholder')}
           rows={3}
