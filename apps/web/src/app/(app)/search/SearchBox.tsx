@@ -50,12 +50,13 @@ export function SearchBox({
   const sequence = useRef(0);
 
   useEffect(() => {
+    const current = ++sequence.current;
     const query = value.trim();
     if (Array.from(query.replace(/^[@#]/, '')).length < 2 || query === initialQuery.trim()) {
       setSuggestions([]);
       return;
     }
-    const current = ++sequence.current;
+    let cancelled = false;
     const timer = setTimeout(() => {
       // A leading # asks for tags only and @ for people only; otherwise both, people first.
       const wantsTags = !query.startsWith('@');
@@ -64,14 +65,17 @@ export function SearchBox({
         wantsPeople ? suggestUsers(query, 5) : Promise.resolve([]),
         wantsTags ? suggestTags(query, 4) : Promise.resolve([]),
       ]).then(([people, tags]) => {
-        if (current === sequence.current) {
+        if (!cancelled && current === sequence.current) {
           setSuggestions([...people, ...tags]);
           setActive(-1);
           setOpen(true);
         }
       });
     }, DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [value, initialQuery]);
 
   const expanded = open && suggestions.length > 0;
@@ -117,7 +121,14 @@ export function SearchBox({
           aria-autocomplete="list"
           aria-activedescendant={expanded && active >= 0 ? optionId(listId, active) : undefined}
           value={value}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => {
+            // A late response or highlighted option from the old value must not steer this input.
+            sequence.current++;
+            setSuggestions([]);
+            setActive(-1);
+            setOpen(false);
+            setValue(event.target.value);
+          }}
           onKeyDown={(event) => {
             if (!expanded) {
               if (event.key === 'ArrowDown' && suggestions.length > 0) {
