@@ -56,6 +56,7 @@ export function PostOwnerActions({
   const router = useRouter();
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [editSession, setEditSession] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -128,7 +129,11 @@ export function PostOwnerActions({
         {editable ? (
           <button
             type="button"
-            onClick={() => setEditing(true)}
+            onClick={() => {
+              // Start the next draft from the current post; a refresh can update it while closed.
+              setEditSession((session) => session + 1);
+              setEditing(true);
+            }}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('editPost.open')}
@@ -168,6 +173,7 @@ export function PostOwnerActions({
       ) : null}
       {editable ? (
         <EditPostDialog
+          key={editSession}
           open={editing}
           onClose={() => setEditing(false)}
           postId={postId}
