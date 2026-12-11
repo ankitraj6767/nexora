@@ -1294,6 +1294,7 @@
     "loadErrorHint": "Your messages are safe. This is a problem loading them, not a problem with them.",
     "noOlder": "No older conversations.",
     "empty": "No conversations yet.",
+    "emptyPage": "No conversations on this page.",
     "endOfInbox": "You have reached the end of your inbox.",
     "emptyHint": "Start one from somebody’s profile, or create a group.",
     "backToTop": "Back to the top",

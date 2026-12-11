@@ -1,0 +1,141 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { expect, it, vi } from 'vitest';
+import en from '@/i18n/messages/en.json';
+import hi from '@/i18n/messages/hi.json';
+import { createTranslator } from '@/i18n/translate';
+import { isIncomingRequest } from '@/lib/conversations';
+import type { ConversationView } from '@/lib/types';
+
+type Page = typeof import('./page').default;
+const before = '2026-11-01T00:30:00Z';
+const older = '2026-11-01T00:10:00Z';
+const lastAt = (index: number) => (index === 19 ? older : before);
+
+function direct(index: number, incoming: boolean): ConversationView {
+  return {
+    id: 'fixture-conversation-' + index,
+    type: 'DIRECT',
+    participants: [],
+    unreadCount: 0,
+    unreadCapped: false,
+    muted: false,
+    ownRole: 'MEMBER',
+    notificationLevel: 'ALL',
+    request: { requestId: 'fixture-request-' + index, incoming, state: 'PENDING' },
+    lastMessageAt: lastAt(index),
+    createdAt: older,
+  };
+}
+
+const { outputText } = ts.transpileModule(
+  readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'),
+  {
+    fileName: 'page.tsx',
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  },
+);
+const load = compileFunction(outputText, ['exports', 'require']) as (
+  exports: { default: Page },
+  require: (specifier: string) => unknown,
+) => void;
+
+async function render(rows: ConversationView[], cursor?: string, locale: 'en' | 'hi' = 'en') {
+  const t = createTranslator(locale, locale === 'en' ? en : hi);
+  const query = new URLSearchParams({ limit: '20' });
+  if (cursor) query.set('before', cursor);
+  const listPath = `/api/v1/conversations?${query}`;
+  const read = vi.fn((path: string) => {
+    if (path === listPath) return Promise.resolve(rows);
+    if (path === '/api/v1/message-requests/count') return Promise.resolve({ pending: 1 });
+    if (path === '/api/v1/users/me') return Promise.resolve({ userId: 'fixture-viewer' });
+    throw new Error('Unexpected inbox read');
+  });
+  const dependencies: Record<string, unknown> = {
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
+    'next/link': {
+      __esModule: true,
+      default: ({ children, ...props }: { children?: ReactNode }) =>
+        createElement('a', props, children),
+    },
+    '@/lib/api': { api: read, ApiError: Error },
+    '@/lib/conversations': { isIncomingRequest },
+    '@/i18n/server': { getT: () => Promise.resolve(t) },
+    './InboxList': {
+      InboxList: (props: { conversations: ConversationView[]; viewerId: string }) =>
+        createElement(
+          'output',
+          { 'data-fixture-viewer': props.viewerId },
+          props.conversations.map((row) => row.id).join(','),
+        ),
+    },
+  };
+  const page = {} as { default: Page };
+  load(page, (specifier) => {
+    if (!(specifier in dependencies)) throw new Error('Unexpected inbox dependency');
+    return dependencies[specifier];
+  });
+  const html = renderToStaticMarkup(
+    await page.default({ searchParams: Promise.resolve({ before: cursor }) }),
+  );
+  expect(read.mock.calls).toEqual([
+    [listPath],
+    ['/api/v1/message-requests/count'],
+    ['/api/v1/users/me'],
+  ]);
+  return { html, t };
+}
+
+const olderHref = `/messages?before=${encodeURIComponent(older)}`;
+
+it.each(['en', 'hi'] as const)(
+  'does not announce the end when an older page filters out all rows in %s',
+  async (locale) => {
+    const { html, t } = await render(
+      Array.from({ length: 20 }, (_, index) => direct(index, true)),
+      before,
+      locale,
+    );
+    expect(html).not.toContain(t('messages.noOlder'));
+    expect(html).not.toContain(t('messages.endOfInbox'));
+    expect(html).toContain(
+      locale === 'hi' ? 'इस पेज पर कोई बातचीत नहीं है।' : 'No conversations on this page.',
+    );
+    expect(html.split(`href="${olderHref}"`)).toHaveLength(2);
+    expect(html).toContain(t('messages.olderConversations'));
+    expect(html).toContain('href="/messages/requests"');
+    expect(html).not.toContain('fixture-conversation-');
+  },
+);
+
+it('does not claim there are no conversations at all on a filtered first page', async () => {
+  const { html, t } = await render(Array.from({ length: 20 }, (_, index) => direct(index, true)));
+  expect(html).not.toContain(t('messages.empty'));
+  expect(html).toContain('No conversations on this page.');
+  expect(html.split(`href="${olderHref}"`)).toHaveLength(2);
+});
+
+it('keeps the existing first and terminal empty states when no next cursor exists', async () => {
+  const first = await render([]);
+  expect(first.html).toContain(first.t('messages.empty'));
+  expect(first.html).not.toContain('No conversations on this page.');
+  const last = await render([direct(0, true)], before);
+  expect(last.html).toContain(last.t('messages.endOfInbox'));
+  expect(last.html).toContain(last.t('messages.backToTop'));
+  expect(last.html).not.toContain(last.t('messages.olderConversations'));
+});
+
+it('keeps outgoing requests as ordinary inbox rows and uses the unfiltered page cursor', async () => {
+  const rows = Array.from({ length: 20 }, (_, index) => direct(index, index !== 0));
+  const { html } = await render(rows, before);
+  expect(html).toContain(
+    '<output data-fixture-viewer="fixture-viewer">fixture-conversation-0</output>',
+  );
+  expect(html).not.toContain('fixture-conversation-19');
+  expect(html).not.toContain('No conversations on this page.');
+  expect(html.split(`href="${olderHref}"`)).toHaveLength(2);
+});

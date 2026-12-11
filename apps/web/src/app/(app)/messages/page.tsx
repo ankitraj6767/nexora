@@ -111,20 +111,26 @@ export default async function MessagesPage({
       {inbox.length === 0 ? (
         <div className="nx-card p-24 text-center">
           <p className="text-sm font-medium text-text">
-            {before ? t('messages.noOlder') : t('messages.empty')}
+            {nextCursor
+              ? t('messages.emptyPage')
+              : t(before ? 'messages.noOlder' : 'messages.empty')}
           </p>
-          <p className="mt-4 text-xs text-text-muted">
-            {before ? t('messages.endOfInbox') : t('messages.emptyHint')}
-          </p>
-          {before ? (
-            <Link href="/messages" className="nx-btn-secondary mt-16">
-              {t('messages.backToTop')}
-            </Link>
-          ) : (
-            <Link href="/messages/new" className="nx-btn-primary mt-16">
-              {t('messages.newMessage')}
-            </Link>
-          )}
+          {!nextCursor ? (
+            <>
+              <p className="mt-4 text-xs text-text-muted">
+                {before ? t('messages.endOfInbox') : t('messages.emptyHint')}
+              </p>
+              {before ? (
+                <Link href="/messages" className="nx-btn-secondary mt-16">
+                  {t('messages.backToTop')}
+                </Link>
+              ) : (
+                <Link href="/messages/new" className="nx-btn-primary mt-16">
+                  {t('messages.newMessage')}
+                </Link>
+              )}
+            </>
+          ) : null}
         </div>
       ) : (
         // The filter box is client-side over this page only; see InboxList for why it is not a search.
