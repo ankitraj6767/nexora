@@ -68,12 +68,13 @@ export function ReelComments({
     async (order: Sort) => {
       const mine = ++seq.current;
       setThread({ status: 'loading' });
-      const result = await reelComments(postId, order, null);
+      // A Server Action can reject before it returns its structured result.
+      const result = await reelComments(postId, order, null).catch(() => null);
       if (mine !== seq.current) {
         return;
       }
-      if (!result.ok || !result.page) {
-        setThread({ status: 'error', message: result.error ?? t('reels.commentsLoadError') });
+      if (!result?.ok || !result.page) {
+        setThread({ status: 'error', message: result?.error ?? t('reels.commentsLoadError') });
         return;
       }
       setCanComment(Boolean(result.page.canComment));
@@ -88,19 +89,21 @@ export function ReelComments({
   );
 
   useEffect(() => {
-    if (open) {
-      void loadFirst(sort);
-    }
+    if (!open) return undefined;
+    void loadFirst(sort);
+    return () => {
+      seq.current += 1;
+    };
   }, [open, sort, loadFirst]);
 
   async function loadMore() {
-    if (thread.status !== 'ready' || !thread.nextCursor) {
+    if (thread.status !== 'ready' || !thread.nextCursor || thread.loadingMore) {
       return;
     }
     const cursor = thread.nextCursor;
     const mine = seq.current;
     setThread({ ...thread, loadingMore: true, moreError: undefined });
-    const result = await reelComments(postId, sort, cursor);
+    const result = await reelComments(postId, sort, cursor).catch(() => null);
     if (mine !== seq.current) {
       return;
     }
@@ -108,11 +111,11 @@ export function ReelComments({
       if (current.status !== 'ready') {
         return current;
       }
-      if (!result.ok || !result.page) {
+      if (!result?.ok || !result.page) {
         return {
           ...current,
           loadingMore: false,
-          moreError: result.error ?? t('reels.commentsLoadError'),
+          moreError: result?.error ?? t('reels.commentsLoadError'),
         };
       }
       const seen = new Set(current.comments.map((comment) => comment.id));
