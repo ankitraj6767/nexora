@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { CommunityView } from '@/lib/types';
 import { viewerStanding } from '@/lib/communities';
@@ -25,15 +25,45 @@ import { joinCommunity, leaveCommunity } from '@/app/(app)/communities/community
  * Leaving is confirmed because it is consequential and, for an approval-gated community, not freely reversible:
  * getting back in means another review.
  */
+type JoinReceipt = {
+  communityId: string;
+  state: 'JOINED' | 'REQUESTED';
+  reflected: boolean;
+};
+
 export function MembershipButton({ community }: { community: CommunityView }) {
   const t = useT();
-  const [outcome, setOutcome] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<JoinReceipt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
   const standing = viewerStanding(community);
+  const sameCommunity = outcome?.communityId === community.id;
+  const reflectedInView =
+    sameCommunity && (outcome.state === 'JOINED' ? standing === 'member' : standing === 'pending');
+  const waitingForView = sameCommunity && !outcome.reflected && standing === 'joinable';
+
+  useEffect(() => {
+    if (!outcome) return;
+    if (!reflectedInView && !waitingForView) {
+      setOutcome(null);
+    } else if (reflectedInView && !outcome.reflected) {
+      setOutcome({ ...outcome, reflected: true });
+    }
+  }, [outcome, reflectedInView, waitingForView]);
+
+  const notice =
+    outcome && (reflectedInView || waitingForView) ? (
+      <p aria-live="polite" className="shrink-0 text-xs text-text-muted">
+        {t(
+          outcome.state === 'JOINED'
+            ? 'communities.membership.joined'
+            : 'communities.membership.requested',
+        )}
+      </p>
+    ) : null;
 
   function join() {
     setError(null);
@@ -44,11 +74,11 @@ export function MembershipButton({ community }: { community: CommunityView }) {
         return;
       }
       // Branch on what the server did, not on what the button said it would do.
-      setOutcome(
-        result.state === 'JOINED'
-          ? t('communities.membership.joined')
-          : t('communities.membership.requested'),
-      );
+      setOutcome({
+        communityId: community.id,
+        state: result.state === 'JOINED' ? 'JOINED' : 'REQUESTED',
+        reflected: false,
+      });
       router.refresh();
     });
   }
@@ -58,6 +88,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
     startTransition(async () => {
       const result = await leaveCommunity(community.id, community.slug);
       if (result.ok) {
+        setOutcome(null);
         setConfirmingLeave(false);
         router.refresh();
       } else {
@@ -68,13 +99,8 @@ export function MembershipButton({ community }: { community: CommunityView }) {
     });
   }
 
-  if (outcome) {
-    return (
-      <p aria-live="polite" className="shrink-0 text-xs text-text-muted">
-        {outcome}
-      </p>
-    );
-  }
+  // The receipt prevents a duplicate join only until a current standing has been reflected.
+  if (waitingForView) return notice;
 
   if (standing === 'banned') {
     // No control at all. A disabled button invites repeated attempts; the banner on the page explains it.
@@ -90,6 +116,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
   if (standing === 'pending') {
     return (
       <div className="shrink-0 text-end">
+        {notice}
         <p className="text-xs font-medium text-text">{t('communities.requestWaiting')}</p>
         {/*
           Deliberately not a withdraw button. Withdrawing needs the *request* id, and `CommunityView` does not
@@ -108,6 +135,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
     if (confirmingLeave) {
       return (
         <div className="shrink-0 space-y-4 rounded-md border border-danger p-8 text-end">
+          {notice}
           <p className="text-2xs text-text">
             {t('communities.membership.leaveConfirm')}
             {community.approvalRequired ? ` ${t('communities.membership.leaveReview')}` : ''}
@@ -144,6 +172,7 @@ export function MembershipButton({ community }: { community: CommunityView }) {
 
     return (
       <div className="shrink-0 text-end">
+        {notice}
         <button type="button" onClick={() => setConfirmingLeave(true)} className="nx-btn-secondary">
           {t('communities.membership.leave')}
         </button>
