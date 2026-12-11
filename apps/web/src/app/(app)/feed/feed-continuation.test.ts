@@ -42,6 +42,10 @@ function compilePage(feed: unknown, error?: Error) {
     '@/lib/viewer': { getViewer: () => Promise.resolve(null) },
     '@/i18n/server': { getT: () => Promise.resolve(createTranslator('en', en)) },
     '../Composer': { Composer: () => null },
+    './RetryFeedButton': {
+      RetryFeedButton: ({ label }: { label: string }) =>
+        createElement('button', { type: 'button' }, label),
+    },
     '@/lib/capabilities': { videoUploadAvailable: () => Promise.resolve(false) },
     '@/lib/meta': { getFeelings: () => Promise.resolve([]) },
     '../PostCard': { PostCard: ({ post }: { post: { body: string } }) => post.body },
@@ -79,6 +83,7 @@ async function render(
     html,
     requests: page.requests,
     older: page.links.filter((link) => link.children === en.common.showOlder),
+    retryLinks: page.links.filter((link) => link.children === en.common.retry),
   };
 }
 
@@ -129,4 +134,29 @@ it('does not link back to an identical cursor or show empty feed copy on a load 
   expect(failed.html).toContain(en.common.retry);
   expect(failed.html).not.toContain(en.feed.emptyDiscover);
   expect(failed.older).toEqual([]);
+});
+
+it('offers a retry in place after a temporary failure on an older feed page', async () => {
+  const failed = await render(null, { tab: 'following', before }, new Error('Temporary failure'));
+  expect(failed.requests).toEqual(['/api/v1/feed/following?limit=20&before=' + before]);
+  expect(failed.retryLinks).toEqual([]);
+  expect(failed.html).toContain('<button type="button">' + en.common.retry + '</button>');
+});
+
+it('offers a route back to the newest page only for a known invalid before cursor', async () => {
+  const failure = new ApiError(
+    400,
+    {
+      error: {
+        code: 'VALIDATION_FAILED',
+        message: 'Invalid before',
+        details: [{ field: 'before', code: 'INVALID_TYPE', message: 'Not a timestamp' }],
+      },
+    },
+    'Unexpected response',
+  );
+  const failed = await render(null, { tab: 'following', before }, failure);
+  expect(failed.retryLinks).toEqual([
+    { children: en.common.retry, href: '/feed?tab=following', prefetch: false },
+  ]);
 });

@@ -6,6 +6,7 @@ import { getViewer } from '@/lib/viewer';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
 import { Composer } from '../Composer';
+import { RetryFeedButton } from './RetryFeedButton';
 import { videoUploadAvailable } from '@/lib/capabilities';
 import { getFeelings } from '@/lib/meta';
 import { PostCard } from '../PostCard';
@@ -78,6 +79,7 @@ export default async function FeedPage({
 
   let feed: FeedResponse | null = null;
   let error: string | null = null;
+  let invalidBefore = false;
 
   try {
     const query = before ? `?limit=20&before=${encodeURIComponent(before)}` : '?limit=20';
@@ -86,6 +88,11 @@ export default async function FeedPage({
     // Rendered as an error state with a retry rather than thrown. Brief §44 requires a real error
     // state on every screen; throwing here would give Next's generic boundary instead.
     error = caught instanceof ApiError ? caught.message : t('feed.loadError');
+    // The API reports a malformed timestamp as a validation error on the before parameter.
+    invalidBefore =
+      caught instanceof ApiError &&
+      caught.code === 'VALIDATION_FAILED' &&
+      caught.fieldCode('before') === 'INVALID_TYPE';
   }
   // The poll option ceiling is configuration; a failure falls back to today's value.
   const [meta, feelings, allowVideo, viewer] = await Promise.all([
@@ -162,9 +169,13 @@ export default async function FeedPage({
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
-          <Link href={tabHref(active.key)} className="nx-btn-secondary mt-16">
-            {t('common.retry')}
-          </Link>
+          {invalidBefore ? (
+            <Link href={tabHref(active.key)} prefetch={false} className="nx-btn-secondary mt-16">
+              {t('common.retry')}
+            </Link>
+          ) : (
+            <RetryFeedButton label={t('common.retry')} />
+          )}
         </div>
       ) : null}
 
