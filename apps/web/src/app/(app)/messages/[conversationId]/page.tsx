@@ -200,14 +200,28 @@ export default async function ConversationPage({
         </p>
       ) : null}
 
-      {olderCursor ? (
-        <nav aria-label={t('messages.olderMessages')} className="flex justify-center">
-          <Link
-            href={`/messages/${conversation.id}?before=${encodeURIComponent(olderCursor)}`}
-            className="nx-btn-secondary"
-          >
-            {t('messages.olderMessages')}
-          </Link>
+      {before || olderCursor ? (
+        <nav
+          aria-label={t(before ? 'messages.pagination' : 'messages.olderMessages')}
+          className={before ? 'flex flex-wrap justify-center gap-8' : 'flex justify-center'}
+        >
+          {before ? (
+            <Link
+              href={`/messages/${encodeURIComponent(conversation.id)}`}
+              prefetch={false}
+              className="nx-btn-secondary"
+            >
+              {t('messages.backToLatest')}
+            </Link>
+          ) : null}
+          {olderCursor ? (
+            <Link
+              href={`/messages/${conversation.id}?before=${encodeURIComponent(olderCursor)}`}
+              className="nx-btn-secondary"
+            >
+              {t('messages.olderMessages')}
+            </Link>
+          ) : null}
         </nav>
       ) : null}
 

@@ -1365,6 +1365,7 @@
     "mutedNote": "This conversation is muted. You will not be notified about new messages.",
     "change": "Change",
     "olderMessages": "Older messages",
+    "backToLatest": "Back to latest messages",
     "noOlderMessages": "No older messages.",
     "noMessages": "No messages yet.",
     "startOfConversation": "You have reached the beginning of this conversation.",
