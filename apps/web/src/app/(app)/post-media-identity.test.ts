@@ -14,6 +14,9 @@ type Props = {
   images?: LightboxImage[];
   index?: number | null;
   onOpen?: () => void;
+  onClick?: () => void;
+  type?: string;
+  'aria-label'?: string;
   onIndex?: (index: number) => void;
   onClose?: () => void;
 };
@@ -97,11 +100,11 @@ function mount() {
     return dependencies[name];
   });
 
-  function render(media?: MediaView[]) {
+  function render(media?: MediaView[], all = false) {
     for (let pass = 0; pass < 4; pass++) {
       cursor = 0;
       dirty = false;
-      const tree = exports.PostMedia({ media });
+      const tree = exports.PostMedia({ media, all });
       if (!dirty) return nodes(tree);
     }
     throw new Error('PostMedia did not settle its own selection');
@@ -112,6 +115,8 @@ function mount() {
 
   return {
     view,
+    overflow: (media: MediaView[], all = false) =>
+      render(media, all).find((item) => item.type === 'button')?.props,
     open: (media: MediaView[], id: string) => {
       const tile = render(media).find((item) => item.props.media?.id === id);
       const onOpen = tile?.props.onOpen;
@@ -181,4 +186,50 @@ it('keeps ordinary navigation and explicit close on an unchanged ready album', (
   expect(component.selected(initial)?.alt).toBe(later.altText);
   component.view(initial)?.onClose?.();
   expect(component.view(initial)?.index).toBeNull();
+});
+
+it('offers a labelled overflow opener to the first eligible hidden photo when tile four has no opener', () => {
+  const component = mount();
+  const unavailable = [
+    photo('one', 'PROCESSING'),
+    photo('two', 'FAILED'),
+    photo('three', 'REJECTED'),
+    photo('four', 'FAILED'),
+  ];
+  const video = { ...photo('hidden-video'), kind: 'VIDEO' };
+  const hidden = photo('hidden-ready');
+  const album = [...unavailable, video, photo('hidden-processing', 'PROCESSING'), hidden];
+  expect(component.eligible(album, 'four')).toBe(false);
+  const overflow = component.overflow(album);
+  expect(overflow).toMatchObject({ type: 'button', 'aria-label': 'post.openImage' });
+  overflow?.onClick?.();
+  expect(component.selected(album)?.alt).toBe(hidden.altText);
+  expect(component.view(album)?.index).toBe(0);
+  expect(component.overflow(album, true)).toBeUndefined();
+});
+
+it('does not promise an overflow opener if no hidden photo is eligible', () => {
+  const component = mount();
+  const album = [
+    earlier,
+    middle,
+    later,
+    photo('four', 'FAILED'),
+    photo('hidden', 'PROCESSING'),
+    { ...photo('hidden-video'), kind: 'VIDEO' },
+  ];
+  expect(component.overflow(album)).toBeUndefined();
+  expect(component.eligible(album, 'four')).toBe(false);
+});
+
+it('does not replace the existing tile-four opener when that photo is ready', () => {
+  const component = mount();
+  const cover = photo('cover');
+  const hidden = photo('hidden-ready');
+  const album = [earlier, middle, later, cover, hidden];
+  expect(component.overflow(album)).toBeUndefined();
+  component.open(album, cover.id);
+  expect(component.selected(album)?.alt).toBe(cover.altText);
+  component.view(album)?.onIndex?.(4);
+  expect(component.selected(album)?.alt).toBe(hidden.altText);
 });

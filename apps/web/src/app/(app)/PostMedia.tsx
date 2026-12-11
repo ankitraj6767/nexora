@@ -242,6 +242,16 @@ export function PostMedia({
   }
   const shown = all ? media : media.slice(0, 4);
   const extra = media.length - shown.length;
+  const lastShown = shown.at(-1);
+  // If the covered tile has no opener, +N can still open the first already-eligible hidden image.
+  const hiddenReady =
+    extra > 0 && lastShown && !gallery.ids.includes(lastShown.id)
+      ? media.slice(shown.length).find((item) => gallery.ids.includes(item.id))
+      : undefined;
+  const extraOpener = hiddenReady ? opener(hiddenReady) : undefined;
+  const extraClass =
+    'absolute inset-0 flex items-center justify-center bg-surface/70 text-lg font-semibold text-text';
+
   return (
     <>
       <ul
@@ -257,11 +267,22 @@ export function PostMedia({
               {...opener(item)}
             />
             {index === shown.length - 1 && extra > 0 ? (
-              // pointer-events-none so a tap on the "+N" still lands on the photo button beneath it.
-              <span className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-md bg-surface/70 text-lg font-semibold text-text">
-                +{extra}
-                <span className="sr-only"> {t('attachments.morePhotos')}</span>
-              </span>
+              extraOpener?.onOpen ? (
+                <button
+                  type="button"
+                  onClick={extraOpener.onOpen}
+                  aria-label={extraOpener.openLabel}
+                  className={`${extraClass} nx-focusable cursor-zoom-in rounded-md`}
+                >
+                  +{extra}
+                </button>
+              ) : (
+                // If the covered photo is ready, its existing button still receives the tap.
+                <span className={`${extraClass} pointer-events-none`}>
+                  +{extra}
+                  <span className="sr-only"> {t('attachments.morePhotos')}</span>
+                </span>
+              )
             ) : null}
           </li>
         ))}
