@@ -28,6 +28,7 @@ import {
 } from '@/lib/communities';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
+import { RetryFeedButton } from '@/app/(app)/feed/RetryFeedButton';
 import { MembershipButton } from './MembershipButton';
 import { CommunityComposer } from './CommunityComposer';
 import { AnnouncementComposer } from './AnnouncementComposer';
@@ -401,9 +402,10 @@ export default async function CommunityPage({
               </div>
             ) : null}
             {posts === null || timeline === null ? (
-              <p role="alert" className="nx-card p-16 text-xs text-danger">
-                {t('communities.page.postsError')}
-              </p>
+              <div role="alert" className="nx-card p-16">
+                <p className="text-xs text-danger">{t('communities.page.postsError')}</p>
+                <RetryFeedButton label={t('common.retry')} />
+              </div>
             ) : timeline.length === 0 ? (
               composerAuthor ? null : (
                 emptyPosts
