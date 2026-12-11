@@ -13,8 +13,7 @@ export function observePostEditOrdering(page: Page): OrderingObserver {
   const target = URL.canParse(pageUrl) ? new URL(pageUrl) : undefined;
   if (
     process.env.PLAYWRIGHT_BASE_URL ||
-    !target ||
-    target.protocol !== 'http:' ||
+    target?.protocol !== 'http:' ||
     !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
   ) {
     return { dialogHidden: () => {}, revisedVisible: () => {}, save: () => {} };
