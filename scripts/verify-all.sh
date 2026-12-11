@@ -37,8 +37,10 @@ if [[ "${NEXORA_SKIP_COMPILE:-0}" != "1" ]]; then
     printf '%sPASS%s  backend compiles\n\n' "$GREEN" "$RESET"
   else
     printf '%sFAIL%s  backend does not compile\n' "$RED" "$RESET"
-    grep -E '^\[ERROR\] /' /tmp/nexora-verify-compile.log \
-      | sed "s|$REPO_ROOT/backend/||" | head -20 | sed 's/^/    /'
+    if [[ "${NEXORA_VERIFY_STATUS_ONLY:-0}" != 1 ]]; then
+      grep -E '^\[ERROR\] /' /tmp/nexora-verify-compile.log \
+        | sed "s|$REPO_ROOT/backend/||" | head -20 | sed 's/^/    /'
+    fi
     printf '  full log: /tmp/nexora-verify-compile.log\n'
     printf '%sVerification stopped: the suites below would have passed against a stale process.%s\n' \
         "$RED" "$RESET"
@@ -69,11 +71,16 @@ run() {
   if "$@" >"$out" 2>&1; then
     local summary
     summary="$(grep -E '^passed:' "$out" | tail -1)"
+    if [[ "${NEXORA_VERIFY_STATUS_ONLY:-0}" == 1 && ! "$summary" =~ ^passed:\ [0-9]+\ +failed:\ [0-9]+$ ]]; then
+      summary=''
+    fi
     printf '%sPASS%s  %s\n' "$GREEN" "$RESET" "${summary:-ok}"
     names+=("$name"); results+=(PASS); counts+=("${summary:-ok}")
   else
     printf '%sFAIL%s  see %s\n' "$RED" "$RESET" "$out"
-    grep -E '^  FAIL' "$out" | head -8 | sed 's/^/    /'
+    if [[ "${NEXORA_VERIFY_STATUS_ONLY:-0}" != 1 ]]; then
+      grep -E '^  FAIL' "$out" | head -8 | sed 's/^/    /'
+    fi
     names+=("$name"); results+=(FAIL); counts+=("see $out")
     overall=1
   fi
