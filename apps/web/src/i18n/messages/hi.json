@@ -3131,6 +3131,7 @@
     "openPost": "पोस्ट खोलें",
     "tab": "रील्स",
     "profileEmpty": "अभी कोई रील नहीं।",
+    "profileSignIn": "@{handle} की रील्स देखने के लिए साइन इन करें।",
     "profileLoadError": "हम ये रील्स लोड नहीं कर सके।",
     "gridItem": "रील: {caption}",
     "gridItemUntitled": "{time} की रील"

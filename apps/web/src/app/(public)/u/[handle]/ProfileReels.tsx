@@ -46,7 +46,7 @@ export async function ProfileReels({
     return (
       <div className="nx-card p-32 text-center">
         <p className="mx-auto max-w-prose text-sm text-text-muted">
-          {t('profile.communities.signIn', { handle })}
+          {t('reels.profileSignIn', { handle })}
         </p>
         <Link href="/login" className="nx-btn-primary mt-16">
           {t('profile.communities.signInAction')}

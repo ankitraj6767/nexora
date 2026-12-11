@@ -3131,6 +3131,7 @@
     "openPost": "Open post",
     "tab": "Reels",
     "profileEmpty": "No reels yet.",
+    "profileSignIn": "Sign in to view reels from @{handle}.",
     "profileLoadError": "We could not load these reels.",
     "gridItem": "Reel: {caption}",
     "gridItemUntitled": "Reel from {time}"
