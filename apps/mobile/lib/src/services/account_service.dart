@@ -216,6 +216,24 @@ class AccountService {
     return NotificationPreferences.fromJson(json as Map<String, dynamic>);
   }
 
+  /// The settings screen must not enable switches from defaulted or partial GET values.
+  Future<NotificationPreferences> notificationPreferencesForSettings() async {
+    String? contentType;
+    var hasContentRange = false;
+    final json = await _api.get(
+      '/api/v1/users/me/notification-preferences',
+      onHeaders: (headers) {
+        contentType = headers['content-type'];
+        hasContentRange = headers.containsKey('content-range');
+      },
+    );
+    return NotificationPreferences.fromSettingsRead(
+      json,
+      contentType: contentType,
+      hasContentRange: hasContentRange,
+    );
+  }
+
   Future<NotificationPreferences> updateNotificationPreferences({
     Map<String, Map<String, bool>>? categories,
     String? previewMode,

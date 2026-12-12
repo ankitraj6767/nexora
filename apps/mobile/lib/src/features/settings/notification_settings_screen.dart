@@ -38,7 +38,7 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
       _error = null;
     });
     try {
-      final preferences = await NexoraScope.of(context).account.notificationPreferences();
+      final preferences = await NexoraScope.of(context).account.notificationPreferencesForSettings();
       if (!mounted) return;
       setState(() {
         _preferences = preferences;

@@ -183,6 +183,59 @@ class NotificationPreferences {
 
   bool get hasQuietHours => quietHoursStart != null && quietHoursEnd != null;
 
+  /// Settings displays editable switches only from an explicit, structurally valid own read.
+  /// Do not use tolerant legacy defaults to infer a category or channel from a partial body.
+  factory NotificationPreferences.fromSettingsRead(
+    Object? value, {
+    required String? contentType,
+    required bool hasContentRange,
+  }) {
+    const unconfirmed = FormatException('Unconfirmed notification preferences');
+    final media = contentType?.split(';').first.trim().toLowerCase();
+    if (hasContentRange ||
+        (contentType?.contains(',') ?? false) ||
+        media != 'application/json' ||
+        value is! Map<String, dynamic>) {
+      throw unconfirmed;
+    }
+
+    final categories = value['categories'];
+    final preview = value['previewMode'];
+    final start = value['quietHoursStart'];
+    final end = value['quietHoursEnd'];
+    if (categories is! List ||
+        categories.isEmpty ||
+        categories.length > 64 ||
+        value['pushAvailable'] is! bool ||
+        value['emailAvailable'] is! bool ||
+        value['customised'] is! bool ||
+        (preview != 'FULL' && preview != 'SENDER_ONLY' && preview != 'GENERIC') ||
+        !((start == null && end == null) || (_validHour(start) && _validHour(end)))) {
+      throw unconfirmed;
+    }
+
+    final seen = <String>{};
+    for (final row in categories) {
+      if (row is! Map<String, dynamic>) throw unconfirmed;
+      final category = row['category'];
+      if (category is! String ||
+          !_categorySyntax.hasMatch(category) ||
+          category == 'SECURITY_ALERT' ||
+          category == 'ENFORCEMENT_NOTICE' ||
+          !seen.add(category) ||
+          row['inApp'] is! bool ||
+          row['push'] is! bool ||
+          row['email'] is! bool) {
+        throw unconfirmed;
+      }
+    }
+    return NotificationPreferences.fromJson(value);
+  }
+
+  static final _categorySyntax = RegExp(r'^[A-Z][A-Z0-9_]{0,63}$');
+
+  static bool _validHour(Object? value) => value is int && value >= 0 && value <= 23;
+
   factory NotificationPreferences.fromJson(Map<String, dynamic> json) => NotificationPreferences(
         categories: (json['categories'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
