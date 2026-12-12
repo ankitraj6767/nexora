@@ -2908,6 +2908,13 @@
   "pages": {
     "follow": "Follow",
     "following": "Following",
+    "followingDirectory": {
+      "title": "Pages you follow",
+      "lead": "Recently followed pages that are still published.",
+      "discover": "Discover pages",
+      "unavailable": "We couldn’t load the pages you follow.",
+      "empty": "No followed pages to show."
+    },
     "actionError": "That did not work.",
     "form": {
       "name": "Page name",

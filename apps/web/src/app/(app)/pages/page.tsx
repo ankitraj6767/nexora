@@ -51,9 +51,14 @@ export default async function PagesDiscoverPage({
           <h1 className="text-xl">{t('nav.pages')}</h1>
           <p className="mt-4 text-sm text-text-muted">{t('pages.lead')}</p>
         </div>
-        <Link href="/pages/new" className="nx-btn-primary">
-          {t('pages.createPage')}
-        </Link>
+        <div className="flex flex-wrap gap-8">
+          <Link href="/pages/directory/following" prefetch={false} className="nx-btn-secondary">
+            {t('pages.followingDirectory.title')}
+          </Link>
+          <Link href="/pages/new" className="nx-btn-primary">
+            {t('pages.createPage')}
+          </Link>
+        </div>
       </header>
 
       {/* Search is a GET form, so a query is shareable and back/forward works. */}
