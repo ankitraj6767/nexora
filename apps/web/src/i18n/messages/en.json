@@ -440,6 +440,8 @@
     "pollYourVote": "your vote",
     "pollClosedNow": "This poll has closed, so votes can no longer be cast or changed.",
     "pollVoteFailed": "That vote did not register. Try again.",
+    "pollOutcomeUnknown": "We couldn’t confirm the change to your vote. This card may be out of date.",
+    "pollCheckCurrent": "Check the current poll",
     "feelingLine": "feeling {feeling}",
     "atPlace": "at {place}",
     "pendingApproval": "Waiting for a community moderator. Only you and the moderators can see it.",

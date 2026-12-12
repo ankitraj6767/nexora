@@ -1,7 +1,7 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useId, useRef, useState, useTransition } from 'react';
+import { unstable_rethrow, useRouter } from 'next/navigation';
 import type { PollView } from '@/lib/types';
 import { absoluteTime } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
@@ -28,19 +28,32 @@ import { votePoll, withdrawPollVote } from './post-actions';
  * so arrow keys move between radios and Space toggles checkboxes — the platform's own keyboard model. The ballot
  * sent is always the whole selection: the server replaces the previous one.
  */
-export function PollCard({
-  poll: initial,
-  postId,
-  interactive = true,
-}: {
+type PollCardProps = {
   poll: PollView;
   postId: string;
   /** False for an anonymous reader: no ballot, just whatever the server chose to show. */
   interactive?: boolean;
-}) {
+};
+
+export function PollCard({ poll, postId, interactive = true }: PollCardProps) {
+  return (
+    <PollBallot
+      key={`${postId}:${poll.id}:${interactive}`}
+      poll={poll}
+      postId={postId}
+      interactive={interactive}
+    />
+  );
+}
+
+function PollBallot({ poll: initial, postId, interactive = true }: PollCardProps) {
   const { t, formatLocale: locale } = useLocale();
   const router = useRouter();
   const groupId = useId();
+  const card = useRef<HTMLElement | null>(null);
+  const inFlight = useRef(false);
+  const unresolved = useRef(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [source, setSource] = useState(initial);
   const [poll, setPoll] = useState(initial);
   const [selection, setSelection] = useState<string[]>(initial.viewerOptionIds ?? []);
@@ -80,17 +93,37 @@ export function PollCard({
     setError(result.error ?? t('post.pollVoteFailed'));
   }
 
-  function vote() {
-    if (selection.length === 0 || isPending) {
-      return;
-    }
+  function submit(readReceipt: () => ReturnType<typeof votePoll>) {
+    if (inFlight.current || unresolved.current) return;
+    inFlight.current = true;
     setError(null);
-    startTransition(async () => settle(await votePoll(postId, poll.id, selection)));
+    startTransition(async () => {
+      try {
+        const receipt = await readReceipt().catch((caught: unknown) => {
+          if (card.current?.isConnected) unstable_rethrow(caught);
+          return null;
+        });
+        if (!card.current?.isConnected) return;
+        if (receipt === null) {
+          // The request may have landed; do not replay it or claim the previous ballot is current.
+          unresolved.current = true;
+          setUnconfirmed(true);
+          return;
+        }
+        settle(receipt);
+      } finally {
+        inFlight.current = false;
+      }
+    });
+  }
+
+  function vote() {
+    if (selection.length === 0) return;
+    submit(() => votePoll(postId, poll.id, selection));
   }
 
   function withdraw() {
-    setError(null);
-    startTransition(async () => settle(await withdrawPollVote(postId, poll.id)));
+    submit(() => withdrawPollVote(postId, poll.id));
   }
 
   function toggle(optionId: string, checked: boolean) {
@@ -105,9 +138,21 @@ export function PollCard({
 
   return (
     <section
+      ref={card}
       className="mt-12 rounded-md border border-border p-12"
       aria-label={poll.question ?? t('composer.pollLegend')}
     >
+      {unconfirmed ? (
+        <div className="mb-8 space-y-4">
+          <p role="alert" className="text-xs text-danger">
+            {t('post.pollOutcomeUnknown')}
+          </p>
+          {/* An explicit document GET reads the exact post without replaying the ballot. */}
+          <a href={`/p/${encodeURIComponent(postId)}`} className="nx-btn-secondary px-12 text-xs">
+            {t('post.pollCheckCurrent')}
+          </a>
+        </div>
+      ) : null}
       {showBallot ? (
         <form
           onSubmit={(event) => {
@@ -115,7 +160,7 @@ export function PollCard({
             vote();
           }}
         >
-          <fieldset aria-describedby={`${groupId}-hint`}>
+          <fieldset aria-describedby={`${groupId}-hint`} disabled={unconfirmed}>
             <legend className="mb-8 text-sm font-semibold text-text">
               {poll.question ?? t('composer.pollLegend')}
             </legend>
@@ -155,7 +200,7 @@ export function PollCard({
           <div className="mt-8 flex flex-wrap items-center gap-8">
             <button
               type="submit"
-              disabled={isPending || selection.length === 0}
+              disabled={isPending || unconfirmed || selection.length === 0}
               className="nx-btn-primary px-16 text-xs"
             >
               <span aria-live="polite">
@@ -170,7 +215,7 @@ export function PollCard({
                   setSelection(poll.viewerOptionIds ?? []);
                   setError(null);
                 }}
-                disabled={isPending}
+                disabled={isPending || unconfirmed}
                 className="nx-btn-ghost px-12 text-xs"
               >
                 {t('post.pollKeepVote')}
@@ -229,7 +274,7 @@ export function PollCard({
                   setChanging(true);
                   setError(null);
                 }}
-                disabled={isPending}
+                disabled={isPending || unconfirmed}
                 className="nx-btn-ghost px-12 text-xs"
               >
                 {t('post.pollChangeVote')}
@@ -237,7 +282,7 @@ export function PollCard({
               <button
                 type="button"
                 onClick={withdraw}
-                disabled={isPending}
+                disabled={isPending || unconfirmed}
                 className="nx-btn-ghost px-12 text-xs"
               >
                 <span aria-live="polite">
