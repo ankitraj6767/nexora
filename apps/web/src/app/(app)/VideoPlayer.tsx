@@ -84,7 +84,8 @@ export function VideoPlayer({
     watchedMs: 0,
   });
   const videoRef = useRef<HTMLVideoElement>(null);
-  const attached = useRef(false);
+  const attached = useRef<HTMLVideoElement | null>(null);
+  const attaching = useRef<{ video: HTMLVideoElement; ready: Promise<boolean> } | null>(null);
   const destroy = useRef<(() => void) | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Null until mounted (the server cannot know); true where the browser plays HLS itself.
@@ -128,50 +129,65 @@ export function VideoPlayer({
     if (!video || !master) {
       return false;
     }
-    if (attached.current) {
+    if (attached.current === video) {
       return true;
     }
-    attached.current = true;
+    if (attaching.current?.video === video) {
+      return attaching.current.ready;
+    }
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = saving ? (lowestRung(renditions) ?? master) : master;
+      attached.current = video;
       return true;
     }
-    const { default: Hls } = await import('hls.js');
-    if (!Hls.isSupported()) {
-      setError('This browser can’t play this video.');
-      return false;
-    }
-    // hls.js reads the playlist's SUBTITLES group and adds native text tracks for it, so it is the only source of
-    // caption tracks on this path (see the class comment). Stated explicitly rather than left to defaults.
-    const hls = new Hls({
-      enableWorker: true,
-      lowLatencyMode: false,
-      capLevelToPlayerSize: !saving,
-      enableWebVTT: true,
-      renderTextTracksNatively: true,
-      // Data saver: start on the lowest rung and buffer less ahead of the playhead.
-      ...(saving ? { startLevel: 0, maxBufferLength: 10, maxMaxBufferLength: 20 } : {}),
-    });
-    if (saving) {
-      // Held at the lowest rung for the whole session, not just the start: ABR would otherwise climb.
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        hls.autoLevelCapping = 0;
-      });
-    }
-    hls.on(Hls.Events.ERROR, (_event, data) => {
-      if (data.fatal) {
-        setError(
-          data.type === Hls.ErrorTypes.NETWORK_ERROR
-            ? 'The video stopped loading. Reload the page to continue.'
-            : 'This video couldn’t be played.',
-        );
-        hls.destroy();
+
+    const ready = import('hls.js').then(({ default: Hls }) => {
+      // The player may have been removed while the lazy chunk loaded (e.g. after leaving a story).
+      if (videoRef.current !== video) return false;
+      if (!Hls.isSupported()) {
+        setError('This browser can’t play this video.');
+        return false;
       }
+      // hls.js reads the playlist's SUBTITLES group and adds native text tracks for it, so it is the only source of
+      // caption tracks on this path (see the class comment). Stated explicitly rather than left to defaults.
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        capLevelToPlayerSize: !saving,
+        enableWebVTT: true,
+        renderTextTracksNatively: true,
+        // Data saver: start on the lowest rung and buffer less ahead of the playhead.
+        ...(saving ? { startLevel: 0, maxBufferLength: 10, maxMaxBufferLength: 20 } : {}),
+      });
+      if (saving) {
+        // Held at the lowest rung for the whole session, not just the start: ABR would otherwise climb.
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          hls.autoLevelCapping = 0;
+        });
+      }
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          setError(
+            data.type === Hls.ErrorTypes.NETWORK_ERROR
+              ? 'The video stopped loading. Reload the page to continue.'
+              : 'This video couldn’t be played.',
+          );
+          hls.destroy();
+        }
+      });
+      hls.loadSource(master);
+      hls.attachMedia(video);
+      destroy.current = () => hls.destroy();
+      attached.current = video;
+      return true;
     });
-    hls.loadSource(master);
-    hls.attachMedia(video);
-    destroy.current = () => hls.destroy();
-    return true;
+    const pending = { video, ready };
+    attaching.current = pending;
+    try {
+      return await ready;
+    } finally {
+      if (attaching.current === pending) attaching.current = null;
+    }
   };
 
   useEffect(() => {
@@ -182,14 +198,21 @@ export function VideoPlayer({
     if (!video) {
       return;
     }
-    // Reels: play while mostly on screen, pause when scrolled away.
+    // Reels: play while mostly on screen, pause when scrolled away. Only the latest visible
+    // entry can start playback after an asynchronous attachment.
+    let intent = 0;
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
+          const currentIntent = ++intent;
           if (entry.isIntersecting) {
             watch.current.requestedAt = performance.now();
             watch.current.autoplayed = true;
-            void attach().then((ok) => (ok ? video.play().catch(() => undefined) : undefined));
+            void attach().then((ok) => {
+              if (ok && currentIntent === intent && videoRef.current === video) {
+                return video.play().catch(() => undefined);
+              }
+            });
           } else {
             video.pause();
           }
@@ -198,7 +221,10 @@ export function VideoPlayer({
       { threshold: 0.7 },
     );
     observer.observe(video);
-    return () => observer.disconnect();
+    return () => {
+      intent++;
+      observer.disconnect();
+    };
     // attach is stable for the life of this element.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoplayAllowed, master]);
@@ -304,12 +330,14 @@ export function VideoPlayer({
         aria-label={media.altText ?? 'Video'}
         onLoadedMetadata={(event) => detectManifestSubtitles(event.currentTarget)}
         onPlay={(event) => {
-          if (!attached.current) {
+          if (attached.current !== event.currentTarget) {
             // The first press: attach the stream, then play it.
             watch.current.requestedAt = performance.now();
             const video = event.currentTarget;
             video.pause();
-            void attach().then((ok) => (ok ? video.play().catch(() => undefined) : undefined));
+            void attach().then((ok) => {
+              if (ok && videoRef.current === video) return video.play().catch(() => undefined);
+            });
             return;
           }
           onPlay?.();
