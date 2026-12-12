@@ -2000,6 +2000,10 @@
       "INVALID": "Couldn’t be acted on"
     }
   },
+  "videoStartup": {
+    "unavailable": "The video player couldn’t load.",
+    "retry": "Retry video player"
+  },
   "captions": {
     "title": "Captions",
     "lead": "Add WebVTT caption files so people can follow your video without sound. Only you can change these.",

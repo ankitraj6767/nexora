@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useT } from '@/i18n/client';
 import type { MediaRendition, MediaView } from '@/lib/types';
 import { isMeteredConnection } from '@/lib/network';
 import { useAnalytics } from '../_analytics/AnalyticsProvider';
@@ -69,6 +70,7 @@ export function VideoPlayer({
   analyticsItemId?: string;
 }) {
   const saving = useDataSaver();
+  const t = useT();
   const { track } = useAnalytics();
   const itemId = analyticsItemId ?? media.id;
   // Playback bookkeeping for the video events. Refs, because none of it is rendered.
@@ -85,7 +87,6 @@ export function VideoPlayer({
   });
   const videoRef = useRef<HTMLVideoElement>(null);
   const attached = useRef<HTMLVideoElement | null>(null);
-  const attaching = useRef<{ video: HTMLVideoElement; ready: Promise<boolean> } | null>(null);
   const destroy = useRef<(() => void) | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Null until mounted (the server cannot know); true where the browser plays HLS itself.
@@ -95,6 +96,25 @@ export function VideoPlayer({
 
   const renditions = media.renditions ?? [];
   const master = renditions.find((rendition) => rendition.variant === 'HLS')?.url;
+  // A late module result must not outlive this particular attachment, even on a reused element.
+  const source = useMemo(() => ({ id: media.id, master }), [media.id, master]);
+  const activeSource = useRef<typeof source | null>(null);
+  const failedSource = useRef<typeof source | null>(null);
+  const retryLock = useRef<typeof source | null>(null);
+  const [startupFailure, setStartupFailure] = useState<typeof source | null>(null);
+  const [retrying, setRetrying] = useState<typeof source | null>(null);
+  const attaching = useRef<{
+    video: HTMLVideoElement;
+    source: typeof source;
+    ready: Promise<boolean>;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    activeSource.current = source;
+    return () => {
+      activeSource.current = null;
+    };
+  }, [source]);
   const autoplayAllowed = autoPlay && !saving;
   const poster = renditions.find((rendition) => rendition.variant === 'POSTER')?.url;
   const ratio = media.width && media.height ? media.width / media.height : 16 / 9;
@@ -124,15 +144,18 @@ export function VideoPlayer({
     }
   };
 
-  const attach = async (): Promise<boolean> => {
+  const attach = async (explicitRetry = false): Promise<boolean> => {
     const video = videoRef.current;
-    if (!video || !master) {
+    if (!video || !master || activeSource.current !== source) {
       return false;
     }
     if (attached.current === video) {
       return true;
     }
-    if (attaching.current?.video === video) {
+    if (failedSource.current === source && !explicitRetry) {
+      return false;
+    }
+    if (attaching.current?.video === video && attaching.current.source === source) {
       return attaching.current.ready;
     }
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -141,47 +164,60 @@ export function VideoPlayer({
       return true;
     }
 
-    const ready = import('hls.js').then(({ default: Hls }) => {
-      // The player may have been removed while the lazy chunk loaded (e.g. after leaving a story).
-      if (videoRef.current !== video) return false;
-      if (!Hls.isSupported()) {
-        setError('This browser can’t play this video.');
-        return false;
-      }
-      // hls.js reads the playlist's SUBTITLES group and adds native text tracks for it, so it is the only source of
-      // caption tracks on this path (see the class comment). Stated explicitly rather than left to defaults.
-      const hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: false,
-        capLevelToPlayerSize: !saving,
-        enableWebVTT: true,
-        renderTextTracksNatively: true,
-        // Data saver: start on the lowest rung and buffer less ahead of the playhead.
-        ...(saving ? { startLevel: 0, maxBufferLength: 10, maxMaxBufferLength: 20 } : {}),
-      });
-      if (saving) {
-        // Held at the lowest rung for the whole session, not just the start: ABR would otherwise climb.
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          hls.autoLevelCapping = 0;
-        });
-      }
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
-          setError(
-            data.type === Hls.ErrorTypes.NETWORK_ERROR
-              ? 'The video stopped loading. Reload the page to continue.'
-              : 'This video couldn’t be played.',
-          );
-          hls.destroy();
+    const ready = import('hls.js').then(
+      ({ default: Hls }) => {
+        // The player may have been removed while the lazy chunk loaded (e.g. after leaving a story).
+        if (videoRef.current !== video || activeSource.current !== source) return false;
+        failedSource.current = null;
+        setStartupFailure((current) => (current === source ? null : current));
+        if (!Hls.isSupported()) {
+          setError('This browser can’t play this video.');
+          return false;
         }
-      });
-      hls.loadSource(master);
-      hls.attachMedia(video);
-      destroy.current = () => hls.destroy();
-      attached.current = video;
-      return true;
-    });
-    const pending = { video, ready };
+        // hls.js reads the playlist's SUBTITLES group and adds native text tracks for it, so it is the only source of
+        // caption tracks on this path (see the class comment). Stated explicitly rather than left to defaults.
+        const hls = new Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          capLevelToPlayerSize: !saving,
+          enableWebVTT: true,
+          renderTextTracksNatively: true,
+          // Data saver: start on the lowest rung and buffer less ahead of the playhead.
+          ...(saving ? { startLevel: 0, maxBufferLength: 10, maxMaxBufferLength: 20 } : {}),
+        });
+        if (saving) {
+          // Held at the lowest rung for the whole session, not just the start: ABR would otherwise climb.
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            hls.autoLevelCapping = 0;
+          });
+        }
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (data.fatal) {
+            setError(
+              data.type === Hls.ErrorTypes.NETWORK_ERROR
+                ? 'The video stopped loading. Reload the page to continue.'
+                : 'This video couldn’t be played.',
+            );
+            hls.destroy();
+          }
+        });
+        hls.loadSource(master);
+        hls.attachMedia(video);
+        destroy.current = () => hls.destroy();
+        attached.current = video;
+        return true;
+      },
+      () => {
+        // A module download failed before an HLS player existed. Never call loadSource here and
+        // do not let a reel automatically retry when it leaves and re-enters the viewport.
+        if (videoRef.current === video && activeSource.current === source) {
+          failedSource.current = source;
+          setStartupFailure(source);
+        }
+        return false;
+      },
+    );
+    const pending = { video, source, ready };
     attaching.current = pending;
     try {
       return await ready;
@@ -189,6 +225,25 @@ export function VideoPlayer({
       if (attaching.current === pending) attaching.current = null;
     }
   };
+
+  async function retryPlayer() {
+    const video = videoRef.current;
+    if (!video || failedSource.current !== source || retryLock.current === source) return;
+    retryLock.current = source;
+    setRetrying(source);
+    watch.current.requestedAt = performance.now();
+    watch.current.autoplayed = false;
+    try {
+      if (await attach(true)) {
+        if (videoRef.current === video && activeSource.current === source) {
+          await video.play().catch(() => undefined);
+        }
+      }
+    } finally {
+      if (retryLock.current === source) retryLock.current = null;
+      if (activeSource.current === source) setRetrying(null);
+    }
+  }
 
   useEffect(() => {
     if (!autoplayAllowed) {
@@ -206,6 +261,7 @@ export function VideoPlayer({
         for (const entry of entries) {
           const currentIntent = ++intent;
           if (entry.isIntersecting) {
+            if (failedSource.current === source) continue;
             watch.current.requestedAt = performance.now();
             watch.current.autoplayed = true;
             void attach().then((ok) => {
@@ -227,7 +283,7 @@ export function VideoPlayer({
     };
     // attach is stable for the life of this element.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoplayAllowed, master]);
+  }, [autoplayAllowed, source]);
 
   /** Progress, the quartile marks, completion and replays, from the element's own clock. */
   const onTime = (video: HTMLVideoElement) => {
@@ -362,6 +418,20 @@ export function VideoPlayer({
             ))
           : null}
       </video>
+      {startupFailure === source ? (
+        <div className="absolute inset-x-8 bottom-48 rounded-sm bg-surface/95 px-8 py-4 text-xs text-text">
+          <p role="alert">{t('videoStartup.unavailable')}</p>
+          <button
+            type="button"
+            className="nx-btn-secondary mt-4"
+            disabled={retrying === source}
+            aria-busy={retrying === source}
+            onClick={() => void retryPlayer()}
+          >
+            {t('videoStartup.retry')}
+          </button>
+        </div>
+      ) : null}
       {error ? (
         <p
           role="alert"
