@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState, useTransition } from 'react';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { SingleMediaPicker, type PickedMedia } from '../../SingleMediaPicker';
 import { publishReel } from '../../shortvideo-actions';
@@ -26,8 +26,21 @@ export function CreateReelForm() {
   const [audience, setAudience] = useState<string>('PUBLIC');
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const draftVersion = useRef(0);
+  const selection = useRef<PickedMedia | null>(null);
+
+  useEffect(
+    () => () => {
+      draftVersion.current += 1;
+    },
+    [],
+  );
 
   const onChange = useCallback((next: PickedMedia | null, busy: boolean) => {
+    if (next?.assetId !== selection.current?.assetId || next?.alt !== selection.current?.alt) {
+      draftVersion.current += 1;
+    }
+    selection.current = next;
     setPicked(next);
     setUploading(busy);
   }, []);
@@ -40,14 +53,23 @@ export function CreateReelForm() {
    * The length the browser measured, or — when it could not decode the file — the server's own probe, which
    * arrives once transcoding starts. Waits up to two minutes for it.
    */
-  const lengthOf = async (media: PickedMedia): Promise<number | null> => {
+  const lengthOf = async (media: PickedMedia, isCurrent: () => boolean): Promise<number | null> => {
     if (media.durationMs) {
       return media.durationMs;
     }
     setChecking(true);
     try {
-      for (let attempt = 0; attempt < 60; attempt += 1) {
-        const read = await readMedia(media.assetId);
+      for (let attempt = 0; attempt < 60 && isCurrent(); attempt += 1) {
+        let read: Awaited<ReturnType<typeof readMedia>>;
+        try {
+          read = await readMedia(media.assetId);
+        } catch {
+          // A transport failure before publication is a failed check, not a failed publish.
+          return null;
+        }
+        if (!isCurrent()) {
+          return null;
+        }
         if (read.media?.durationMs) {
           return read.media.durationMs;
         }
@@ -67,8 +89,13 @@ export function CreateReelForm() {
       return;
     }
     setError(null);
+    const version = draftVersion.current;
+    const isCurrent = () => draftVersion.current === version;
     startTransition(async () => {
-      const durationMs = await lengthOf(picked);
+      const durationMs = await lengthOf(picked, isCurrent);
+      if (!isCurrent()) {
+        return;
+      }
       if (!durationMs) {
         setError(t('reels.readError'));
         return;
@@ -115,7 +142,10 @@ export function CreateReelForm() {
           maxLength={2000}
           className="nx-input resize-y"
           value={caption}
-          onChange={(event) => setCaption(event.target.value)}
+          onChange={(event) => {
+            draftVersion.current += 1;
+            setCaption(event.target.value);
+          }}
         />
       </div>
       <div>
@@ -126,7 +156,10 @@ export function CreateReelForm() {
           id="reel-audience"
           className="nx-input"
           value={audience}
-          onChange={(event) => setAudience(event.target.value)}
+          onChange={(event) => {
+            draftVersion.current += 1;
+            setAudience(event.target.value);
+          }}
         >
           {AUDIENCES.map((option) => (
             <option key={option.value} value={option.value}>
