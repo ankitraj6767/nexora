@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useId } from 'react';
 import type { ConversationView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { conversationTitle, messagePreview, unreadBadge } from '@/lib/conversations';
@@ -30,6 +31,7 @@ export function ConversationRow({
   viewerId: string;
 }) {
   const { t, formatLocale } = useLocale();
+  const previewId = useId();
   const title = conversationTitle(conversation, viewerId);
   const preview = messagePreview(conversation.lastMessage);
   const badge = unreadBadge(conversation);
@@ -63,6 +65,7 @@ export function ConversationRow({
     <Link
       href={`/messages/${conversation.id}`}
       aria-label={label}
+      aria-describedby={previewId}
       className="nx-focusable flex items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover"
     >
       <Avatar displayName={title} size="md" />
@@ -98,12 +101,11 @@ export function ConversationRow({
 
         <div className="mt-2 flex items-center gap-8">
           {/*
-            `title` carries the untruncated text. The preview is clipped by CSS rather than sliced in
-            JavaScript so the full string stays available to assistive technology and to a tooltip —
-            slicing would discard it, and a slice at a fixed character count also cuts multi-byte
-            characters in half.
+            Describe the focused link with this same visible preview, including the "You" prefix
+            when present. CSS clipping affects neither this description nor the tooltip.
           */}
           <p
+            id={previewId}
             title={preview}
             className={`truncate text-xs ${badge ? 'font-medium text-text' : 'text-text-muted'}`}
           >
