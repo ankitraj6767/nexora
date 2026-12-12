@@ -76,9 +76,14 @@ export default async function ContentPage() {
             : 'Publish a post, and review how your recent posts did.'
         }
         action={
-          <Link href="/content/scheduled" className="nx-btn-secondary">
-            Scheduled posts
-          </Link>
+          <div className="flex flex-wrap gap-8">
+            <Link href="/content/scheduled" className="nx-btn-secondary">
+              Scheduled posts
+            </Link>
+            <Link href="/content/archive" prefetch={false} className="nx-btn-secondary">
+              Archived posts
+            </Link>
+          </div>
         }
       />
 
