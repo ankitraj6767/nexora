@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AutoTranslateBudget,
+  TranslationRevisionCache,
   languageDisplayName,
   offersTranslation,
   providerDisplayName,
@@ -70,5 +71,40 @@ describe('AutoTranslateBudget', () => {
     };
     await Promise.all([budget.run(task), budget.run(task), budget.run(task), budget.run(task)]);
     expect(peak).toBe(2);
+  });
+});
+
+describe('TranslationRevisionCache', () => {
+  const translation = (text: string) => ({
+    text,
+    sourceLanguage: 'hi',
+    targetLanguage: 'en',
+    provider: 'fixture',
+  });
+
+  it('bounds a single edited target to 64 recent exact revisions', () => {
+    const cache = new TranslationRevisionCache();
+    for (let version = 0; version < 66; version++) {
+      cache.set(`POST:same-target:${version}`, translation(`Revision ${version}`));
+    }
+    expect(cache.get('POST:same-target:0')).toBeUndefined();
+    expect(cache.get('POST:same-target:1')).toBeUndefined();
+    expect(cache.get('POST:same-target:2')).toEqual(translation('Revision 2'));
+    expect(cache.get('POST:same-target:65')).toEqual(translation('Revision 65'));
+    expect(cache.get('POST:same-target:66')).toBeUndefined();
+  });
+
+  it('keeps a refreshed entry recent without falling back to another revision', () => {
+    const cache = new TranslationRevisionCache();
+    for (let version = 0; version < 64; version++) {
+      cache.set(`COMMENT:same-target:${version}`, translation(`Revision ${version}`));
+    }
+    cache.set('COMMENT:same-target:0', translation('Latest receipt for exact revision'));
+    cache.set('COMMENT:same-target:64', translation('Later comment'));
+    expect(cache.get('COMMENT:same-target:0')).toEqual(
+      translation('Latest receipt for exact revision'),
+    );
+    expect(cache.get('COMMENT:same-target:1')).toBeUndefined();
+    expect(cache.get('POST:same-target:0')).toBeUndefined();
   });
 });

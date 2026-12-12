@@ -5,6 +5,7 @@ import { useLocale } from '@/i18n/client';
 import type { TranslationView } from '@/lib/types';
 import {
   AutoTranslateBudget,
+  TranslationRevisionCache,
   languageDisplayName,
   offersTranslation,
   providerDisplayName,
@@ -18,8 +19,8 @@ import { useTranslationSettings } from './TranslationSettings';
  */
 const autoBudget = new AutoTranslateBudget(30, 2);
 
-/** Translations already fetched this session, so scrolling back or toggling never asks twice. */
-const fetched = new Map<string, TranslationView>();
+/** Recent exact revisions stay cached for ordinary remounts; the current view keeps its own receipt. */
+const fetched = new TranslationRevisionCache();
 
 /**
  * "See translation" around a post's or a comment's text (brief §56).
@@ -32,43 +33,62 @@ const fetched = new Map<string, TranslationView>();
  * With "Translate posts automatically" on, a surface that opts in (`automatic`) fetches the translation once the
  * text scrolls into view, within a per-session budget, and shows it with "See original" beside it.
  */
-export function Translatable({
+type TranslationTarget = {
+  targetType: 'POST' | 'COMMENT';
+  targetId: string;
+  /** The text's language tag (a comment uses the parent post's). */
+  language?: string | null;
+  /** The server's exact edit revision, including fractional precision; absent for original text. */
+  sourceRevision?: string | null;
+  /** Whether this surface translates on sight when the reader turned that on. Feeds do; threads do not. */
+  automatic?: boolean;
+  /** The original, rendered as it would be without translation. */
+  children: React.ReactNode;
+};
+
+export function Translatable(props: TranslationTarget) {
+  const key = JSON.stringify([props.targetType, props.targetId, props.sourceRevision ?? null]);
+  return <TranslationForRevision key={key} cacheKey={key} {...props} />;
+}
+
+function TranslationForRevision({
   targetType,
   targetId,
   language,
   automatic = false,
   children,
-}: {
-  targetType: 'POST' | 'COMMENT';
-  targetId: string;
-  /** The text's language tag (`PostView.language`; a comment uses its post's). */
-  language?: string | null;
-  /** Whether this surface translates on sight when the reader turned that on. Feeds do; threads do not. */
-  automatic?: boolean;
-  /** The original, rendered as it would be without translation. */
-  children: React.ReactNode;
-}) {
+  cacheKey: key,
+}: TranslationTarget & { cacheKey: string }) {
   const { t, formatLocale } = useLocale();
   const settings = useTranslationSettings();
   const offered = settings.enabled && offersTranslation(language, settings.reading);
-  const key = `${targetType}:${targetId}`;
 
   const [translation, setTranslation] = useState<TranslationView | null>(
     () => fetched.get(key) ?? null,
   );
   const [showing, setShowing] = useState<'original' | 'translation'>(() =>
-    fetched.has(key) && settings.automatic && automatic ? 'translation' : 'original',
+    fetched.get(key) && settings.automatic && automatic ? 'translation' : 'original',
   );
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const container = useRef<HTMLDivElement>(null);
   const requested = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
 
   const load = useCallback(
     async (show: boolean) => {
+      // An automatic request may have waited for a slot after this revision left the screen.
+      if (!active.current || container.current?.isConnected !== true) return;
       requested.current = true;
       setError(null);
       const result = await translateContent(targetType, targetId);
+      if (!active.current || container.current?.isConnected !== true) return;
       if (result.ok && result.translation) {
         fetched.set(key, result.translation);
         setTranslation(result.translation);

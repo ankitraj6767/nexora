@@ -509,7 +509,12 @@ function CommentItem({
 
               {interactive && body?.trim() ? (
                 <div className="mt-4">
-                  <Translatable targetType="COMMENT" targetId={comment.id} language={postLanguage}>
+                  <Translatable
+                    targetType="COMMENT"
+                    targetId={comment.id}
+                    language={postLanguage}
+                    sourceRevision={comment.editedAt}
+                  >
                     <p className="whitespace-pre-wrap text-base text-text">{body}</p>
                   </Translatable>
                 </div>

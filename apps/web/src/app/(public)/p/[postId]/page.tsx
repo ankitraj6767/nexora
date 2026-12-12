@@ -324,6 +324,7 @@ export default async function PostPage({
               targetType="POST"
               targetId={post.id}
               language={post.language}
+              sourceRevision={post.editedAt}
               automatic={!anonymous}
             >
               <PostBody body={body} entities={post.entities} linkTags={!anonymous} />

@@ -150,7 +150,13 @@ export function PostCard({ post, interactive = true }: { post: PostView; interac
       {body.trim() &&
         (interactive ? (
           // Lists translate on sight when the reader turned automatic translation on; see Translatable.
-          <Translatable targetType="POST" targetId={post.id} language={post.language} automatic>
+          <Translatable
+            targetType="POST"
+            targetId={post.id}
+            language={post.language}
+            sourceRevision={post.editedAt}
+            automatic
+          >
             <PostBody body={body} entities={post.entities} linkTags={interactive} />
           </Translatable>
         ) : (

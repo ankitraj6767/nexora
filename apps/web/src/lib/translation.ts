@@ -1,4 +1,5 @@
 import { primarySubtag } from './content-languages';
+import type { TranslationView } from './types';
 
 /**
  * "See translation" rules (brief §56), kept free of React so they can be unit-tested.
@@ -67,6 +68,26 @@ export function languageDisplayName(
     return names.of(code) ?? code;
   } catch {
     return code;
+  }
+}
+
+const MAX_CACHED_TRANSLATIONS = 64;
+
+/** Keeps recent exact revisions for this page session, never the entire edit history. */
+export class TranslationRevisionCache {
+  private readonly entries = new Map<string, TranslationView>();
+
+  get(key: string): TranslationView | undefined {
+    return this.entries.get(key);
+  }
+
+  set(key: string, value: TranslationView): void {
+    this.entries.delete(key);
+    this.entries.set(key, value);
+    if (this.entries.size > MAX_CACHED_TRANSLATIONS) {
+      const oldest = this.entries.keys().next();
+      if (!oldest.done) this.entries.delete(oldest.value);
+    }
   }
 }
 
