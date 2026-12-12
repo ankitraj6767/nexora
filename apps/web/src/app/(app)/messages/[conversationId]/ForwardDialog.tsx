@@ -37,6 +37,7 @@ export function ForwardDialog({
   const router = useRouter();
   const [targets, setTargets] = useState<ShareTarget[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [chosen, setChosen] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<{ title: string; sent: boolean }[] | null>(null);
@@ -47,22 +48,26 @@ export function ForwardDialog({
       return;
     }
     let cancelled = false;
-    void shareTargets().then((result) => {
-      if (cancelled) {
-        return;
-      }
-      if (result.ok) {
-        setTargets((result.targets ?? []).filter((target) => target.id !== conversationId));
-      } else {
-        setLoadError(result.error ?? t('messages.forwardLoadError'));
-      }
-    });
+    void shareTargets().then(
+      (result) => {
+        if (cancelled) return;
+        if (result.ok) {
+          setTargets((result.targets ?? []).filter((target) => target.id !== conversationId));
+        } else {
+          setLoadError(result.error ?? t('messages.forwardLoadError'));
+        }
+      },
+      () => {
+        if (!cancelled) setLoadError(t('messages.forwardLoadError'));
+      },
+    );
     return () => {
       cancelled = true;
     };
-  }, [open, targets, conversationId, t]);
+  }, [open, targets, conversationId, t, loadAttempt]);
 
   function close() {
+    setLoadError(null);
     setChosen([]);
     setError(null);
     setOutcomes(null);
@@ -129,7 +134,7 @@ export function ForwardDialog({
             className="nx-btn-secondary"
             onClick={() => {
               setLoadError(null);
-              setTargets(null);
+              setLoadAttempt((attempt) => attempt + 1);
             }}
           >
             {t('common.retry')}
