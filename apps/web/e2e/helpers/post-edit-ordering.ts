@@ -2,9 +2,16 @@ import { writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import type { Page, Request, Response, TestInfo } from '@playwright/test';
 
+type FailedOutcome = {
+  original: string;
+  revised: string;
+  readPersistence?: () => Promise<boolean | null>;
+};
+
 type OrderingObserver = {
   dialogHidden(): void;
   revisedVisible(): void;
+  captureFailedOutcome(outcome: FailedOutcome): Promise<void>;
   save(testInfo: TestInfo): void;
 };
 
@@ -16,7 +23,12 @@ export function observePostEditOrdering(page: Page): OrderingObserver {
     target?.protocol !== 'http:' ||
     !['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
   ) {
-    return { dialogHidden: () => {}, revisedVisible: () => {}, save: () => {} };
+    return {
+      dialogHidden: () => {},
+      revisedVisible: () => {},
+      captureFailedOutcome: async () => {},
+      save: () => {},
+    };
   }
 
   const targetOrigin = target.origin;
@@ -42,6 +54,9 @@ export function observePostEditOrdering(page: Page): OrderingObserver {
   let refreshFailed = false;
   let actionFinishedAt = -1;
   let refreshStartedAt = -1;
+  let originalVisibleAfterFailure: boolean | null = null;
+  let revisedVisibleAfterFailure: boolean | null = null;
+  let persistedRevisionMatchesAfterFailure: boolean | null = null;
   const elapsed = () => (action ? Math.round(performance.now() - actionAt) : -1);
 
   function onRequest(request: Request) {
@@ -108,6 +123,36 @@ export function observePostEditOrdering(page: Page): OrderingObserver {
     revisedVisible() {
       revisedVisibleMs = elapsed();
     },
+    async captureFailedOutcome({ original, revised, readPersistence }) {
+      // Only diagnose an already-completed synthetic save. A missing/failed save is not this case.
+      if (actionCount !== 1 || actionStatus !== 200 || actionFinishMs < 0 || actionFailed) return;
+      async function visible(text: string): Promise<boolean | null> {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            page
+              .getByText(text, { exact: true })
+              .isVisible()
+              .catch(() => null),
+            new Promise<null>((resolve) => {
+              timeout = setTimeout(() => resolve(null), 600);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+
+      [
+        originalVisibleAfterFailure,
+        revisedVisibleAfterFailure,
+        persistedRevisionMatchesAfterFailure,
+      ] = await Promise.all([
+        visible(original),
+        visible(revised),
+        readPersistence?.().catch(() => null) ?? null,
+      ]);
+    },
     save(testInfo: TestInfo) {
       page.off('request', onRequest);
       page.off('response', onResponse);
@@ -120,7 +165,7 @@ export function observePostEditOrdering(page: Page): OrderingObserver {
         writeFileSync(
           testInfo.outputPath('post-edit-ordering.json'),
           JSON.stringify({
-            schema: 1,
+            schema: 2,
             retry: testInfo.retry,
             actionCount,
             refreshCount,
@@ -135,6 +180,9 @@ export function observePostEditOrdering(page: Page): OrderingObserver {
             revisedVisibleMs,
             actionFailed,
             refreshFailed,
+            originalVisibleAfterFailure,
+            revisedVisibleAfterFailure,
+            persistedRevisionMatchesAfterFailure,
             overlapKnown,
             refreshBeforeActionFinish: overlapKnown && refreshStartedAt < actionFinishedAt,
           }) + '\n',

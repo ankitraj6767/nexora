@@ -3,6 +3,7 @@ import { createVerifiedAccount, signIn } from './helpers/account';
 import { tokenFor } from './helpers/graph';
 import { apiAs } from './helpers/api';
 import { observePostEditOrdering } from './helpers/post-edit-ordering';
+import { readFixtureRevision } from './helpers/post-edit-outcome';
 
 /**
  * Editing a post from its page: `PATCH /posts/{postId}` with only the fields that changed.
@@ -37,6 +38,7 @@ test.describe('post edit', () => {
     await dialog.getByLabel('Location').fill('Pune');
     await dialog.getByLabel('How are you feeling?').selectOption('GRATEFUL');
     const ordering = observePostEditOrdering(page);
+    let readingPersistence = false;
     try {
       await dialog.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(dialog).toBeHidden({ timeout: 15_000 });
@@ -48,6 +50,7 @@ test.describe('post edit', () => {
       await expect(page.getByText(/feeling grateful · at Pune/)).toBeVisible();
       await expect(page.getByText(/^edited/)).toBeVisible();
 
+      readingPersistence = true;
       const saved = await apiAs<{
         body: string;
         locationName?: string;
@@ -58,6 +61,25 @@ test.describe('post edit', () => {
       expect(saved.locationName).toBe('Pune');
       expect(saved.feeling).toBe('GRATEFUL');
       expect(saved.editedAt).toBeTruthy();
+    } catch (error) {
+      await ordering
+        .captureFailedOutcome({
+          original,
+          revised,
+          ...(readingPersistence
+            ? {}
+            : {
+                readPersistence: () =>
+                  readFixtureRevision(token, {
+                    id: post.id,
+                    body: revised,
+                    locationName: 'Pune',
+                    feeling: 'GRATEFUL',
+                  }),
+              }),
+        })
+        .catch(() => {});
+      throw error;
     } finally {
       ordering.save(testInfo);
     }
