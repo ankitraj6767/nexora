@@ -45,6 +45,7 @@ export function StoryInteractions({
   // The viewer reuses this component between frames. Retire each frame visit on navigation or unmount,
   // so an earlier receipt cannot touch the current draft, even after going back to the same story.
   const frameGeneration = useRef(0);
+  const replyRevision = useRef(0);
   useLayoutEffect(
     () => () => {
       frameGeneration.current += 1;
@@ -81,16 +82,27 @@ export function StoryInteractions({
     const text = reply.trim();
     if (!text) return;
     const generation = frameGeneration.current;
+    const submittedRevision = replyRevision.current;
     setError(null);
+    setSentTo(null);
     startSending(async () => {
-      const result = await replyToStory(story.id, text);
-      if (frameGeneration.current !== generation) return;
-      if (!result.ok || !result.conversationId) {
-        setError(result.error ?? t('stories.reply.failed'));
-        return;
+      try {
+        const result = await replyToStory(story.id, text);
+        if (frameGeneration.current !== generation) return;
+        if (!result.ok) {
+          setError(result.error ?? t('stories.reply.failed'));
+          return;
+        }
+        if (!result.conversationId) {
+          setError(t('stories.reply.unconfirmed'));
+          return;
+        }
+        // The receipt only clears the submitted draft, not a subsequent edit with the same text.
+        if (replyRevision.current === submittedRevision) setReply('');
+        setSentTo(result.conversationId);
+      } catch {
+        if (frameGeneration.current === generation) setError(t('stories.reply.unconfirmed'));
       }
-      setReply('');
-      setSentTo(result.conversationId);
     });
   };
 
@@ -132,7 +144,10 @@ export function StoryInteractions({
           value={reply}
           maxLength={1000}
           placeholder={t('stories.reply.placeholder')}
-          onChange={(event) => setReply(event.target.value)}
+          onChange={(event) => {
+            replyRevision.current += 1;
+            setReply(event.target.value);
+          }}
           onFocus={() => onFocusChange?.(true)}
           onBlur={() => onFocusChange?.(false)}
         />

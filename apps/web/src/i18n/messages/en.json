@@ -1153,7 +1153,8 @@
       "sent": "Reply sent.",
       "viewInChat": "View in chat",
       "empty": "Write a reply first.",
-      "failed": "We could not send your reply. Try again."
+      "failed": "We could not send your reply. Try again.",
+      "unconfirmed": "We couldn’t confirm whether your reply was sent. Check the conversation before sending it again."
     },
     "poll": {
       "label": "Poll: {question}",
