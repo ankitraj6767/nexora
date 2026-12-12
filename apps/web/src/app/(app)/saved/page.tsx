@@ -52,6 +52,13 @@ export default async function SavedPage({
     Boolean(c.name),
   );
 
+  const nextHref = page?.nextCursor
+    ? `/saved?${new URLSearchParams({
+        ...(collection ? { collection } : {}),
+        cursor: page.nextCursor,
+      }).toString()}`
+    : null;
+
   return (
     <div className="space-y-16">
       <header>
@@ -100,43 +107,45 @@ export default async function SavedPage({
 
       {page?.items.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">{t('saved.emptyTitle')}</h2>
-          <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">{t('saved.emptyBody')}</p>
-          <Link href="/feed" className="nx-btn-secondary mt-16">
-            {t('saved.backToFeed')}
-          </Link>
+          <h2 className="text-lg">{t(nextHref ? 'feed.emptyPage' : 'saved.emptyTitle')}</h2>
+          {nextHref ? null : (
+            <>
+              <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
+                {t('saved.emptyBody')}
+              </p>
+              <Link href="/feed" className="nx-btn-secondary mt-16">
+                {t('saved.backToFeed')}
+              </Link>
+            </>
+          )}
         </div>
       ) : null}
 
       {page && page.items.length > 0 ? (
-        <>
-          <ul className="space-y-16">
-            {page.items.map((post) => (
-              <li key={post.id} className="space-y-4">
-                <PostCard post={post} />
-                <div className="flex justify-end px-4">
-                  <UnsaveButton postId={post.id} />
-                </div>
-              </li>
-            ))}
-          </ul>
+        <ul className="space-y-16">
+          {page.items.map((post) => (
+            <li key={post.id} className="space-y-4">
+              <PostCard post={post} />
+              <div className="flex justify-end px-4">
+                <UnsaveButton postId={post.id} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
-          {page.nextCursor ? (
-            <div className="flex justify-center pb-32">
-              <Link
-                href={`/saved?${new URLSearchParams({
-                  ...(collection ? { collection } : {}),
-                  cursor: page.nextCursor,
-                }).toString()}`}
-                className="nx-btn-secondary"
-              >
-                {t('saved.showOlder')}
-              </Link>
-            </div>
-          ) : (
-            <p className="pb-32 text-center text-sm text-text-muted">{t('saved.end')}</p>
-          )}
-        </>
+      {nextHref ? (
+        <div className="flex justify-center pb-32">
+          <Link
+            href={nextHref}
+            prefetch={page?.items.length === 0 ? false : undefined}
+            className="nx-btn-secondary"
+          >
+            {t('saved.showOlder')}
+          </Link>
+        </div>
+      ) : page && page.items.length > 0 ? (
+        <p className="pb-32 text-center text-sm text-text-muted">{t('saved.end')}</p>
       ) : null}
     </div>
   );
