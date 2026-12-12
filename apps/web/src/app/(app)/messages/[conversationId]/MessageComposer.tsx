@@ -67,6 +67,7 @@ export function MessageComposer({
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const composing = useRef(false);
   const lastTypingSentAt = useRef(0);
   const router = useRouter();
   const { track } = useAnalytics();
@@ -178,7 +179,18 @@ export function MessageComposer({
             signalTyping();
           }
         }}
+        onCompositionStart={() => {
+          composing.current = true;
+        }}
+        onCompositionEnd={() => {
+          composing.current = false;
+        }}
+        onBlur={() => {
+          composing.current = false;
+        }}
         onKeyDown={(event) => {
+          // Enter can confirm an input method's composition rather than send the message.
+          if (event.nativeEvent.isComposing || composing.current) return;
           if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
             submit();
