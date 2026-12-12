@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import en from '@/i18n/messages/en.json';
 import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
+import * as conversationSearch from '@/lib/conversation-search';
 import { ApiError } from '@/lib/api';
 import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
 import * as inboxNavigation from '@/lib/inbox-navigation';
@@ -64,12 +65,14 @@ function fixture({
   rows = [],
   readOnly = false,
   denied = false,
+  firstContact,
 }: {
   before?: string;
   locale?: 'en' | 'hi';
   rows?: MessageView[];
   readOnly?: boolean;
   denied?: boolean;
+  firstContact?: ConversationView['request'];
 }) {
   const notFound = vi.fn((): never => {
     throw new Error('Synthetic not found');
@@ -78,7 +81,9 @@ function fixture({
   const api = vi.fn((path: string): Promise<unknown> => {
     switch (path) {
       case endpoint:
-        return denied ? Promise.reject(notAvailable) : Promise.resolve({ ...base, readOnly });
+        return denied
+          ? Promise.reject(notAvailable)
+          : Promise.resolve({ ...base, readOnly, request: firstContact });
       case historyPath:
         return Promise.resolve(rows);
       case endpoint + '/typing':
@@ -99,6 +104,7 @@ function fixture({
     },
     'next/navigation': { notFound },
     '@/lib/inbox-navigation': inboxNavigation,
+    '@/lib/conversation-search': conversationSearch,
     '@/lib/api': { api, ApiError },
     '@/lib/conversations': { conversationTitle, otherParticipants, participantName },
     '@/lib/meta': { getMetaConfig: () => Promise.resolve(null) },
@@ -180,3 +186,24 @@ it('keeps a refused conversation not found instead of giving it a recovery link'
   expect(notFound).toHaveBeenCalledExactlyOnceWith();
   expect(api.mock.calls).toEqual(expectedReads);
 });
+
+it('gives an existing authorized thread a non-prefetched search link without reading any messages anew', async () => {
+  const f = fixture({});
+  const html = await f.render();
+  expect(html).toContain(
+    `href="${conversationSearch.conversationSearchHref(id)}" class="nx-btn-secondary inline-flex" data-fixture-no-prefetch="true">${f.t('messages.searchInConversation')}`,
+  );
+  expect(f.api.mock.calls).toEqual(f.expectedReads);
+});
+
+it.each([true, false])(
+  'does not expose the sender-side pending distinction (recipient=%s)',
+  async (incoming) => {
+    const f = fixture({
+      firstContact: { requestId: 'fixture-request', incoming, state: 'PENDING' },
+    });
+    const html = await f.render();
+    expect(html.includes(conversationSearch.conversationSearchHref(id))).toBe(!incoming);
+    expect(f.api.mock.calls).toEqual(f.expectedReads);
+  },
+);

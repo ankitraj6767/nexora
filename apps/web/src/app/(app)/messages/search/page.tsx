@@ -1,7 +1,12 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { MessageView, Page } from '@/lib/types';
+import type { ConversationView, MessageView, Page } from '@/lib/types';
+import {
+  canSearchConversation,
+  conversationSearchHref,
+  messageSearchConversationId,
+} from '@/lib/conversation-search';
 import { relativeTime } from '@/lib/format';
 import { getFormatLocale, getT } from '@/i18n/server';
 import { NOINDEX } from '@/lib/seo';
@@ -26,31 +31,72 @@ const MAX_QUERY = 200;
 export default async function MessageSearchPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; cursor?: string }>;
+  searchParams: Promise<{
+    q?: string | string[];
+    cursor?: string | string[];
+    conversationId?: string | string[];
+  }>;
 }) {
-  const { q = '', cursor } = await searchParams;
+  const { q, cursor: requestedCursor, conversationId: requestedConversation } = await searchParams;
   const t = await getT();
   const locale = await getFormatLocale();
-  const query = q.trim().slice(0, MAX_QUERY);
+  const query = typeof q === 'string' ? q.trim().slice(0, MAX_QUERY) : '';
+  const cursor = typeof requestedCursor === 'string' ? requestedCursor : undefined;
+  const scoped = requestedConversation !== undefined;
+  const conversationId = messageSearchConversationId(requestedConversation);
+  let scopeUnavailable =
+    scoped && (!conversationId || Array.isArray(q) || Array.isArray(requestedCursor));
+  let scopedVerified = false;
+
+  // Merely opening the blank form does not read the conversation or its messages.
+  if (conversationId && !scopeUnavailable && query !== '') {
+    try {
+      const context = await api<Pick<ConversationView, 'id' | 'request'>>(
+        `/api/v1/conversations/${conversationId}`,
+      );
+      scopedVerified = canSearchConversation(context, conversationId);
+    } catch {
+      // The exact scope is unavailable; don't fall back to global search or display metadata.
+    }
+    scopeUnavailable = !scopedVerified;
+  }
 
   let page: Page<MessageView> | null = null;
   let error: string | null = null;
-  if (query !== '') {
+  if (!scopeUnavailable && query !== '') {
     const params = new URLSearchParams({ q: query, limit: '20' });
-    if (cursor) {
-      params.set('cursor', cursor);
-    }
+    if (conversationId) params.set('conversationId', conversationId);
+    if (cursor) params.set('cursor', cursor);
     try {
-      page = await api<Page<MessageView>>(`/api/v1/messages/search?${params}`);
+      const results = await api<Page<MessageView>>(`/api/v1/messages/search?${params}`);
+      if (
+        conversationId &&
+        (!Array.isArray(results?.items) ||
+          results.items.some((message) => message?.conversationId !== conversationId))
+      ) {
+        scopeUnavailable = true;
+      } else {
+        page = results;
+      }
     } catch (caught) {
-      error =
-        caught instanceof ApiError && caught.status === 429
-          ? t('messages.searchRateLimited')
-          : caught instanceof ApiError
-            ? caught.message
-            : t('messages.searchError');
+      if (conversationId && caught instanceof ApiError && [401, 403, 404].includes(caught.status)) {
+        scopeUnavailable = true;
+      } else {
+        error =
+          caught instanceof ApiError && caught.status === 429
+            ? t('messages.searchRateLimited')
+            : caught instanceof ApiError && !scoped
+              ? caught.message
+              : t('messages.searchError');
+      }
     }
   }
+
+  const backToThread = scopedVerified && !scopeUnavailable && conversationId;
+  const searchHref = (at?: string) =>
+    conversationId
+      ? conversationSearchHref(conversationId, query, at)
+      : `/messages/search?q=${encodeURIComponent(query)}${at ? `&cursor=${encodeURIComponent(at)}` : ''}`;
 
   // Projecting a cursor window may leave no visible rows even when there is another page.
   const returnedCursor = page?.nextCursor;
@@ -66,45 +112,60 @@ export default async function MessageSearchPage({
   return (
     <section aria-labelledby="message-search-heading" className="space-y-16">
       <div className="flex items-center gap-12">
-        <Link href="/messages" className="nx-btn-ghost px-8" aria-label={t('messages.backToInbox')}>
+        <Link
+          href={backToThread ? `/messages/${backToThread}` : '/messages'}
+          prefetch={scoped ? false : undefined}
+          className="nx-btn-ghost px-8"
+          aria-label={t(backToThread ? 'messages.backToConversation' : 'messages.backToInbox')}
+        >
           <span aria-hidden="true" className="inline-block rtl:-scale-x-100">
             ←
           </span>
         </Link>
         <h1 id="message-search-heading" className="text-xl font-bold text-text">
-          {t('messages.searchTitle')}
+          {t(scoped ? 'messages.searchInConversation' : 'messages.searchTitle')}
         </h1>
       </div>
 
-      <form role="search" action="/messages/search" method="get" className="flex gap-8">
-        <label htmlFor="message-search-q" className="sr-only">
-          {t('messages.searchLabel')}
-        </label>
-        <input
-          id="message-search-q"
-          name="q"
-          type="search"
-          defaultValue={query}
-          maxLength={MAX_QUERY}
-          required
-          autoComplete="off"
-          placeholder={t('messages.searchPlaceholder')}
-          className="nx-input flex-1"
-        />
-        <button type="submit" className="nx-btn-primary">
-          {t('messages.searchSubmit')}
-        </button>
-      </form>
+      {scopeUnavailable ? (
+        <div role="alert" className="nx-card p-24 text-center">
+          {t('messages.searchConversationUnavailable')}
+        </div>
+      ) : (
+        <form role="search" action="/messages/search" method="get" className="flex gap-8">
+          {conversationId ? (
+            <input type="hidden" name="conversationId" value={conversationId} />
+          ) : null}
+          <label htmlFor="message-search-q" className="sr-only">
+            {t('messages.searchLabel')}
+          </label>
+          <input
+            id="message-search-q"
+            name="q"
+            type="search"
+            defaultValue={query}
+            maxLength={MAX_QUERY}
+            required
+            autoComplete="off"
+            placeholder={t('messages.searchPlaceholder')}
+            className="nx-input flex-1"
+          />
+          <button type="submit" className="nx-btn-primary">
+            {t('messages.searchSubmit')}
+          </button>
+        </form>
+      )}
 
-      {query === '' ? (
+      {scopeUnavailable ? null : query === '' ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">
-          {t('messages.searchHint')}
+          {t(scoped ? 'messages.searchConversationHint' : 'messages.searchHint')}
         </p>
       ) : error ? (
         <div className="nx-card p-24 text-center" role="alert">
           <p className="text-sm text-text">{error}</p>
           <Link
-            href={`/messages/search?q=${encodeURIComponent(query)}`}
+            href={searchHref()}
+            prefetch={scoped ? false : undefined}
             className="nx-btn-secondary mt-16"
           >
             {t('common.retry')}
@@ -130,6 +191,7 @@ export default async function MessageSearchPage({
               <li key={message.id}>
                 <Link
                   href={`/messages/${message.conversationId}`}
+                  prefetch={scoped ? false : undefined}
                   className="nx-focusable block p-12 transition-colors duration-fast hover:bg-surface-hover"
                 >
                   <span className="flex items-baseline gap-8">
@@ -158,11 +220,7 @@ export default async function MessageSearchPage({
 
       {nextCursor ? (
         <nav aria-label={t('messages.pagination')} className="flex justify-center">
-          <Link
-            href={`/messages/search?q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(nextCursor)}`}
-            prefetch={false}
-            className="nx-btn-secondary"
-          >
+          <Link href={searchHref(nextCursor)} prefetch={false} className="nx-btn-secondary">
             {t('messages.searchMore')}
           </Link>
         </nav>

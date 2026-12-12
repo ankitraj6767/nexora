@@ -9,6 +9,11 @@ import {
   conversationFromInboxHref,
   inboxReturnHref,
 } from '@/lib/inbox-navigation';
+import {
+  canSearchConversation,
+  conversationSearchHref,
+  messageSearchConversationId,
+} from '@/lib/conversation-search';
 import { getMetaConfig } from '@/lib/meta';
 import { Avatar } from '../../Avatar';
 import { MessageBubble } from './MessageBubble';
@@ -118,6 +123,8 @@ export default async function ConversationPage({
       ? conversation.request
       : undefined;
 
+  const searchConversationId = messageSearchConversationId(conversation.id);
+
   const typingNames = typing.userIds
     .map((id) => others.find((participant) => participant.userId === id))
     .filter((participant): participant is NonNullable<typeof participant> => Boolean(participant))
@@ -184,6 +191,16 @@ export default async function ConversationPage({
           </Link>
         )}
       </header>
+
+      {searchConversationId && canSearchConversation(conversation, searchConversationId) ? (
+        <Link
+          href={conversationSearchHref(searchConversationId)}
+          prefetch={false}
+          className="nx-btn-secondary inline-flex"
+        >
+          {t('messages.searchInConversation')}
+        </Link>
+      ) : null}
 
       {/*
         A count, never names. `omittedMembers` tells us how many accounts refused the add; naming them

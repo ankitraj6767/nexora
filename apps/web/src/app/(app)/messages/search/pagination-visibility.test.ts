@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import en from '@/i18n/messages/en.json';
 import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
+import * as conversationSearch from '@/lib/conversation-search';
 import { relativeTime } from '@/lib/format';
 
 type SearchPage = typeof import('./page').default;
@@ -39,23 +40,10 @@ const load = compileFunction(outputText, ['exports', 'require']) as (
   require: (name: string) => unknown,
 ) => void;
 
-async function render(
-  opts: {
-    head?: boolean;
-    items?: (typeof row)[];
-    nextCursor?: unknown;
-    locale?: Locale;
-    noQuery?: boolean;
-    unavailable?: boolean;
-  } = {},
-) {
-  const locale = opts.locale ?? 'en';
+type SearchParams = Awaited<Parameters<SearchPage>[0]['searchParams']>;
+
+async function renderRoute(params: SearchParams, locale: Locale, api: (path: string) => unknown) {
   const t = createTranslator(locale, locale === 'en' ? en : hi);
-  const params = opts.noQuery ? {} : { q, cursor: opts.head ? undefined : current };
-  const api = vi.fn(() => {
-    if (opts.unavailable) return Promise.reject(new FixtureApiError('Search unavailable'));
-    return Promise.resolve({ items: opts.items ?? [], nextCursor: opts.nextCursor });
-  });
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -63,6 +51,7 @@ async function render(
       default: ({ children, prefetch, ...props }: { children?: ReactNode; prefetch?: boolean }) =>
         createElement('a', { ...props, 'data-prefetch': String(prefetch) }, children),
     },
+    '@/lib/conversation-search': conversationSearch,
     '@/lib/api': { api, ApiError: FixtureApiError },
     '@/lib/format': { relativeTime },
     '@/lib/seo': { NOINDEX: { index: false } },
@@ -76,7 +65,29 @@ async function render(
     if (!(name in dependencies)) throw new Error('Unexpected search dependency');
     return dependencies[name];
   });
-  const html = renderToStaticMarkup(await page.default({ searchParams: Promise.resolve(params) }));
+  return {
+    html: renderToStaticMarkup(await page.default({ searchParams: Promise.resolve(params) })),
+    t,
+  };
+}
+
+async function render(
+  opts: {
+    head?: boolean;
+    items?: (typeof row)[];
+    nextCursor?: unknown;
+    locale?: Locale;
+    noQuery?: boolean;
+    unavailable?: boolean;
+  } = {},
+) {
+  const locale = opts.locale ?? 'en';
+  const params = opts.noQuery ? {} : { q, cursor: opts.head ? undefined : current };
+  const api = vi.fn(() => {
+    if (opts.unavailable) return Promise.reject(new FixtureApiError('Search unavailable'));
+    return Promise.resolve({ items: opts.items ?? [], nextCursor: opts.nextCursor });
+  });
+  const { html, t } = await renderRoute(params, locale, api);
   const req = new URLSearchParams({ q, limit: '20' });
   if (!opts.head) req.set('cursor', current);
   expect(api.mock.calls).toEqual(opts.noQuery ? [] : [[`/api/v1/messages/search?${req}`]]);
@@ -144,3 +155,160 @@ describe('message search visible results and continuation', () => {
     expect(idle.html).not.toContain(idle.t('messages.searchMore'));
   });
 });
+
+const verifiedId = '0191bedb-95c0-7000-8000-000000000021';
+const verifiedRead = `/api/v1/conversations/${verifiedId}`;
+const verifiedContext = { id: verifiedId, title: 'Synthetic private context title' };
+const scopedHref = (query?: string, cursor?: string) =>
+  conversationSearch.conversationSearchHref(verifiedId, query, cursor).replaceAll('&', '&amp;');
+const exactSearch = (cursor?: string) => {
+  const params = new URLSearchParams({ q, limit: '20', conversationId: verifiedId });
+  if (cursor) params.set('cursor', cursor);
+  return `/api/v1/messages/search?${params}`;
+};
+
+it.each(['en', 'hi'] as const)(
+  'keeps the blank scoped form generic and makes no data reads (%s)',
+  async (locale) => {
+    const read = vi.fn();
+    const { html, t } = await renderRoute({ conversationId: verifiedId }, locale, read);
+    expect(html).toContain(t('messages.searchInConversation'));
+    expect(html).toContain(t('messages.searchConversationHint'));
+    expect(html).toContain(`name="conversationId" value="${verifiedId}"`);
+    expect(html).not.toContain(t('messages.backToConversation'));
+    expect(html).not.toContain('name="cursor"');
+    expect(read).not.toHaveBeenCalled();
+  },
+);
+
+it('authorizes the exact scope, shows only its matching message and keeps its query and next cursor', async () => {
+  const read = vi.fn((path: string) => {
+    if (path === verifiedRead) return Promise.resolve(verifiedContext);
+    if (path === exactSearch(current))
+      return Promise.resolve({
+        items: [{ ...row, conversationId: verifiedId }],
+        nextCursor: older,
+      });
+    throw new Error('Unexpected scoped fixture query');
+  });
+  const { html, t } = await renderRoute(
+    { conversationId: verifiedId, q, cursor: current },
+    'en',
+    read,
+  );
+  expect(read.mock.calls).toEqual([[verifiedRead], [exactSearch(current)]]);
+  expect(html).toContain(row.body);
+  expect(html).toContain(scopedHref(q, older));
+  expect(html).toContain(`aria-label="${t('messages.backToConversation')}"`);
+  expect(html).toContain(`href="/messages/${verifiedId}"`);
+  expect(html).toContain(`data-prefetch="false">${t('messages.searchMore')}</a>`);
+  expect(html).not.toContain(verifiedContext.title);
+  expect(html).not.toContain('name="cursor"');
+});
+
+it.each([
+  {},
+  { id: verifiedId, request: { incoming: true, state: 'PENDING' } },
+  { id: verifiedId, request: { incoming: 'unknown', state: 'PENDING' } },
+  new FixtureApiError('Synthetic denied detail'),
+])(
+  'fails closed on unconfirmed membership or an incoming request without disclosing it',
+  async (context) => {
+    const read = vi.fn((path: string) => {
+      if (path !== verifiedRead) throw new Error('Only context may be read');
+      return context instanceof Error ? Promise.reject(context) : Promise.resolve(context);
+    });
+    const { html, t } = await renderRoute({ conversationId: verifiedId, q }, 'en', read);
+    expect(read.mock.calls).toEqual([[verifiedRead]]);
+    expect(html).toContain(t('messages.searchConversationUnavailable'));
+    expect(html).not.toContain(t('messages.backToConversation'));
+    expect(html).not.toContain('Synthetic denied detail');
+    expect(html).not.toContain('role="search"');
+    expect(html).not.toContain(row.body);
+  },
+);
+
+it.each([
+  { conversationId: '' },
+  { conversationId: [verifiedId, verifiedId] },
+  { conversationId: verifiedId, q: [q, q] },
+  { conversationId: verifiedId, cursor: [current, current] },
+])(
+  'never falls back to a global read for a malformed or repeated scoped request',
+  async (params) => {
+    const read = vi.fn();
+    const { html, t } = await renderRoute({ q, ...params }, 'en', read);
+    expect(read).not.toHaveBeenCalled();
+    expect(html).toContain(t('messages.searchConversationUnavailable'));
+    expect(html).not.toContain('role="search"');
+  },
+);
+
+it.each(['PENDING', 'ACCEPTED'] as const)(
+  'does not distinguish sender-facing %s contact state',
+  async (state) => {
+    const read = vi.fn((path: string) => {
+      if (path === verifiedRead)
+        return Promise.resolve({
+          ...verifiedContext,
+          request: { incoming: false, state },
+        });
+      if (path === exactSearch()) return Promise.resolve({ items: [], nextCursor: null });
+      throw new Error('Unexpected scoped fixture query');
+    });
+    const { html, t } = await renderRoute({ conversationId: verifiedId, q }, 'en', read);
+    expect(read.mock.calls).toEqual([[verifiedRead], [exactSearch()]]);
+    expect(html).toContain(t('messages.searchEmpty', { query: q }));
+    expect(html).not.toContain(t('messages.searchConversationUnavailable'));
+    expect(html).not.toContain(state);
+  },
+);
+
+it('leaves cross-scope cursor rejection to the native read, with only a scoped restart link', async () => {
+  const outOfScopeFixture = 'fixture-bound-to-another-conversation';
+  const read = vi.fn((path: string) => {
+    if (path === verifiedRead) return Promise.resolve(verifiedContext);
+    if (path === exactSearch(outOfScopeFixture)) {
+      const error = new FixtureApiError('Synthetic opaque server rejection detail');
+      error.status = 400;
+      return Promise.reject(error);
+    }
+    throw new Error('Unexpected scoped fixture query');
+  });
+  const { html, t } = await renderRoute(
+    {
+      conversationId: verifiedId,
+      q,
+      cursor: outOfScopeFixture,
+    },
+    'en',
+    read,
+  );
+  expect(read.mock.calls).toEqual([[verifiedRead], [exactSearch(outOfScopeFixture)]]);
+  expect(html).toContain(scopedHref(q));
+  expect(html).toContain(escapeMarkupText(t('messages.searchError')));
+  expect(html).not.toContain(outOfScopeFixture);
+  expect(html).not.toContain('Synthetic opaque server rejection detail');
+  expect(html).not.toContain(t('messages.searchMore'));
+});
+
+it.each([403, 404])(
+  'does not render previously matched context after final search refusal (%s)',
+  async (status) => {
+    const read = vi.fn((path: string) => {
+      if (path === verifiedRead) return Promise.resolve(verifiedContext);
+      if (path === exactSearch()) {
+        const error = new FixtureApiError('Synthetic opaque server rejection detail');
+        error.status = status;
+        return Promise.reject(error);
+      }
+      throw new Error('Unexpected scoped fixture query');
+    });
+    const { html, t } = await renderRoute({ conversationId: verifiedId, q }, 'en', read);
+    expect(read.mock.calls).toEqual([[verifiedRead], [exactSearch()]]);
+    expect(html).toContain(t('messages.searchConversationUnavailable'));
+    expect(html).not.toContain(verifiedContext.title);
+    expect(html).not.toContain(t('messages.backToConversation'));
+    expect(html).not.toContain('role="search"');
+  },
+);
