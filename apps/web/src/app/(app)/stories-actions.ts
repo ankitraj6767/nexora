@@ -300,7 +300,7 @@ export async function setStoryReaction(
 /** One page of the caller's own archive — `GET /stories/archive`, newest first, cursor-paged. */
 export async function storyArchivePage(
   cursor?: string,
-): Promise<Result<{ items: StoryView[]; nextCursor?: string }>> {
+): Promise<Result<{ items: StoryView[]; nextCursor?: string; accessDenied?: true }>> {
   if (cursor && !CURSOR.test(cursor)) {
     return { ok: false, error: (await getT())('stories.archive.loadError') };
   }
@@ -310,6 +310,9 @@ export async function storyArchivePage(
     );
     return { ok: true, items: page.items, nextCursor: page.nextCursor ?? undefined };
   } catch (error) {
+    if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+      return { ...(await failure(error, 'stories.archive.loadError')), accessDenied: true };
+    }
     return failure(error, 'stories.archive.loadError');
   }
 }

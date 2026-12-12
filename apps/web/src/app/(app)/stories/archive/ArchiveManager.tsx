@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useId, useState, useTransition } from 'react';
+import { useId, useRef, useState, useTransition } from 'react';
 import { useLocale } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
@@ -53,6 +53,8 @@ export function ArchiveManager({
   const [cursor, setCursor] = useState<string | undefined>(initialCursor);
   const [pageError, setPageError] = useState<string | null>(null);
   const [loadingMore, startLoadingMore] = useTransition();
+  const [archiveDenied, setArchiveDenied] = useState<string | null>(null);
+  const loadingPage = useRef(false);
 
   const [highlights, setHighlights] = useState<StoryHighlightView[] | null>(initialHighlights);
   const [highlightsError, setHighlightsError] = useState<string | null>(null);
@@ -64,16 +66,35 @@ export function ArchiveManager({
   const ownerId = stories[0]?.authorId ?? highlights?.[0]?.ownerId;
 
   const loadMore = () => {
-    if (!cursor) return;
+    if (!cursor || loadingMore || loadingPage.current || archiveDenied) return;
+    const requestedCursor = cursor;
+    loadingPage.current = true;
     setPageError(null);
     startLoadingMore(async () => {
-      const result = await storyArchivePage(cursor);
-      if (!result.ok) {
-        setPageError(result.error ?? t('stories.archive.loadError'));
-        return;
+      try {
+        const result = await storyArchivePage(requestedCursor);
+        if (result.accessDenied) {
+          setStories([]);
+          setHighlights(null);
+          setSelected([]);
+          setCursor(undefined);
+          setDialogOpen(false);
+          setArchiveDenied(result.error ?? t('stories.archive.loadError'));
+          return;
+        }
+        if (!result.ok) {
+          setPageError(result.error ?? t('stories.archive.loadError'));
+          return;
+        }
+        setStories((current) => [...current, ...(result.items ?? [])]);
+        setCursor(result.nextCursor);
+      } catch {
+        // A rejected read action did not return an outcome. Keep the last confirmed selection and
+        // exact cursor, without replaying it automatically or letting it reach the route boundary.
+        setPageError(t('stories.archive.loadError'));
+      } finally {
+        loadingPage.current = false;
       }
-      setStories((current) => [...current, ...(result.items ?? [])]);
-      setCursor(result.nextCursor);
     });
   };
 
@@ -136,6 +157,14 @@ export function ArchiveManager({
       setStatus(t('stories.highlights.created'));
     });
   };
+
+  if (archiveDenied) {
+    return (
+      <div role="alert" className="nx-card p-24 text-center">
+        <p className="text-base text-text">{archiveDenied}</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-24">
@@ -240,22 +269,20 @@ export function ArchiveManager({
         )}
 
         {pageError ? (
-          <div role="alert" className="space-y-8 text-center">
-            <p className="text-sm text-text">{pageError}</p>
-            <button type="button" className="nx-btn-secondary" onClick={loadMore}>
-              {t('common.retry')}
-            </button>
-          </div>
+          <p role="alert" className="text-center text-sm text-text">
+            {pageError}
+          </p>
         ) : null}
-        {cursor && !pageError ? (
+        {cursor ? (
           <div className="text-center">
             <button
               type="button"
               className="nx-btn-secondary"
-              disabled={loadingMore}
+              aria-disabled={loadingMore}
+              aria-busy={loadingMore}
               onClick={loadMore}
             >
-              {loadingMore ? t('common.loading') : t('stories.loadMore')}
+              {t(loadingMore ? 'common.loading' : pageError ? 'common.retry' : 'stories.loadMore')}
             </button>
           </div>
         ) : null}

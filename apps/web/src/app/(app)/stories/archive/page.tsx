@@ -60,6 +60,7 @@ export default async function StoryArchivePage() {
         </div>
       ) : (
         <ArchiveManager
+          key={me?.userId ?? 'archive-no-confirmed-viewer'}
           initialStories={initial.items}
           initialCursor={initial.nextCursor}
           initialHighlights={highlights}
