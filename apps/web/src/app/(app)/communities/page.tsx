@@ -233,13 +233,18 @@ export default async function CommunitiesPage({
 async function Header() {
   const t = await getT();
   return (
-    <div className="flex items-center gap-12">
+    <div className="flex flex-wrap items-center gap-12">
       <h1 id="communities-heading" className="text-xl font-bold text-text">
         {t('nav.communities')}
       </h1>
-      <Link href="/communities/new" className="nx-btn-primary ms-auto">
-        {t('communities.createButton')}
-      </Link>
+      <div className="ms-auto flex flex-wrap items-center gap-8">
+        <Link href="/communities/pending" prefetch={false} className="nx-btn-secondary">
+          {t('communities.pendingPosts.title')}
+        </Link>
+        <Link href="/communities/new" className="nx-btn-primary">
+          {t('communities.createButton')}
+        </Link>
+      </div>
     </div>
   );
 }

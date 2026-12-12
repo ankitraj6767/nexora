@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { createCommunityPost } from '@/app/(app)/communities/community-actions';
@@ -43,7 +44,7 @@ export function CommunityComposer({
 }) {
   const t = useT();
   const [body, setBody] = useState('');
-  const [outcome, setOutcome] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<'pending' | 'posted' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, setPending] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -107,9 +108,7 @@ export function CommunityComposer({
               );
             }
             setBody((current) => (current === body ? '' : current));
-            setOutcome(
-              result.pendingApproval ? t('communities.post.pending') : t('communities.post.posted'),
-            );
+            setOutcome(result.pendingApproval ? 'pending' : 'posted');
             router.refresh();
           } catch {
             uncertain();
@@ -166,8 +165,18 @@ export function CommunityComposer({
 
         {outcome ? (
           <p aria-live="polite" className="text-xs text-text-muted">
-            {outcome}
+            {outcome === 'pending' ? t('communities.post.pending') : t('communities.post.posted')}
           </p>
+        ) : null}
+
+        {outcome === 'pending' ? (
+          <Link
+            href="/communities/pending"
+            prefetch={false}
+            className="nx-focusable rounded-sm text-xs underline"
+          >
+            {t('communities.pendingPosts.title')}
+          </Link>
         ) : null}
 
         {error ? (

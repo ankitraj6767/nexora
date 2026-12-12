@@ -2401,6 +2401,13 @@
     "send": "Send appeal"
   },
   "communities": {
+    "pendingPosts": {
+      "title": "Your pending community posts",
+      "lead": "Your recent community posts that are still waiting for review. This list does not show decisions.",
+      "unavailable": "We couldn’t load your pending community posts.",
+      "empty": "No pending community posts to show.",
+      "noText": "Post without text"
+    },
     "backToCommunity": "Back to the community",
     "actionFailed": "That did not work.",
     "keep": "Keep",
