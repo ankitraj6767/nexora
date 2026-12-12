@@ -40,28 +40,31 @@ function httpsUrl(value: string | undefined): URL | null {
 
 export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
   const t = useT();
-  const [imageFailed, setImageFailed] = useState(false);
+  const [failedImage, setFailedImage] = useState<string | null>(null);
   const saving = useDataSaver();
   const imageRef = useRef<HTMLImageElement>(null);
-  // Listened for rather than passed as `onError`, and checked once on mount: an image that failed before
-  // hydration has already fired its event, and would otherwise stay a broken frame.
+  const link = httpsUrl(preview.url);
+  const imageHref = link && !saving ? httpsUrl(preview.imageUrl)?.href : undefined;
+  const image = imageHref === failedImage ? undefined : imageHref;
+
+  // Handle failures before hydration as well as errors from newly eligible images. A late event
+  // from a previously detached element must not affect the current resource.
   useEffect(() => {
-    const image = imageRef.current;
-    if (!image) {
-      return;
-    }
-    const fail = () => setImageFailed(true);
-    if (image.complete && image.naturalWidth === 0) {
+    const element = imageRef.current;
+    if (!image || !element) return;
+    const fail = () => {
+      if (imageRef.current === element) setFailedImage(image);
+    };
+    if (element.complete && element.naturalWidth === 0) {
       fail();
     }
-    image.addEventListener('error', fail);
-    return () => image.removeEventListener('error', fail);
-  }, []);
-  const link = httpsUrl(preview.url);
+    element.addEventListener('error', fail);
+    return () => element.removeEventListener('error', fail);
+  }, [image]);
+
   if (!link) {
     return null;
   }
-  const image = imageFailed || saving ? null : httpsUrl(preview.imageUrl);
   const host = link.hostname.replace(/^www\./, '');
   const siteName = preview.siteName?.trim();
   const site = siteName?.length ? siteName : host;
@@ -78,7 +81,8 @@ export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
       {image ? (
         // eslint-disable-next-line @next/next/no-img-element -- arbitrary third-party hosts; see above.
         <img
-          src={image.href}
+          key={image}
+          src={image}
           alt=""
           loading="lazy"
           decoding="async"
