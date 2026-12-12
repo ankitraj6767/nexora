@@ -1,6 +1,8 @@
 'use client';
 
-import { useCallback, useState, useTransition } from 'react';
+import Link from 'next/link';
+import { unstable_rethrow } from 'next/navigation';
+import { useCallback, useRef, useState, useTransition } from 'react';
 import { SingleMediaPicker, type PickedMedia } from '../../SingleMediaPicker';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
@@ -23,7 +25,9 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
   const [caption, setCaption] = useState('');
   const [audience, setAudience] = useState('FOLLOWERS');
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [pending, startTransition] = useTransition();
+  const submitState = useRef<'idle' | 'pending' | 'unconfirmed'>('idle');
   const [stickers, setStickers] = useState<StickerPayloadDraft[]>([]);
   const [stickersValid, setStickersValid] = useState(true);
 
@@ -38,23 +42,35 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
   }, []);
 
   const share = () => {
-    if (!picked) {
+    if (!picked || uploading || !stickersValid || pending || submitState.current !== 'idle') {
       return;
     }
+    submitState.current = 'pending';
     setError(null);
     startTransition(async () => {
-      const result = await createMediaStory({
-        mediaAssetId: picked.assetId,
-        video: picked.video,
-        caption,
-        audience,
-        altText: picked.alt,
-        stickers,
-      });
-      // On success the action redirects; anything returned is an error.
-      if (result.error) {
-        setError(result.error);
+      try {
+        const result = await createMediaStory({
+          mediaAssetId: picked.assetId,
+          video: picked.video,
+          caption,
+          audience,
+          altText: picked.alt,
+          stickers,
+        });
+        if (result?.error) {
+          submitState.current = 'idle';
+          setError(result.error);
+          return;
+        }
+      } catch (caught) {
+        // The successful action redirects. Keep Next's redirect/access control errors intact.
+        unstable_rethrow(caught);
       }
+
+      // A lost action response is not proof that nothing was posted. Leave the draft and stop
+      // this form from submitting again while the author checks Stories.
+      submitState.current = 'unconfirmed';
+      setUnconfirmed(true);
     });
   };
 
@@ -101,11 +117,25 @@ export function MediaStoryForm({ allowVideo }: { allowVideo: boolean }) {
           {error}
         </p>
       ) : null}
+      {unconfirmed ? (
+        <div role="alert" className="space-y-4 text-sm text-danger">
+          <p>{t('stories.shareUnconfirmed')}</p>
+          <Link
+            href="/stories"
+            prefetch={false}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="nx-focusable underline"
+          >
+            {t('stories.checkSharedStory')}
+          </Link>
+        </div>
+      ) : null}
       <div className="flex justify-end">
         <button
           type="button"
           className="nx-btn-primary"
-          disabled={!picked || pending || uploading || !stickersValid}
+          disabled={!picked || pending || uploading || !stickersValid || unconfirmed}
           onClick={share}
         >
           <span aria-live="polite">

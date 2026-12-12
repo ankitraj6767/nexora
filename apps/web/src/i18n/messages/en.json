@@ -1117,6 +1117,8 @@
     "backgroundColour": "Background {colour}",
     "whoCanSee": "Who can see it",
     "share": "Share to story",
+    "shareUnconfirmed": "We couldn’t confirm that your story was shared. Check Stories before trying again. Your draft stays open here.",
+    "checkSharedStory": "Check Stories (opens in a new tab)",
     "choosePhotoOrVideo": "Choose a photo or video",
     "choosePhoto": "Choose a photo",
     "captionOptional": "Caption (optional)",
