@@ -279,6 +279,20 @@ export function useAttachments(
 
   const setAlt = useCallback((localId: string, alt: string) => patch(localId, { alt }), [patch]);
 
+  /** Forgets only the matching ready drafts confirmed sent, never deleting their stored assets. */
+  const forgetSent = useCallback((sent: readonly { localId: string; assetId: string }[]) => {
+    if (sent.length === 0) return;
+    const assets = new Map(sent.map((item) => [item.localId, item.assetId]));
+    const confirmed = (item: Attachment) =>
+      item.state === 'done' &&
+      item.assetId !== undefined &&
+      assets.get(item.localId) === item.assetId;
+    for (const item of itemsRef.current) {
+      if (confirmed(item) && item.file) URL.revokeObjectURL(item.preview);
+    }
+    setItems((current) => current.filter((item) => !confirmed(item)));
+  }, []);
+
   /** Forgets everything after a successful post, without deleting the now-attached assets. */
   const clear = useCallback(() => {
     uploads.current.clear();
@@ -305,7 +319,20 @@ export function useAttachments(
   const failed = items.some((item) => item.state === 'failed');
   const ready = items.filter((item) => item.state === 'done' && item.assetId);
 
-  return { items, add, addProviderGif, remove, retry, move, setAlt, clear, busy, failed, ready };
+  return {
+    items,
+    add,
+    addProviderGif,
+    remove,
+    retry,
+    move,
+    setAlt,
+    clear,
+    forgetSent,
+    busy,
+    failed,
+    ready,
+  };
 }
 
 /** The file of an attachment just built from one — always present there. */

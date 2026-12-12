@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, useTransition } from 'react';
+import { useLayoutEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { sendMessage, startTyping } from '../messaging-actions';
@@ -64,11 +64,19 @@ export function MessageComposer({
   gifProvider?: string | null;
 }) {
   const t = useT();
-  const [body, setBody] = useState('');
+  const [draft, setDraft] = useState({ body: '', revision: 0 });
+  const { body } = draft;
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
+  const visit = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      visit.current += 1;
+    },
+    [conversationId],
+  );
   const lastTypingSentAt = useRef(0);
   const router = useRouter();
   const { track } = useAnalytics();
@@ -93,6 +101,8 @@ export function MessageComposer({
       return;
     }
 
+    const submittedRevision = draft.revision;
+    const submittedVisit = visit.current;
     setError(null);
     startTransition(async () => {
       /*
@@ -113,6 +123,7 @@ export function MessageComposer({
         ...(ready.length > 0 ? { mediaAssetIds: ready.map((item) => item.assetId) } : {}),
       });
 
+      if (visit.current !== submittedVisit) return;
       if (result.ok) {
         // The kind and the length, never the message.
         track('message_sent', {
@@ -124,8 +135,11 @@ export function MessageComposer({
           queuedOffline: false,
           sendMs: Math.round(performance.now() - startedAt),
         });
-        setBody('');
-        photo.clear();
+        // A successful receipt acknowledges the submitted draft, not later edits or attachments.
+        setDraft((current) =>
+          current.revision === submittedRevision ? { ...current, body: '' } : current,
+        );
+        photo.forgetSent(ready);
         // The action revalidated server-side; this pulls the new render in without a navigation, so the
         // message appears without the page jumping or losing scroll position.
         router.refresh();
@@ -175,8 +189,9 @@ export function MessageComposer({
         name="body"
         value={body}
         onChange={(event) => {
-          setBody(event.target.value);
-          if (event.target.value !== '') {
+          const nextBody = event.currentTarget.value;
+          setDraft((current) => ({ body: nextBody, revision: current.revision + 1 }));
+          if (nextBody !== '') {
             signalTyping();
           }
         }}
