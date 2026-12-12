@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { befriend, tokenFor, userIdFor } from './helpers/graph';
 import { apiAs, eventually } from './helpers/api';
+import { observeProfileSaveRender } from './helpers/profile-save-render';
 
 /**
  * Display name editing, graph-list paging, hashtag pages, post insights and the composer's schedule option.
@@ -12,7 +13,7 @@ import { apiAs, eventually } from './helpers/api';
 test.describe('profile, graph lists, tags and insights', () => {
   test('the display name can be changed, and a blank one is refused beside the field', async ({
     page,
-  }) => {
+  }, testInfo) => {
     const account = await createVerifiedAccount('e2ename');
     await signIn(page, account);
     await page.goto('/settings/profile');
@@ -25,9 +26,16 @@ test.describe('profile, graph lists, tags and insights', () => {
     await expect(name).toHaveAttribute('aria-invalid', 'true');
 
     const renamed = `Renamed ${account.handle.slice(-6)}`;
-    await name.fill(renamed);
-    await page.getByRole('button', { name: 'Save changes' }).click();
-    await expect(page.getByText('Saved.')).toBeVisible();
+    const render = await observeProfileSaveRender(page);
+    let failed = true;
+    try {
+      await name.fill(renamed);
+      await page.getByRole('button', { name: 'Save changes' }).click();
+      await expect(page.getByText('Saved.')).toBeVisible();
+      failed = false;
+    } finally {
+      await render.finish(failed, testInfo);
+    }
     await page.goto(`/u/${account.handle}`);
     await expect(page.getByRole('heading', { level: 1, name: renamed })).toBeVisible();
   });
