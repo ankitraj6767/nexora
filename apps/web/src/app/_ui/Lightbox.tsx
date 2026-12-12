@@ -50,6 +50,23 @@ export function Lightbox({
     }
   }, [open]);
 
+  useEffect(() => {
+    const close = closeRef.current;
+    if (!open || total !== 1 || !close) return;
+
+    // A refresh can remove a focused navigation button without closing the selected image.
+    const dialog = close.closest('dialog');
+    if (
+      !dialog?.open ||
+      close.getClientRects().length === 0 ||
+      getComputedStyle(close).visibility !== 'visible'
+    ) {
+      return;
+    }
+    const active = dialog.ownerDocument.activeElement;
+    if (active === dialog || !dialog.contains(active)) close.focus();
+  }, [open, total]);
+
   const go = (step: number) => {
     if (index === null || total < 2) return;
     onIndex((index + step + total) % total);
