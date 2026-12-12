@@ -48,15 +48,24 @@ class Environment {
   /// default derives from [apiBaseUrl] only as a convenience for the common local case.
   static const String _realtimeOverride = String.fromEnvironment('NEXORA_REALTIME_URL');
 
-  static String get realtimeUrl {
-    if (_realtimeOverride.isNotEmpty) return _realtimeOverride;
-    final uri = Uri.parse(apiBaseUrl);
+  static String get realtimeUrl =>
+      resolveRealtimeUrl(apiBaseUrl, override: _realtimeOverride);
+
+  @visibleForTesting
+  static String resolveRealtimeUrl(String apiUrl, {String override = ''}) {
+    if (override.isNotEmpty) return override;
+    final uri = Uri.parse(apiUrl);
     final scheme = uri.scheme == 'https' ? 'wss' : 'ws';
     // 8080 -> 8081 mirrors scripts/run-realtime.sh. Any other port is assumed to be a proxy that
     // routes /ws itself, so the port is left alone.
-    final port = uri.hasPort && uri.port == 8080 ? 8081 : uri.port;
-    final authority = uri.hasPort ? '${uri.host}:$port' : uri.host;
-    return '$scheme://$authority/ws';
+    final port = uri.port == 8080 ? 8081 : uri.port;
+    // Uri.host is unbracketed on IPv6. Construct the websocket URI so its authority is valid.
+    return Uri(
+      scheme: scheme,
+      host: uri.host,
+      port: uri.hasPort ? port : null,
+      path: '/ws',
+    ).toString();
   }
 
   // ------------------------------------------------------------------ push (Firebase)
