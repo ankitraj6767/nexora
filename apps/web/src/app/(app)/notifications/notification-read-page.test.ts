@@ -7,7 +7,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import { absoluteTime, relativeTime } from '@/lib/format';
-import { eventDiscussionCopy, eventDiscussionHref } from '@/lib/notification-rows';
+import {
+  eventDiscussionCopy,
+  eventDiscussionHref,
+  messageConversationHref,
+} from '@/lib/notification-rows';
 import { createTranslator } from '@/i18n/translate';
 import en from '@/i18n/messages/en.json';
 
@@ -29,18 +33,23 @@ const read = vi.fn((path: string) => {
   if (path === countApi) return Promise.resolve({ unread: 2 });
   throw new Error(`Unexpected network call: ${path}`);
 });
+const markAllNotificationsRead = vi.fn();
 const dependencies: Record<string, unknown> = {
   'react/jsx-runtime': { Fragment, jsx, jsxs },
   'next/link': {
     __esModule: true,
-    default: ({ children, ...props }: { children?: ReactNode }) =>
-      createElement('a', props, children),
+    default: ({ children, prefetch, ...props }: { children?: ReactNode; prefetch?: boolean }) =>
+      createElement(
+        'a',
+        { ...props, 'data-fixture-no-prefetch': prefetch === false || undefined },
+        children,
+      ),
   },
   'next/cache': { revalidatePath: vi.fn() },
-  './notification-read-actions': { markAllNotificationsRead: vi.fn() },
+  './notification-read-actions': { markAllNotificationsRead },
   '@/lib/api': { api: read, ApiError },
   '@/lib/format': { absoluteTime, relativeTime },
-  '@/lib/notification-rows': { eventDiscussionCopy, eventDiscussionHref },
+  '@/lib/notification-rows': { eventDiscussionCopy, eventDiscussionHref, messageConversationHref },
   '@/lib/people': { hydratePeople: () => Promise.resolve(new Map()), personName: () => 'Someone' },
   '@/i18n/server': {
     getT: () => Promise.resolve(createTranslator('en', en)),
@@ -240,4 +249,39 @@ it('does not treat an unknown count rejection as a gateway outage', async () => 
   expect(html).not.toContain('data-fixture-id');
   expect(html).not.toContain(countWarning);
   expect(html).toContain(en.notifications.loadError);
+});
+
+it('offers explicit chat links only for own message rows with a canonical conversation target', async () => {
+  const message = '0191bedb-95c0-7000-8000-000000000021';
+  const accepted = '0191BEDB-95C0-7000-8000-000000000022';
+  const notice = (id: string, category: string, targetType: string, targetId?: string) => ({
+    ...row,
+    id,
+    read: id === ownRead,
+    category,
+    targetType,
+    targetId,
+  });
+  read.mockResolvedValueOnce([
+    notice(ownUnread, 'MESSAGE', 'CONVERSATION', message),
+    notice(ownRead, 'MESSAGE_REQUEST_ACCEPTED', 'CONVERSATION', accepted),
+    notice('synthetic-wrong-type', 'MESSAGE', 'POST', message),
+    notice('synthetic-malformed', 'MESSAGE_REQUEST_ACCEPTED', 'CONVERSATION', 'not-a-uuid'),
+    notice('synthetic-missing', 'MESSAGE', 'CONVERSATION'),
+    notice('synthetic-unknown', 'FOLLOW', 'CONVERSATION', accepted),
+  ]);
+  const page = await compiled.default({ searchParams: Promise.resolve({}) });
+  const html = renderToStaticMarkup(page);
+  for (const [target, control] of [
+    [message, ownUnread],
+    [accepted, ownRead],
+  ] as const) {
+    const anchor = new RegExp(`<a[^>]*href="/messages/${target}"[^>]*>`).exec(html)?.[0];
+    expect(anchor).toContain('data-fixture-no-prefetch="true"');
+    expect(anchor).toContain(`aria-describedby="notification-description-${control}"`);
+  }
+  expect(html.match(/href="\/messages\//g)).toHaveLength(2);
+  expect(html).not.toContain('href="/p/');
+  expect(read.mock.calls).toEqual([['/api/v1/notifications?limit=30'], [countApi]]);
+  expect(markAllNotificationsRead).not.toHaveBeenCalled();
 });

@@ -2,7 +2,11 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { EventView, NotificationGroupView, NotificationView } from '@/lib/types';
-import { eventDiscussionCopy, eventDiscussionHref } from '@/lib/notification-rows';
+import {
+  eventDiscussionCopy,
+  eventDiscussionHref,
+  messageConversationHref,
+} from '@/lib/notification-rows';
 import { relativeTime, absoluteTime } from '@/lib/format';
 import { hydratePeople, personName } from '@/lib/people';
 import { getFormatLocale, getT } from '@/i18n/server';
@@ -108,6 +112,29 @@ function DiscussionLink({ href, label }: { href: string | null; label: string })
   }
   return (
     <Link href={href} className="nx-btn-ghost px-12 text-sm">
+      {label}
+    </Link>
+  );
+}
+
+/** Membership and read receipts remain the responsibility of the existing conversation route. */
+function ConversationLink({
+  href,
+  label,
+  describedBy,
+}: {
+  href: string | null;
+  label: string;
+  describedBy: string;
+}) {
+  if (!href) return null;
+  return (
+    <Link
+      href={href}
+      prefetch={false}
+      aria-describedby={describedBy}
+      className="nx-btn-ghost px-12 text-sm"
+    >
       {label}
     </Link>
   );
@@ -319,6 +346,13 @@ export default async function NotificationsPage({
                       notification.actorId ? people.get(notification.actorId)?.handle : undefined
                     }
                     label={t('notifications.viewProfile')}
+                  />
+                ) : notification.category === 'MESSAGE' ||
+                  notification.category === 'MESSAGE_REQUEST_ACCEPTED' ? (
+                  <ConversationLink
+                    href={messageConversationHref(notification.targetType, notification.targetId)}
+                    label={t('notifications.openConversation')}
+                    describedBy={`notification-description-${notification.id}`}
                   />
                 ) : notification.category === 'EVENT_DISCUSSION' ? (
                   <DiscussionLink

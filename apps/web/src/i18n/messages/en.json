@@ -554,6 +554,7 @@
     "openDownload": "Go to download",
     "viewProfile": "View profile",
     "openDiscussion": "Open discussion",
+    "openConversation": "Open chat",
     "eventDiscussion": "{name} posted in {event}",
     "eventDiscussionGrouped": {
       "one": "{name} and {count} other posted in {event}",

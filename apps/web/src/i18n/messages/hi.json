@@ -554,6 +554,7 @@
     "openDownload": "डाउनलोड पर जाएँ",
     "viewProfile": "प्रोफ़ाइल देखें",
     "openDiscussion": "चर्चा खोलें",
+    "openConversation": "चैट खोलें",
     "eventDiscussion": "{name} ने {event} में पोस्ट किया",
     "eventDiscussionGrouped": {
       "one": "{name} और {count} अन्य ने {event} में पोस्ट किया",

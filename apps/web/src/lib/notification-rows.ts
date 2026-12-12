@@ -48,3 +48,14 @@ export function eventDiscussionHref(targetType?: string, targetId?: string): str
   }
   return `/e/${encodeURIComponent(targetId)}#${EVENT_DISCUSSION_ANCHOR}`;
 }
+
+const CONVERSATION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** Navigation only for an explicitly supplied conversation UUID, never an inferred or fallback target. */
+export function messageConversationHref(targetType?: string, targetId?: string): string | null {
+  return targetType === 'CONVERSATION' &&
+    typeof targetId === 'string' &&
+    CONVERSATION_ID.test(targetId)
+    ? `/messages/${targetId}`
+    : null;
+}
