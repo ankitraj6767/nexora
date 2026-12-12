@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
+import type { ReactNode } from 'react';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import type {
@@ -32,6 +34,8 @@ import { Translatable } from '@/app/_post/Translatable';
 import { CommentThread } from './CommentThread';
 import { HeldComments } from './HeldComments';
 import { PostOwnerActions } from './PostOwnerActions';
+import { PostEditContent, PostEditProjection } from './PostEditProjection';
+import { postEditFields } from './post-edit-fields';
 import { PostInsightsPanel } from './PostInsightsPanel';
 import { CaptionsPanel } from './CaptionsPanel';
 import { SaveButton } from './SaveButton';
@@ -215,7 +219,23 @@ export default async function PostPage({
         }
       : null;
 
-  return (
+  const owner =
+    viewer.kind === 'signed-in' &&
+    post.isOwn === true &&
+    post.kind !== 'REPOST' &&
+    Array.isArray(post.entities)
+      ? viewer.me.userId
+      : null;
+  const ownerScope = owner
+    ? createHash('sha256')
+        .update(JSON.stringify([post.id, owner]))
+        .digest('base64url')
+    : null;
+  function editContent(part: 'body' | 'context' | 'edited', children: ReactNode) {
+    return owner ? <PostEditContent part={part}>{children}</PostEditContent> : children;
+  }
+
+  const content = (
     <div className="space-y-16">
       {structured ? <JsonLd data={structured} /> : null}
       {anonymous ? null : <TrackPostOpened postId={post.id} />}
@@ -263,14 +283,17 @@ export default async function PostPage({
                       exact moment is more useful here than in a scrolling list. */}
                   {absoluteTime(post.createdAt)}
                 </time>
-                {post.editedAt ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span title={t('post.editedAt', { time: absoluteTime(post.editedAt) })}>
-                      {t('post.edited')} {relativeTime(post.editedAt)}
-                    </span>
-                  </>
-                ) : null}
+                {editContent(
+                  'edited',
+                  post.editedAt ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span title={t('post.editedAt', { time: absoluteTime(post.editedAt) })}>
+                        {t('post.edited')} {relativeTime(post.editedAt)}
+                      </span>
+                    </>
+                  ) : null,
+                )}
               </p>
             </div>
           </div>
@@ -294,22 +317,28 @@ export default async function PostPage({
         ) : null}
 
         {/* Offers nothing to an anonymous reader: the public shell provides no translation settings. */}
-        {body.trim() ? (
-          <Translatable
-            targetType="POST"
-            targetId={post.id}
-            language={post.language}
-            automatic={!anonymous}
-          >
-            <PostBody body={body} entities={post.entities} linkTags={!anonymous} />
-          </Translatable>
-        ) : null}
+        {editContent(
+          'body',
+          body.trim() ? (
+            <Translatable
+              targetType="POST"
+              targetId={post.id}
+              language={post.language}
+              automatic={!anonymous}
+            >
+              <PostBody body={body} entities={post.entities} linkTags={!anonymous} />
+            </Translatable>
+          ) : null,
+        )}
         {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={!anonymous} /> : null}
         <PostMedia media={post.media} all={true} />
         {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}
         {post.originalPost ? <SharedPostCard shared={post.originalPost} /> : null}
 
-        {contextLine ? <p className="mt-8 text-xs text-text-muted">{contextLine}</p> : null}
+        {editContent(
+          'context',
+          contextLine ? <p className="mt-8 text-xs text-text-muted">{contextLine}</p> : null,
+        )}
 
         <footer className="mt-16 border-t border-border pt-8">
           <div className="flex flex-wrap items-center gap-4">
@@ -401,5 +430,12 @@ export default async function PostPage({
         />
       )}
     </div>
+  );
+  return ownerScope ? (
+    <PostEditProjection key={ownerScope} server={{ postId: post.id, fields: postEditFields(post) }}>
+      {content}
+    </PostEditProjection>
+  ) : (
+    content
   );
 }

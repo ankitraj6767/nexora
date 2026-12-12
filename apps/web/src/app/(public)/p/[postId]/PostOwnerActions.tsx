@@ -2,12 +2,13 @@
 
 import { useId, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import type { FeelingOption } from '@/lib/types';
+import type { FeelingOption, PostView } from '@/lib/types';
 import { feelingLabelKey } from '@/lib/feelings';
 import { useT } from '@/i18n/client';
 import { Dialog } from '@/app/_ui/Dialog';
 import { editPost, setPostArchived } from '@/app/_post/post-actions';
 import { deletePost } from './comment-actions';
+import { usePostEditProjection } from './PostEditProjection';
 
 /**
  * Edit and delete, for the post's own author.
@@ -54,6 +55,7 @@ export function PostOwnerActions({
 }) {
   const t = useT();
   const router = useRouter();
+  const projection = usePostEditProjection();
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editSession, setEditSession] = useState(0);
@@ -177,11 +179,12 @@ export function PostOwnerActions({
           open={editing}
           onClose={() => setEditing(false)}
           postId={postId}
-          body={body}
-          locationName={locationName}
-          feeling={feeling}
+          body={projection?.receipt ? (projection.receipt.body ?? '') : body}
+          locationName={projection?.receipt ? projection.receipt.locationName : locationName}
+          feeling={projection?.receipt ? projection.receipt.feeling : feeling}
           feelings={feelings}
-          onSaved={() => {
+          onSaved={(post) => {
+            projection?.accept(post);
             setEditing(false);
             router.refresh();
           }}
@@ -208,7 +211,7 @@ function EditPostDialog({
   locationName?: string;
   feeling?: string;
   feelings: FeelingOption[];
-  onSaved: () => void;
+  onSaved: (post: PostView | undefined) => void;
 }) {
   const t = useT();
   const id = useId();
@@ -250,7 +253,7 @@ function EditPostDialog({
         ...(moodChanged ? (mood === '' ? { clearFeeling: true } : { feeling: mood }) : {}),
       });
       if (result.ok) {
-        onSaved();
+        onSaved(result.post);
       } else {
         // The text stays. A refusal — the window has passed, a rate limit — must not cost the edit.
         setError(result.error ?? t('editPost.failed'));
