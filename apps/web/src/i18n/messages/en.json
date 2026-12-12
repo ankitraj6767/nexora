@@ -2741,6 +2741,8 @@
     "approve": "Approve"
   },
   "events": {
+    "calendarDownload": "Download calendar file",
+    "calendarSnapshot": "Includes the event title and times only. The file won’t update if the event changes.",
     "create": "Create",
     "invitedHeading": {
       "one": "You are invited",

@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
+import { publicEventCalendar } from '@/lib/event-calendar';
 import type { EventAttendeeView, EventView, Page } from '@/lib/types';
 import {
   acceptsAttendance,
@@ -119,6 +120,10 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
   ]);
   const venue = venueSummary(event);
   const cancelled = event.state === 'CANCELLED';
+  const calendar =
+    typeof event.id === 'string' && event.id.toLowerCase() === eventId.toLowerCase()
+      ? publicEventCalendar(event, brand.name, new Date())
+      : null;
 
   // Who the viewer is decides host-only controls (co-hosts) versus manager controls (invites). Only fetched for
   // somebody who manages the event, so an ordinary read pays nothing for it.
@@ -264,6 +269,22 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
             </p>
 
             {venue ? <p className="text-sm text-text-muted">{venue}</p> : null}
+
+            {calendar ? (
+              <div className="space-y-4">
+                <a
+                  href={`data:text/calendar;charset=utf-8,${encodeURIComponent(calendar)}`}
+                  download="event.ics"
+                  aria-describedby="event-calendar-snapshot"
+                  className="nx-btn-secondary"
+                >
+                  {t('events.calendarDownload')}
+                </a>
+                <p id="event-calendar-snapshot" className="text-xs text-text-muted">
+                  {t('events.calendarSnapshot')}
+                </p>
+              </div>
+            ) : null}
           </header>
 
           <div className="mt-16 flex items-center gap-8 border-t border-border pt-16">
