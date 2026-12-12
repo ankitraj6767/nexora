@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import type { EventView, Page } from '@/lib/types';
 import { getT } from '@/i18n/server';
+import { RetryFeedButton } from '../feed/RetryFeedButton';
 import { EventCard } from './EventCard';
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -55,12 +56,24 @@ export default async function EventsPage({
     // "Mine" and "invitations" are each allowed to fail alone: neither is the page, and a broken panel must not
     // take down discovery. Same reasoning as the communities screen.
     api<Page<EventView>>(`/api/v1/events/mine?limit=${PAGE_SIZE}`).catch(() => null),
-    api<Page<EventView>>(`/api/v1/events/invitations?limit=${PAGE_SIZE}`).catch(() => null),
+    api<Page<EventView>>(`/api/v1/events/invitations?limit=${PAGE_SIZE}`).then(
+      (page) => ({ page, unavailable: false }),
+      (error: unknown) => ({
+        page: null,
+        // Only transport and temporary upstream failures. A denied or invalid session isn't a failed read
+        // we can present as recoverable here.
+        unavailable:
+          error instanceof TypeError ||
+          (error instanceof ApiError && [502, 503, 504].includes(error.status)),
+      }),
+    ),
   ]);
 
   // Invitations the viewer has not answered are the only ones worth a separate panel. One they have already
   // answered is already under "Your events", and showing it twice would imply two things to do.
-  const unanswered = (invitations?.items ?? []).filter((event) => event.viewerRsvp === undefined);
+  const unanswered = (invitations.page?.items ?? []).filter(
+    (event) => event.viewerRsvp === undefined,
+  );
 
   return (
     <section aria-labelledby="events-heading" className="space-y-24">
@@ -75,7 +88,12 @@ export default async function EventsPage({
 
       {/* ------------------------------------------------------------- invitations */}
 
-      {unanswered.length > 0 ? (
+      {invitations.unavailable ? (
+        <div role="alert" className="nx-card p-24 text-center">
+          <p className="text-sm text-text">{t('events.invitationsUnavailable')}</p>
+          <RetryFeedButton label={t('common.retry')} />
+        </div>
+      ) : unanswered.length > 0 ? (
         <section aria-labelledby="invited-heading" className="space-y-8">
           <h2 id="invited-heading" className="text-base font-semibold text-text">
             {t('events.invitedHeading', { count: unanswered.length })}

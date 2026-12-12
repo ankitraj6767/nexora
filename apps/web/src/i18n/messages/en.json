@@ -2723,6 +2723,7 @@
       "one": "You are invited",
       "other": "{count} invitations"
     },
+    "invitationsUnavailable": "We could not load your invitations.",
     "yourEvents": "Your events",
     "mineTruncated": "Showing {count}. Paging through your own events is not built yet.",
     "happeningSoon": "Happening soon",
