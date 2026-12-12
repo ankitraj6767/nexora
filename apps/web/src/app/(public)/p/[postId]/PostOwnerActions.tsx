@@ -1,7 +1,7 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useId, useRef, useState, useTransition } from 'react';
+import { unstable_rethrow, useRouter } from 'next/navigation';
 import type { FeelingOption, PostView } from '@/lib/types';
 import { feelingLabelKey } from '@/lib/feelings';
 import { useT } from '@/i18n/client';
@@ -219,6 +219,8 @@ function EditPostDialog({
   const [place, setPlace] = useState(locationName ?? '');
   const [mood, setMood] = useState(feeling ?? '');
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const writeState = useRef<'idle' | 'pending' | 'unconfirmed'>('idle');
   const [isPending, startTransition] = useTransition();
 
   const length = Array.from(text).length;
@@ -238,20 +240,32 @@ function EditPostDialog({
   }
 
   function save() {
-    if (!changed || over || isPending) {
+    if (!changed || over || isPending || writeState.current !== 'idle') {
       return;
     }
+    writeState.current = 'pending';
     setError(null);
     startTransition(async () => {
-      const result = await editPost(postId, {
-        ...(bodyChanged ? { body: text } : {}),
-        ...(placeChanged
-          ? place.trim() === ''
-            ? { clearLocation: true }
-            : { location: { name: place } }
-          : {}),
-        ...(moodChanged ? (mood === '' ? { clearFeeling: true } : { feeling: mood }) : {}),
-      });
+      let result: Awaited<ReturnType<typeof editPost>>;
+      try {
+        result = await editPost(postId, {
+          ...(bodyChanged ? { body: text } : {}),
+          ...(placeChanged
+            ? place.trim() === ''
+              ? { clearLocation: true }
+              : { location: { name: place } }
+            : {}),
+          ...(moodChanged ? (mood === '' ? { clearFeeling: true } : { feeling: mood }) : {}),
+        });
+      } catch (error) {
+        unstable_rethrow(error);
+        // The write may have reached the server even if the action response did not.
+        writeState.current = 'unconfirmed';
+        setUnconfirmed(true);
+        return;
+      } finally {
+        if (writeState.current === 'pending') writeState.current = 'idle';
+      }
       if (result.ok) {
         onSaved(result.post);
       } else {
@@ -345,13 +359,29 @@ function EditPostDialog({
           </p>
         ) : null}
 
+        {unconfirmed ? (
+          <div className="space-y-4">
+            <p role="alert" className="text-sm text-text">
+              {t('editPost.unconfirmed')}
+            </p>
+            <a
+              href={`/p/${encodeURIComponent(postId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nx-focusable rounded-sm text-sm underline"
+            >
+              {t('editPost.checkNewTab')}
+            </a>
+          </div>
+        ) : null}
+
         <div className="flex items-center justify-end gap-8">
           <button type="button" onClick={close} disabled={isPending} className="nx-btn-ghost px-12">
             {t('common.cancel')}
           </button>
           <button
             type="submit"
-            disabled={!changed || over || isPending}
+            disabled={!changed || over || isPending || unconfirmed}
             className="nx-btn-primary px-20"
           >
             <span aria-live="polite">{isPending ? t('common.saving') : t('common.save')}</span>

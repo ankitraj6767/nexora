@@ -1556,6 +1556,8 @@
     "actionOffline": "You’re offline. This will be available when your connection is back."
   },
   "editPost": {
+    "unconfirmed": "We couldn’t confirm whether the edit was saved. Your draft is still here. Check the post before trying again.",
+    "checkNewTab": "Check the post (opens in a new tab)",
     "open": "Edit",
     "title": "Edit post",
     "body": "Post text",
