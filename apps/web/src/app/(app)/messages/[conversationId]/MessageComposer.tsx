@@ -9,6 +9,7 @@ import { useAttachments } from '../../useAttachments';
 import { setMediaAltText } from '../../media-actions';
 import { ACCEPTED_IMAGE_TYPES } from '@/lib/upload-client';
 import { VoiceNoteRecorder } from './VoiceNoteRecorder';
+import { isMessageSendKey } from './message-send-key';
 import { GifPicker } from '../../composer/GifPicker';
 import { messageAttachmentSlots } from '@/lib/message-attachments';
 import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
@@ -189,9 +190,7 @@ export function MessageComposer({
           composing.current = false;
         }}
         onKeyDown={(event) => {
-          // Enter can confirm an input method's composition rather than send the message.
-          if (event.nativeEvent.isComposing || composing.current) return;
-          if (event.key === 'Enter' && !event.shiftKey) {
+          if (isMessageSendKey(event, composing.current)) {
             event.preventDefault();
             submit();
           }
