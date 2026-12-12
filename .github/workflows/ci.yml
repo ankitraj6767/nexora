@@ -120,6 +120,7 @@ jobs:
         # -Werror is not set globally in the POM, so the build is checked for
         # warnings by asserting the log is clean below rather than by failing javac.
         run: |
+          set -o pipefail
           cd backend
           mvn -B --no-transfer-progress -pl api -am install -DskipTests \
             | tee /tmp/build.log
@@ -133,6 +134,7 @@ jobs:
         # platform is listed explicitly as well as api: `-pl api -am` above installed
         # it with -DskipTests, so its own tests have not run yet.
         run: |
+          set -o pipefail
           cd backend
           mvn -B --no-transfer-progress -pl platform,api test \
             | tee /tmp/test.log
