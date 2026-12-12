@@ -1488,6 +1488,7 @@
     "searchSubmit": "Search",
     "searchHint": "Search the text of messages in conversations you're part of.",
     "searchEmpty": "No messages match “{query}”.",
+    "searchEmptyPage": "No matches on this page.",
     "searchNoMore": "No more matches.",
     "searchMore": "More results",
     "searchMediaOnly": "Photo, video or attachment",

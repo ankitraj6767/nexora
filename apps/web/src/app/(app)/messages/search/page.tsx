@@ -52,6 +52,17 @@ export default async function MessageSearchPage({
     }
   }
 
+  // Projecting a cursor window may leave no visible rows even when there is another page.
+  const returnedCursor = page?.nextCursor;
+  const nextCursor =
+    typeof returnedCursor === 'string' &&
+    returnedCursor.length > 0 &&
+    returnedCursor.trim() === returnedCursor &&
+    returnedCursor !== cursor
+      ? returnedCursor
+      : undefined;
+  const unusableContinuation = returnedCursor != null && nextCursor === undefined;
+
   return (
     <section aria-labelledby="message-search-heading" className="space-y-16">
       <div className="flex items-center gap-12">
@@ -101,7 +112,13 @@ export default async function MessageSearchPage({
         </div>
       ) : page?.items.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted" role="status">
-          {cursor ? t('messages.searchNoMore') : t('messages.searchEmpty', { query })}
+          {nextCursor
+            ? t('messages.searchEmptyPage')
+            : unusableContinuation
+              ? t('messages.searchError')
+              : cursor
+                ? t('messages.searchNoMore')
+                : t('messages.searchEmpty', { query })}
         </p>
       ) : page ? (
         <>
@@ -136,17 +153,19 @@ export default async function MessageSearchPage({
               </li>
             ))}
           </ul>
-          {page.nextCursor ? (
-            <nav aria-label={t('messages.pagination')} className="flex justify-center">
-              <Link
-                href={`/messages/search?q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(page.nextCursor)}`}
-                className="nx-btn-secondary"
-              >
-                {t('messages.searchMore')}
-              </Link>
-            </nav>
-          ) : null}
         </>
+      ) : null}
+
+      {nextCursor ? (
+        <nav aria-label={t('messages.pagination')} className="flex justify-center">
+          <Link
+            href={`/messages/search?q=${encodeURIComponent(query)}&cursor=${encodeURIComponent(nextCursor)}`}
+            prefetch={false}
+            className="nx-btn-secondary"
+          >
+            {t('messages.searchMore')}
+          </Link>
+        </nav>
       ) : null}
     </section>
   );
