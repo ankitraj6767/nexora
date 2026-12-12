@@ -131,7 +131,7 @@ function fixture({
     'next/navigation': { notFound },
     '@/lib/api': { api, ApiError },
     '@/lib/format': { absoluteTime, relativeTime },
-    '@nexora/design-tokens': { brand: { name: 'Synthetic Nexora' } },
+    '@nexora/design-tokens': { brand: { name: 'Synthetic Brand' } },
     '@/lib/viewer': {
       getViewer: () =>
         Promise.resolve(
