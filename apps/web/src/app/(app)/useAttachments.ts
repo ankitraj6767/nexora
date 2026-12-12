@@ -51,6 +51,7 @@ export function useAttachments(
   const allowGif = options.allowGif ?? false;
   const [items, setItems] = useState<Attachment[]>([]);
   const handles = useRef(new Map<string, UploadHandle>());
+  const uploads = useRef(new Map<string, symbol>());
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
@@ -62,47 +63,72 @@ export function useAttachments(
 
   const run = useCallback(
     async (localId: string, file: File) => {
-      patch(localId, { state: 'uploading', progress: 0, error: undefined, assetId: undefined });
-      const issued = await requestUploadTicket(file.type, file.size);
-      if (!issued.ok || !issued.ticket) {
-        patch(localId, {
-          state: 'failed',
-          error: issued.error ?? t('attachments.startFailed'),
-        });
+      const active = uploads.current;
+      if (active.has(localId)) {
         return;
       }
-      const { ticket } = issued;
-      patch(localId, { assetId: ticket.assetId });
-
-      const handle = putToStorage(ticket.url, ticket.method, ticket.headers, file, (fraction) =>
-        patch(localId, { progress: fraction }),
-      );
-      handles.current.set(localId, handle);
+      const attempt = Symbol();
+      active.set(localId, attempt);
       try {
-        await handle.promise;
-      } catch (error) {
-        handles.current.delete(localId);
-        if (error instanceof UploadAborted) {
+        patch(localId, { state: 'uploading', progress: 0, error: undefined, assetId: undefined });
+        let issued: Awaited<ReturnType<typeof requestUploadTicket>>;
+        try {
+          issued = await requestUploadTicket(file.type, file.size);
+        } catch {
+          // A browser-to-action network failure never reaches the action's API error handler.
+          if (active.get(localId) === attempt) {
+            patch(localId, { state: 'failed', error: t('attachments.startFailed') });
+          }
           return;
         }
-        patch(localId, {
-          state: 'failed',
-          error: error instanceof Error ? error.message : t('attachments.uploadFailed'),
-        });
-        return;
-      }
-      handles.current.delete(localId);
+        if (active.get(localId) !== attempt) {
+          return;
+        }
+        if (!issued.ok || !issued.ticket) {
+          patch(localId, { state: 'failed', error: issued.error ?? t('attachments.startFailed') });
+          return;
+        }
+        const { ticket } = issued;
+        patch(localId, { assetId: ticket.assetId });
 
-      patch(localId, { state: 'finishing' });
-      const completed = await completeUpload(ticket.assetId);
-      if (!completed.ok) {
-        patch(localId, {
-          state: 'failed',
-          error: completed.error ?? t('attachments.uploadFailed'),
-        });
-        return;
+        const handle = putToStorage(ticket.url, ticket.method, ticket.headers, file, (fraction) =>
+          patch(localId, { progress: fraction }),
+        );
+        handles.current.set(localId, handle);
+        try {
+          await handle.promise;
+        } catch (error) {
+          if (active.get(localId) === attempt && !(error instanceof UploadAborted)) {
+            patch(localId, {
+              state: 'failed',
+              error: error instanceof Error ? error.message : t('attachments.uploadFailed'),
+            });
+          }
+          return;
+        } finally {
+          if (handles.current.get(localId) === handle) {
+            handles.current.delete(localId);
+          }
+        }
+        if (active.get(localId) !== attempt) {
+          return;
+        }
+
+        patch(localId, { state: 'finishing' });
+        const completed = await completeUpload(ticket.assetId);
+        if (!completed.ok) {
+          patch(localId, {
+            state: 'failed',
+            error: completed.error ?? t('attachments.uploadFailed'),
+          });
+          return;
+        }
+        patch(localId, { state: 'done', progress: 1 });
+      } finally {
+        if (active.get(localId) === attempt) {
+          active.delete(localId);
+        }
       }
-      patch(localId, { state: 'done', progress: 1 });
     },
     [patch, t],
   );
@@ -208,6 +234,7 @@ export function useAttachments(
 
   const remove = useCallback((localId: string) => {
     const item = itemsRef.current.find((candidate) => candidate.localId === localId);
+    uploads.current.delete(localId);
     handles.current.get(localId)?.abort();
     handles.current.delete(localId);
     if (item) {
@@ -227,7 +254,7 @@ export function useAttachments(
       const item = itemsRef.current.find((candidate) => candidate.localId === localId);
       if (item?.providerId) {
         void runImport(localId, item.providerId);
-      } else if (item?.file) {
+      } else if (item?.file && item.state === 'failed') {
         void run(localId, item.file);
       }
     },
@@ -254,6 +281,7 @@ export function useAttachments(
 
   /** Forgets everything after a successful post, without deleting the now-attached assets. */
   const clear = useCallback(() => {
+    uploads.current.clear();
     for (const item of itemsRef.current) {
       if (item.file) {
         URL.revokeObjectURL(item.preview);
@@ -262,14 +290,16 @@ export function useAttachments(
     setItems([]);
   }, []);
 
-  useEffect(
-    () => () => {
-      for (const handle of handles.current.values()) {
+  useEffect(() => {
+    const active = uploads.current;
+    const inflight = handles.current;
+    return () => {
+      active.clear();
+      for (const handle of inflight.values()) {
         handle.abort();
       }
-    },
-    [],
-  );
+    };
+  }, []);
 
   const busy = items.some((item) => item.state === 'uploading' || item.state === 'finishing');
   const failed = items.some((item) => item.state === 'failed');
