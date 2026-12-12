@@ -53,31 +53,37 @@ export function ReactionsDialog({
       return;
     }
     let cancelled = false;
-    void reactionActors(postId, selected === 'ALL' ? null : selected).then((result) => {
-      if (cancelled) {
-        return;
-      }
-      if (result.ok && result.people) {
-        setLoaded((current) => ({
-          ...current,
-          [selected]: {
-            people: result.people ?? [],
-            hidden: result.hidden ?? 0,
-            nextCursor: result.nextCursor ?? null,
-            loadingMore: false,
-            moreError: null,
-          },
-        }));
-        if (result.breakdown) {
-          setBreakdown(result.breakdown);
+    const unavailable = (message: string) => {
+      setLoaded((current) => ({ ...current, [selected]: { error: message } }));
+    };
+    void reactionActors(postId, selected === 'ALL' ? null : selected).then(
+      (result) => {
+        if (cancelled) {
+          return;
         }
-      } else {
-        setLoaded((current) => ({
-          ...current,
-          [selected]: { error: result.error ?? t('post.reactionsLoadError') },
-        }));
-      }
-    });
+        if (result.ok && result.people) {
+          setLoaded((current) => ({
+            ...current,
+            [selected]: {
+              people: result.people ?? [],
+              hidden: result.hidden ?? 0,
+              nextCursor: result.nextCursor ?? null,
+              loadingMore: false,
+              moreError: null,
+            },
+          }));
+          if (result.breakdown) {
+            setBreakdown(result.breakdown);
+          }
+        } else {
+          unavailable(result.error ?? t('post.reactionsLoadError'));
+        }
+      },
+      () => {
+        // A dropped browser action never returns the usual error receipt.
+        if (!cancelled) unavailable(t('post.reactionsLoadError'));
+      },
+    );
     return () => {
       cancelled = true;
     };
