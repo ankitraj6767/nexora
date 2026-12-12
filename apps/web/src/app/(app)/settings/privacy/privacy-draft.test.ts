@@ -90,6 +90,11 @@ function mount(actionImpl?: typeof saveSettingsAction) {
           },
         ];
       },
+      useRef: (initial: unknown) => {
+        const at = index++;
+        if (!(at in slots)) slots[at] = { current: initial };
+        return slots[at];
+      },
       useMemo: (derive: () => unknown) => derive(),
       useTransition: () => [
         false,
@@ -131,6 +136,7 @@ function mount(actionImpl?: typeof saveSettingsAction) {
         edit: (key: string, value: string) => setting(key).onChange?.(value),
         canSave: !button.disabled,
         error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
+        saved: nodes.some(({ props }) => props.children === 'common.saved'),
         submit: async () => {
           if (button.disabled) throw new Error('Save is disabled');
           button.onClick?.();
@@ -274,4 +280,49 @@ it('keeps the actual settings draft unsaved when the PATCH cannot confirm it', a
     body: { changes: { [suggestions]: false } },
   });
   expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('never claims a newer unsent privacy edit was covered by an older save receipt', async () => {
+  let release: (result: { ok: boolean }) => void = () => {
+    throw new Error('Expected a submitted receipt');
+  };
+  const pending = new Promise<{ ok: boolean }>((resolve) => {
+    release = resolve;
+  });
+  const form = mount(() => pending);
+  const first = [bool(suggestions, true), level(search, 'EVERYONE')];
+  form.render(first).edit(suggestions, 'false');
+  const submission = form.render(first).submit();
+  form.render(first).edit(search, 'NO_ONE');
+  expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith({ [suggestions]: false });
+  release({ ok: true });
+  await submission;
+
+  const fresh = form.render([bool(suggestions, false), level(search, 'EVERYONE')]);
+  expect(fresh.saved).toBe(false);
+  expect(fresh.canSave).toBe(true);
+  expect(fresh.current(search)).toBe('NO_ONE');
+  expect(form.updatePrivacySettings).toHaveBeenCalledTimes(1);
+});
+
+it('still confirms a current successful privacy save and preserves a known refusal on the next edit', async () => {
+  const form = mount();
+  const current = [level(search, 'EVERYONE')];
+  form.render(current).edit(search, 'FRIENDS');
+  await form.render(current).submit();
+  const applied = form.render([level(search, 'FRIENDS')]);
+  expect(applied.saved).toBe(true);
+  expect(applied.canSave).toBe(false);
+  applied.edit(search, 'NO_ONE');
+  form.updatePrivacySettings.mockResolvedValueOnce({ ok: false, error: 'Synthetic refusal' });
+  await form.render([level(search, 'FRIENDS')]).submit();
+  const rejected = form.render([level(search, 'FRIENDS')]);
+  expect(rejected.saved).toBe(false);
+  expect(rejected.canSave).toBe(true);
+  expect(rejected.current(search)).toBe('NO_ONE');
+  expect(rejected.error).toBe('Synthetic refusal');
+  expect(form.updatePrivacySettings.mock.calls).toEqual([
+    [{ [search]: 'FRIENDS' }],
+    [{ [search]: 'NO_ONE' }],
+  ]);
 });

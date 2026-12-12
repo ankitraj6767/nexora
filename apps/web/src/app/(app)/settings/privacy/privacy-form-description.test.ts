@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
-import { createElement, Fragment, useId, useMemo, useState, useTransition } from 'react';
+import { createElement, Fragment, useId, useMemo, useRef, useState, useTransition } from 'react';
 import { Fragment as jsxFragment, jsx, jsxs } from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
@@ -22,7 +22,7 @@ const { outputText } = ts.transpileModule(
   },
 );
 const dependencies: Record<string, unknown> = {
-  react: { useId, useMemo, useState, useTransition },
+  react: { useId, useMemo, useRef, useState, useTransition },
   'react/jsx-runtime': { Fragment: jsxFragment, jsx, jsxs },
   '@/i18n/client': { useT: () => translate },
   '../settings-actions': { updatePrivacySettings },

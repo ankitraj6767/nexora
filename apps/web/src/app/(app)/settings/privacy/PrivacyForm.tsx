@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
+import { useId, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { updatePrivacySettings } from '../settings-actions';
@@ -198,6 +198,7 @@ export function PrivacyForm({
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const draftRevision = useRef(0);
   const isLocked = (setting: SettingValue) => minor && MINOR_LOCKED.has(setting.key);
 
   // A revalidated page keeps this component mounted. Drop drafts that have converged or no longer
@@ -215,6 +216,7 @@ export function PrivacyForm({
 
   function set(setting: SettingValue, value: string) {
     if (isLocked(setting)) return;
+    draftRevision.current += 1;
     setSaved(false);
     setDraft((previous) => {
       const next = new Map(previous);
@@ -226,6 +228,7 @@ export function PrivacyForm({
 
   function save() {
     if (edits.size === 0 || isPending) return;
+    const submittedRevision = draftRevision.current;
     const changed = Object.fromEntries(
       [...edits].map(([key, { kind, value }]) => [
         key,
@@ -236,7 +239,8 @@ export function PrivacyForm({
     startTransition(async () => {
       const result = await updatePrivacySettings(changed);
       if (result.ok) {
-        setSaved(true);
+        // A successful receipt only covers the local edits that arrived with this submission.
+        if (draftRevision.current === submittedRevision) setSaved(true);
         // The server revalidates this route. Matching drafts are reconciled against its new values
         // independently of the success state, without losing a more recent local edit.
       } else {
