@@ -1,7 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useId, useState, useTransition, type FormEvent } from 'react';
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useTransition,
+  type FormEvent,
+} from 'react';
 import { useLocale } from '@/i18n/client';
 import type { StoryView } from '@/lib/types';
 import { replyToStory, setStoryReaction } from '../../stories-actions';
@@ -34,6 +42,16 @@ export function StoryInteractions({
   const [reacting, startReacting] = useTransition();
   const [sending, startSending] = useTransition();
 
+  // The viewer reuses this component between frames. Retire each frame visit on navigation or unmount,
+  // so an earlier receipt cannot touch the current draft, even after going back to the same story.
+  const frameGeneration = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      frameGeneration.current += 1;
+    },
+    [story.id],
+  );
+
   // A different frame is a different conversation line and a different reaction.
   useEffect(() => {
     setReaction(story.viewerReaction ?? null);
@@ -45,10 +63,12 @@ export function StoryInteractions({
   const react = (key: string) => {
     const next = reaction === key ? null : key;
     const previous = reaction;
+    const generation = frameGeneration.current;
     setReaction(next);
     setError(null);
     startReacting(async () => {
       const result = await setStoryReaction(story.id, next);
+      if (frameGeneration.current !== generation) return;
       if (!result.ok) {
         setReaction(previous);
         setError(result.error ?? t('stories.reactFailed'));
@@ -60,9 +80,11 @@ export function StoryInteractions({
     event.preventDefault();
     const text = reply.trim();
     if (!text) return;
+    const generation = frameGeneration.current;
     setError(null);
     startSending(async () => {
       const result = await replyToStory(story.id, text);
+      if (frameGeneration.current !== generation) return;
       if (!result.ok || !result.conversationId) {
         setError(result.error ?? t('stories.reply.failed'));
         return;
