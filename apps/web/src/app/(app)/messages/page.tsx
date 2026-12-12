@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { ConversationView, PendingRequestCount, ProfileView } from '@/lib/types';
 import { isIncomingRequest } from '@/lib/conversations';
+import { canonicalInboxBefore } from '@/lib/inbox-navigation';
 import { getT } from '@/i18n/server';
 import type { Translator } from '@/i18n/translate';
 import { InboxList } from './InboxList';
@@ -134,7 +135,11 @@ export default async function MessagesPage({
         </div>
       ) : (
         // The filter box is client-side over this page only; see InboxList for why it is not a search.
-        <InboxList conversations={inbox} viewerId={viewerId} />
+        <InboxList
+          conversations={inbox}
+          viewerId={viewerId}
+          inboxBefore={canonicalInboxBefore(before)}
+        />
       )}
 
       {nextCursor ? (

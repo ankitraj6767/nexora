@@ -9,6 +9,7 @@ import en from '@/i18n/messages/en.json';
 import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
 import { isIncomingRequest } from '@/lib/conversations';
+import * as inboxNavigation from '@/lib/inbox-navigation';
 import type { ConversationView } from '@/lib/types';
 
 type Page = typeof import('./page').default;
@@ -62,6 +63,7 @@ async function render(rows: ConversationView[], cursor?: string, locale: 'en' | 
       default: ({ children, ...props }: { children?: ReactNode }) =>
         createElement('a', props, children),
     },
+    '@/lib/inbox-navigation': inboxNavigation,
     '@/lib/api': { api: read, ApiError: Error },
     '@/lib/conversations': { isIncomingRequest },
     '@/i18n/server': { getT: () => Promise.resolve(t) },

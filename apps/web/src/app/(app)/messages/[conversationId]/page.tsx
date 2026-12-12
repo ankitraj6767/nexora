@@ -4,6 +4,11 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { ConversationView, MessageView, ProfileView, TypingState } from '@/lib/types';
 import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
+import {
+  canonicalInboxBefore,
+  conversationFromInboxHref,
+  inboxReturnHref,
+} from '@/lib/inbox-navigation';
 import { getMetaConfig } from '@/lib/meta';
 import { Avatar } from '../../Avatar';
 import { MessageBubble } from './MessageBubble';
@@ -45,10 +50,11 @@ export default async function ConversationPage({
   searchParams,
 }: {
   params: Promise<{ conversationId: string }>;
-  searchParams: Promise<{ before?: string; omitted?: string }>;
+  searchParams: Promise<{ before?: string; omitted?: string; inboxBefore?: string | string[] }>;
 }) {
   const { conversationId } = await params;
-  const { before, omitted } = await searchParams;
+  const { before, omitted, inboxBefore } = await searchParams;
+  const originCursor = canonicalInboxBefore(inboxBefore);
   const t = await getT();
 
   const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
@@ -138,7 +144,8 @@ export default async function ConversationPage({
 
       <header className="nx-card flex items-center gap-12 p-12">
         <Link
-          href="/messages"
+          href={inboxReturnHref(originCursor)}
+          prefetch={originCursor ? false : undefined}
           aria-label={t('messages.backToInbox')}
           className="nx-btn-ghost px-8 lg:hidden"
         >
@@ -207,7 +214,7 @@ export default async function ConversationPage({
         >
           {before ? (
             <Link
-              href={`/messages/${encodeURIComponent(conversation.id)}`}
+              href={conversationFromInboxHref(conversation.id, originCursor)}
               prefetch={false}
               className="nx-btn-secondary"
             >
@@ -216,7 +223,8 @@ export default async function ConversationPage({
           ) : null}
           {olderCursor ? (
             <Link
-              href={`/messages/${conversation.id}?before=${encodeURIComponent(olderCursor)}`}
+              href={conversationFromInboxHref(conversation.id, originCursor, olderCursor)}
+              prefetch={originCursor ? false : undefined}
               className="nx-btn-secondary"
             >
               {t('messages.olderMessages')}

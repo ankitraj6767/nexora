@@ -25,9 +25,11 @@ function fold(value: string): string {
 export function InboxList({
   conversations,
   viewerId,
+  inboxBefore,
 }: {
   conversations: ConversationView[];
   viewerId: string;
+  inboxBefore?: string;
 }) {
   const t = useT();
   const inputId = useId();
@@ -87,7 +89,11 @@ export function InboxList({
         <ul className="nx-card divide-y divide-border">
           {visible.map((conversation) => (
             <li key={conversation.id}>
-              <ConversationRow conversation={conversation} viewerId={viewerId} />
+              <ConversationRow
+                conversation={conversation}
+                viewerId={viewerId}
+                inboxBefore={inboxBefore}
+              />
             </li>
           ))}
         </ul>

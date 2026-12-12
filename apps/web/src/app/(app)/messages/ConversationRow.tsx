@@ -5,6 +5,7 @@ import { useId } from 'react';
 import type { ConversationView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { conversationTitle, messagePreview, unreadBadge } from '@/lib/conversations';
+import { conversationFromInboxHref } from '@/lib/inbox-navigation';
 import { useLocale } from '@/i18n/client';
 import { Avatar } from '../Avatar';
 
@@ -26,9 +27,11 @@ import { Avatar } from '../Avatar';
 export function ConversationRow({
   conversation,
   viewerId,
+  inboxBefore,
 }: {
   conversation: ConversationView;
   viewerId: string;
+  inboxBefore?: string;
 }) {
   const { t, formatLocale } = useLocale();
   const previewId = useId();
@@ -63,7 +66,8 @@ export function ConversationRow({
 
   return (
     <Link
-      href={`/messages/${conversation.id}`}
+      href={conversationFromInboxHref(conversation.id, inboxBefore)}
+      prefetch={inboxBefore ? false : undefined}
       aria-label={label}
       aria-describedby={previewId}
       className="nx-focusable flex items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover"

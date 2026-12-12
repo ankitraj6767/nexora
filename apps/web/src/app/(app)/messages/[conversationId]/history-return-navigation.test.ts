@@ -10,6 +10,7 @@ import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
 import { ApiError } from '@/lib/api';
 import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
+import * as inboxNavigation from '@/lib/inbox-navigation';
 import type { ConversationView, MessageView } from '@/lib/types';
 
 type Page = typeof import('./page').default;
@@ -97,6 +98,7 @@ function fixture({
         createElement('a', { ...rest, 'data-fixture-no-prefetch': prefetch === false }, children),
     },
     'next/navigation': { notFound },
+    '@/lib/inbox-navigation': inboxNavigation,
     '@/lib/api': { api, ApiError },
     '@/lib/conversations': { conversationTitle, otherParticipants, participantName },
     '@/lib/meta': { getMetaConfig: () => Promise.resolve(null) },
