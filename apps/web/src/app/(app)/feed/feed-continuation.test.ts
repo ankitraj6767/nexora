@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
-import { createElement, type ReactNode } from 'react';
+import { createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
@@ -11,11 +11,29 @@ import en from '@/i18n/messages/en.json';
 
 type Page = typeof import('./page').default;
 type LinkProps = { children?: ReactNode; href: string; prefetch?: boolean };
+type ViewerFixture = { kind: 'signed-in'; me: { userId: string } } | { kind: 'anonymous' } | null;
+
+function Composer() {
+  return null;
+}
+
+function findComposer(node: ReactNode): { key: string | null; owner?: string } | null {
+  if (Array.isArray(node)) {
+    for (const child of node as ReactNode[]) {
+      const found = findComposer(child);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isValidElement<{ children?: ReactNode; draftOwner?: string }>(node)) return null;
+  if (node.type === Composer) return { key: node.key, owner: node.props.draftOwner };
+  return findComposer(node.props.children);
+}
 const cursor = 'sealed+position/&=2';
 const before = 'current-position';
 const post = { id: 'fixture-public-post', body: 'An older visible post' };
 
-function compilePage(feed: unknown, error?: Error) {
+function compilePage(feed: unknown, error?: Error, viewer: ViewerFixture = null) {
   const requests: string[] = [];
   const links: LinkProps[] = [];
   const dependencies: Record<string, unknown> = {
@@ -39,9 +57,9 @@ function compilePage(feed: unknown, error?: Error) {
         return Promise.resolve(feed);
       },
     },
-    '@/lib/viewer': { getViewer: () => Promise.resolve(null) },
+    '@/lib/viewer': { getViewer: () => Promise.resolve(viewer) },
     '@/i18n/server': { getT: () => Promise.resolve(createTranslator('en', en)) },
-    '../Composer': { Composer: () => null },
+    '../Composer': { Composer },
     './RetryFeedButton': {
       RetryFeedButton: ({ label }: { label: string }) =>
         createElement('button', { type: 'button' }, label),
@@ -159,4 +177,22 @@ it('offers a route back to the newest page only for a known invalid before curso
   expect(failed.retryLinks).toEqual([
     { children: en.common.retry, href: '/feed?tab=following', prefetch: false },
   ]);
+});
+
+it('uses the confirmed same-owner composer instance on an older feed without depending on home rechecks', async () => {
+  const viewer = { kind: 'signed-in', me: { userId: 'fixture-owner' } } as const;
+  const page = compilePage({ items: [], nextCursor: null }, undefined, viewer);
+  const home = await page.default({ searchParams: Promise.resolve({}) });
+  const following = await page.default({
+    searchParams: Promise.resolve({ tab: 'following', before }),
+  });
+  const expected = { key: 'owner:fixture-owner', owner: 'fixture-owner' };
+  expect(findComposer(home)).toEqual(expected);
+  expect(findComposer(following)).toEqual(expected);
+});
+
+it('does not retain the owner composer instance or accept an owner value when the viewer is not confirmed', async () => {
+  const page = compilePage({ items: [], nextCursor: null }, undefined, { kind: 'anonymous' });
+  const unknown = await page.default({ searchParams: Promise.resolve({}) });
+  expect(findComposer(unknown)).toEqual({ key: 'unknown-viewer', owner: undefined });
 });

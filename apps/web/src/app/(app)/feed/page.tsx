@@ -130,6 +130,8 @@ export default async function FeedPage({
   return (
     <div className="space-y-16">
       <Composer
+        key={viewerId ? `owner:${viewerId}` : 'unknown-viewer'}
+        draftOwner={viewerId}
         allowVideo={allowVideo}
         pollOptionsMax={meta?.pollOptionsMax ?? 4}
         feelings={feelings}

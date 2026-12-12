@@ -49,7 +49,7 @@ const MAX_CHARS = 5000;
 const MAX_PHOTOS = 10;
 /** Show the counter only when it starts to matter, so it is not permanent clutter. */
 const COUNTER_THRESHOLD = 0.8;
-const DRAFT_KEY = 'nx_composer_draft';
+const DRAFT_KEY_PREFIX = 'nx_composer_draft:v2:';
 
 // A same-page accessibility anchor does not change which feed owns this attempt.
 function composerRoute(href: string): string {
@@ -108,6 +108,7 @@ export function Composer({
   gifSearch = false,
   gifProvider = null,
   homeFirstPage = null,
+  draftOwner,
 }: {
   allowVideo?: boolean;
   /** `MetaConfig.pollOptionsMax` — the server's configured ceiling. */
@@ -121,6 +122,8 @@ export function Composer({
   /** `MetaConfig.gifProvider`, for the provider's required attribution. */
   gifProvider?: string | null;
   homeFirstPage?: { viewerId: string; ids: string[] } | null;
+  /** The already-confirmed viewer from the feed; no owner means the draft only lives in memory. */
+  draftOwner?: string;
 }) {
   const t = useT();
   const [state, formAction] = useActionState<ActionResult, FormData>(createPost, { ok: true });
@@ -184,29 +187,35 @@ export function Composer({
   // reordering, alt text, and media selected through dialogs. Don't retain an older File in a receipt.
   useEffect(() => noteDraftEdit(), [attachments.items, noteDraftEdit]);
 
-  // Restore a draft once, after mount (sessionStorage does not exist during the server render).
+  const storageKey = draftOwner ? DRAFT_KEY_PREFIX + encodeURIComponent(draftOwner) : null;
+  const [restoredKey, setRestoredKey] = useState<string | null>(null);
+
+  // Only a confirmed owner can restore a draft. The feed remounts this form when that scope changes.
   useEffect(() => {
+    if (!storageKey) return;
     try {
-      const saved = sessionStorage.getItem(DRAFT_KEY);
+      const saved = sessionStorage.getItem(storageKey);
       if (saved) {
         setText(saved);
       }
+      setRestoredKey(storageKey);
     } catch {
       // Storage disabled. The composer still works; it just cannot remember.
     }
-  }, []);
+  }, [storageKey]);
 
   useEffect(() => {
+    if (!storageKey || restoredKey !== storageKey) return;
     try {
       if (text === '') {
-        sessionStorage.removeItem(DRAFT_KEY);
+        sessionStorage.removeItem(storageKey);
       } else {
-        sessionStorage.setItem(DRAFT_KEY, text);
+        sessionStorage.setItem(storageKey, text);
       }
     } catch {
       // As above.
     }
-  }, [text]);
+  }, [restoredKey, storageKey, text]);
 
   useEffect(() => {
     if (observedResult.current === state) return;
