@@ -25,64 +25,77 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function SavedPage({
   searchParams,
 }: {
-  searchParams: Promise<{ collection?: string; cursor?: string }>;
+  searchParams: Promise<{ collection?: string | string[]; cursor?: string | string[] }>;
 }) {
-  const { collection, cursor } = await searchParams;
+  const { collection: requestedCollection, cursor: requestedCursor } = await searchParams;
   const t = await getT();
+  const malformed = Array.isArray(requestedCollection) || Array.isArray(requestedCursor);
+  const collection = typeof requestedCollection === 'string' ? requestedCollection : undefined;
+  const cursor = typeof requestedCursor === 'string' ? requestedCursor : undefined;
+  const unsorted = collection === '';
+  const all = collection === undefined;
 
   let page: Page<PostView> | null = null;
   let collections: BookmarkCollection[] = [];
-  let error: string | null = null;
+  let error: string | null = malformed ? t('saved.loadError') : null;
   let retryHref: string | null = null;
+  let resetUnsortedCursor = false;
 
-  try {
-    const query = new URLSearchParams({ limit: '20' });
-    if (collection) query.set('collection', collection);
-    if (cursor) query.set('cursor', cursor);
-    const [result, loadedCollections] = await Promise.all([
-      api<Page<PostView>>(`/api/v1/bookmarks?${query.toString()}`).catch((caught: unknown) => {
-        if (caught instanceof ApiError && (caught.status === 503 || caught.status === 504)) {
-          return caught;
+  if (!malformed) {
+    try {
+      const query = new URLSearchParams({ limit: '20' });
+      // Missing means All; explicitly empty means the server's default collection.
+      if (collection !== undefined) query.set('collection', collection);
+      if (cursor) query.set('cursor', cursor);
+      const [result, loadedCollections] = await Promise.all([
+        api<Page<PostView>>(`/api/v1/bookmarks?${query.toString()}`).catch((caught: unknown) => {
+          if (caught instanceof ApiError && (caught.status === 503 || caught.status === 504)) {
+            return caught;
+          }
+          throw caught;
+        }),
+        api<BookmarkCollection[]>('/api/v1/bookmarks/collections'),
+      ]);
+      if (result instanceof ApiError) {
+        error = result.message;
+        // Do not expose the partial collection response. It only confirms the viewer's selected
+        // filter. A real cursor is an opaque, unpadded base64url value; the API revalidates it.
+        const collectionMatches =
+          all || unsorted || loadedCollections.some((c) => c.name === collection);
+        const cursorMatches = cursor === undefined || /^[A-Za-z0-9_-]{1,512}$/.test(cursor);
+        if (
+          collectionMatches &&
+          cursorMatches &&
+          (collection !== undefined || cursor !== undefined)
+        ) {
+          query.delete('limit');
+          retryHref = `/saved?${query.toString()}`;
         }
-        throw caught;
-      }),
-      api<BookmarkCollection[]>('/api/v1/bookmarks/collections'),
-    ]);
-    if (result instanceof ApiError) {
-      error = result.message;
-      // Do not expose the partial collection response. It only confirms the viewer's selected
-      // filter. A real cursor is an opaque, unpadded base64url value; the API revalidates it.
-      const collectionMatches =
-        collection === undefined ||
-        (typeof collection === 'string' && loadedCollections.some((c) => c.name === collection));
-      const cursorMatches =
-        cursor === undefined ||
-        (typeof cursor === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(cursor));
-      if (
-        collectionMatches &&
-        cursorMatches &&
-        (collection !== undefined || cursor !== undefined)
-      ) {
-        query.delete('limit');
-        retryHref = `/saved?${query.toString()}`;
+      } else {
+        page = result;
+        collections = loadedCollections;
       }
-    } else {
-      page = result;
-      collections = loadedCollections;
+    } catch (caught) {
+      error = !unsorted && caught instanceof ApiError ? caught.message : t('saved.loadError');
+      resetUnsortedCursor =
+        unsorted &&
+        caught instanceof ApiError &&
+        caught.status === 400 &&
+        caught.code === 'INVALID_CURSOR';
     }
-  } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('saved.loadError');
   }
 
-  // Only offer collection chips when there is a labelled one beyond the default; otherwise the row
-  // is noise. The type guard narrows `name` to a definite string so no non-null assertion is needed.
+  // Keep the explicit Unsorted filter visible on a verified default page, including an empty one.
   const namedCollections = collections.filter((c): c is BookmarkCollection & { name: string } =>
     Boolean(c.name),
   );
 
+  const defaultCollection = collections.find((c) => c.isDefault === true && c.name == null);
+  const showCollections = namedCollections.length > 0 || (unsorted && page !== null);
+
   const nextHref = page?.nextCursor
     ? `/saved?${new URLSearchParams({
-        ...(collection ? { collection } : {}),
+        ...(collection !== undefined ? { collection } : {}),
         cursor: page.nextCursor,
       }).toString()}`
     : null;
@@ -94,23 +107,36 @@ export default async function SavedPage({
         <p className="mt-4 text-sm text-text-muted">{t('saved.lead')}</p>
       </header>
 
-      {namedCollections.length > 0 ? (
+      {showCollections ? (
         <nav aria-label={t('saved.collections')} className="flex flex-wrap gap-8">
           <Link
             href="/saved"
-            aria-current={!collection ? 'page' : undefined}
+            prefetch={unsorted ? false : undefined}
+            aria-current={all ? 'page' : undefined}
             className={`nx-focusable rounded-full border px-12 py-4 text-sm ${
-              !collection
-                ? 'border-accent text-text'
-                : 'border-border text-text-muted hover:text-text'
+              all ? 'border-accent text-text' : 'border-border text-text-muted hover:text-text'
             }`}
           >
             {t('saved.all')}
           </Link>
+          {defaultCollection || unsorted ? (
+            <Link
+              href="/saved?collection="
+              prefetch={false}
+              aria-current={unsorted ? 'page' : undefined}
+              className={`nx-focusable rounded-full border px-12 py-4 text-sm ${unsorted ? 'border-accent text-text' : 'border-border text-text-muted hover:text-text'}`}
+            >
+              {t('saved.unsorted')}
+              {defaultCollection ? (
+                <span className="text-text-subtle"> {defaultCollection.count}</span>
+              ) : null}
+            </Link>
+          ) : null}
           {namedCollections.map((c) => (
             <Link
               key={c.name}
               href={`/saved?collection=${encodeURIComponent(c.name)}`}
+              prefetch={unsorted ? false : undefined}
               aria-current={collection === c.name ? 'page' : undefined}
               className={`nx-focusable rounded-full border px-12 py-4 text-sm ${
                 collection === c.name
@@ -132,18 +158,24 @@ export default async function SavedPage({
             <a href={retryHref} className="nx-btn-secondary mt-16">
               {t('common.retry')}
             </a>
-          ) : (
+          ) : resetUnsortedCursor ? (
+            <Link href="/saved?collection=" prefetch={false} className="nx-btn-secondary mt-16">
+              {t('common.retry')}
+            </Link>
+          ) : !unsorted && !malformed ? (
             <Link href="/saved" className="nx-btn-secondary mt-16">
               {t('common.retry')}
             </Link>
-          )}
+          ) : null}
         </div>
       ) : null}
 
       {page?.items.length === 0 ? (
         <div className="nx-card p-32 text-center">
-          <h2 className="text-lg">{t(nextHref ? 'feed.emptyPage' : 'saved.emptyTitle')}</h2>
-          {nextHref ? null : (
+          <h2 className="text-lg">
+            {t(nextHref ? 'feed.emptyPage' : unsorted ? 'saved.emptyUnsorted' : 'saved.emptyTitle')}
+          </h2>
+          {nextHref || unsorted ? null : (
             <>
               <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
                 {t('saved.emptyBody')}
@@ -173,7 +205,7 @@ export default async function SavedPage({
         <div className="flex justify-center pb-32">
           <Link
             href={nextHref}
-            prefetch={page?.items.length === 0 ? false : undefined}
+            prefetch={unsorted || page?.items.length === 0 ? false : undefined}
             className="nx-btn-secondary"
           >
             {t('saved.showOlder')}

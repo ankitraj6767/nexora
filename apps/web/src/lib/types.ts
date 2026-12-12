@@ -1591,8 +1591,9 @@ export interface RecommendationView {
 
 /** `GET /api/v1/bookmarks/collections` — `BookmarkService.CollectionView`. Default collection has a null name. */
 export interface BookmarkCollection {
-  name?: string;
+  name?: string | null;
   count: number;
+  isDefault?: boolean;
 }
 
 /** `PUT /api/v1/posts/{id}/bookmark` — `BookmarkService.Saved`. */

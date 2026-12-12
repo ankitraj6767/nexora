@@ -29,16 +29,21 @@ const load = compileFunction(outputText, ['exports', 'require']) as (
   require: (scope: string) => unknown,
 ) => void;
 
+type FixturePage = { items: (typeof knownPost)[]; nextCursor: string | null };
+type FixtureRequest = Awaited<Parameters<Page>[0]['searchParams']>;
+
 function fixture({
   locale = 'en',
   requested,
   page,
   collectionsFailure,
+  collectionRows = [{ name: collection, count: 4 }],
 }: {
   locale?: 'en' | 'hi';
-  requested?: { collection?: string; cursor?: string };
-  page: { items: (typeof knownPost)[]; nextCursor: string | null } | Error;
+  requested?: FixtureRequest;
+  page: FixturePage | Error | ((query: URLSearchParams) => FixturePage);
   collectionsFailure?: Error;
+  collectionRows?: { name?: string | null; count: number; isDefault?: boolean }[];
 }) {
   const dict = locale === 'en' ? en : hi;
   const t = createTranslator(locale, dict, en);
@@ -52,13 +57,16 @@ function fixture({
         href,
         prefetch,
         children,
+        ...attrs
       }: {
         href: string;
         prefetch?: boolean;
         children: ReactNode;
+        'aria-current'?: string;
+        className?: string;
       }) => {
         links.push({ href, prefetch });
-        return createElement('a', { href }, children);
+        return createElement('a', { href, ...attrs }, children);
       },
     },
     '@/lib/api': {
@@ -68,10 +76,13 @@ function fixture({
         if (request === path + '/collections') {
           return collectionsFailure
             ? Promise.reject(collectionsFailure)
-            : Promise.resolve([{ name: collection, count: 4 }]);
+            : Promise.resolve(collectionRows);
         }
         if (request.startsWith(path + '?')) {
-          return page instanceof Error ? Promise.reject(page) : Promise.resolve(page);
+          if (page instanceof Error) return Promise.reject(page);
+          return Promise.resolve(
+            typeof page === 'function' ? page(new URLSearchParams(request.split('?')[1])) : page,
+          );
         }
         throw new Error('Unexpected fixture request');
       },
@@ -247,3 +258,129 @@ it('fails closed when the independent collection confirmation also fails', async
   expect(f.links).toEqual([{ href: '/saved', prefetch: undefined }]);
   expect(f.removed).toEqual([]);
 });
+
+const unsorted = { id: 'fixture-unsorted', body: 'Synthetic unsorted-only card' };
+const named = { id: 'fixture-named', body: 'Synthetic named-only card' };
+const collections = [
+  { name: null, count: 12, isDefault: true },
+  { name: collection, count: 4, isDefault: false },
+];
+const project = (query: URLSearchParams): FixturePage => {
+  const selected = query.get('collection');
+  const items =
+    selected === '' ? [unsorted] : selected === collection ? [named] : [unsorted, named];
+  return { items, nextCursor: selected === '' ? 'fixtureUnsortedNext' : null };
+};
+
+it.each(['en', 'hi'] as const)(
+  'requests explicit Unsorted instead of silently broadening to All (%s)',
+  async (locale) => {
+    const f = fixture({
+      locale,
+      requested: { collection: '', cursor: incoming },
+      collectionRows: collections,
+      page: project,
+    });
+    const html = await f.render();
+    expect(f.calls).toEqual([
+      path +
+        '?' +
+        new URLSearchParams({ limit: '20', collection: '', cursor: incoming }).toString(),
+      path + '/collections',
+    ]);
+    expect(html).toContain(unsorted.body);
+    expect(html).not.toContain(named.body);
+    expect(f.removed).toEqual([unsorted.id]);
+    expect(html).toMatch(/href="\/saved\?collection=" aria-current="page"/);
+    expect(html).not.toContain('href="/saved" aria-current="page"');
+    expect(html).toContain(f.dict.saved.unsorted);
+    expect(f.links).toContainEqual({
+      href: '/saved?collection=&cursor=fixtureUnsortedNext',
+      prefetch: false,
+    });
+    expect(f.links).toContainEqual({ href: '/saved', prefetch: false });
+  },
+);
+
+it('retains All and named-only filtering as before, with an explicit Unsorted route', async () => {
+  const global = fixture({ page: project, collectionRows: collections });
+  const allHtml = await global.render();
+  expect(allHtml).toContain(unsorted.body);
+  expect(allHtml).toContain(named.body);
+  expect(allHtml).toContain('href="/saved" aria-current="page"');
+  expect(global.links).toContainEqual({ href: '/saved?collection=', prefetch: false });
+  const label = fixture({ requested: { collection }, page: project, collectionRows: collections });
+  const namedHtml = await label.render();
+  expect(namedHtml).toContain(named.body);
+  expect(namedHtml).not.toContain(unsorted.body);
+  expect(namedHtml).toContain(
+    `href="/saved?collection=${encodeURIComponent(collection)}" aria-current="page"`,
+  );
+});
+
+it('handles a genuinely empty Unsorted result without declaring all bookmarks empty or making up a count', async () => {
+  const f = fixture({
+    collectionRows: [],
+    requested: { collection: '' },
+    page: { items: [], nextCursor: null },
+  });
+  const html = await f.render();
+  expect(html).toContain(f.dict.saved.emptyUnsorted);
+  expect(html).not.toContain(f.dict.saved.emptyTitle);
+  expect(html).not.toContain('class="text-text-subtle"> 0');
+  expect(f.removed).toEqual([]);
+});
+
+it('retries transient reads or invalid cursor through the same Unsorted scope only', async () => {
+  const transient = fixture({
+    requested: { collection: '', cursor: retryCursor },
+    page: savedReadError(503),
+    collectionRows: collections,
+  });
+  const transientHtml = await transient.render();
+  expect(transientHtml).toContain(`href="/saved?collection=&amp;cursor=${retryCursor}"`);
+  expect(transient.links).toEqual([]);
+  expect(transientHtml).not.toContain(unsorted.body);
+  expect(transientHtml).not.toContain(transient.dict.saved.collections);
+
+  const error = new ApiError(
+    400,
+    { error: { code: 'INVALID_CURSOR', message: 'Synthetic invalid cursor' } },
+    'Synthetic invalid cursor',
+  );
+  const invalid = fixture({
+    requested: { collection: '', cursor: retryCursor },
+    page: error,
+    collectionRows: collections,
+  });
+  const invalidHtml = await invalid.render();
+  expect(invalidHtml).not.toContain(retryCursor);
+  expect(invalid.links).toEqual([{ href: '/saved?collection=', prefetch: false }]);
+  expect(invalid.removed).toEqual([]);
+});
+
+it('never shows an All recovery or content on definitive Unsorted denial', async () => {
+  const f = fixture({
+    requested: { collection: '' },
+    page: savedReadError(403),
+    collectionRows: collections,
+  });
+  const html = await f.render();
+  expect(f.links).toEqual([]);
+  expect(f.removed).toEqual([]);
+  expect(html).toContain(f.dict.saved.loadError);
+  expect(html).not.toContain(f.dict.saved.collections);
+});
+
+it.each([{ collection: ['', collection] }, { collection: '', cursor: [incoming, incoming] }])(
+  'does not reinterpret an ambiguous repeated selection as a broader saved read',
+  async (requested) => {
+    const f = fixture({ requested, page: project, collectionRows: collections });
+    const html = await f.render();
+    expect(f.calls).toEqual([]);
+    expect(f.links).toEqual([]);
+    expect(f.removed).toEqual([]);
+    expect(html).toContain(f.dict.saved.loadError);
+    expect(html).not.toContain(named.body);
+  },
+);

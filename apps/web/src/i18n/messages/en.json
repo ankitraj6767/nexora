@@ -3461,6 +3461,8 @@
     "lead": "Posts you saved for later. Only you can see these.",
     "collections": "Collections",
     "all": "All",
+    "unsorted": "Unsorted",
+    "emptyUnsorted": "No unsorted saved posts",
     "loadError": "We could not load your saved posts.",
     "emptyTitle": "Nothing saved yet",
     "emptyBody": "Save a post from its menu and it will appear here. Saved posts are private to you.",
