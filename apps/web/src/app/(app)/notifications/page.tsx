@@ -153,7 +153,7 @@ export default async function NotificationsPage({
     TABS[0];
 
   let notifications: NotificationView[] = [];
-  let unread = 0;
+  let unread: number | null = 0;
   let error: string | null = null;
 
   try {
@@ -162,11 +162,19 @@ export default async function NotificationsPage({
     // not.
     [notifications, unread] = await Promise.all([
       api<NotificationView[]>(`/api/v1/notifications?limit=30${active.query}`),
-      api<{ unread: number }>('/api/v1/notifications/unread-count').then((r) => r.unread),
+      api<{ unread: number }>('/api/v1/notifications/unread-count')
+        .then((r) => r.unread)
+        .catch((caught: unknown) => {
+          // Preserve only the tray authorised by this same request for a recognised gateway outage.
+          // A denial or unknown failure still aborts both projections; null is not a zero count.
+          if (caught instanceof ApiError && [502, 503, 504].includes(caught.status)) return null;
+          throw caught;
+        }),
     ]);
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('notifications.loadError');
   }
+  const loadWarning = error ?? (unread === null ? t('notifications.unreadCountUnavailable') : null);
   // One batched call for every actor on the page; a failure leaves names as "Someone", never the page broken.
   const [people, discussions] = await Promise.all([
     hydratePeople(notifications.map((notification) => notification.actorId ?? '').filter(Boolean)),
@@ -178,14 +186,14 @@ export default async function NotificationsPage({
       <div className="flex items-center justify-between gap-16">
         <h1 className="text-xl">
           {t('notifications.title')}
-          {unread > 0 ? (
+          {unread !== null && unread > 0 ? (
             <span className="ms-8 text-sm text-text-muted">
               {t('notifications.unread', { count: unread })}
             </span>
           ) : null}
         </h1>
 
-        {unread > 0 ? (
+        {unread !== null && unread > 0 ? (
           <form action={markAllNotificationsRead.bind(null, active.key)}>
             <button type="submit" className="nx-btn-secondary px-12 text-sm">
               {t('notifications.markAllRead')}
@@ -227,9 +235,9 @@ export default async function NotificationsPage({
         </p>
       ) : null}
 
-      {error ? (
+      {loadWarning ? (
         <div role="alert" className="nx-card p-24 text-center">
-          <p className="text-base text-text">{error}</p>
+          <p className="text-base text-text">{loadWarning}</p>
           <RetryNotificationsButton label={t('common.retry')} />
         </div>
       ) : null}

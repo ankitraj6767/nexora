@@ -96,6 +96,7 @@ it('binds each Security row to its exact read state and a unique accessible desc
   const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
   const html = renderToStaticMarkup(page);
   expect(html).not.toContain('data-fixture-refresh');
+  expect(html).toContain(`>${en.notifications.markAllRead}</button>`);
   for (const [id, knownRead] of [
     [ownUnread, false],
     [ownRead, true],
@@ -147,3 +148,96 @@ it.each(['security', 'mentions', 'requests', 'all'] as const)(
     ]);
   },
 );
+
+const countFailure = (status: number) => new ApiError(status, undefined, 'Synthetic count failure');
+const countWarning = en.notifications.unreadCountUnavailable;
+
+it.each([502, 503, 504])(
+  'retains the fresh Security tray when only the badge answers %d',
+  async (status) => {
+    read
+      .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+      .mockRejectedValueOnce(countFailure(status));
+    const page = await compiled.default({
+      searchParams: Promise.resolve({ tab: 'security', readError: 'all' }),
+    });
+    const html = renderToStaticMarkup(page);
+    expect(html).toContain(`data-fixture-id="${ownUnread}" data-fixture-read="false"`);
+    expect(html).toContain(countWarning);
+    expect(html).toContain('Could not confirm that all notifications were marked as read.');
+    expect(html).not.toContain(`>${en.notifications.markAllRead}</button>`);
+    expect(html).not.toContain('0 unread');
+    expect(html.match(/data-fixture-refresh="true"/g)).toHaveLength(1);
+    expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+  },
+);
+
+it.each([400, 401, 403, 429, 500, 501])(
+  'does not retain a tray when the unread endpoint answers an unrecognised error %d',
+  async (status) => {
+    read
+      .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+      .mockRejectedValueOnce(countFailure(status));
+    const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
+    const html = renderToStaticMarkup(page);
+    expect(html).not.toContain('data-fixture-id');
+    expect(html).not.toContain(countWarning);
+    expect(html).toContain('Synthetic count failure');
+    expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+  },
+);
+
+it('never carries the prior tray into a fresh denied read', async () => {
+  read
+    .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+    .mockRejectedValueOnce(countFailure(503));
+  const open = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
+  expect(renderToStaticMarkup(open)).toContain(ownUnread);
+  read
+    .mockResolvedValueOnce([{ ...row, id: outOfTab, read: false }])
+    .mockRejectedValueOnce(countFailure(403));
+  const denied = await compiled.default({ searchParams: Promise.resolve({ tab: 'requests' }) });
+  const html = renderToStaticMarkup(denied);
+  expect(html).not.toContain(ownUnread);
+  expect(html).not.toContain(outOfTab);
+  expect(html).not.toContain(countWarning);
+  expect(read.mock.calls).toEqual([
+    [listApi],
+    [countApi],
+    ['/api/v1/notifications?limit=30&tab=REQUESTS'],
+    [countApi],
+  ]);
+});
+
+it('distinguishes an empty authorized tray from an unknown unread count', async () => {
+  read.mockResolvedValueOnce([]).mockRejectedValueOnce(countFailure(503));
+  const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
+  const html = renderToStaticMarkup(page);
+  expect(html).toContain(en.notifications.emptySecurity);
+  expect(html).toContain(countWarning);
+  expect(html).not.toContain(`>${en.notifications.markAllRead}</button>`);
+  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+});
+
+it('does not reuse a previously warm tray when its own fresh read fails', async () => {
+  read
+    .mockRejectedValueOnce(new Error('Synthetic list error'))
+    .mockRejectedValueOnce(countFailure(503));
+  const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
+  const html = renderToStaticMarkup(page);
+  expect(html).not.toContain('data-fixture-id');
+  expect(html).not.toContain(countWarning);
+  expect(html).toContain(en.notifications.loadError);
+  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+});
+
+it('does not treat an unknown count rejection as a gateway outage', async () => {
+  read
+    .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+    .mockRejectedValueOnce(new TypeError());
+  const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
+  const html = renderToStaticMarkup(page);
+  expect(html).not.toContain('data-fixture-id');
+  expect(html).not.toContain(countWarning);
+  expect(html).toContain(en.notifications.loadError);
+});
