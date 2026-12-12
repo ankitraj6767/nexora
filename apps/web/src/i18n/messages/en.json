@@ -1283,6 +1283,7 @@
     "voiceSend": "Send voice message",
     "voiceDiscard": "Discard",
     "voiceMicDenied": "We need access to your microphone to record. Check your browser's permissions.",
+    "voiceStartFailed": "We could not start recording. Try again.",
     "voiceEmpty": "Nothing was recorded. Try again.",
     "voiceTooLarge": "That recording is too large to send.",
     "voiceSendFailed": "We could not send that voice message. Your recording is still here.",

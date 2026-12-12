@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
 import { putToStorage } from '@/lib/upload-client';
 import { completeUpload, discardMedia, requestUploadTicket } from '../../media-actions';
@@ -25,7 +25,7 @@ import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
  * A failed upload or send keeps the recording, with a retry. Recording stops by itself at the server's
  * `maxAudioSeconds`. The microphone is released as soon as recording stops, and on unmount.
  */
-type Phase = 'idle' | 'recording' | 'recorded' | 'sending';
+type Phase = 'idle' | 'starting' | 'recording' | 'recorded' | 'sending';
 
 const CANDIDATES = [
   'audio/webm;codecs=opus',
@@ -75,7 +75,12 @@ export function VoiceNoteRecorder({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | null>(null);
-  const chunks = useRef<Blob[]>([]);
+  const pendingStart = useRef<symbol | null>(null);
+  const disabledRef = useRef(disabled);
+
+  useLayoutEffect(() => {
+    disabledRef.current = disabled;
+  }, [disabled]);
 
   // Capability is a browser fact, so it is read after mount: the server render cannot know it.
   useEffect(() => {
@@ -96,14 +101,19 @@ export function VoiceNoteRecorder({
     streamRef.current = null;
   }, []);
 
-  useEffect(
+  const abortRecording = useCallback(() => {
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    release();
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+  }, [release]);
+
+  useLayoutEffect(
     () => () => {
-      release();
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
-      }
+      pendingStart.current = null;
+      abortRecording();
     },
-    [release],
+    [abortRecording],
   );
 
   useEffect(
@@ -123,38 +133,62 @@ export function VoiceNoteRecorder({
   }, [release]);
 
   async function start() {
-    if (!type) {
-      return;
-    }
+    if (!type || disabledRef.current || pendingStart.current !== null) return;
+
+    const attempt = Symbol();
+    pendingStart.current = attempt;
+    setPhase('starting');
     setError(null);
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
+      if (pendingStart.current !== attempt) return;
+      pendingStart.current = null;
+      setPhase('idle');
       setError(t('messages.voiceMicDenied'));
       return;
     }
-    streamRef.current = stream;
-    chunks.current = [];
-    const recorder = new MediaRecorder(stream, { mimeType: type.recorder });
-    recorderRef.current = recorder;
-    recorder.ondataavailable = (event) => {
-      if (event.data.size > 0) {
-        chunks.current.push(event.data);
-      }
-    };
-    recorder.onstop = () => {
-      const blob = new Blob(chunks.current, { type: type.base });
-      chunks.current = [];
-      if (blob.size === 0) {
+
+    // The permission prompt can outlive the recorder or a control that becomes disabled.
+    if (pendingStart.current !== attempt || disabledRef.current) {
+      stream.getTracks().forEach((track) => track.stop());
+      if (pendingStart.current === attempt) {
+        pendingStart.current = null;
         setPhase('idle');
-        setError(t('messages.voiceEmpty'));
-        return;
       }
-      setRecording({ blob, url: URL.createObjectURL(blob) });
-      setPhase('recorded');
-    };
-    recorder.start(1000);
+      return;
+    }
+    pendingStart.current = null;
+    streamRef.current = stream;
+    try {
+      const recorder = new MediaRecorder(stream, { mimeType: type.recorder });
+      const chunks: Blob[] = [];
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (recorderRef.current === recorder && event.data.size > 0) chunks.push(event.data);
+      };
+      recorder.onstop = () => {
+        if (recorderRef.current !== recorder) return;
+        recorderRef.current = null;
+        release();
+        const blob = new Blob(chunks, { type: type.base });
+        if (blob.size === 0) {
+          setPhase('idle');
+          setError(t('messages.voiceEmpty'));
+          return;
+        }
+        setRecording({ blob, url: URL.createObjectURL(blob) });
+        setPhase('recorded');
+      };
+      recorder.start(1000);
+    } catch {
+      abortRecording();
+      setPhase('idle');
+      setError(t('messages.voiceStartFailed'));
+      return;
+    }
+
     setElapsed(0);
     setPhase('recording');
     const startedAt = Date.now();
@@ -237,11 +271,12 @@ export function VoiceNoteRecorder({
 
   return (
     <div className="flex flex-wrap items-center gap-8">
-      {phase === 'idle' ? (
+      {phase === 'idle' || phase === 'starting' ? (
         <button
           type="button"
           onClick={() => void start()}
-          disabled={disabled}
+          disabled={disabled || phase === 'starting'}
+          aria-busy={phase === 'starting'}
           className="nx-btn-ghost px-8 text-xs"
         >
           <span aria-hidden="true">🎙 </span>
