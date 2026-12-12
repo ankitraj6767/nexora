@@ -33,15 +33,43 @@ export default async function SavedPage({
   let page: Page<PostView> | null = null;
   let collections: BookmarkCollection[] = [];
   let error: string | null = null;
+  let retryHref: string | null = null;
 
   try {
     const query = new URLSearchParams({ limit: '20' });
     if (collection) query.set('collection', collection);
     if (cursor) query.set('cursor', cursor);
-    [page, collections] = await Promise.all([
-      api<Page<PostView>>(`/api/v1/bookmarks?${query.toString()}`),
+    const [result, loadedCollections] = await Promise.all([
+      api<Page<PostView>>(`/api/v1/bookmarks?${query.toString()}`).catch((caught: unknown) => {
+        if (caught instanceof ApiError && (caught.status === 503 || caught.status === 504)) {
+          return caught;
+        }
+        throw caught;
+      }),
       api<BookmarkCollection[]>('/api/v1/bookmarks/collections'),
     ]);
+    if (result instanceof ApiError) {
+      error = result.message;
+      // Do not expose the partial collection response. It only confirms the viewer's selected
+      // filter. A real cursor is an opaque, unpadded base64url value; the API revalidates it.
+      const collectionMatches =
+        collection === undefined ||
+        (typeof collection === 'string' && loadedCollections.some((c) => c.name === collection));
+      const cursorMatches =
+        cursor === undefined ||
+        (typeof cursor === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(cursor));
+      if (
+        collectionMatches &&
+        cursorMatches &&
+        (collection !== undefined || cursor !== undefined)
+      ) {
+        query.delete('limit');
+        retryHref = `/saved?${query.toString()}`;
+      }
+    } else {
+      page = result;
+      collections = loadedCollections;
+    }
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('saved.loadError');
   }
@@ -99,9 +127,16 @@ export default async function SavedPage({
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{error}</p>
-          <Link href="/saved" className="nx-btn-secondary mt-16">
-            {t('common.retry')}
-          </Link>
+          {retryHref ? (
+            // An ordinary GET reloads this exact page rather than reusing prefetched failed data.
+            <a href={retryHref} className="nx-btn-secondary mt-16">
+              {t('common.retry')}
+            </a>
+          ) : (
+            <Link href="/saved" className="nx-btn-secondary mt-16">
+              {t('common.retry')}
+            </Link>
+          )}
         </div>
       ) : null}
 

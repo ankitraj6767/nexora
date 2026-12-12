@@ -33,10 +33,12 @@ function fixture({
   locale = 'en',
   requested,
   page,
+  collectionsFailure,
 }: {
   locale?: 'en' | 'hi';
   requested?: { collection?: string; cursor?: string };
   page: { items: (typeof knownPost)[]; nextCursor: string | null } | Error;
+  collectionsFailure?: Error;
 }) {
   const dict = locale === 'en' ? en : hi;
   const t = createTranslator(locale, dict, en);
@@ -64,7 +66,9 @@ function fixture({
       api(request: string) {
         calls.push(request);
         if (request === path + '/collections') {
-          return Promise.resolve([{ name: collection, count: 4 }]);
+          return collectionsFailure
+            ? Promise.reject(collectionsFailure)
+            : Promise.resolve([{ name: collection, count: 4 }]);
         }
         if (request.startsWith(path + '?')) {
           return page instanceof Error ? Promise.reject(page) : Promise.resolve(page);
@@ -168,3 +172,78 @@ for (const [code, status] of [
     expect(f.removed).toEqual([]);
   });
 }
+
+function savedReadError(status: number) {
+  return new ApiError(status, undefined, 'Synthetic saved read unavailable');
+}
+
+const retryCursor = 'ey-Signed_Fixture83';
+const retrySearch = new URLSearchParams({ collection, cursor: retryCursor });
+const retryUrl = `/saved?${retrySearch}`.replace('&', '&amp;');
+
+for (const [locale, status] of [
+  ['en', 503],
+  ['hi', 504],
+] as const) {
+  it(`reloads the same verified collection and cursor after a transient list failure (${locale})`, async () => {
+    const f = fixture({
+      locale,
+      requested: { collection, cursor: retryCursor },
+      page: savedReadError(status),
+    });
+    const html = await f.render();
+    expect(html).toContain(`<a href="${retryUrl}"`);
+    expect(html).toContain(f.dict.common.retry);
+    expect(f.links).toEqual([]);
+    expect(html).not.toContain('/saved?collection=' + encodeURIComponent(collection));
+    expect(html).not.toContain(f.dict.saved.collections);
+    expect(html).not.toContain(knownPost.body);
+    expect(f.removed).toEqual([]);
+    expect(f.calls).toEqual([
+      path + '?' + new URLSearchParams({ limit: '20', collection, cursor: retryCursor }).toString(),
+      path + '/collections',
+    ]);
+  });
+}
+
+it('retries an all-collections cursor exactly without adding a collection filter', async () => {
+  const f = fixture({ requested: { cursor: retryCursor }, page: savedReadError(503) });
+  expect(await f.render()).toContain(`<a href="/saved?cursor=${retryCursor}"`);
+  expect(f.links).toEqual([]);
+});
+
+it.each([
+  { collection: 'Unknown collection', cursor: retryCursor },
+  { collection, cursor: 'not a canonical cursor' },
+  { collection, cursor: 'x'.repeat(513) },
+])('does not construct a scoped retry for unconfirmed or malformed input', async (requested) => {
+  const f = fixture({ requested, page: savedReadError(503) });
+  const html = await f.render();
+  expect(f.links).toEqual([{ href: '/saved', prefetch: undefined }]);
+  expect(html).not.toContain(knownPost.body);
+});
+
+it.each([401, 403, 404, 500])(
+  'keeps the original unscoped fallback for status %s',
+  async (status) => {
+    const f = fixture({
+      requested: { collection, cursor: retryCursor },
+      page: savedReadError(status),
+    });
+    expect(await f.render()).not.toContain(retryUrl);
+    expect(f.links).toEqual([{ href: '/saved', prefetch: undefined }]);
+  },
+);
+
+it('fails closed when the independent collection confirmation also fails', async () => {
+  const f = fixture({
+    requested: { collection, cursor: retryCursor },
+    page: savedReadError(503),
+    collectionsFailure: savedReadError(403),
+  });
+  const html = await f.render();
+  expect(html).not.toContain(retryUrl);
+  expect(html).not.toContain(knownPost.body);
+  expect(f.links).toEqual([{ href: '/saved', prefetch: undefined }]);
+  expect(f.removed).toEqual([]);
+});
