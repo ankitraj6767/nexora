@@ -4,6 +4,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/bookmark.dart';
 import '../../models/post.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/paged_list.dart';
@@ -45,6 +46,10 @@ class _SavedScreenState extends State<SavedScreen> {
   final _listKey = GlobalKey<PagedListViewState<Post>>();
   List<BookmarkCollection> _collections = const [];
   bool _collectionsFailed = false;
+  bool _renaming = false;
+  bool _renameUnconfirmed = false;
+  int _collectionsRead = 0;
+  String? _collectionsOwner;
   _Filter _filter = const _All();
 
   @override
@@ -54,40 +59,174 @@ class _SavedScreenState extends State<SavedScreen> {
   }
 
   Future<void> _loadCollections() async {
+    if (_renaming || _renameUnconfirmed) return;
+    final sequence = ++_collectionsRead;
+    final services = NexoraScope.of(context);
+    final actor = _ownActor(services);
+    if (actor == null) return;
+    final epoch = services.api.credentialEpoch;
     try {
-      final collections = await NexoraScope.of(context).bookmarks.collections();
-      if (!mounted) return;
+      final collections = await services.bookmarks.collections();
+      if (!mounted || sequence != _collectionsRead) return;
+      if (!_scopeIsCurrent(services, actor)) {
+        setState(_clearOldCollections);
+        return;
+      }
+      if (services.api.credentialEpoch != epoch) return;
       setState(() {
         _collections = collections;
+        _collectionsOwner = actor;
         _collectionsFailed = false;
         // A collection that emptied out is gone; fall back to everything rather than an empty filter.
         final filter = _filter;
         if (filter is _InCollection &&
-            !collections.any((c) => c.name == filter.collection.name && c.isDefault == filter.collection.isDefault)) {
+            !collections.any(
+              (c) =>
+                  c.name == filter.collection.name &&
+                  c.isDefault == filter.collection.isDefault,
+            )) {
           _filter = const _All();
           _listKey.currentState?.refresh();
         }
       });
     } catch (_) {
-      if (mounted) setState(() => _collectionsFailed = true);
+      if (mounted && sequence == _collectionsRead) {
+        setState(() => _collectionsFailed = true);
+      }
     }
   }
 
-  Future<void> _rename(BookmarkCollection collection) async {
-    final l10n = L10n.of(context);
-    final from = collection.name;
-    if (from == null) return;
-    final to = await askCollectionName(context, current: from);
-    if (to == null || !mounted) return;
-    try {
-      await NexoraScope.of(context).bookmarks.renameCollection(from: from, to: to);
-      if (!mounted) return;
-      showMessage(context, l10n.savedRenamed(to));
-      _select(_InCollection(BookmarkCollection(name: to, count: collection.count, isDefault: false)));
-      await _loadCollections();
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+  String? _ownActor(Services services) {
+    if (!services.api.hasSession ||
+        !services.session.isValidated ||
+        services.session.status != AuthStatus.signedIn) {
+      return null;
     }
+    return services.session.me?.userId;
+  }
+
+  bool _scopeIsCurrent(Services services, String actor) =>
+      identical(services, NexoraScope.of(context)) &&
+      _ownActor(services) == actor;
+
+  void _clearOldCollections() {
+    _collections = const [];
+    _collectionsOwner = null;
+    _filter = const _All();
+    _collectionsFailed = false;
+    _renameUnconfirmed = false;
+    _renaming = false;
+    _listKey.currentState?.refresh();
+  }
+
+  Future<void> _rename(BookmarkCollection collection) async {
+    final from = collection.name;
+    if (from == null || _renaming || _renameUnconfirmed) return;
+    final services = NexoraScope.of(context);
+    final actor = _ownActor(services);
+    if (actor == null) return;
+    if (actor != _collectionsOwner) {
+      setState(_clearOldCollections);
+      return;
+    }
+    final epoch = services.api.credentialEpoch;
+    final selection = _filter;
+    setState(() => _renaming = true);
+    final to = await askCollectionName(context, current: from);
+    if (!mounted) return;
+    if (!_scopeIsCurrent(services, actor)) {
+      setState(_clearOldCollections);
+      return;
+    }
+    if (to == null ||
+        services.api.credentialEpoch != epoch ||
+        !identical(_filter, selection) ||
+        !_collections.any((row) => !row.isDefault && row.name == from)) {
+      setState(() => _renaming = false);
+      return;
+    }
+    ++_collectionsRead;
+    final verified = await services.bookmarks.renameCollection(
+      from: from,
+      to: to,
+    );
+    if (!mounted) return;
+    if (!_scopeIsCurrent(services, actor)) {
+      setState(_clearOldCollections);
+      return;
+    }
+    if (!verified || services.api.credentialEpoch != epoch) {
+      setState(() {
+        _renaming = false;
+        _renameUnconfirmed = true;
+      });
+      return;
+    }
+
+    // The positive receipt is not the total of a possibly merged destination.
+    showMessage(context, L10n.of(context).savedRenamed(to));
+    final current = await services.bookmarks.checkCurrentCollections();
+    if (!mounted) return;
+    if (!_scopeIsCurrent(services, actor)) {
+      setState(_clearOldCollections);
+      return;
+    }
+    setState(() {
+      _renaming = false;
+      if (current == null || services.api.credentialEpoch != epoch) {
+        _collectionsFailed = true;
+      } else {
+        _adoptCurrentCollections(
+          current,
+          destination: identical(_filter, selection) ? to : null,
+        );
+      }
+    });
+  }
+
+  void _adoptCurrentCollections(
+    List<BookmarkCollection> current, {
+    String? destination,
+  }) {
+    _collections = current;
+    _collectionsFailed = false;
+    final filter = _filter;
+    if (filter is! _InCollection) return;
+    for (final row in current) {
+      final matches = destination == null
+          ? row.isDefault == filter.collection.isDefault &&
+                row.name == filter.collection.name
+          : !row.isDefault && row.name == destination;
+      if (matches) {
+        _filter = _InCollection(row);
+        _listKey.currentState?.refresh();
+        return;
+      }
+    }
+    _filter = const _All();
+    _listKey.currentState?.refresh();
+  }
+
+  Future<void> _checkAfterUnconfirmedRename() async {
+    if (!_renameUnconfirmed || _renaming) return;
+    final services = NexoraScope.of(context);
+    final actor = _ownActor(services);
+    if (actor == null) return;
+    final epoch = services.api.credentialEpoch;
+    setState(() => _renaming = true);
+    final observed = await services.bookmarks.checkCurrentCollections();
+    if (!mounted) return;
+    if (!_scopeIsCurrent(services, actor)) {
+      setState(_clearOldCollections);
+      return;
+    }
+    setState(() {
+      _renaming = false;
+      if (observed == null || services.api.credentialEpoch != epoch) return;
+      _adoptCurrentCollections(observed);
+      // A valid current list does not determine who performed an earlier change.
+      _renameUnconfirmed = false;
+    });
   }
 
   void _select(_Filter filter) {
@@ -120,7 +259,7 @@ class _SavedScreenState extends State<SavedScreen> {
         actions: [
           if (renamable != null)
             IconButton(
-              onPressed: () => _rename(renamable),
+              onPressed: _renaming || _renameUnconfirmed ? null : () => _rename(renamable),
               icon: const Icon(Icons.drive_file_rename_outline),
               tooltip: l10n.savedRenameCollection,
             ),
@@ -197,6 +336,18 @@ class _SavedScreenState extends State<SavedScreen> {
               ],
             ),
           ),
+          if (_renameUnconfirmed)
+            Row(
+              children: [
+                Expanded(
+                  child: Semantics(liveRegion: true, child: Text(l10n.savedRenameUnconfirmed)),
+                ),
+                TextButton(
+                  onPressed: _renaming ? null : _checkAfterUnconfirmedRename,
+                  child: Text(l10n.savedCollectionsRetry),
+                ),
+              ],
+            ),
           if (_collections.where((c) => !c.isDefault).isEmpty && !_collectionsFailed)
             Padding(
               padding: const EdgeInsetsDirectional.only(start: Space.x4, bottom: Space.x4),

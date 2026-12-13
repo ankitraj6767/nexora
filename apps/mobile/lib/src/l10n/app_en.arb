@@ -3350,7 +3350,9 @@
   },
   "savedRenameCollection": "Rename collection",
   "savedCollectionName": "Collection name",
-  "savedRenamed": "Renamed to {name}",
+  "savedRenameMergeHint": "If that name already exists, the bookmarks will be combined.",
+  "savedRenameUnconfirmed": "Couldn’t confirm the move. Reload collections to see what is saved now.",
+  "savedRenamed": "Moved bookmarks to {name}",
   "@savedRenamed": {
     "placeholders": {
       "name": {

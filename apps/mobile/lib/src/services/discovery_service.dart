@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../core/local_store.dart';
 import '../models/bookmark.dart';
 import '../models/cursor_page.dart';
@@ -231,10 +232,78 @@ class BookmarkService {
         body: {'collection': collection},
       );
 
-  /// Renames a collection. Returns how many bookmarks moved.
-  Future<int> renameCollection({required String from, required String to}) async {
-    final json = await _api.post('/api/v1/bookmarks/collections/rename', body: {'from': from, 'to': to});
-    return json is Map<String, dynamic> ? (json['moved'] as num?)?.toInt() ?? 0 : 0;
+  /// A positive native receipt says bookmarks moved, not how many now belong to the destination.
+  Future<bool> renameCollection({
+    required String from,
+    required String to,
+  }) async {
+    if (from.isEmpty || to.isEmpty || from == to) return false;
+    var completeJson = false;
+    try {
+      final result = await _api.postExactSession(
+        '/api/v1/bookmarks/collections/rename',
+        expectedStatus: 200,
+        body: {'from': from, 'to': to},
+        onHeaders: (headers) =>
+            completeJson = _completeCollectionsJson(headers),
+      );
+      final moved = result is Map<String, dynamic> ? result['moved'] : null;
+      return completeJson && moved is int && moved > 0 && moved <= 2147483647;
+    } on ApiException {
+      return false;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  /// An ordinary current-account read, not a historical rename receipt.
+  Future<List<BookmarkCollection>?> checkCurrentCollections() async {
+    var completeJson = false;
+    try {
+      final result = await _api.readExactSession(
+        '/api/v1/bookmarks/collections',
+        onHeaders: (headers) =>
+            completeJson = _completeCollectionsJson(headers),
+      );
+      if (!completeJson || result is! List || result.length > 51) return null;
+      final items = <BookmarkCollection>[];
+      final seen = <String?>{};
+      for (final row in result) {
+        if (row is! Map<String, dynamic>) return null;
+        final name = row['name'];
+        final isDefault = row['isDefault'];
+        final count = row['count'];
+        if (isDefault is! bool ||
+            count is! int ||
+            count <= 0 ||
+            (isDefault
+                ? name != null
+                : name is! String || name.isEmpty || name.length > 60) ||
+            !seen.add(name as String?)) {
+          return null;
+        }
+        items.add(
+          BookmarkCollection(
+            name: name,
+            count: count,
+            isDefault: isDefault,
+          ),
+        );
+      }
+      return items;
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static bool _completeCollectionsJson(Map<String, String> headers) {
+    final contentType = headers['content-type'];
+    return !headers.containsKey('content-range') &&
+        contentType != null &&
+        !contentType.contains(',') &&
+        contentType.split(';').first.trim().toLowerCase() == 'application/json';
   }
 
   Future<int> count() async {

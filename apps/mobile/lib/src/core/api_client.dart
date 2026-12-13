@@ -125,10 +125,22 @@ class NexoraApiClient {
           body: body, anonymous: anonymous, idempotencyKey: idempotencyKey);
 
   /// A destructive action requiring its exact native receipt, without auth refresh or replay.
-  Future<dynamic> postExactSession(String path, {required int expectedStatus}) async {
+  Future<dynamic> postExactSession(
+    String path, {
+    required int expectedStatus,
+    Object? body,
+    void Function(Map<String, String> headers)? onHeaders,
+  }) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return null;
-    final result = await _send('POST', path, expectedStatus: expectedStatus, retrying: true);
+    final result = await _send(
+      'POST',
+      path,
+      body: body,
+      expectedStatus: expectedStatus,
+      retrying: true,
+      onHeaders: onHeaders,
+    );
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
 

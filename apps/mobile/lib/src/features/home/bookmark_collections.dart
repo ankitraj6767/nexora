@@ -156,29 +156,62 @@ class _CollectionPickerState extends State<_CollectionPicker> {
 }
 
 /// Asks for a collection's new name. Null when cancelled.
-Future<String?> askCollectionName(BuildContext context, {required String current}) async {
-  final controller = TextEditingController(text: current);
-  final l10n = L10n.of(context);
+Future<String?> askCollectionName(
+  BuildContext context, {
+  required String current,
+}) async {
   final result = await showDialog<String>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => _RenameCollectionDialog(current: current),
+  );
+  if (result == null || result.isEmpty || result == current) return null;
+  return result;
+}
+
+class _RenameCollectionDialog extends StatefulWidget {
+  const _RenameCollectionDialog({required this.current});
+
+  final String current;
+
+  @override
+  State<_RenameCollectionDialog> createState() =>
+      _RenameCollectionDialogState();
+}
+
+class _RenameCollectionDialogState extends State<_RenameCollectionDialog> {
+  late final _controller = TextEditingController(text: widget.current);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return AlertDialog(
       title: Text(l10n.savedRenameCollection),
       content: TextField(
-        controller: controller,
+        controller: _controller,
         autofocus: true,
         maxLength: kCollectionNameMaxChars,
-        decoration: InputDecoration(labelText: l10n.savedCollectionName),
+        decoration: InputDecoration(
+          labelText: l10n.savedCollectionName,
+          helperText: l10n.savedRenameMergeHint,
+          helperMaxLines: 3,
+        ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
         TextButton(
-          onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionCancel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
           child: Text(l10n.actionSave),
         ),
       ],
-    ),
-  );
-  controller.dispose();
-  if (result == null || result.isEmpty || result == current) return null;
-  return result;
+    );
+  }
 }
