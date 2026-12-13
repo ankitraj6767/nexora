@@ -448,7 +448,7 @@
   "reportTitle": "Report",
   "reportWhy": "Why are you reporting this?",
   "reportDetail": "Anything else we should know?",
-  "reportSubmitted": "Thanks. Our team will review it.",
+  "reportSubmitted": "Report received.",
   "blockConfirmTitle": "Block {name}?",
   "@blockConfirmTitle": {
     "placeholders": {
@@ -1837,6 +1837,7 @@
   "reportSheetNeedDetail": "Please tell us a little more.",
   "reportSheetWhatHappened": "What happened?",
   "reportSheetSubmit": "Submit report",
+  "reportSheetUnconfirmed": "Couldn’t confirm whether your report was received.",
   "storyViewerViewCount": "{count, plural, =1{1 view} other{{count} views}}",
   "@storyViewerViewCount": {
     "placeholders": {

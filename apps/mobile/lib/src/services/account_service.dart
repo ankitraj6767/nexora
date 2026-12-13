@@ -492,22 +492,59 @@ class ModerationService {
   ///
   /// A report against content the reporter cannot see returns the same `404` as content that does not
   /// exist, so a failure here must not be presented as "that post is gone".
-  Future<Map<String, dynamic>> report({
+  Future<bool> report({
     required String targetType,
     required String targetId,
     required String reason,
     String? detail,
     String? sourceSurface,
   }) async {
-    final json = await _api.post('/api/v1/reports', body: {
-      'targetType': targetType,
-      'targetId': targetId,
-      'reason': reason,
-      if (detail != null && detail.isNotEmpty) 'detail': detail,
-      'sourceSurface': ?sourceSurface,
-    });
-    return json as Map<String, dynamic>;
+    var completeJson = false;
+    try {
+      final receipt = await _api.postExactSession(
+        '/api/v1/reports',
+        expectedStatus: 201,
+        body: {
+          'targetType': targetType,
+          'targetId': targetId,
+          'reason': reason,
+          if (detail != null && detail.isNotEmpty) 'detail': detail,
+          'sourceSurface': ?sourceSurface,
+        },
+        onHeaders: (headers) {
+          final contentType = headers['content-type'];
+          completeJson =
+              !headers.containsKey('content-range') &&
+              contentType != null &&
+              !contentType.contains(',') &&
+              contentType.split(';').first.trim().toLowerCase() ==
+                  'application/json';
+        },
+      );
+      if (!completeJson || receipt is! Map<String, dynamic>) return false;
+      final reportId = receipt['reportId'];
+      final caseId = receipt['caseId'];
+      final severity = receipt['severity'];
+      // Confirm the native acknowledgement without returning or retaining case or triage fields.
+      return reportId is String &&
+          _reportReceiptUuid.hasMatch(reportId) &&
+          caseId is String &&
+          _reportReceiptUuid.hasMatch(caseId) &&
+          severity is int &&
+          severity >= -2147483648 &&
+          severity <= 2147483647 &&
+          receipt['escalated'] is bool &&
+          receipt['contentLimited'] is bool;
+    } on ApiException {
+      return false;
+    } on FormatException {
+      return false;
+    }
   }
+
+  static final _reportReceiptUuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
 
   /// Reports the caller has filed.
   Future<List<Map<String, dynamic>>> myReports({int limit = 30}) async {

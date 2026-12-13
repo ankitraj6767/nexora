@@ -3,15 +3,15 @@ import 'package:flutter/material.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
 
 /// The report flow.
 ///
-/// Returns true when a report was actually filed, so the caller can remove the content from view — which
-/// is what somebody who just reported something expects to happen, and is the difference between the
-/// action feeling like a control and feeling like a form submission.
+/// Returns true only after the current reporter receives a verified acknowledgement. Callers may
+/// use it for their existing local UI behavior, not as a moderation decision.
 ///
 /// The reason list comes from the server (`GET /reports/reasons`) rather than being hardcoded, so the
 /// form and the policy cannot disagree. A hardcoded list either offers a reason the server rejects or
@@ -22,6 +22,9 @@ Future<bool?> showReportSheet(
   required String targetId,
   String? sourceSurface,
 }) {
+  final services = NexoraScope.of(context);
+  final openedReporter = _currentReporter(services);
+  final openedEpoch = services.api.credentialEpoch;
   return showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
@@ -29,20 +32,38 @@ Future<bool?> showReportSheet(
       targetType: targetType,
       targetId: targetId,
       sourceSurface: sourceSurface,
+      reportServices: services,
+      openedReporter: openedReporter,
+      openedEpoch: openedEpoch,
     ),
   );
+}
+
+String? _currentReporter(Services services) {
+  if (!services.api.hasSession ||
+      !services.session.isValidated ||
+      services.session.status != AuthStatus.signedIn) {
+    return null;
+  }
+  return services.session.me?.userId;
 }
 
 class _ReportSheet extends StatefulWidget {
   const _ReportSheet({
     required this.targetType,
     required this.targetId,
+    required this.reportServices,
+    required this.openedReporter,
+    required this.openedEpoch,
     this.sourceSurface,
   });
 
   final String targetType;
   final String targetId;
   final String? sourceSurface;
+  final Services reportServices;
+  final String? openedReporter;
+  final int openedEpoch;
 
   @override
   State<_ReportSheet> createState() => _ReportSheetState();
@@ -55,6 +76,7 @@ class _ReportSheetState extends State<_ReportSheet> {
   Object? _loadError;
   String? _selected;
   bool _submitting = false;
+  bool _unconfirmed = false;
 
   @override
   void initState() {
@@ -93,40 +115,65 @@ class _ReportSheetState extends State<_ReportSheet> {
     return reason?.isCatchAll ?? false;
   }
 
+  bool _sameReporter() =>
+      widget.openedReporter != null &&
+      identical(widget.reportServices, NexoraScope.of(context)) &&
+      _currentReporter(widget.reportServices) == widget.openedReporter &&
+      widget.reportServices.api.credentialEpoch == widget.openedEpoch;
+
+  void _showUnconfirmed() {
+    _detail.clear();
+    setState(() {
+      _selected = null;
+      _submitting = false;
+      // A late or missing acknowledgement is not a reason to file again.
+      _unconfirmed = true;
+    });
+  }
+
   Future<void> _submit() async {
     final reason = _selected;
-    if (reason == null) return;
+    if (reason == null || _submitting || _unconfirmed) return;
+    if (!_sameReporter()) {
+      _showUnconfirmed();
+      return;
+    }
     final l10n = L10n.of(context);
-    if (_needsDetail && _detail.text.trim().isEmpty) {
+    final detail = _detail.text.trim();
+    if (_needsDetail && detail.isEmpty) {
       showMessage(context, l10n.reportSheetNeedDetail, isError: true);
       return;
     }
 
     setState(() => _submitting = true);
-    try {
-      final services = NexoraScope.of(context);
-      await services.moderation.report(
-        targetType: widget.targetType,
-        targetId: widget.targetId,
-        reason: reason,
-        detail: _detail.text.trim(),
-        sourceSurface: widget.sourceSurface,
-      );
-      // `report_submitted` is the registry's name (strictly necessary: the report rate is a counter-metric).
-      services.analytics.record('report_submitted', properties: {
+    final received = await widget.reportServices.moderation.report(
+      targetType: widget.targetType,
+      targetId: widget.targetId,
+      reason: reason,
+      detail: detail,
+      sourceSurface: widget.sourceSurface,
+    );
+    if (!mounted) return;
+    if (!received || !_sameReporter()) {
+      _showUnconfirmed();
+      return;
+    }
+    if (ModalRoute.of(context)?.isCurrent != true) {
+      _showUnconfirmed();
+      return;
+    }
+
+    // Count only confirmed report acknowledgements for the same current account.
+    widget.reportServices.analytics.record(
+      'report_submitted',
+      properties: {
         'targetType': widget.targetType,
         'reason': reason,
-        // Reporting is not a block. Preserve the analytics schema without claiming one.
         'alsoBlocked': false,
-      });
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-      showMessage(context, l10n.reportSubmitted);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      showMessage(context, describeError(error), isError: true);
-    }
+      },
+    );
+    showMessage(context, l10n.reportSubmitted);
+    Navigator.of(context).pop(true);
   }
 
   @override
@@ -170,7 +217,15 @@ class _ReportSheetState extends State<_ReportSheet> {
                 ),
               ),
               const SizedBox(height: Space.x8),
-              if (_loadError != null)
+              if (_unconfirmed)
+                Padding(
+                  padding: const EdgeInsets.all(Space.x20),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(l10n.reportSheetUnconfirmed),
+                  ),
+                )
+              else if (_loadError != null)
                 Padding(
                   padding: const EdgeInsets.all(Space.x20),
                   child: ErrorStateView(error: _loadError!, onRetry: _load),
@@ -222,14 +277,16 @@ class _ReportSheetState extends State<_ReportSheet> {
               Padding(
                 padding: const EdgeInsets.all(Space.x20),
                 child: FilledButton(
-                  onPressed: _selected == null || _submitting ? null : _submit,
+                  onPressed: _unconfirmed
+                      ? () => Navigator.of(context).pop()
+                      : (_selected == null || _submitting ? null : _submit),
                   child: _submitting
                       ? const SizedBox(
                           width: 18,
                           height: 18,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : Text(l10n.reportSheetSubmit),
+                      : Text(_unconfirmed ? l10n.actionClose : l10n.reportSheetSubmit),
                 ),
               ),
             ],
