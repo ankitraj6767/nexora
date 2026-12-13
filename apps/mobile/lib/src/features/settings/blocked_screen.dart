@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
@@ -26,6 +27,19 @@ class _BlockedScreenState extends State<BlockedScreen> {
   Object? _error;
   bool _loading = true;
   final _busy = <String>{};
+  int _generation = 0;
+  int? _loadedEpoch;
+  String? _loadedActor;
+
+  bool _current(Services services, int epoch, String? actor) =>
+      mounted &&
+      identical(NexoraScope.of(context), services) &&
+      services.api.hasSession &&
+      services.api.credentialEpoch == epoch &&
+      services.session.status == AuthStatus.signedIn &&
+      services.session.isValidated &&
+      actor != null &&
+      services.session.me?.userId == actor;
 
   @override
   void initState() {
@@ -34,27 +48,45 @@ class _BlockedScreenState extends State<BlockedScreen> {
   }
 
   Future<void> _load() async {
+    final services = NexoraScope.of(context);
+    final epoch = services.api.credentialEpoch;
+    final actor = services.session.me?.userId;
+    final generation = ++_generation;
     setState(() {
       _loading = true;
       _error = null;
+      _blocked = const [];
+      _loadedActor = null;
+      _loadedEpoch = null;
     });
-    try {
-      final blocked = await NexoraScope.of(context).social.blocks();
-      if (!mounted) return;
-      setState(() {
+    final blocked = _current(services, epoch, actor)
+        ? await services.social.ownBlockedAccounts()
+        : null;
+    if (!mounted || _generation != generation) return;
+    setState(() {
+      _loading = false;
+      if (blocked == null || !_current(services, epoch, actor)) {
+        _error = const FormatException();
+      } else {
         _blocked = blocked;
-        _loading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error;
-        _loading = false;
-      });
-    }
+        _loadedEpoch = epoch;
+        _loadedActor = actor;
+      }
+    });
   }
 
   Future<void> _unblock(BlockedAccount account) async {
+    final services = NexoraScope.of(context);
+    final epoch = services.api.credentialEpoch;
+    final actor = services.session.me?.userId;
+    final generation = _generation;
+    bool stillSelected() =>
+        _current(services, epoch, actor) &&
+        _generation == generation &&
+        _loadedEpoch == epoch &&
+        _loadedActor == actor &&
+        _blocked.contains(account);
+    if (!stillSelected() || _busy.contains(account.userId)) return;
     final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
@@ -63,16 +95,18 @@ class _BlockedScreenState extends State<BlockedScreen> {
       confirmLabel: l10n.actionUnblock,
       cancelLabel: l10n.actionCancel,
     );
-    if (!ok || !mounted) return;
+    if (!ok || !stillSelected() || _busy.contains(account.userId)) return;
 
     setState(() => _busy.add(account.userId));
     try {
-      await NexoraScope.of(context).social.unblock(account.userId);
-      if (!mounted) return;
+      await services.social.unblock(account.userId);
+      if (!stillSelected()) return;
       setState(() => _blocked = _blocked.where((a) => a.userId != account.userId).toList());
       showMessage(context, l10n.blockedScreenUnblocked);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (stillSelected()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (mounted) setState(() => _busy.remove(account.userId));
     }
@@ -82,13 +116,20 @@ class _BlockedScreenState extends State<BlockedScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final services = NexoraScope.of(context);
+    final epoch = _loadedEpoch;
+    final currentList =
+        epoch != null && _current(services, epoch, _loadedActor);
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsBlocked)),
       body: _loading
           ? const LoadingState()
-          : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
+          : _error != null || !currentList
+              ? ErrorStateView(
+                  error: _error ?? const FormatException(),
+                  onRetry: _load,
+                )
               : _blocked.isEmpty
                   ? EmptyStateView(
                       title: l10n.blockedScreenEmptyTitle,

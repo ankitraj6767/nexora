@@ -246,6 +246,51 @@ class SocialService {
     return _array(json).map(BlockedAccount.fromJson).toList(growable: false);
   }
 
+  /// The authenticated settings list. An invalid or partial snapshot is not an empty list.
+  Future<List<BlockedAccount>?> ownBlockedAccounts() async {
+    var completeJson = false;
+    try {
+      final payload = await _api.readExactSession(
+        '/api/v1/graph/blocks?limit=30',
+        onHeaders: (headers) {
+          final mediaType = headers['content-type'];
+          completeJson = !headers.containsKey('content-range') &&
+              mediaType != null &&
+              !mediaType.contains(',') &&
+              mediaType.split(';').first.trim().toLowerCase() ==
+                  'application/json';
+        },
+      );
+      if (!completeJson || payload is! List) return null;
+      final seen = <String>{};
+      final rows = <BlockedAccount>[];
+      for (final item in payload) {
+        if (item is! Map<String, dynamic>) return null;
+        final id = item['userId'];
+        final since = item['since'];
+        final blockedAt = since is String ? DateTime.tryParse(since) : null;
+        if (id is! String ||
+            !_blockedId.hasMatch(id) ||
+            !seen.add(id.toLowerCase()) ||
+            blockedAt == null) {
+          return null;
+        }
+        // The native own list deliberately carries no profile fields.
+        rows.add(BlockedAccount(userId: id, blockedAt: blockedAt));
+      }
+      return List.unmodifiable(rows);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static final _blockedId = RegExp(
+    r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
+
   // ---------------------------------------------------------------- internals
 
   Future<List<GraphMember>> _members(String path, GraphCursor? after, int limit) async {
