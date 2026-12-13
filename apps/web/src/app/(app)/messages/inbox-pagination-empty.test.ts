@@ -45,14 +45,21 @@ const load = compileFunction(outputText, ['exports', 'require']) as (
   require: (specifier: string) => unknown,
 ) => void;
 
-async function render(rows: ConversationView[], cursor?: string, locale: 'en' | 'hi' = 'en') {
+async function render(
+  rows: ConversationView[],
+  cursor?: string,
+  locale: 'en' | 'hi' = 'en',
+  count: unknown = { pending: 1 },
+) {
   const t = createTranslator(locale, locale === 'en' ? en : hi);
   const query = new URLSearchParams({ limit: '20' });
   if (cursor) query.set('before', cursor);
   const listPath = `/api/v1/conversations?${query}`;
   const read = vi.fn((path: string) => {
     if (path === listPath) return Promise.resolve(rows);
-    if (path === '/api/v1/message-requests/count') return Promise.resolve({ pending: 1 });
+    if (path === '/api/v1/message-requests/count') {
+      return count instanceof Error ? Promise.reject(count) : Promise.resolve(count);
+    }
     if (path === '/api/v1/users/me') return Promise.resolve({ userId: 'fixture-viewer' });
     throw new Error('Unexpected inbox read');
   });
@@ -60,8 +67,8 @@ async function render(rows: ConversationView[], cursor?: string, locale: 'en' | 
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
       __esModule: true,
-      default: ({ children, ...props }: { children?: ReactNode }) =>
-        createElement('a', props, children),
+      default: ({ children, prefetch, ...props }: { children?: ReactNode; prefetch?: boolean }) =>
+        createElement('a', { ...props, 'data-prefetch': prefetch?.toString() }, children),
     },
     '@/lib/inbox-navigation': inboxNavigation,
     '@/lib/api': { api: read, ApiError: Error },
@@ -140,4 +147,28 @@ it('keeps outgoing requests as ordinary inbox rows and uses the unfiltered page 
   expect(html).not.toContain('fixture-conversation-19');
   expect(html).not.toContain('No conversations on this page.');
   expect(html.split(`href="${olderHref}"`)).toHaveLength(2);
+});
+
+it.each(['en', 'hi'] as const)(
+  'keeps the request queue reachable without an invented count in %s',
+  async (locale) => {
+    for (const count of [new Error('Inert count failure'), { pending: 0 }, { pending: '2' }]) {
+      const { html, t } = await render([direct(0, true)], undefined, locale, count);
+      expect(html.split('href="/messages/requests"')).toHaveLength(2);
+      expect(html).toContain('href="/messages/requests"');
+      expect(html).toContain('data-prefetch="false"');
+      expect(html).toContain(t('messages.requestsTitle'));
+      expect(html).not.toContain(t('messages.requestCount', { count: 0 }));
+      expect(html).not.toContain(t('messages.requestCount', { count: 2 }));
+      expect(html).not.toContain('fixture-conversation-');
+    }
+  },
+);
+
+it('preserves a genuine pending count without prefetching the request queue', async () => {
+  const { html, t } = await render([], undefined, 'en', { pending: 103 });
+  expect(html.split('href="/messages/requests"')).toHaveLength(2);
+  expect(html).toContain('99+');
+  expect(html).toContain(t('messages.requestCount', { count: 103 }));
+  expect(html).toContain('data-prefetch="false"');
 });

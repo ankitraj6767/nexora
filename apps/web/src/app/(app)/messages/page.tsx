@@ -53,9 +53,9 @@ export default async function MessagesPage({
   // another, and the inbox is the slowest of the three — waiting for the counts first would add its
   // latency to a page that cannot render without the list anyway.
   //
-  // The two counts degrade to a non-blocking absence: a failed badge must not take down a working
-  // inbox, so each catch yields a neutral value rather than propagating. The conversation list is
-  // different — without it there is no page, so its failure is rendered as an error state below.
+  // A failed request count must not take down a working inbox or make its separate request queue
+  // unreachable. Keep the count unknown until confirmed. The conversation list is different:
+  // without it there is no page, so its failure is rendered as an error state below.
   // A tagged result rather than `catch(e => e)`. Returning the error itself collapses the union to
   // `unknown`, which then needs a cast at every use — and a cast is exactly what should not be reached
   // for here, because the whole point is that this value might not be a conversation list.
@@ -64,16 +64,17 @@ export default async function MessagesPage({
       (items) => ({ ok: true as const, items }),
       (error: unknown) => ({ ok: false as const, error }),
     ),
-    api<PendingRequestCount>('/api/v1/message-requests/count').catch(() => ({ pending: 0 })),
+    api<PendingRequestCount>('/api/v1/message-requests/count').catch(() => null),
     api<ProfileView>('/api/v1/users/me'),
   ]);
+  const pendingRequests = requestCount?.pending ?? null;
 
   if (!inboxResult.ok) {
     const message =
       inboxResult.error instanceof ApiError ? inboxResult.error.message : t('messages.loadError');
     return (
       <section aria-labelledby="messages-heading" className="space-y-16">
-        <Header pending={requestCount.pending} t={t} />
+        <Header pending={pendingRequests} t={t} />
         <div className="nx-card p-24 text-center">
           <p className="text-sm text-text">{message}</p>
           <p className="mt-4 text-xs text-text-muted">{t('messages.loadErrorHint')}</p>
@@ -107,7 +108,7 @@ export default async function MessagesPage({
 
   return (
     <section aria-labelledby="messages-heading" className="space-y-16">
-      <Header pending={requestCount.pending} t={t} />
+      <Header pending={pendingRequests} t={t} />
 
       {inbox.length === 0 ? (
         <div className="nx-card p-24 text-center">
@@ -157,14 +158,11 @@ export default async function MessagesPage({
 }
 
 /**
- * The heading, plus the requests banner when there is anything to decide.
- *
- * The pending count is never folded into the unread badge, deliberately: a request is a decision
- * ("do I want to hear from this person") and an unread message is a task ("read this"). Merging them
- * would put a stranger's first contact into the same number as a friend's reply, which is precisely
- * the distinction the request queue exists to preserve.
+ * The heading, with a stable entry to the separate request queue. Only a known positive count
+ * adds a banner; a request count is never folded into the unread badge.
  */
-function Header({ pending, t }: { pending: number; t: Translator }) {
+function Header({ pending, t }: { pending: number | null; t: Translator }) {
+  const showCount = pending !== null && Number.isSafeInteger(pending) && pending > 0;
   return (
     <div className="space-y-16">
       <div className="flex items-center gap-12">
@@ -179,28 +177,33 @@ function Header({ pending, t }: { pending: number; t: Translator }) {
         </Link>
       </div>
 
-      {pending > 0 ? (
-        <Link
-          href="/messages/requests"
-          className="nx-focusable nx-card flex items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover"
-        >
+      <Link
+        href="/messages/requests"
+        prefetch={false}
+        className="nx-focusable nx-card flex items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover"
+      >
+        {showCount ? (
           <span className="flex size-40 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-sm font-semibold text-accent-text">
             {pending > 99 ? '99+' : pending}
           </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold text-text">
-              {t('messages.requestCount', { count: pending })}
-            </span>
+        ) : null}
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold text-text">
+            {showCount
+              ? t('messages.requestCount', { count: pending })
+              : t('messages.requestsTitle')}
+          </span>
+          {showCount ? (
             <span className="block text-xs text-text-muted">{t('messages.requestBannerHint')}</span>
-          </span>
-          <span
-            aria-hidden="true"
-            className="inline-block shrink-0 text-text-subtle rtl:-scale-x-100"
-          >
-            →
-          </span>
-        </Link>
-      ) : null}
+          ) : null}
+        </span>
+        <span
+          aria-hidden="true"
+          className="inline-block shrink-0 text-text-subtle rtl:-scale-x-100"
+        >
+          →
+        </span>
+      </Link>
     </div>
   );
 }
