@@ -9,6 +9,8 @@ import 'support/harness.dart';
 
 const _list = '/api/v1/auth/sessions';
 const _mutation = '$_list/revoke-others';
+const _currentOnlyJson =
+    '[{"sessionId":"11111111-1111-4111-8111-111111111111","platform":"ios","current":true}]';
 const _sessions = [
   {
     'sessionId': '11111111-1111-4111-8111-111111111111',
@@ -44,6 +46,26 @@ void main() {
     ('unknown type', FakeBackend.json({'sessionsEnded': '1'})),
     ('overflow', FakeBackend.json({'sessionsEnded': 2147483648})),
     ('malformed', http.Response('not a receipt', 200)),
+    (
+      'wrong media type',
+      http.Response(
+        '{"sessionsEnded":1}',
+        200,
+        headers: {'content-type': 'text/plain'},
+      ),
+    ),
+    ('missing media type', http.Response('{"sessionsEnded":0}', 200)),
+    (
+      'ranged 200',
+      http.Response(
+        '{"sessionsEnded":1}',
+        200,
+        headers: {
+          'content-type': 'application/json',
+          'content-range': 'bytes 0-18/100',
+        },
+      ),
+    ),
     ('408 timeout', FakeBackend.json(null, 408)),
     ('502 upstream', FakeBackend.json(null, 502)),
     (
@@ -79,6 +101,7 @@ void main() {
       expect(h.backend.calls('GET', _list), hasLength(1));
       expect(h.backend.calls('POST', _mutation), hasLength(1));
       expect(h.backend.calls('POST', '/api/v1/auth/logout'), isEmpty);
+      expect(h.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
       final button = find.ancestor(
         of: find.text(words.settingsSignOutEverywhere),
         matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
@@ -118,6 +141,20 @@ void main() {
             6 => FakeBackend.json({
               'error': {'message': 'synthetic-do-not-display'},
             }, 401),
+            7 => http.Response(
+              _currentOnlyJson,
+              200,
+              headers: {
+                'content-type': 'application/json',
+                'content-range': 'bytes 0-69/100',
+              },
+            ),
+            8 => http.Response(_currentOnlyJson, 200),
+            9 => http.Response(
+              _currentOnlyJson,
+              200,
+              headers: {'content-type': 'text/plain'},
+            ),
             _ => [
               {
                 ..._sessions.first,
@@ -136,7 +173,7 @@ void main() {
         words.settingsSignOutEverywhere,
         words.sessionsScreenOthersConfirm,
       );
-      for (var expectedCalls = 2; expectedCalls <= 6; expectedCalls++) {
+      for (var expectedCalls = 2; expectedCalls <= 9; expectedCalls++) {
         await tester.tap(find.text(words.sessionsScreenReloadDevices));
         await tester.pumpAndSettle();
         expect(h.backend.calls('GET', _list), hasLength(expectedCalls));
@@ -150,7 +187,7 @@ void main() {
       }
       await tester.tap(find.text(words.sessionsScreenReloadDevices));
       await tester.pumpAndSettle();
-      expect(h.backend.calls('GET', _list), hasLength(7));
+      expect(h.backend.calls('GET', _list), hasLength(10));
       expect(h.backend.calls('POST', _mutation), hasLength(1));
       expect(h.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
       expect(find.text(words.settingsThisDevice), findsOneWidget);

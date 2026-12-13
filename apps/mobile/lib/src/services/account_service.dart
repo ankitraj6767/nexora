@@ -29,8 +29,12 @@ class AccountService {
     String currentSessionId,
   ) async {
     try {
-      final result = await _api.readExactSession('/api/v1/auth/sessions');
-      if (result is! List) return null;
+      var completeJson = false;
+      final result = await _api.readExactSession(
+        '/api/v1/auth/sessions',
+        onHeaders: (headers) => completeJson = _completeDeviceResponse(headers),
+      );
+      if (!completeJson || result is! List) return null;
       final ids = <String>{};
       final devices = <SessionInfo>[];
       var currentCount = 0;
@@ -70,6 +74,14 @@ class AccountService {
 
   static final _sessionUuid = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
 
+  static bool _completeDeviceResponse(Map<String, String> headers) {
+    final type = headers['content-type'];
+    return !headers.containsKey('content-range') &&
+        type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json';
+  }
+
   /// Ends one session immediately, rather than at its natural expiry.
   Future<void> revokeSession(String sessionId) =>
       _api.delete('/api/v1/auth/sessions/${Uri.encodeComponent(sessionId)}');
@@ -77,10 +89,13 @@ class AccountService {
   /// Ends every session but this one. Null means the exact native outcome was not confirmed.
   Future<int?> revokeOtherSessions() async {
     try {
+      var completeJson = false;
       final result = await _api.postExactSession(
         '/api/v1/auth/sessions/revoke-others',
         expectedStatus: 200,
+        onHeaders: (headers) => completeJson = _completeDeviceResponse(headers),
       );
+      if (!completeJson) return null;
       final count = result is Map<String, dynamic> ? result['sessionsEnded'] : null;
       return count is int && count >= 0 && count <= 2147483647 ? count : null;
     } on ApiException catch (error) {
