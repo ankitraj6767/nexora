@@ -59,12 +59,17 @@ export function PostOwnerActions({
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editSession, setEditSession] = useState(0);
+  const latestEditSession = useRef(0);
+  const [confirmedRead, setConfirmedRead] = useState<{ postId: string; session: number } | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
   /** Not optimistic: the label flips once the server has agreed, and the page re-renders from it. */
   function toggleArchive() {
+    setConfirmedRead(null);
     setError(null);
     setNotice(null);
     startTransition(async () => {
@@ -132,8 +137,10 @@ export function PostOwnerActions({
           <button
             type="button"
             onClick={() => {
+              setConfirmedRead(null);
               // Start the next draft from the current post; a refresh can update it while closed.
-              setEditSession((session) => session + 1);
+              latestEditSession.current += 1;
+              setEditSession(latestEditSession.current);
               setEditing(true);
             }}
             className="nx-btn-ghost px-12 text-xs"
@@ -154,7 +161,10 @@ export function PostOwnerActions({
         )}
         <button
           type="button"
-          onClick={() => setConfirming(true)}
+          onClick={() => {
+            setConfirmedRead(null);
+            setConfirming(true);
+          }}
           className="nx-btn-ghost px-12 text-xs text-danger hover:text-danger"
         >
           {t('post.delete')}
@@ -173,6 +183,28 @@ export function PostOwnerActions({
           {error}
         </p>
       ) : null}
+      {editable &&
+      projection &&
+      !archived &&
+      !removedByCommunity &&
+      !editing &&
+      confirmedRead?.postId === postId &&
+      confirmedRead.session === editSession ? (
+        <details className="max-w-64 space-y-4 text-xs">
+          <summary className="nx-focusable cursor-pointer rounded-sm text-text-muted">
+            {t('editPost.currentReadOptions')}
+          </summary>
+          <p className="text-text-muted">{t('editPost.currentReadHint')}</p>
+          <a
+            href={`/p/${encodeURIComponent(postId)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="nx-focusable rounded-sm underline"
+          >
+            {t('editPost.currentReadNewTab')}
+          </a>
+        </details>
+      ) : null}
       {editable ? (
         <EditPostDialog
           key={editSession}
@@ -184,6 +216,18 @@ export function PostOwnerActions({
           feeling={projection?.receipt ? projection.receipt.feeling : feeling}
           feelings={feelings}
           onSaved={(post) => {
+            if (
+              projection &&
+              editSession === latestEditSession.current &&
+              post?.id === postId &&
+              post.isOwn === true &&
+              typeof post.editedAt === 'string' &&
+              post.editedAt === post.editedAt.trim() &&
+              /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(post.editedAt) &&
+              Number.isFinite(Date.parse(post.editedAt))
+            ) {
+              setConfirmedRead({ postId, session: editSession });
+            }
             projection?.accept(post);
             setEditing(false);
             router.refresh();
