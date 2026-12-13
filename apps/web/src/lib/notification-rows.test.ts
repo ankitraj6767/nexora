@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { eventDiscussionCopy, eventDiscussionHref } from './notification-rows';
+import { eventDiscussionCopy, eventDiscussionHref, storyMentionHref } from './notification-rows';
 
 describe('EVENT_DISCUSSION rows', () => {
   it('names the event for a single author', () => {
@@ -34,4 +34,27 @@ describe('EVENT_DISCUSSION rows', () => {
     expect(eventDiscussionHref('POST', 'abc')).toBeNull();
     expect(eventDiscussionHref('EVENT', undefined)).toBeNull();
   });
+});
+
+describe('story mention links', () => {
+  const id = 'a1328c60-b046-4f81-87a8-30ac9fc047bd';
+
+  it('points only to the explicitly named story', () => {
+    expect(storyMentionHref('MENTION', 'STORY', id)).toBe(`/stories/view/${id}`);
+    const upper = id.toUpperCase();
+    expect(storyMentionHref('MENTION', 'STORY', upper)).toBe(`/stories/view/${upper}`);
+  });
+
+  it('does not infer a story from another target or category', () => {
+    expect(storyMentionHref('MENTION', 'POST', id)).toBeNull();
+    expect(storyMentionHref('REACTION', 'STORY', id)).toBeNull();
+    expect(storyMentionHref('MENTION', undefined, id)).toBeNull();
+  });
+
+  it.each([undefined, '', 'abc', `${id}?extra=1`, `${id}#part`, `${id}/later`])(
+    'does not link an absent or malformed target',
+    (value) => {
+      expect(storyMentionHref('MENTION', 'STORY', value)).toBeNull();
+    },
+  );
 });

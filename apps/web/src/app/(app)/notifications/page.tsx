@@ -6,6 +6,7 @@ import {
   eventDiscussionCopy,
   eventDiscussionHref,
   messageConversationHref,
+  storyMentionHref,
 } from '@/lib/notification-rows';
 import { relativeTime, absoluteTime } from '@/lib/format';
 import { hydratePeople, personName } from '@/lib/people';
@@ -117,8 +118,8 @@ function DiscussionLink({ href, label }: { href: string | null; label: string })
   );
 }
 
-/** Membership and read receipts remain the responsibility of the existing conversation route. */
-function ConversationLink({
+/** Existing destination routes retain their own authorization and view behavior. */
+function NotificationTargetLink({
   href,
   label,
   describedBy,
@@ -349,7 +350,7 @@ export default async function NotificationsPage({
                   />
                 ) : notification.category === 'MESSAGE' ||
                   notification.category === 'MESSAGE_REQUEST_ACCEPTED' ? (
-                  <ConversationLink
+                  <NotificationTargetLink
                     href={messageConversationHref(notification.targetType, notification.targetId)}
                     label={t('notifications.openConversation')}
                     describedBy={`notification-description-${notification.id}`}
@@ -358,6 +359,16 @@ export default async function NotificationsPage({
                   <DiscussionLink
                     href={eventDiscussionHref(notification.targetType, notification.targetId)}
                     label={t('notifications.openDiscussion')}
+                  />
+                ) : notification.targetType === 'STORY' ? (
+                  <NotificationTargetLink
+                    href={storyMentionHref(
+                      notification.category,
+                      notification.targetType,
+                      notification.targetId,
+                    )}
+                    label={t('notifications.openStory')}
+                    describedBy={`notification-description-${notification.id}`}
                   />
                 ) : notification.targetType === 'POST' && notification.targetId ? (
                   <Link href={`/p/${notification.targetId}`} className="nx-btn-ghost px-12 text-sm">
