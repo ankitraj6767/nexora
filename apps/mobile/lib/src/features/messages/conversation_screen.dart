@@ -993,7 +993,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
             context,
             targetType: 'MESSAGE',
             targetId: message.id,
-            subjectName: message.senderTitle,
             sourceSurface: 'CONVERSATION',
           );
       }

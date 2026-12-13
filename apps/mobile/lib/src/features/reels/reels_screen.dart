@@ -612,7 +612,6 @@ class _ReelPageState extends State<_ReelPage> {
                             context,
                             targetType: 'POST',
                             targetId: _video.postId,
-                            subjectName: _video.authorTitle,
                             sourceSurface: 'REELS',
                           );
                           if (mounted && widget.isActive) player?.play();

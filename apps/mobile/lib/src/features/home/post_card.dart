@@ -556,7 +556,6 @@ class _PostCardState extends State<PostCard> {
       context,
       targetType: 'POST',
       targetId: _post.id,
-      subjectName: _authorTitle,
       sourceSurface: widget.isDetail ? 'POST_DETAIL' : 'FEED',
     );
     if (filed == true && mounted) widget.onRemoved?.call();

@@ -488,9 +488,7 @@ class ModerationService {
 
   /// Files a report.
   ///
-  /// [alsoBlock] exists because the two actions belong together in the moment: somebody reporting
-  /// harassment almost always wants it to stop as well as be reviewed, and making them find a second
-  /// screen to do that is a poor answer to an unpleasant experience.
+  /// Reporting is separate from blocking an account. Do not claim a block from this request.
   ///
   /// A report against content the reporter cannot see returns the same `404` as content that does not
   /// exist, so a failure here must not be presented as "that post is gone".
@@ -500,7 +498,6 @@ class ModerationService {
     required String reason,
     String? detail,
     String? sourceSurface,
-    bool alsoBlock = false,
   }) async {
     final json = await _api.post('/api/v1/reports', body: {
       'targetType': targetType,
@@ -508,7 +505,6 @@ class ModerationService {
       'reason': reason,
       if (detail != null && detail.isNotEmpty) 'detail': detail,
       'sourceSurface': ?sourceSurface,
-      if (alsoBlock) 'alsoBlock': true,
     });
     return json as Map<String, dynamic>;
   }

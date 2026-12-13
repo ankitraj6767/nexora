@@ -306,7 +306,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
           context,
           targetType: 'USER',
           targetId: profile.userId,
-          subjectName: profile.title,
           sourceSurface: 'PROFILE',
         );
     }

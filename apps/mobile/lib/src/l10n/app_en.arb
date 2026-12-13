@@ -448,7 +448,6 @@
   "reportTitle": "Report",
   "reportWhy": "Why are you reporting this?",
   "reportDetail": "Anything else we should know?",
-  "reportAlsoBlock": "Also block this account",
   "reportSubmitted": "Thanks. Our team will review it.",
   "blockConfirmTitle": "Block {name}?",
   "@blockConfirmTitle": {
@@ -1837,15 +1836,6 @@
   "securityScreenNewNumberSignsOut": "Saving a new number signs out your other devices.",
   "reportSheetNeedDetail": "Please tell us a little more.",
   "reportSheetWhatHappened": "What happened?",
-  "reportSheetAlsoBlockName": "Also block {name}",
-  "@reportSheetAlsoBlockName": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
-  "reportSheetBlockExplainer": "You won’t see each other. This also removes any follows between you.",
   "reportSheetSubmit": "Submit report",
   "storyViewerViewCount": "{count, plural, =1{1 view} other{{count} views}}",
   "@storyViewerViewCount": {

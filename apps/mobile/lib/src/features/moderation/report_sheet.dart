@@ -20,9 +20,7 @@ Future<bool?> showReportSheet(
   BuildContext context, {
   required String targetType,
   required String targetId,
-  String? subjectName,
   String? sourceSurface,
-  bool offerBlock = true,
 }) {
   return showModalBottomSheet<bool>(
     context: context,
@@ -30,9 +28,7 @@ Future<bool?> showReportSheet(
     builder: (context) => _ReportSheet(
       targetType: targetType,
       targetId: targetId,
-      subjectName: subjectName,
       sourceSurface: sourceSurface,
-      offerBlock: offerBlock,
     ),
   );
 }
@@ -41,16 +37,12 @@ class _ReportSheet extends StatefulWidget {
   const _ReportSheet({
     required this.targetType,
     required this.targetId,
-    this.subjectName,
     this.sourceSurface,
-    required this.offerBlock,
   });
 
   final String targetType;
   final String targetId;
-  final String? subjectName;
   final String? sourceSurface;
-  final bool offerBlock;
 
   @override
   State<_ReportSheet> createState() => _ReportSheetState();
@@ -62,7 +54,6 @@ class _ReportSheetState extends State<_ReportSheet> {
   List<ReportReason>? _reasons;
   Object? _loadError;
   String? _selected;
-  bool _alsoBlock = false;
   bool _submitting = false;
 
   @override
@@ -120,13 +111,13 @@ class _ReportSheetState extends State<_ReportSheet> {
         reason: reason,
         detail: _detail.text.trim(),
         sourceSurface: widget.sourceSurface,
-        alsoBlock: _alsoBlock,
       );
       // `report_submitted` is the registry's name (strictly necessary: the report rate is a counter-metric).
       services.analytics.record('report_submitted', properties: {
         'targetType': widget.targetType,
         'reason': reason,
-        'alsoBlocked': _alsoBlock,
+        // Reporting is not a block. Preserve the analytics schema without claiming one.
+        'alsoBlocked': false,
       });
       if (!mounted) return;
       Navigator.of(context).pop(true);
@@ -224,20 +215,6 @@ class _ReportSheetState extends State<_ReportSheet> {
                               hintText: l10n.reportDetail,
                             ),
                           ),
-                        ),
-                      if (widget.offerBlock && widget.targetType != 'COMMENT')
-                        SwitchListTile(
-                          value: _alsoBlock,
-                          onChanged: _submitting
-                              ? null
-                              : (value) => setState(() => _alsoBlock = value),
-                          title: Text(
-                            widget.subjectName == null
-                                ? l10n.reportAlsoBlock
-                                : l10n.reportSheetAlsoBlockName(widget.subjectName!),
-                          ),
-                          subtitle: Text(l10n.reportSheetBlockExplainer),
-                          dense: true,
                         ),
                     ],
                   ),

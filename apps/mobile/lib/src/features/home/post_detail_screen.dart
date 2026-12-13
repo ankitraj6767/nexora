@@ -628,9 +628,7 @@ class _CommentTileState extends State<CommentTile> {
             context,
             targetType: 'COMMENT',
             targetId: _comment.id,
-            subjectName: _comment.authorTitle,
             sourceSurface: 'POST_DETAIL',
-            offerBlock: false,
           );
           return;
       }
