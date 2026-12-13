@@ -1700,10 +1700,57 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
-      - name: Install redis-cli
+      - name: Verify redis-cli in the browser test service
+        env:
+          NEXORA_REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq redis-tools
+          set -euo pipefail
+          if [[ ! "$NEXORA_REDIS_CONTAINER" =~ ^[a-f0-9]{64}$ ||
+                "$NEXORA_REDIS_HOST" != localhost || "$NEXORA_REDIS_PORT" != 6379 ]]; then
+            echo "::error::expected the isolated browser Redis service on localhost:6379"
+            exit 1
+          fi
+          dir="$(mktemp -d "$RUNNER_TEMP/nexora-browser-clients.XXXXXX")"
+          cat > "$dir/redis-cli" <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ ! "${NEXORA_REDIS_CONTAINER:-}" =~ ^[a-f0-9]{64}$ ||
+                "$#" -lt 5 || "$1" != -h || "$2" != localhost || "$3" != -p || "$4" != 6379 ]]; then
+            echo "redis-cli: expected the isolated browser Redis service on localhost:6379" >&2
+            exit 1
+          fi
+          shift 4
+          exec docker exec -i "$NEXORA_REDIS_CONTAINER" redis-cli -e -h 127.0.0.1 -p 6379 "$@"
+          SCRIPT
+          chmod 0700 "$dir/redis-cli"
+          if [[ "$("$dir/redis-cli" -h "$NEXORA_REDIS_HOST" -p "$NEXORA_REDIS_PORT" PING)" != PONG ]]; then
+            echo "::error::the browser Redis service client did not return PONG"
+            exit 1
+          fi
+          # The Java API still uses the host-published port. Verify that path separately.
+          node - <<'NODE'
+          const { createConnection } = require('node:net');
+          const socket = createConnection({ host: 'localhost', port: 6379 });
+          const fail = () => {
+            console.error('::error::the host-published browser Redis port did not return PONG');
+            process.exitCode = 1;
+            socket.destroy();
+          };
+          let reply = '';
+          socket.setTimeout(4000, fail);
+          socket.once('error', fail);
+          socket.once('connect', () => socket.write('*1\r\n$4\r\nPING\r\n'));
+          socket.on('data', (chunk) => {
+            reply += chunk.toString();
+            if (reply === '+PONG\r\n') socket.destroy();
+            else if (!'+PONG\r\n'.startsWith(reply)) fail();
+          });
+          socket.on('end', () => {
+            if (reply !== '+PONG\r\n') fail();
+          });
+          NODE
+          printf 'NEXORA_REDIS_CONTAINER=%s\n' "$NEXORA_REDIS_CONTAINER" >> "$GITHUB_ENV"
+          printf '%s\n' "$dir" >> "$GITHUB_PATH"
 
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
