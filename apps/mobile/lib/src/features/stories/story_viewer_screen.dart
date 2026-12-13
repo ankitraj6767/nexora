@@ -29,8 +29,8 @@ import 'story_thumbnail.dart';
 ///
 /// Three sources, one player: an author's live stories ([userId]), a highlight ([highlightId] — expired and
 /// archived stories the server re-gated for this viewer, in the owner's order), or one story ([storyId],
-/// opened from a "Replied to your story" message). A single story the viewer may no longer see answers 404,
-/// shown as "unavailable" rather than as an error.
+/// opened from a "Replied to your story" message). A terminal exact-story response is shown as
+/// "unavailable", without implying that the viewer previously had access.
 class StoryViewerScreen extends StatefulWidget {
   const StoryViewerScreen({super.key, required String this.userId}) : highlightId = null, storyId = null;
 
@@ -47,7 +47,7 @@ class StoryViewerScreen extends StatefulWidget {
 }
 
 class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTickerProviderStateMixin {
-  late final AnimationController _progress = AnimationController(vsync: this)..addStatusListener(_onProgressStatus);
+  late final AnimationController _progress;
 
   List<Story> _stories = const [];
   int _index = 0;
@@ -58,12 +58,14 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   /// The highlight's title, shown above the author's name while playing a highlight.
   String? _highlightTitle;
 
-  /// A single story that answered 404: expired, deleted, or not shared with this viewer any more.
+  /// An unavailable story or highlight. The reader does not distinguish why it cannot be opened.
   bool _unavailable = false;
 
   @override
   void initState() {
     super.initState();
+    // An unavailable link may close without ever starting playback.
+    _progress = AnimationController(vsync: this)..addStatusListener(_onProgressStatus);
     _load();
   }
 
@@ -107,7 +109,11 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
     } catch (error) {
       if (!mounted) return;
       setState(() {
-        if (widget.userId == null && error is ApiException && error.status == 404) {
+        final unavailable = error is ApiException &&
+            ((widget.userId == null && error.status == 404) ||
+                (widget.storyId != null && error.status == 410 && error.code == 'STORY_EXPIRED'));
+        if (unavailable) {
+          // Use the same neutral screen as 404. Expiry is not proof of prior visibility.
           _unavailable = true;
         } else {
           _error = error;
