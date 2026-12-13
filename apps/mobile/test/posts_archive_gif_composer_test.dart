@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:nexora_mobile/src/core/token_store.dart';
 import 'package:nexora_mobile/src/features/home/composer_screen.dart';
 import 'package:nexora_mobile/src/features/reels/reel_comments_sheet.dart';
 import 'package:nexora_mobile/src/models/app_config.dart';
@@ -191,7 +193,7 @@ void main() {
   });
 
   group('composer', () {
-    testWidgets('restores uploaded attachments from the draft, drops a reaped one, and posts in the chosen order',
+    testWidgets('retains an opaque unavailable attachment until local removal, then posts in the chosen order',
         (tester) async {
       final harness = TestHarness();
       Map<String, dynamic>? sent;
@@ -220,10 +222,19 @@ void main() {
       final l10n = await english();
 
       await pushOverHome(tester, harness, const ComposerScreen());
-      expect(find.text(l10n.composerDraftRestoredMissing(1)), findsOneWidget);
+      expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsOneWidget);
       expect(find.text('first.jpg'), findsOneWidget);
       expect(find.text('second.jpg'), findsOneWidget);
       expect(find.text('reaped.jpg'), findsNothing);
+
+      final action = find.widgetWithText(FilledButton, l10n.actionPost);
+      expect(tester.widget<FilledButton>(action).onPressed, isNull);
+      final remove = find.byKey(const Key('composer-remove-unverified-2'));
+      await tester.ensureVisible(remove);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(harness.backend.calls('DELETE', '/api/v1/media/*'), isEmpty);
+      expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsNothing);
 
       // The accessible equivalent of dragging: move the first attachment later.
       await tester.tap(find.byKey(const Key('composer-move-later-1')));
@@ -232,6 +243,184 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(sent?['mediaAssetIds'], ['a2', 'a1']);
+    });
+
+    for (final (description, response) in [
+      ('service unavailable', FakeBackend.json(null, 503)),
+      ('current session refused', FakeBackend.json(null, 401)),
+      ('wrong media identity', FakeBackend.json(asset('different'))),
+      ('incomplete success', FakeBackend.json({'id': 'uncertain'})),
+      ('invalid JSON', http.Response('invalid JSON', 200)),
+    ]) {
+      testWidgets('keeps the saved asset when the exact owner read is unconfirmed: $description',
+          (tester) async {
+        final harness = TestHarness();
+        final l10n = await english();
+        var count = 0;
+        Map<String, dynamic>? posted;
+        harness.backend
+          ..on('GET', '/api/v1/media/clear', (_) => asset('clear'))
+          ..on('GET', '/api/v1/media/uncertain', (request) {
+            expect(request.followRedirects, isFalse);
+            return count++ == 0 ? response : FakeBackend.json(asset('uncertain'));
+          })
+          ..on('POST', '/api/v1/posts', (request) {
+            posted = jsonDecode(request.body) as Map<String, dynamic>;
+            return post('new');
+          });
+        await harness.boot();
+        await harness.services.store.writeDraft({
+          'body': 'Original text',
+          'audience': 'PUBLIC',
+          'attachments': [
+            {'assetId': 'clear', 'contentType': 'image/jpeg', 'name': 'clear.jpg'},
+            {
+              'assetId': 'uncertain',
+              'contentType': 'image/jpeg',
+              'name': 'saved.jpg',
+              'altText': 'Kept locally',
+            },
+          ],
+        });
+        await pushOverHome(tester, harness, const ComposerScreen());
+        final action = find.widgetWithText(FilledButton, l10n.actionPost);
+        expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsOneWidget);
+        expect(find.text('saved.jpg'), findsNothing);
+        expect(tester.widget<FilledButton>(action).onPressed, isNull);
+        expect(count, 1);
+        await tester.enterText(find.byType(TextField).first, 'New text');
+        await tester.pump(const Duration(milliseconds: 700));
+        final draft = await harness.services.store.readDraft();
+        final saved = draft!['attachments'] as List<dynamic>;
+        expect(saved.map((entry) => entry['assetId']).toList(), ['clear', 'uncertain']);
+        expect(saved.last['altText'], 'Kept locally');
+        expect(draft['body'], 'New text');
+        expect(count, 1);
+        expect(harness.backend.calls('POST', '/api/v1/posts'), isEmpty);
+        expect(harness.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
+        await tester.ensureVisible(find.text(l10n.actionRetry));
+        await tester.tap(find.text(l10n.actionRetry));
+        await tester.pumpAndSettle();
+        expect(count, 2);
+        expect(harness.backend.calls('GET', '/api/v1/media/clear'), hasLength(1));
+        expect(harness.backend.calls('POST', '/api/v1/posts'), isEmpty);
+        expect(harness.backend.calls('DELETE', '/api/v1/media/*'), isEmpty);
+        expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsNothing);
+        expect(find.text('saved.jpg'), findsOneWidget);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(posted?['mediaAssetIds'], ['clear', 'uncertain']);
+        expect(posted?['body'], 'New text');
+      });
+    }
+
+    testWidgets('removing an unverified reference does not delete the server asset',
+        (tester) async {
+      final harness = TestHarness();
+      final l10n = await english();
+      harness.backend.on('GET', '/api/v1/media/unverified', (_) => FakeBackend.json(null, 503));
+      await harness.boot();
+      await harness.services.store.writeDraft({
+        'body': 'Keep the text',
+        'audience': 'PUBLIC',
+        'attachments': [
+          {'assetId': 'unverified', 'contentType': 'image/jpeg'},
+        ],
+      });
+      await pushOverHome(tester, harness, const ComposerScreen());
+      final remove = find.byKey(const Key('composer-remove-unverified-1'));
+      await tester.ensureVisible(remove);
+      await tester.tap(remove);
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(harness.backend.calls('GET', '/api/v1/media/unverified'), hasLength(1));
+      expect(harness.backend.calls('DELETE', '/api/v1/media/*'), isEmpty);
+      expect((await harness.services.store.readDraft())?['attachments'], isNull);
+      expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsNothing);
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, l10n.actionPost)).onPressed,
+          isNotNull);
+    });
+
+    for (final retire in [false, true]) {
+      testWidgets('a delayed media verification cannot override removal or retired credentials: $retire',
+          (tester) async {
+        final harness = TestHarness();
+        final l10n = await english();
+        final held = Completer<http.Response>();
+        var reads = 0;
+        harness.backend.on('GET', '/api/v1/media/unverified', (_) {
+          return reads++ == 0 ? FakeBackend.json(null, 503) : held.future;
+        });
+        await harness.boot();
+        await harness.services.store.writeDraft({
+          'body': 'Original text',
+          'audience': 'PUBLIC',
+          'attachments': [
+            {'assetId': 'unverified', 'contentType': 'image/jpeg', 'name': 'must-not-appear.jpg'},
+          ],
+        });
+        await pushOverHome(tester, harness, const ComposerScreen());
+        await tester.tap(find.text(l10n.actionRetry));
+        await tester.pump();
+        expect(reads, 2);
+        await tester.enterText(find.byType(TextField).first, 'Latest text');
+        if (retire) {
+          await harness.services.api.clear();
+        } else {
+          await tester.tap(find.byKey(const Key('composer-remove-unverified-1')));
+          await tester.pump();
+        }
+        held.complete(FakeBackend.json(asset('unverified')));
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pumpAndSettle();
+        expect(find.text('must-not-appear.jpg'), findsNothing);
+        expect(harness.backend.calls('DELETE', '/api/v1/media/*'), isEmpty);
+        expect(harness.backend.calls('POST', '/api/v1/posts'), isEmpty);
+        final stored = await harness.services.store.readDraft();
+        expect(stored?['body'], retire ? 'Original text' : 'Latest text');
+        expect(stored?['attachments'], retire ? isNotNull : isNull);
+      });
+    }
+
+    testWidgets('same-account relock keeps an unresolved row and permits a new explicit exact read',
+        (tester) async {
+      final harness = TestHarness();
+      final l10n = await english();
+      final held = Completer<http.Response>();
+      var reads = 0;
+      harness.backend.on('GET', '/api/v1/media/unverified', (_) {
+        return switch (++reads) {
+          1 => FakeBackend.json(null, 503),
+          2 => held.future,
+          _ => FakeBackend.json(asset('unverified')),
+        };
+      });
+      await harness.boot();
+      await harness.services.store.writeDraft({
+        'body': 'Original body',
+        'audience': 'PUBLIC',
+        'attachments': [
+          {'assetId': 'unverified', 'contentType': 'image/jpeg', 'name': 'now-verified.jpg'},
+        ],
+      });
+      await pushOverHome(tester, harness, const ComposerScreen());
+      final again = find.text(l10n.actionRetry);
+      await tester.tap(again);
+      await tester.pump();
+      expect(reads, 2);
+      await harness.services.api.setTokens(
+        const TokenPair(accessToken: 'fixture-new-access', refreshToken: 'fixture-new-refresh'),
+      );
+      held.complete(FakeBackend.json(asset('unverified')));
+      await tester.pumpAndSettle();
+      expect(find.text('now-verified.jpg'), findsNothing);
+      expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsOneWidget);
+      expect(again, findsOneWidget);
+      await tester.tap(again);
+      await tester.pumpAndSettle();
+      expect(reads, 3);
+      expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsNothing);
+      expect(find.text('now-verified.jpg'), findsOneWidget);
+      expect(harness.backend.calls('POST', '/api/v1/posts'), isEmpty);
     });
 
     testWidgets('a CUSTOM post sends the chosen people', (tester) async {

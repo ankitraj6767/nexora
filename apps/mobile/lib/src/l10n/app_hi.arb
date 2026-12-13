@@ -159,6 +159,7 @@
   "composerAltText": "वैकल्पिक पाठ",
   "composerAltTextHint": "स्क्रीन रीडर उपयोग करने वालों के लिए इस छवि का वर्णन करें",
   "composerDraftRestored": "ड्राफ़्ट बहाल किया गया",
+  "composerDraftAttachmentUnconfirmed": "इस ड्राफ़्ट के अटैचमेंट की पुष्टि नहीं हो सकी। दोबारा जाँचें या इसे ड्राफ़्ट से हटाएँ।",
   "composerCharactersLeft": "{count} शेष",
   "composerPosted": "पोस्ट हो गया।",
   "composerUploading": "अपलोड हो रहा है…",

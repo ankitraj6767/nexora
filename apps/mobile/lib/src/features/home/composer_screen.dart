@@ -16,6 +16,7 @@ import '../../models/post.dart';
 import '../../models/search.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/catalog_labels.dart';
@@ -62,7 +63,7 @@ class _Attachment {
   }
 
   /// An attachment brought back from an autosaved draft: already on the server as [assetId], re-read on
-  /// restore so a reaped or rejected asset is dropped rather than shown as attached.
+  /// restore so an asset is not shown as attached without a verified owner response.
   _Attachment.restored({
     required String this.assetId,
     required MediaAsset this.asset,
@@ -76,6 +77,20 @@ class _Attachment {
         restoredVideo = asset.isVideo,
         phase = asset.isReady ? UploadPhase.ready : UploadPhase.processing,
         fraction = 1;
+
+  /// A private local reference only. No rendition, alt-text write or publishing authority.
+  _Attachment.awaitingDraftCheck(DraftAttachment entry)
+    : bytes = Uint8List(0),
+      video = null,
+      name = entry.name,
+      contentType = entry.contentType,
+      providerId = null,
+      previewUrl = null,
+      restoredVideo = entry.contentType.startsWith('video/'),
+      draftVerificationPending = true,
+      phase = UploadPhase.failed,
+      assetId = entry.assetId,
+      altText = entry.altText;
 
   final Uint8List bytes;
   final PickedVideo? video;
@@ -108,7 +123,10 @@ class _Attachment {
   String altText = '';
   StreamSubscription<UploadProgress>? subscription;
 
-  bool get isUsable => assetId != null && phase != UploadPhase.failed;
+  bool draftVerificationPending = false;
+  bool checkingDraftAsset = false;
+
+  bool get isUsable => assetId != null && phase != UploadPhase.failed && !draftVerificationPending;
   bool get isDone => phase == UploadPhase.ready || phase == UploadPhase.processing;
 }
 
@@ -229,59 +247,119 @@ class _ComposerScreenState extends State<ComposerScreen> {
   ///
   /// Persisting image bytes would mean writing megabytes into the store on every keystroke's debounce; the
   /// asset is already on the server, so its id is enough. An id from a previous session may since have been
-  /// reaped or rejected, so each is re-read (`GET /media/{id}`) on restore: what is still there comes back in
-  /// its saved order with its alt text, what is gone is dropped and the person is told, rather than a broken
-  /// attachment being shown as attached. An upload still in flight when the draft was saved has no id yet and
-  /// is not kept — there is nothing on the server to point at.
+  /// reaped or rejected, so each is re-read (`GET /media/{id}`) on restore. An unverifiable outcome, including
+  /// an opaque missing response, retains the private reference without rendering or publishing it.
   Future<void> _restoreDraft() async {
     if (!_restoresDraft) return;
     final services = NexoraScope.of(context);
+    final sameOwner = _sameValidatedDraftOwner(services);
+    final validScope = _draftReadScope(services);
+    if (!validScope()) return;
+    _restoring = true;
     final draft = await services.store.readDraft();
-    if (!mounted || draft == null) return;
+    if (!mounted || !sameOwner()) return;
+    if (draft == null) {
+      setState(() => _restoring = false);
+      if (_body.text.isNotEmpty) _scheduleDraftSave();
+      return;
+    }
     final body = draft['body'] as String? ?? '';
     final saved = parseDraftAttachments(draft['attachments']);
     final members = (draft['customAudience'] as List<dynamic>? ?? const [])
         .map(AudienceMember.tryParse)
         .whereType<AudienceMember>()
         .toList(growable: false);
-    if (body.trim().isEmpty && saved.isEmpty) return;
+    if (body.trim().isEmpty && saved.isEmpty) {
+      setState(() => _restoring = false);
+      if (_body.text.isNotEmpty) _scheduleDraftSave();
+      return;
+    }
 
     final l10n = L10n.of(context);
     // Setting the text fires the autosave; held off until the attachments are back, so the saved draft is
     // never briefly rewritten without them.
-    _restoring = true;
     setState(() {
-      _body.text = body;
+      if (_body.text.isEmpty) _body.text = body;
       _audience = Audience.fromWire(draft['audience'] as String?);
       _customAudience = members;
     });
 
-    var missing = 0;
     final restored = <_Attachment>[];
     for (final entry in saved) {
-      try {
-        final asset = await services.media.byId(entry.assetId);
-        if (asset.hasFailed) {
-          missing++;
-          continue;
-        }
-        restored.add(_Attachment.restored(
-          assetId: entry.assetId,
-          asset: asset,
-          contentType: entry.contentType,
-          name: entry.name,
-          altText: entry.altText,
-        ));
-      } catch (_) {
-        // Reaped, deleted, or not readable: not something that can be attached any more.
-        missing++;
-      }
+      if (!validScope()) break;
+      final asset = await services.media.readDraftAttachment(entry.assetId);
+      if (!mounted || !sameOwner()) return;
+      if (!validScope()) break;
+      restored.add(
+        asset == null ? _Attachment.awaitingDraftCheck(entry) : _verifiedDraftAttachment(entry, asset),
+      );
+    }
+    if (!validScope()) {
+      // Same owner, newer credentials. Do not adopt receipts from the retired credential epoch.
+      restored
+        ..clear()
+        ..addAll(saved.map(_Attachment.awaitingDraftCheck));
     }
     _restoring = false;
     if (!mounted) return;
     if (restored.isNotEmpty) setState(() => _attachments.insertAll(0, restored));
-    showMessage(context, missing > 0 ? l10n.composerDraftRestoredMissing(missing) : l10n.composerDraftRestored);
-    // Rewrites the draft from what is actually here — without the attachments that are gone.
+    if (!restored.any((entry) => entry.draftVerificationPending)) {
+      showMessage(context, l10n.composerDraftRestored);
+    }
+    // Keep references for unresolved checks, in their original positions.
+    _scheduleDraftSave();
+  }
+
+  bool Function() _draftReadScope(Services services) {
+    final epoch = services.api.credentialEpoch;
+    final sameOwner = _sameValidatedDraftOwner(services);
+    return () => services.api.credentialEpoch == epoch && sameOwner();
+  }
+
+  bool Function() _sameValidatedDraftOwner(Services services) {
+    final userId = services.session.me?.userId;
+    return () =>
+        mounted &&
+        identical(services, NexoraScope.of(context)) &&
+        services.api.hasSession &&
+        services.session.status == AuthStatus.signedIn &&
+        services.session.isValidated &&
+        userId != null &&
+        userId == services.session.me?.userId;
+  }
+
+  _Attachment _verifiedDraftAttachment(DraftAttachment entry, MediaAsset asset) =>
+      _Attachment.restored(
+        assetId: entry.assetId,
+        asset: asset,
+        contentType: entry.contentType,
+        name: entry.name,
+        altText: entry.altText,
+      );
+
+  Future<void> _recheckDraftAttachment(_Attachment row) async {
+    if (!row.draftVerificationPending || row.checkingDraftAsset || !_attachments.contains(row)) return;
+    final assetId = row.assetId;
+    if (assetId == null) return;
+    final services = NexoraScope.of(context);
+    final sameOwner = _sameValidatedDraftOwner(services);
+    final validScope = _draftReadScope(services);
+    if (!validScope()) return;
+    setState(() => row.checkingDraftAsset = true);
+    final asset = await services.media.readDraftAttachment(assetId);
+    if (!mounted || !sameOwner()) return;
+    // Reordering is allowed during the read; removal is final.
+    final index = _attachments.indexOf(row);
+    if (index < 0) return;
+    if (validScope() && asset != null) {
+      setState(() => _attachments[index] = _verifiedDraftAttachment(
+        DraftAttachment(assetId: assetId, contentType: row.contentType, name: row.name, altText: row.altText),
+        asset,
+      ));
+    } else {
+      setState(() => row.checkingDraftAsset = false);
+      return;
+    }
     _scheduleDraftSave();
   }
 
@@ -291,13 +369,17 @@ class _ComposerScreenState extends State<ComposerScreen> {
   void _scheduleDraftSave() {
     if (_restoring) return;
     _draftTimer?.cancel();
+    final services = NexoraScope.of(context);
+    final validScope = _draftReadScope(services);
     _draftTimer = Timer(const Duration(milliseconds: 600), () {
-      if (!mounted) return;
+      if (!validScope()) return;
       final text = _body.text;
-      final store = NexoraScope.of(context).store;
+      final store = services.store;
       final attachments = [
         for (final attachment in _attachments)
-          if (attachment.assetId != null && attachment.phase != UploadPhase.failed) attachment.toDraft(),
+          if (attachment.assetId != null &&
+              (attachment.draftVerificationPending || attachment.phase != UploadPhase.failed))
+            attachment.toDraft(),
       ];
       if (text.trim().isEmpty && attachments.isEmpty) {
         store.writeDraft(null);
@@ -563,7 +645,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final assetId = attachment.assetId;
     setState(() => _attachments.remove(attachment));
     _scheduleDraftSave();
-    if (assetId != null) {
+    if (assetId != null && !attachment.draftVerificationPending) {
       // Best effort. An orphaned asset is reaped server-side, so a failure here costs storage briefly
       // rather than leaving the user with something they thought they removed.
       NexoraScope.of(context).media.delete(assetId).ignore();
@@ -613,7 +695,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   // ---------------------------------------------------------------- publishing
 
   bool get _canSubmit {
-    if (_submitting) return false;
+    if (_submitting || _restoring || _attachments.any((row) => row.draftVerificationPending)) return false;
     final hasText = _body.text.trim().isNotEmpty;
     final hasMedia = _attachments.any((a) => a.isUsable);
     final hasPoll = _pollEnabled && _pollOptions.where((o) => o.text.trim().isNotEmpty).length >= 2;
@@ -1003,7 +1085,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
                           ? () => _moveAttachment(index, index + 1)
                           : null,
                       onRemove: () => _removeAttachment(attachment),
-                      onRetry: attachment.canRetry ? () => _startUpload(attachment) : null,
+                      onRetry: attachment.draftVerificationPending
+                          ? (attachment.checkingDraftAsset ? null : () => _recheckDraftAttachment(attachment))
+                          : (attachment.canRetry ? () => _startUpload(attachment) : null),
                       onAltText: () => _editAltText(attachment),
                     ),
                   );
@@ -1414,9 +1498,11 @@ class _AttachmentRow extends StatelessWidget {
               child: UploadProgressRow(
                 label: label,
                 fraction: attachment.fraction,
-                error: attachment.error,
-                onRetry: attachment.error != null ? onRetry : null,
-                onCancel: onRemove,
+                error: attachment.draftVerificationPending
+                    ? l10n.composerDraftAttachmentUnconfirmed
+                    : attachment.error,
+                onRetry: attachment.draftVerificationPending || attachment.error != null ? onRetry : null,
+                onCancel: attachment.draftVerificationPending ? null : onRemove,
               ),
             ),
           ],
@@ -1427,6 +1513,12 @@ class _AttachmentRow extends StatelessWidget {
             spacing: Space.x4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              if (attachment.draftVerificationPending)
+                TextButton(
+                  key: Key('composer-remove-unverified-$position'),
+                  onPressed: onRemove,
+                  child: Text(l10n.actionRemove),
+                ),
               if (attachment.isDone)
                 TextButton.icon(
                   onPressed: onAltText,

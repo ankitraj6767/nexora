@@ -310,6 +310,26 @@ class MediaService {
     return MediaAsset.fromJson(json as Map<String, dynamic>);
   }
 
+  /// A single read of the signed-in owner's exact saved draft asset. Unknown is not a deletion.
+  Future<MediaAsset?> readDraftAttachment(String assetId) async {
+    try {
+      final json = await _api.readExactSession('/api/v1/media/${Uri.encodeComponent(assetId)}');
+      if (json is Map<String, dynamic> &&
+          json['id'] == assetId &&
+          const ['IMAGE', 'GIF', 'VIDEO'].contains(json['kind']) &&
+          const ['PENDING', 'UPLOADED', 'PROCESSING', 'READY'].contains(json['status'])) {
+        return MediaAsset.fromJson(json);
+      }
+    } on ApiException {
+      // The same absent/inaccessible outcome cannot authorize erasing a saved reference.
+    } on FormatException {
+      // An incomplete or unrecognized response is not proof the asset is gone.
+    } on TypeError {
+      // Compensate only for malformed wire projection, not fatal application errors.
+    }
+    return null;
+  }
+
   /// Sets alt text. Accessibility rather than decoration — brief §40 — so the composer offers it on
   /// every image and does not bury it.
   Future<void> setAltText(String assetId, String altText) => _api.patch(

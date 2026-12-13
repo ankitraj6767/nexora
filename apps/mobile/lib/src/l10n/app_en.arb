@@ -238,6 +238,7 @@
   "composerAltText": "Alt text",
   "composerAltTextHint": "Describe this image for people using a screen reader",
   "composerDraftRestored": "Draft restored",
+  "composerDraftAttachmentUnconfirmed": "Couldn’t verify this saved attachment. Check it again or remove it from this draft.",
   "composerCharactersLeft": "{count} left",
   "@composerCharactersLeft": {
     "placeholders": {
