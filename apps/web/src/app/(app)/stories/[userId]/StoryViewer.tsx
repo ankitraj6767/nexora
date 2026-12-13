@@ -111,6 +111,7 @@ export function StoryViewer({
   }
 
   const background = frame.background?.startsWith('#') ? frame.background : undefined;
+  const hasVideoPlayer = frame.kind === 'VIDEO' && Boolean(frame.media);
 
   return (
     <div className="mx-auto flex max-w-message flex-col gap-12">
@@ -171,21 +172,27 @@ export function StoryViewer({
         ) : null}
 
         {/*
-          Tap zones: the reading-start third goes back, the rest advances — so in a right-to-left layout "back"
-          is on the right, where a reader expects it. Buttons, so they are keyboard-reachable.
+          The video player owns its frame and its controls. Use the visible navigation below it
+          instead of placing keyboard stops behind the video. Still frames keep their tap zones,
+          in reading order so "back" remains on the right in RTL.
         */}
-        <button
-          type="button"
-          onClick={prev}
-          aria-label={t('stories.previousStory')}
-          className="absolute inset-y-0 start-0 w-1/3 focus-visible:shadow-focus"
-        />
-        <button
-          type="button"
-          onClick={next}
-          aria-label={t('stories.nextStory')}
-          className="absolute inset-y-0 end-0 w-2/3 focus-visible:shadow-focus"
-        />
+        {!hasVideoPlayer ? (
+          <>
+            <button
+              type="button"
+              onClick={prev}
+              disabled={index === 0}
+              aria-label={t('stories.previousStory')}
+              className="absolute inset-y-0 start-0 w-1/3 focus-visible:shadow-focus"
+            />
+            <button
+              type="button"
+              onClick={next}
+              aria-label={t('stories.nextStory')}
+              className="absolute inset-y-0 end-0 w-2/3 focus-visible:shadow-focus"
+            />
+          </>
+        ) : null}
 
         {/* After the tap zones and above them, so a mention or a poll answer is pressable. */}
         <StoryStickers key={`stickers-${frame.id}`} storyId={frame.id} stickers={frame.stickers} />
