@@ -13,8 +13,8 @@ import { SCHEDULE_FORBIDDEN } from '../schedule-copy';
  * remove what is queued under its name — so a `403` here is specifically "this account can no longer
  * schedule", and the copy says that and what still works.
  *
- * A `404` for a scheduled action means the post is no longer scheduled: the publisher got to it first, or it
- * was already published or deleted. That is reported as such rather than as a failure.
+ * A `404` is a neutral scheduled-action refusal, not proof that the item was published or cancelled.
+ * Cancellation recovery uses a separately requested, read-only owner view.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -25,6 +25,8 @@ export interface ScheduleActionResult {
   /** The field-level message for the time input, e.g. "Schedule at least 5 minutes ahead". */
   timeError?: string;
   post?: PostView;
+  /** The exact cancellation outcome was not confirmed; offer a separate read-only check. */
+  checkStatus?: true;
 }
 
 function describe(error: unknown): ScheduleActionResult {
@@ -104,11 +106,27 @@ export async function deleteScheduled(postId: string): Promise<ScheduleActionRes
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.status === 404) {
-        return { error: 'This post is no longer available as a scheduled post.' };
+        return {
+          error: 'This post is no longer available as a scheduled post.',
+          checkStatus: true,
+        };
+      }
+      if (
+        error.status === 408 ||
+        error.status >= 500 ||
+        (error.status >= 200 && error.status < 300)
+      ) {
+        return {
+          error: 'We could not confirm that the scheduled post was cancelled.',
+          checkStatus: true,
+        };
       }
       return { error: error.readable };
     }
-    return { error: 'We could not confirm that the scheduled post was cancelled.' };
+    return {
+      error: 'We could not confirm that the scheduled post was cancelled.',
+      checkStatus: true,
+    };
   }
   refresh();
   return { success: 'Deleted. It will not be published.' };

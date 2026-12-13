@@ -27,6 +27,17 @@ it.each([200, 404, 405, 503])('never uses ordinary deletion after a %i', async (
   expect(result.success).toBeUndefined();
   if (status === 404)
     expect(result.error).toBe('This post is no longer available as a scheduled post.');
+  expect(result.checkStatus).toBe(status === 405 ? undefined : true);
+  expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'DELETE', expectedStatus: 204 });
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('offers a read-only check without retry after a network rejection', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new TypeError('Network error'));
+  expect(await deleteScheduled(id)).toEqual({
+    error: 'We could not confirm that the scheduled post was cancelled.',
+    checkStatus: true,
+  });
   expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'DELETE', expectedStatus: 204 });
   expect(revalidatePath).not.toHaveBeenCalled();
 });

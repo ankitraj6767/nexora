@@ -1,6 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useId, useRef, useState, useTransition } from 'react';
+import { scheduledStatusHref } from './status-copy';
 import {
   SCHEDULE_MAX_LEAD_DAYS,
   SCHEDULE_MIN_LEAD_MINUTES,
@@ -35,6 +37,7 @@ export function ScheduledPostControls({
   const [pending, startTransition] = useTransition();
   const [gone, setGone] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const recoveryRef = useRef<HTMLAnchorElement>(null);
 
   /*
    * The button that opened the confirmation is replaced by it, so focus would otherwise fall to the body.
@@ -45,6 +48,11 @@ export function ScheduledPostControls({
       cancelRef.current?.focus();
     }
   }, [confirming]);
+
+  const recoveryHref = result?.checkStatus ? scheduledStatusHref(postId) : null;
+  useEffect(() => {
+    if (recoveryHref) recoveryRef.current?.focus();
+  }, [recoveryHref]);
 
   const now = new Date();
   const min = toLocalInput(new Date(now.getTime() + SCHEDULE_MIN_LEAD_MINUTES * 60_000));
@@ -62,11 +70,37 @@ export function ScheduledPostControls({
     });
   };
 
+  async function cancelPost(): Promise<ScheduleActionResult> {
+    try {
+      return await deleteScheduled(postId);
+    } catch {
+      // Browser-to-Server-Action transport can fail after the API accepts the request.
+      // Offer a separate read, never replay the cancellation or claim it worked.
+      return {
+        error: 'We could not confirm that the scheduled post was cancelled.',
+        checkStatus: true,
+      };
+    }
+  }
+
   if (gone) {
     return (
       <p role="status" className="text-sm text-success">
         {gone}
       </p>
+    );
+  }
+
+  if (recoveryHref) {
+    return (
+      <div className="space-y-8">
+        <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
+          {result?.error}
+        </p>
+        <Link href={recoveryHref} prefetch={false} className="nx-btn-secondary" ref={recoveryRef}>
+          Check this post’s status
+        </Link>
+      </div>
     );
   }
 
@@ -159,9 +193,7 @@ export function ScheduledPostControls({
             className={confirming === 'publish' ? 'nx-btn-primary' : 'nx-btn-danger'}
             disabled={pending}
             onClick={() =>
-              confirming === 'publish'
-                ? run(() => publishNow(postId), true)
-                : run(() => deleteScheduled(postId), true)
+              confirming === 'publish' ? run(() => publishNow(postId), true) : run(cancelPost, true)
             }
           >
             {pending ? 'Working…' : confirming === 'publish' ? 'Publish now' : 'Delete'}
