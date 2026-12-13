@@ -23,6 +23,7 @@ class NexoraApiClient {
   final http.Client _http;
 
   TokenPair? _tokens;
+  int _credentialEpoch = 0;
   Future<bool>? _refreshInFlight;
 
   /// Invoked when a refresh fails and the session is unrecoverable, so the app can drop to sign-in.
@@ -47,6 +48,9 @@ class NexoraApiClient {
   TokenPair? get tokens => _tokens;
   bool get hasSession => _tokens != null;
 
+  /// Opaque in-memory fence: token adoption, refresh or removal retires an optional read.
+  int get credentialEpoch => _credentialEpoch;
+
   Map<String, String> get _clientHeaders => {
         'X-Nexora-Platform': Environment.platform,
         'X-Nexora-App-Version': Environment.appVersion,
@@ -55,17 +59,20 @@ class NexoraApiClient {
   /// Loads any persisted session into memory. Called once at startup.
   Future<void> restore() async {
     _tokens = await _tokenStore.read();
+    _credentialEpoch++;
   }
 
   /// Adopts a fresh token pair and persists it.
   Future<void> setTokens(TokenPair tokens) async {
     _tokens = tokens;
+    _credentialEpoch++;
     await _tokenStore.write(tokens);
   }
 
   /// Forgets the session locally.
   Future<void> clear() async {
     _tokens = null;
+    _credentialEpoch++;
     await _tokenStore.clear();
   }
 
@@ -79,6 +86,15 @@ class NexoraApiClient {
     void Function(Map<String, String> headers)? onHeaders,
   }) =>
       _send('GET', _withQuery(path, query), onHeaders: onHeaders);
+
+  /// One signed-in HTTP 200 read; no redirect, refresh, replay, or anonymous fallback.
+  /// For an explicit status check, not a replacement for ordinary authenticated reads.
+  Future<dynamic> readExactSession(String path) async {
+    final epoch = _credentialEpoch;
+    if (!hasSession) return null;
+    final result = await _send('GET', path, expectedStatus: 200, retrying: true);
+    return hasSession && epoch == _credentialEpoch ? result : null;
+  }
 
   /// [idempotencyKey] is sent as `Idempotency-Key`.
   ///

@@ -4,7 +4,9 @@ import 'package:go_router/go_router.dart';
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
+import '../../services/post_service.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
@@ -24,13 +26,64 @@ class ScheduledPostsScreen extends StatefulWidget {
   State<ScheduledPostsScreen> createState() => _ScheduledPostsScreenState();
 }
 
+typedef _RecoveryScope = ({Object serviceIdentity, int credentialEpoch, String userId});
+typedef _Recovery = ({_RecoveryScope scope, ScheduledPostStatus? status});
+
 class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
   final _listKey = GlobalKey<PagedListViewState<Post>>();
   final Set<String> _busy = {};
+  final Map<String, _Recovery> _recoveries = {};
 
   Services get _services => NexoraScope.of(context);
 
+  _RecoveryScope? _statusScope() {
+    final services = _services;
+    final session = services.session;
+    final userId = session.me?.userId;
+    if (session.status != AuthStatus.signedIn ||
+        !session.isValidated ||
+        !services.api.hasSession ||
+        userId == null ||
+        userId.isEmpty) {
+      return null;
+    }
+    return (
+      serviceIdentity: services,
+      credentialEpoch: services.api.credentialEpoch,
+      userId: userId,
+    );
+  }
+
+  void _offerStatus(Post post, _RecoveryScope? scope) {
+    if (mounted && post.isOwn && scope != null && scope == _statusScope()) {
+      setState(() => _recoveries[post.id] = (scope: scope, status: null));
+    }
+  }
+
+  Future<void> _checkStatus(Post post) async {
+    final recovery = _recoveries[post.id];
+    if (recovery == null || recovery.scope != _statusScope() || _busy.contains(post.id)) {
+      return;
+    }
+    await _run(post, () async {
+      final status = await _services.posts.checkScheduledStatus(post.id);
+      if (!mounted || recovery.scope != _statusScope() || _recoveries[post.id] != recovery) {
+        return;
+      }
+      setState(() => _recoveries[post.id] = (scope: recovery.scope, status: status));
+    });
+  }
+
+  String? _statusText(L10n l10n, ScheduledPostStatus? status) => switch (status) {
+        ScheduledPostStatus.scheduled => l10n.scheduledReadStillScheduled,
+        ScheduledPostStatus.published => l10n.scheduledReadPublished,
+        ScheduledPostStatus.unavailable => l10n.scheduledReadUnavailable,
+        ScheduledPostStatus.unconfirmed => l10n.scheduledReadUnconfirmed,
+        null => null,
+      };
+
   Future<void> _run(Post post, Future<void> Function() action) async {
+    if (_busy.contains(post.id)) return;
     setState(() => _busy.add(post.id));
     try {
       await action();
@@ -51,6 +104,7 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
     );
     if (!ok || !mounted) return;
     await _run(post, () async {
+      setState(() => _recoveries.remove(post.id));
       await _services.posts.publishNow(post.id);
       if (!mounted) return;
       _listKey.currentState?.removeWhere((item) => item.id == post.id);
@@ -63,6 +117,7 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
     final when = await pickScheduleTime(context, initial: post.scheduledFor);
     if (when == null || !mounted) return;
     await _run(post, () async {
+      setState(() => _recoveries.remove(post.id));
       final updated = await _services.posts.reschedule(post.id, when);
       if (!mounted) return;
       _listKey.currentState?.replaceWhere((item) => item.id == post.id, updated);
@@ -75,6 +130,7 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
 
   Future<void> _delete(Post post) async {
     final l10n = L10n.of(context);
+    final scope = _statusScope();
     final ok = await confirmDestructive(
       context,
       title: l10n.postDeleteTitle,
@@ -83,12 +139,28 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
     );
     if (!ok || !mounted) return;
     await _run(post, () async {
+      setState(() => _recoveries.remove(post.id));
       try {
         await _services.posts.cancelScheduled(post.id);
       } on ApiException catch (error) {
-        if (!error.isNotFound) rethrow;
-        if (mounted) showMessage(context, l10n.postUnavailableTitle, isError: true);
-        return;
+        if (error.isNotFound) {
+          _offerStatus(post, scope);
+          if (mounted) {
+            showMessage(context, l10n.postUnavailableTitle, isError: true);
+          }
+          return;
+        }
+        if (error.isNetwork ||
+            error.status == 408 ||
+            error.status >= 500 ||
+            (error.status >= 200 && error.status < 300)) {
+          _offerStatus(post, scope);
+          if (mounted) {
+            showMessage(context, l10n.scheduledCancelUnconfirmed, isError: true);
+          }
+          return;
+        }
+        rethrow;
       }
       if (!mounted) return;
       _listKey.currentState?.removeWhere((item) => item.id == post.id);
@@ -101,26 +173,35 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
     final l10n = L10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l10n.scheduledPostsTitle)),
-      body: PagedListView<Post>(
-        key: _listKey,
-        loader: (cursor) async {
-          final page = await _services.posts.scheduled(cursor: cursor as String?);
-          return PageResult(page.items, nextCursor: page.nextCursor);
-        },
-        emptyTitle: l10n.scheduledPostsEmptyTitle,
-        emptyMessage: l10n.scheduledPostsEmptyBody,
-        emptyIcon: Icons.schedule,
-        emptyAction: FilledButton(
-          onPressed: () => context.push('/compose'),
-          style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
-          child: Text(l10n.actionPost),
-        ),
-        itemBuilder: (context, post, index) => _ScheduledRow(
-          post: post,
-          busy: _busy.contains(post.id),
-          onPublishNow: () => _publishNow(post),
-          onReschedule: () => _reschedule(post),
-          onDelete: () => _delete(post),
+      body: ListenableBuilder(
+        listenable: _services.session,
+        builder: (context, _) => PagedListView<Post>(
+          key: _listKey,
+          loader: (cursor) async {
+            final page = await _services.posts.scheduled(cursor: cursor as String?);
+            return PageResult(page.items, nextCursor: page.nextCursor);
+          },
+          emptyTitle: l10n.scheduledPostsEmptyTitle,
+          emptyMessage: l10n.scheduledPostsEmptyBody,
+          emptyIcon: Icons.schedule,
+          emptyAction: FilledButton(
+            onPressed: () => context.push('/compose'),
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
+            child: Text(l10n.actionPost),
+          ),
+          itemBuilder: (context, post, index) {
+            final pending = _recoveries[post.id];
+            final recovery = pending?.scope == _statusScope() ? pending : null;
+            return _ScheduledRow(
+              post: post,
+              busy: _busy.contains(post.id),
+              onPublishNow: () => _publishNow(post),
+              onReschedule: () => _reschedule(post),
+              onDelete: () => _delete(post),
+              onCheckStatus: recovery == null ? null : () => _checkStatus(post),
+              checkStatusText: _statusText(l10n, recovery?.status),
+            );
+          },
         ),
       ),
     );
@@ -134,6 +215,8 @@ class _ScheduledRow extends StatelessWidget {
     required this.onPublishNow,
     required this.onReschedule,
     required this.onDelete,
+    this.onCheckStatus,
+    this.checkStatusText,
   });
 
   final Post post;
@@ -141,6 +224,8 @@ class _ScheduledRow extends StatelessWidget {
   final VoidCallback onPublishNow;
   final VoidCallback onReschedule;
   final VoidCallback onDelete;
+  final VoidCallback? onCheckStatus;
+  final String? checkStatusText;
 
   @override
   Widget build(BuildContext context) {
@@ -204,8 +289,17 @@ class _ScheduledRow extends StatelessWidget {
                 label: Text(l10n.actionDelete, style: TextStyle(color: colors.danger)),
                 style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
               ),
+              if (onCheckStatus != null)
+                TextButton.icon(
+                  onPressed: busy ? null : onCheckStatus,
+                  icon: const Icon(Icons.info_outline, size: 16),
+                  label: Text(l10n.scheduledCheckStatus),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                ),
             ],
           ),
+          if (checkStatusText != null)
+            Semantics(liveRegion: true, child: Text(checkStatusText!)),
         ],
       ),
     );

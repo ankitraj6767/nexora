@@ -1,7 +1,10 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../models/cursor_page.dart';
 import '../models/post.dart';
 import '../models/post_insights.dart';
+
+enum ScheduledPostStatus { scheduled, published, unavailable, unconfirmed }
 
 /// Posts: composing, reading, saving and sharing.
 ///
@@ -161,6 +164,48 @@ class PostService {
   /// Cancels only a still-scheduled post. Never fall back to the ordinary delete route.
   Future<void> cancelScheduled(String postId) =>
       _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/schedule', expectedStatus: 204);
+
+  static final _scheduledId = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+  static final _scheduledInstant =
+      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$');
+
+  /// A deliberate owner read of a known scheduled-post ID. Missing is not a cancellation receipt.
+  Future<ScheduledPostStatus> checkScheduledStatus(String postId) async {
+    final id = postId.toLowerCase();
+    if (id.length != 36 || !_scheduledId.hasMatch(id)) {
+      return ScheduledPostStatus.unavailable;
+    }
+    try {
+      final view = await _api.readExactSession('/api/v1/posts/$id');
+      if (view is! Map<String, dynamic> ||
+          view['id'] is! String ||
+          (view['id'] as String).toLowerCase() != id ||
+          view['isOwn'] != true) {
+        return ScheduledPostStatus.unavailable;
+      }
+      if (view['archivedAt'] != null || view['pendingApproval'] != false) {
+        return ScheduledPostStatus.unconfirmed;
+      }
+      final when = view['scheduledFor'];
+      if (view['state'] == 'SCHEDULED' &&
+          when is String &&
+          when == when.trim() &&
+          _scheduledInstant.hasMatch(when) &&
+          DateTime.tryParse(when) != null) {
+        return ScheduledPostStatus.scheduled;
+      }
+      if (view['state'] == 'PUBLISHED' && when == null) {
+        return ScheduledPostStatus.published;
+      }
+      return ScheduledPostStatus.unconfirmed;
+    } on ApiException catch (error) {
+      return error.isUnauthenticated || error.isForbidden || error.isNotFound
+          ? ScheduledPostStatus.unavailable
+          : ScheduledPostStatus.unconfirmed;
+    } catch (_) {
+      return ScheduledPostStatus.unconfirmed;
+    }
+  }
 
   /// Narrows or widens who can see an existing post.
   ///
