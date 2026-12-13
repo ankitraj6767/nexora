@@ -561,8 +561,8 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | DELETE | `/api/v1/posts/{postId}/polls/{pollId}/vote`                            | `posts:post:read`                                                    |
 | PUT    | `/api/v1/posts/{postId}/polls/{pollId}/vote`                            | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/{postId}/publish-now`                                    | `posts:schedule:write:own`                                           |
+| DELETE | `/api/v1/posts/{postId}/schedule`                                       | `posts:post:delete:own`                                              |
 | PATCH  | `/api/v1/posts/{postId}/schedule`                                       | `posts:schedule:write:own`                                           |
-| DELETE | `/api/v1/posts/{postId}/schedule`                                       | `posts:post:delete:own` (audited; still-scheduled author only)        |
 | DELETE | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
 | POST   | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
 | GET    | `/api/v1/users/me/hashtags`                                             | `posts:hashtag:follow:own`                                           |
@@ -707,7 +707,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**486 routes.** Regenerate with `scripts/list-routes.sh`.
+**487 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -975,6 +975,9 @@ the usual `FOLLOW` / `FOLLOW_REQUEST`. A block either way skips the follow. For 
 | GET                   | `/posts/{id}/reactions?type=`                                     | `posts:post:read`                                                                                                                   |
 | PUT · DELETE          | `/comments/{id}/reactions`                                        | `comments:reaction:write`                                                                                                           |
 | GET                   | `/reactions/types`                                                | — (the configurable reaction set)                                                                                                   |
+
+**Scheduled post cancellation.** `DELETE /posts/{postId}/schedule` is audited and cancels only the caller’s own
+still-scheduled post; an already published post is not deleted by this endpoint.
 
 `PUT` rather than `POST` for reactions is deliberate: reacting is idempotent, and a double-tap on a
 flaky connection must not create two reactions or need an `Idempotency-Key`.
