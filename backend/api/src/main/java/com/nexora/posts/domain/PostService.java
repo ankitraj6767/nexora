@@ -1312,6 +1312,12 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         return viewOf(author, published, entities.findByPostId(postId), null);
     }
 
+    /** Cancels only a still-scheduled post, under the same row lock as publication. */
+    @Transactional
+    public void cancelScheduled(NexoraPrincipal author, UUID postId) {
+        deleteAuthorized(author, lockedScheduledOwnedBy(author, postId));
+    }
+
     /**
      * Claims and publishes one batch of due scheduled posts. Called by {@link ScheduledPostPublisher}, through
      * the proxy, so this is the transaction the {@code SKIP LOCKED} claim lives in.
@@ -1848,7 +1854,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         PostEntity post = posts.findLive(postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         requireAuthorOrPageAdmin(author, post);
+        deleteAuthorized(author, post);
+    }
 
+    private void deleteAuthorized(NexoraPrincipal author, PostEntity post) {
+        UUID postId = post.getId();
         Instant deletedAt = clock.instant();
         post.softDelete(deletedAt);
         posts.save(post);

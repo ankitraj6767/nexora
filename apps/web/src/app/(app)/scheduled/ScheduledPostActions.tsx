@@ -9,7 +9,7 @@ import { deleteScheduledPost, publishScheduledNow, reschedulePost } from '@/app/
 /**
  * Controls for one scheduled post: move it, publish it now, or delete it.
  *
- * Each is a real route — `PATCH /posts/{id}/schedule`, `POST /posts/{id}/publish-now`, `DELETE /posts/{id}` —
+ * Each is a real route — `PATCH /posts/{id}/schedule`, `POST /posts/{id}/publish-now`, `DELETE /posts/{id}/schedule` —
  * and none is optimistic: the list re-renders from the server after each. Delete asks first, because nothing
  * brings a deleted post back. The server's refusal (a time too soon, a lost creator role) is shown verbatim.
  */

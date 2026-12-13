@@ -158,6 +158,10 @@ class PostService {
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
+  /// Cancels only a still-scheduled post. Never fall back to the ordinary delete route.
+  Future<void> cancelScheduled(String postId) =>
+      _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/schedule', expectedStatus: 204);
+
   /// Narrows or widens who can see an existing post.
   ///
   /// Worth knowing what this does downstream: narrowing an audience after fan-out **removes** the post

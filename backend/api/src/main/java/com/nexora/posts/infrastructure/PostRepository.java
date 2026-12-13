@@ -517,7 +517,7 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
     List<UUID> claimDueScheduledOne(@Param("id") UUID id, @Param("now") Instant now);
 
     /**
-     * Locks one scheduled post for an author-initiated publish or reschedule.
+     * Locks one scheduled post for an author-initiated publish, reschedule, or cancellation.
      *
      * <p>A plain {@code FOR UPDATE}, not {@code SKIP LOCKED}: when the publisher holds the row the author's request
      * should wait the few milliseconds it takes to commit and then find the post already published, rather than

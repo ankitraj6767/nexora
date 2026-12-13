@@ -5390,7 +5390,7 @@ export interface paths {
         readonly get?: never;
         readonly put?: never;
         readonly post?: never;
-        readonly delete?: never;
+        readonly delete: operations["cancelScheduled"];
         readonly options?: never;
         readonly head?: never;
         readonly patch: operations["reschedule"];
@@ -19965,6 +19965,26 @@ export interface operations {
                 content: {
                     readonly "*/*": components["schemas"]["PostView"];
                 };
+            };
+        };
+    };
+    readonly cancelScheduled: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly postId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -1622,6 +1622,7 @@
     "delete": "Delete",
     "confirmDelete": "Delete this scheduled post? This cannot be undone.",
     "deleteFailed": "We could not delete that post.",
+    "noLongerScheduled": "This post is no longer available as a scheduled post.",
     "loading": "Loading scheduled posts…"
   },
   "interests": {

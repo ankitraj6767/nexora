@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
 import '../../services/services.dart';
@@ -82,7 +83,13 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
     );
     if (!ok || !mounted) return;
     await _run(post, () async {
-      await _services.posts.delete(post.id);
+      try {
+        await _services.posts.cancelScheduled(post.id);
+      } on ApiException catch (error) {
+        if (!error.isNotFound) rethrow;
+        if (mounted) showMessage(context, l10n.postUnavailableTitle, isError: true);
+        return;
+      }
       if (!mounted) return;
       _listKey.currentState?.removeWhere((item) => item.id == post.id);
       showMessage(context, l10n.postDeleted);

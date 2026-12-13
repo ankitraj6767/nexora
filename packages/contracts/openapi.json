@@ -25227,6 +25227,28 @@
       }
     },
     "/api/v1/posts/{postId}/schedule": {
+      "delete": {
+        "operationId": "cancelScheduled",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      },
       "patch": {
         "operationId": "reschedule",
         "parameters": [

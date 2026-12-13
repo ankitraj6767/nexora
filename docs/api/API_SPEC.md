@@ -562,6 +562,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PUT    | `/api/v1/posts/{postId}/polls/{pollId}/vote`                            | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/{postId}/publish-now`                                    | `posts:schedule:write:own`                                           |
 | PATCH  | `/api/v1/posts/{postId}/schedule`                                       | `posts:schedule:write:own`                                           |
+| DELETE | `/api/v1/posts/{postId}/schedule`                                       | `posts:post:delete:own` (audited; still-scheduled author only)        |
 | DELETE | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
 | POST   | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
 | GET    | `/api/v1/users/me/hashtags`                                             | `posts:hashtag:follow:own`                                           |

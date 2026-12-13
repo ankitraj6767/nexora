@@ -377,16 +377,23 @@ export async function publishScheduledNow(
   }
 }
 
-/** Deletes a scheduled post before it publishes. Nothing was fanned out, so nothing else needs undoing. */
+/** Cancels only a still-scheduled post. Do not fall back to deleting an ordinary post. */
 export async function deleteScheduledPost(postId: string): Promise<ActionResult> {
   if (!UUID.test(postId)) {
     return { ok: false, error: (await getT())('post.errors.deleteFailed') };
   }
   try {
-    await api<void>(`/api/v1/posts/${postId}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/posts/${postId}/schedule`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+    });
     revalidatePath('/scheduled');
     return { ok: true };
   } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      return { ok: false, error: (await getT())('scheduled.noLongerScheduled') };
+    }
     return failure(error, (await getT())('post.errors.deleteFailed'));
   }
 }

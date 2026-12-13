@@ -117,6 +117,8 @@ interface RequestOptions {
   cache?: RequestCache;
   /** Suppresses the refresh-and-retry on 401. Set internally to stop recursion. */
   noRetry?: boolean;
+  /** An exact mutation receipt, which must come from the requested endpoint without redirects. */
+  expectedStatus?: number;
   /**
    * Receives the headers of a successful response. For the few lists whose body must stay a bare array and whose
    * next-page cursor therefore travels in `X-Next-Cursor` (a post's comment thread).
@@ -207,6 +209,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     method,
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    ...(options.expectedStatus !== undefined ? { redirect: 'error' as const } : {}),
     cache,
   });
 
@@ -225,6 +228,11 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       // the information available.
     }
     throw new ApiError(response.status, parsed, `Request failed with status ${response.status}`);
+  }
+
+  if (options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
+    void response.body?.cancel().catch(() => {});
+    throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
   }
 
   options.onHeaders?.(response.headers);

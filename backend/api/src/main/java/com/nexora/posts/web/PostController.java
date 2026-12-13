@@ -125,6 +125,14 @@ public class PostController {
         return posts.publishNow(CurrentPrincipal.require(), postId);
     }
 
+    /** Cancels the caller's own scheduled post only. An account that lost the creator role may still cancel. */
+    @DeleteMapping("/{postId}/schedule")
+    @RequiresPermission(value = Permission.POSTS_POST_DELETE_OWN, audited = true)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void cancelScheduled(@PathVariable UUID postId) {
+        posts.cancelScheduled(CurrentPrincipal.require(), postId);
+    }
+
     // ------------------------------------------------------------------ profile tabs
 
     /**

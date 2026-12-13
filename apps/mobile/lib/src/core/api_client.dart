@@ -105,8 +105,14 @@ class NexoraApiClient {
 
   /// [body] is for the few deletes that carry one — a required reason, or moderator text that must not travel in
   /// a query string (and so in access logs), e.g. `DELETE /communities/{id}/posts/{postId}`.
-  Future<dynamic> delete(String path, {Map<String, Object?>? query, Object? body}) =>
-      _send('DELETE', _withQuery(path, query), body: body);
+  /// If [expectedStatus] is specified, only that status from this endpoint confirms the mutation.
+  Future<dynamic> delete(
+    String path, {
+    Map<String, Object?>? query,
+    Object? body,
+    int? expectedStatus,
+  }) =>
+      _send('DELETE', _withQuery(path, query), body: body, expectedStatus: expectedStatus);
 
   /// One cheap anonymous request whose only purpose is to update [onReachabilityChanged].
   ///
@@ -298,6 +304,7 @@ class NexoraApiClient {
     bool anonymous = false,
     bool retrying = false,
     String? idempotencyKey,
+    int? expectedStatus,
     void Function(Map<String, String> headers)? onHeaders,
   }) async {
     final uri = Uri.parse('${Environment.apiBaseUrl}$path');
@@ -313,6 +320,7 @@ class NexoraApiClient {
     late http.Response response;
     try {
       final request = http.Request(method, uri)..headers.addAll(headers);
+      if (expectedStatus != null) request.followRedirects = false;
       if (body != null) request.body = jsonEncode(body);
       final streamed = await _http.send(request).timeout(const Duration(seconds: 20));
       response = await http.Response.fromStream(streamed);
@@ -347,11 +355,19 @@ class NexoraApiClient {
             anonymous: anonymous,
             retrying: true,
             idempotencyKey: idempotencyKey,
+            expectedStatus: expectedStatus,
             onHeaders: onHeaders);
       }
     }
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
+      if (expectedStatus != null && response.statusCode != expectedStatus) {
+        throw ApiException(
+          status: response.statusCode,
+          code: 'UNCONFIRMED',
+          message: 'Request outcome could not be confirmed.',
+        );
+      }
       onHeaders?.call(response.headers);
       if (response.statusCode == 204 || response.body.isEmpty) return null;
       return jsonDecode(utf8.decode(response.bodyBytes));

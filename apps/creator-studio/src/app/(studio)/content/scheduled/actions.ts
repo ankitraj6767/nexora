@@ -13,7 +13,7 @@ import { SCHEDULE_FORBIDDEN } from '../schedule-copy';
  * remove what is queued under its name — so a `403` here is specifically "this account can no longer
  * schedule", and the copy says that and what still works.
  *
- * A `404` on move or publish means the post is no longer scheduled: the publisher got to it first, or it
+ * A `404` for a scheduled action means the post is no longer scheduled: the publisher got to it first, or it
  * was already published or deleted. That is reported as such rather than as a failure.
  */
 
@@ -97,12 +97,18 @@ export async function deleteScheduled(postId: string): Promise<ScheduleActionRes
     return { error: 'That is not a post.' };
   }
   try {
-    await api<void>(`/api/v1/posts/${encodeURIComponent(postId)}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/posts/${encodeURIComponent(postId)}/schedule`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+    });
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
-      return { error: 'This post no longer exists.' };
+    if (error instanceof ApiError) {
+      if (error.status === 404) {
+        return { error: 'This post is no longer available as a scheduled post.' };
+      }
+      return { error: error.readable };
     }
-    return describe(error);
+    return { error: 'We could not confirm that the scheduled post was cancelled.' };
   }
   refresh();
   return { success: 'Deleted. It will not be published.' };
