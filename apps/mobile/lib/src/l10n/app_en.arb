@@ -1532,6 +1532,7 @@
   "accountDataScreenStatusReady": "Ready to download",
   "accountDataScreenStatusFailed": "Could not be prepared",
   "accountDataScreenStatusExpired": "Expired",
+  "accountDataScreenStatusUnavailable": "Download unavailable",
   "sessionsScreenEndTitle": "End this session?",
   "sessionsScreenEndBody": "Whoever is using {device} will be signed out immediately.",
   "@sessionsScreenEndBody": {

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nexora_mobile/src/core/token_store.dart';
 import 'package:nexora_mobile/src/features/home/post_card.dart';
 import 'package:nexora_mobile/src/features/settings/account_data_screen.dart';
 import 'package:nexora_mobile/src/models/post.dart';
@@ -213,8 +215,10 @@ void main() {
   });
 
   group('data export parts', () {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const statusPath = '/api/v1/users/me/data-requests';
     Map<String, Object?> export({int? parts}) => {
-          'requestId': 'r1',
+          'requestId': requestId,
           'type': 'EXPORT',
           'status': 'COMPLETED',
           'effectiveAt': null,
@@ -238,8 +242,8 @@ void main() {
       final harness = await _ready();
       harness.backend
         ..on('GET', '/api/v1/users/me/data-requests', (_) => [export(parts: 3)])
-        ..on('POST', '/api/v1/users/me/export/r1/download', (request) => {
-              'requestId': 'r1',
+        ..on('POST', '/api/v1/users/me/export/$requestId/download', (request) => {
+              'requestId': requestId,
               'url': 'https://files.example/part-${request.url.queryParameters['part']}',
               'part': int.parse(request.url.queryParameters['part'] ?? '1'),
               'partCount': 3,
@@ -249,15 +253,15 @@ void main() {
       final l10n = await english();
 
       for (final part in [1, 2, 3]) {
-        expect(find.byKey(Key('export-part-r1-$part')), findsOneWidget);
+        expect(find.byKey(Key('export-part-$requestId-$part')), findsOneWidget);
       }
       expect(find.text(l10n.accountDataScreenDownload), findsNothing);
 
-      await tester.tap(find.byKey(const Key('export-part-r1-2')));
+      await tester.tap(find.byKey(const Key('export-part-$requestId-2')));
       await tester.pumpAndSettle();
       await confirmPassword(tester);
 
-      final call = harness.backend.calls('POST', '/api/v1/users/me/export/r1/download').single;
+      final call = harness.backend.calls('POST', '/api/v1/users/me/export/$requestId/download').single;
       expect(call.url.queryParameters['part'], '2');
       expect(jsonDecode(call.body), {'password': 'hunter22'});
       expect(clipboard, ['https://files.example/part-2']);
@@ -267,19 +271,121 @@ void main() {
       final harness = await _ready();
       harness.backend
         ..on('GET', '/api/v1/users/me/data-requests', (_) => [export(parts: 1)])
-        ..on('POST', '/api/v1/users/me/export/r1/download', (_) => {'requestId': 'r1', 'url': 'https://files.example/a'});
+        ..on('POST', '/api/v1/users/me/export/$requestId/download', (_) => {'requestId': requestId, 'url': 'https://files.example/a'});
       await pumpScreen(tester, harness, const AccountDataScreen());
       await tester.pumpAndSettle();
       final l10n = await english();
 
-      expect(find.byKey(const Key('export-part-r1-1')), findsNothing);
+      expect(find.byKey(const Key('export-part-$requestId-1')), findsNothing);
       await tester.tap(find.text(l10n.accountDataScreenDownload));
       await tester.pumpAndSettle();
       await confirmPassword(tester);
 
-      final call = harness.backend.calls('POST', '/api/v1/users/me/export/r1/download').single;
+      final call = harness.backend.calls('POST', '/api/v1/users/me/export/$requestId/download').single;
       expect(call.url.queryParameters.containsKey('part'), isFalse);
       expect(clipboard, ['https://files.example/a']);
+    });
+
+    testWidgets('unconfirmed history exposes no download or request; Retry is read-only',
+        (tester) async {
+      final harness = await _ready();
+      var reads = 0;
+      harness.backend.on('GET', statusPath, (request) {
+        expect(request.followRedirects, isFalse);
+        reads++;
+        switch (reads) {
+          case 1:
+            return {'partial': [export(parts: 1)]};
+          case 2:
+            return [export(parts: 1), {'requestId': requestId}];
+          case 3:
+            return [
+              {...export(parts: 1), 'status': 'READY'}..remove('downloadable'),
+            ];
+          case 4:
+            return [
+              {...export(parts: 1), 'status': 'IN_PROGRESS'},
+            ];
+          default:
+            return [
+              {
+                ...export(parts: null),
+                'downloadable': false,
+              },
+            ];
+        }
+      });
+      await pumpScreen(tester, harness, const AccountDataScreen());
+      await tester.pumpAndSettle();
+      final words = await english();
+      for (var count = 1; count <= 4; count++) {
+        expect(harness.backend.calls('GET', statusPath), hasLength(count));
+        expect(find.text(words.stateErrorTitle), findsOneWidget);
+        expect(find.text(words.settingsExportData), findsNothing);
+        expect(find.text(words.accountDataScreenDownload), findsNothing);
+        await tester.tap(find.text(words.actionRetry));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(words.accountDataScreenStatusUnavailable), findsOneWidget);
+      expect(find.text(words.accountDataScreenStatusExpired), findsNothing);
+      expect(find.text(words.accountDataScreenStatusReady), findsNothing);
+      expect(harness.backend.calls('POST', '/api/v1/users/me/export'), isEmpty);
+      expect(harness.backend.calls('POST', '/api/v1/users/me/export/*/download'), isEmpty);
+    });
+
+    testWidgets('a legacy READY value without a native availability flag is not ready',
+        (tester) async {
+      final harness = await _ready();
+      harness.backend.on('GET', statusPath, (_) => [
+        {...export(parts: 1), 'status': 'READY'}..remove('downloadable'),
+      ]);
+      await pumpScreen(tester, harness, const AccountDataScreen());
+      await tester.pumpAndSettle();
+      final words = await english();
+      expect(find.text(words.stateErrorTitle), findsOneWidget);
+      expect(find.text(words.accountDataScreenStatusReady), findsNothing);
+      expect(find.text(words.accountDataScreenDownload), findsNothing);
+      expect(harness.backend.calls('POST', '/api/v1/users/me/export'), isEmpty);
+    });
+
+    testWidgets('same account new session cannot adopt an older download status',
+        (tester) async {
+      final harness = await _ready();
+      final pending = Completer<Object?>();
+      harness.backend.on('GET', statusPath, (_) => pending.future);
+      await pumpScreen(tester, harness, const AccountDataScreen());
+      await tester.pump();
+      expect(harness.backend.calls('GET', statusPath), hasLength(1));
+      await harness.services.api.setTokens(const TokenPair(
+        accessToken: 'synthetic-relogin-access',
+        refreshToken: 'synthetic-relogin-refresh',
+      ));
+      pending.complete([export(parts: 1)]);
+      await tester.pumpAndSettle();
+      final words = await english();
+      expect(find.text(words.stateErrorTitle), findsOneWidget);
+      expect(find.text(words.accountDataScreenStatusReady), findsNothing);
+      expect(find.text(words.accountDataScreenDownload), findsNothing);
+      expect(harness.backend.calls('GET', statusPath), hasLength(1));
+      expect(harness.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
+    });
+
+    testWidgets('a late status read after the current session retires stays unavailable',
+        (tester) async {
+      final harness = await _ready();
+      final status = Completer<Object?>();
+      harness.backend.on('GET', statusPath, (_) => status.future);
+      await pumpScreen(tester, harness, const AccountDataScreen());
+      await tester.pump();
+      expect(harness.backend.calls('GET', statusPath), hasLength(1));
+      await harness.services.api.clear();
+      status.complete([export(parts: 1)]);
+      await tester.pumpAndSettle();
+      final words = await english();
+      expect(find.text(words.stateErrorTitle), findsOneWidget);
+      expect(find.text(words.accountDataScreenStatusReady), findsNothing);
+      expect(find.text(words.accountDataScreenDownload), findsNothing);
+      expect(harness.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
     });
 
     test('DataRequest reads the contract names', () {

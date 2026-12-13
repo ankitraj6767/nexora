@@ -434,6 +434,86 @@ class AccountService {
     return _array(json).map(DataRequest.fromJson).toList(growable: false);
   }
 
+  /// Status for the normal export screen only. An unreadable history is not an empty history.
+  Future<List<DataRequest>?> ownExportStatus() async {
+    try {
+      final payload = await _api.readExactSession('/api/v1/users/me/data-requests');
+      if (payload is! List) return null;
+      final exports = <DataRequest>[];
+      final seen = <String>{};
+      for (final item in payload) {
+        if (item is! Map<String, dynamic>) return null;
+        final id = item['requestId'];
+        final type = item['type'];
+        final status = item['status'];
+        final createdRaw = item['createdAt'];
+        final expiryRaw = item['downloadExpiresAt'];
+        final downloadable = item['downloadable'];
+        final parts = item['exportPartCount'];
+        final created = createdRaw is String ? DateTime.tryParse(createdRaw) : null;
+        final expiry = expiryRaw is String ? DateTime.tryParse(expiryRaw) : null;
+        if (id is! String ||
+            !_ownDataRequestId.hasMatch(id) ||
+            !seen.add(id.toLowerCase()) ||
+            type is! String ||
+            !_ownDataRequestTypes.contains(type) ||
+            status is! String ||
+            !_ownDataRequestStatuses.contains(status) ||
+            created == null ||
+            (expiryRaw != null && expiry == null) ||
+            downloadable is! bool ||
+            (downloadable &&
+                (type != 'EXPORT' ||
+                    status != 'COMPLETED' ||
+                    expiry == null ||
+                    parts is! int ||
+                    parts < 1 ||
+                    parts > 2147483647)) ||
+            (!downloadable && parts != null)) {
+          return null;
+        }
+        if (type != 'EXPORT') continue;
+        exports.add(DataRequest(
+          requestId: id,
+          kind: type,
+          status: status,
+          requestedAt: created,
+          expiresAt: downloadable ? expiry : null,
+          downloadable: downloadable,
+          exportPartCount: downloadable ? parts as int : null,
+        ));
+      }
+      return List.unmodifiable(exports);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static final _ownDataRequestId = RegExp(
+    r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
+
+  static const _ownDataRequestTypes = {
+    'EXPORT',
+    'DELETION',
+    'CORRECTION',
+    'RESTRICTION',
+    'OBJECTION',
+  };
+
+  static const _ownDataRequestStatuses = {
+    'RECEIVED',
+    'VERIFIED',
+    'IN_PROGRESS',
+    'COMPLETED',
+    'PARTIALLY_FULFILLED',
+    'REJECTED',
+    'CANCELLED',
+  };
+
   /// Requests a data export. Produced asynchronously by a worker; poll [dataRequests] for readiness.
   Future<DataRequest> requestExport() async {
     final json = await _api.post('/api/v1/users/me/export');

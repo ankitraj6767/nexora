@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -32,6 +33,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   Object? _error;
   bool _loading = true;
   bool _requesting = false;
+  int _statusGeneration = 0;
 
   @override
   void initState() {
@@ -40,24 +42,34 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   }
 
   Future<void> _load() async {
+    final services = NexoraScope.of(context);
+    final epoch = services.api.credentialEpoch;
+    final caller = services.session.me?.userId;
+    final generation = ++_statusGeneration;
+    bool current() =>
+        mounted &&
+        identical(NexoraScope.of(context), services) &&
+        services.api.hasSession &&
+        services.api.credentialEpoch == epoch &&
+        services.session.status == AuthStatus.signedIn &&
+        services.session.isValidated &&
+        caller != null &&
+        caller == services.session.me?.userId;
     setState(() {
       _loading = true;
       _error = null;
+      _requests = const [];
     });
-    try {
-      final requests = await NexoraScope.of(context).account.dataRequests();
-      if (!mounted) return;
-      setState(() {
+    final requests = current() ? await services.account.ownExportStatus() : null;
+    if (!mounted || generation != _statusGeneration) return;
+    setState(() {
+      _loading = false;
+      if (!current() || requests == null) {
+        _error = const FormatException();
+      } else {
         _requests = requests;
-        _loading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error;
-        _loading = false;
-      });
-    }
+      }
+    });
   }
 
   Future<void> _request() async {
@@ -110,7 +122,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final dateFormat = DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag());
-    final exports = _requests.where((request) => request.kind == 'EXPORT').toList();
+    final exports = _requests;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsData)),
@@ -225,17 +237,13 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   static String _statusLabel(L10n l10n, DataRequest request) {
     if (request.isReady) return l10n.accountDataScreenStatusReady;
     return switch (request.status) {
-      'PENDING' || 'RECEIVED' || 'VERIFIED' => l10n.accountDataScreenStatusQueued,
+      'RECEIVED' || 'VERIFIED' => l10n.accountDataScreenStatusQueued,
       'IN_PROGRESS' => l10n.accountDataScreenStatusRunning,
-      // Finished, but no longer downloadable: the archive has been deleted from storage.
-      'COMPLETED' || 'PARTIALLY_FULFILLED' => l10n.accountDataScreenStatusExpired,
+      // A status read cannot establish why an archive cannot be downloaded.
+      'COMPLETED' || 'PARTIALLY_FULFILLED' => l10n.accountDataScreenStatusUnavailable,
       'REJECTED' => l10n.accountDataScreenStatusFailed,
       'CANCELLED' => l10n.accountDataScreenStatusCancelled,
-      'RUNNING' => l10n.accountDataScreenStatusRunning,
-      'READY' => l10n.accountDataScreenStatusReady,
-      'FAILED' => l10n.accountDataScreenStatusFailed,
-      'EXPIRED' => l10n.accountDataScreenStatusExpired,
-      _ => request.status,
+      _ => l10n.accountDataScreenStatusUnavailable,
     };
   }
 }

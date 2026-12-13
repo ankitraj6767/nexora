@@ -862,6 +862,7 @@
   "accountDataScreenStatusReady": "جاهز للتنزيل",
   "accountDataScreenStatusFailed": "تعذّر الإعداد",
   "accountDataScreenStatusExpired": "انتهت صلاحيته",
+  "accountDataScreenStatusUnavailable": "التنزيل غير متاح",
   "sessionsScreenEndTitle": "إنهاء هذه الجلسة؟",
   "sessionsScreenEndBody": "سيُسجَّل خروج من يستخدم {device} فورًا.",
   "sessionsScreenEndConfirm": "إنهاء الجلسة",
