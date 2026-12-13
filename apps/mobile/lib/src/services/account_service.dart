@@ -296,6 +296,46 @@ class AccountService {
     );
   }
 
+  /// Claims no success until the same signed-in session receives its full native result.
+  Future<String?> setVerifiedNotificationPreviewMode(String mode) async {
+    const modes = {'FULL', 'SENDER_ONLY', 'GENERIC'};
+    if (!modes.contains(mode)) return null;
+    final verified = await _exactNotificationPreview(requestedMode: mode);
+    return verified == mode ? verified : null;
+  }
+
+  /// An explicit status read after uncertainty; does not repeat the write.
+  Future<String?> checkNotificationPreviewMode() => _exactNotificationPreview();
+
+  Future<String?> _exactNotificationPreview({String? requestedMode}) async {
+    const path = '/api/v1/users/me/notification-preferences';
+    String? contentType;
+    var hasContentRange = false;
+    void recordHeaders(Map<String, String> headers) {
+      contentType = headers['content-type'];
+      hasContentRange = headers.containsKey('content-range');
+    }
+
+    try {
+      final json = requestedMode == null
+          ? await _api.readExactSession(path, onHeaders: recordHeaders)
+          : await _api.patchExactSession(
+              path,
+              body: {'previewMode': requestedMode},
+              onHeaders: recordHeaders,
+            );
+      return NotificationPreferences.fromSettingsRead(
+        json,
+        contentType: contentType,
+        hasContentRange: hasContentRange,
+      ).previewMode;
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
   Future<NotificationPreferences> updateNotificationPreferences({
     Map<String, Map<String, bool>>? categories,
     String? previewMode,

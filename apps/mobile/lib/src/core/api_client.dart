@@ -89,10 +89,19 @@ class NexoraApiClient {
 
   /// One signed-in HTTP 200 read; no redirect, refresh, replay, or anonymous fallback.
   /// For an explicit status check, not a replacement for ordinary authenticated reads.
-  Future<dynamic> readExactSession(String path) async {
+  Future<dynamic> readExactSession(
+    String path, {
+    void Function(Map<String, String> headers)? onHeaders,
+  }) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return null;
-    final result = await _send('GET', path, expectedStatus: 200, retrying: true);
+    final result = await _send(
+      'GET',
+      path,
+      expectedStatus: 200,
+      retrying: true,
+      onHeaders: onHeaders,
+    );
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
 
@@ -120,6 +129,25 @@ class NexoraApiClient {
     final epoch = _credentialEpoch;
     if (!hasSession) return null;
     final result = await _send('POST', path, expectedStatus: expectedStatus, retrying: true);
+    return hasSession && epoch == _credentialEpoch ? result : null;
+  }
+
+  /// One authenticated HTTP 200 PATCH with no redirect or auth refresh/replay.
+  Future<dynamic> patchExactSession(
+    String path, {
+    required Object body,
+    void Function(Map<String, String> headers)? onHeaders,
+  }) async {
+    final epoch = _credentialEpoch;
+    if (!hasSession) return null;
+    final result = await _send(
+      'PATCH',
+      path,
+      body: body,
+      expectedStatus: 200,
+      retrying: true,
+      onHeaders: onHeaders,
+    );
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
 

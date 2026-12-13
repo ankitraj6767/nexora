@@ -176,7 +176,7 @@ class NotificationPreferences {
   final bool emailAvailable;
   final bool customised;
 
-  /// `FULL` | `SENDER_ONLY` | `HIDDEN` — how much a notification may reveal on a lock screen.
+  /// `FULL` | `SENDER_ONLY` | `GENERIC` — how much a notification may reveal on a lock screen.
   final String? previewMode;
   final int? quietHoursStart;
   final int? quietHoursEnd;

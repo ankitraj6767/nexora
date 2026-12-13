@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
@@ -25,6 +26,9 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
   Object? _error;
   bool _loading = true;
   bool _saving = false;
+  bool _previewUnconfirmed = false;
+  String? _confirmedPreview;
+  String? _previewStateOwner;
 
   @override
   void initState() {
@@ -33,15 +37,24 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
   }
 
   Future<void> _load() async {
+    if (_saving) return;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final preferences = await NexoraScope.of(context).account.notificationPreferencesForSettings();
+      final services = NexoraScope.of(context);
+      final actor = _previewActor(services);
+      final preferences = await services.account.notificationPreferencesForSettings();
       if (!mounted) return;
+      final sameOwner = actor != null &&
+          identical(services, NexoraScope.of(context)) &&
+          _previewActor(services) == actor;
       setState(() {
-        _preferences = preferences;
+        _preferences = sameOwner ? preferences : null;
+        _confirmedPreview = sameOwner ? preferences.previewMode : null;
+        _previewStateOwner = sameOwner ? actor : null;
+        _previewUnconfirmed = false;
         _loading = false;
       });
     } catch (error) {
@@ -53,22 +66,50 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
     }
   }
 
-  Future<void> _setPreviewMode(String? value) async {
-    if (value == null) return;
-    setState(() => _saving = true);
-    try {
-      final updated =
-          await NexoraScope.of(context).account.updateNotificationPreferences(previewMode: value);
-      if (!mounted) return;
-      setState(() {
-        _preferences = updated;
-        _saving = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      showMessage(context, describeError(error), isError: true);
+  String? _previewActor(Services services) {
+    if (!services.api.hasSession ||
+        !services.session.isValidated ||
+        services.session.status != AuthStatus.signedIn) {
+      return null;
     }
+    return services.session.me?.userId;
+  }
+
+  Future<void> _setPreviewMode(String? value) async {
+    if (_previewUnconfirmed || value == null || value == _confirmedPreview) return;
+    await _confirmPreview(value);
+  }
+
+  Future<void> _confirmPreview(String? requestedMode) async {
+    if (_saving || _loading) return;
+    final services = NexoraScope.of(context);
+    final actor = _previewActor(services);
+    if (actor == null || actor != _previewStateOwner) return;
+    final epoch = services.api.credentialEpoch;
+    setState(() => _saving = true);
+    final observed = requestedMode == null
+        ? await services.account.checkNotificationPreviewMode()
+        : await services.account.setVerifiedNotificationPreviewMode(requestedMode);
+    if (!mounted) return;
+    final sameActor = identical(services, NexoraScope.of(context)) &&
+        _previewActor(services) == actor;
+    setState(() {
+      _saving = false;
+      if (!sameActor) {
+        _preferences = null;
+        _confirmedPreview = null;
+        _previewStateOwner = null;
+        _previewUnconfirmed = false;
+        return;
+      }
+      if (services.api.credentialEpoch != epoch || observed == null) {
+        _previewUnconfirmed = true;
+        return;
+      }
+      // The receipt does not imply a channel/default/delivery change or a notification.
+      _confirmedPreview = observed;
+      _previewUnconfirmed = false;
+    });
   }
 
   Future<void> _toggle(NotificationCategoryPreference category, String channel, bool value) async {
@@ -113,7 +154,8 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                       message: l10n.notificationSettingsScreenUnavailableBody,
                     )
                   : RefreshIndicator(
-                      onRefresh: _load,
+                      onRefresh:
+                          _previewUnconfirmed ? () => _confirmPreview(null) : _load,
                       child: ListView(
                         children: [
                           if (!preferences.pushAvailable)
@@ -154,24 +196,60 @@ class _NotificationSettingsScreenState extends State<NotificationSettingsScreen>
                             title: l10n.notificationSettingsScreenPreviews,
                             footnote: l10n.notificationSettingsScreenPreviewsFootnote,
                             children: [
-                              RadioGroup<String>(
-                                groupValue: preferences.previewMode ?? 'FULL',
-                                onChanged: (value) {
-                                  if (_saving) return;
-                                  _setPreviewMode(value);
-                                },
+                              Material(
+                                type: MaterialType.transparency,
                                 child: Column(
                                   children: [
-                                    for (final mode in [
-                                      ('FULL', l10n.notificationSettingsScreenPreviewFull),
-                                      ('SENDER_ONLY', l10n.notificationSettingsScreenPreviewSender),
-                                      ('HIDDEN', l10n.notificationSettingsScreenPreviewHidden),
-                                    ])
-                                      RadioListTile<String>(
-                                        value: mode.$1,
-                                        title:
-                                            Text(mode.$2, style: const TextStyle(fontSize: 14)),
+                                    if (_previewUnconfirmed)
+                                      ListTile(
+                                        title: Semantics(
+                                          liveRegion: true,
+                                          child: Text(
+                                            l10n.notificationPreviewUpdateUnconfirmed,
+                                          ),
+                                        ),
+                                        trailing: TextButton(
+                                          onPressed: _saving
+                                              ? null
+                                              : () => _confirmPreview(null),
+                                          child: Text(
+                                            l10n.notificationPreviewCheckCurrent,
+                                          ),
+                                        ),
                                       ),
+                                    RadioGroup<String>(
+                                      groupValue: _confirmedPreview,
+                                      onChanged: _setPreviewMode,
+                                      child: Column(
+                                        children: [
+                                          for (final mode in [
+                                            (
+                                              'FULL',
+                                              l10n.notificationSettingsScreenPreviewFull,
+                                            ),
+                                            (
+                                              'SENDER_ONLY',
+                                              l10n.notificationSettingsScreenPreviewSender,
+                                            ),
+                                            (
+                                              'GENERIC',
+                                              l10n.notificationSettingsScreenPreviewGeneric,
+                                            ),
+                                          ])
+                                            RadioListTile<String>(
+                                              value: mode.$1,
+                                              enabled:
+                                                  !_saving &&
+                                                  !_previewUnconfirmed &&
+                                                  _previewStateOwner != null,
+                                              title: Text(
+                                                mode.$2,
+                                                style: const TextStyle(fontSize: 14),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
                                   ],
                                 ),
                               ),
