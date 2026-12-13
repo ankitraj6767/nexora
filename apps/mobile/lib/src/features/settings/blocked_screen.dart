@@ -27,6 +27,8 @@ class _BlockedScreenState extends State<BlockedScreen> {
   Object? _error;
   bool _loading = true;
   final _busy = <String>{};
+  final _unconfirmed = <String>{};
+  int? _unconfirmedEpoch;
   int _generation = 0;
   int? _loadedEpoch;
   String? _loadedActor;
@@ -48,6 +50,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
   }
 
   Future<void> _load() async {
+    if (_busy.isNotEmpty) return;
     final services = NexoraScope.of(context);
     final epoch = services.api.credentialEpoch;
     final actor = services.session.me?.userId;
@@ -58,6 +61,10 @@ class _BlockedScreenState extends State<BlockedScreen> {
       _blocked = const [];
       _loadedActor = null;
       _loadedEpoch = null;
+      if (_unconfirmedEpoch != epoch) {
+        _unconfirmed.clear();
+        _unconfirmedEpoch = null;
+      }
     });
     final blocked = _current(services, epoch, actor)
         ? await services.social.ownBlockedAccounts()
@@ -71,6 +78,9 @@ class _BlockedScreenState extends State<BlockedScreen> {
         _blocked = blocked;
         _loadedEpoch = epoch;
         _loadedActor = actor;
+        // Only a positively observed current row may be selected again.
+        // Its omission from this bounded list says nothing about the request.
+        _unconfirmed.removeAll(blocked.map((row) => row.userId.toLowerCase()));
       }
     });
   }
@@ -86,7 +96,8 @@ class _BlockedScreenState extends State<BlockedScreen> {
         _loadedEpoch == epoch &&
         _loadedActor == actor &&
         _blocked.contains(account);
-    if (!stillSelected() || _busy.contains(account.userId)) return;
+    final target = account.userId.toLowerCase();
+    if (!stillSelected() || _busy.isNotEmpty || _unconfirmed.contains(target)) return;
     final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
@@ -95,18 +106,21 @@ class _BlockedScreenState extends State<BlockedScreen> {
       confirmLabel: l10n.actionUnblock,
       cancelLabel: l10n.actionCancel,
     );
-    if (!ok || !stillSelected() || _busy.contains(account.userId)) return;
+    if (!ok || !stillSelected() || _busy.isNotEmpty || _unconfirmed.contains(target)) return;
 
     setState(() => _busy.add(account.userId));
     try {
-      await services.social.unblock(account.userId);
+      final confirmed = await services.social.confirmOwnUnblock(account.userId);
       if (!stillSelected()) return;
+      if (!confirmed) {
+        setState(() {
+          _unconfirmedEpoch = epoch;
+          _unconfirmed.add(target);
+        });
+        return;
+      }
       setState(() => _blocked = _blocked.where((a) => a.userId != account.userId).toList());
       showMessage(context, l10n.blockedScreenUnblocked);
-    } catch (error) {
-      if (stillSelected()) {
-        showMessage(context, describeError(error), isError: true);
-      }
     } finally {
       if (mounted) setState(() => _busy.remove(account.userId));
     }
@@ -120,6 +134,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
     final epoch = _loadedEpoch;
     final currentList =
         epoch != null && _current(services, epoch, _loadedActor);
+    final unresolved = _unconfirmedEpoch == epoch && _unconfirmed.isNotEmpty;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsBlocked)),
@@ -130,7 +145,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
                   error: _error ?? const FormatException(),
                   onRetry: _load,
                 )
-              : _blocked.isEmpty
+              : _blocked.isEmpty && !unresolved
                   ? EmptyStateView(
                       title: l10n.blockedScreenEmptyTitle,
                       message: l10n.blockedScreenEmptyBody,
@@ -140,6 +155,23 @@ class _BlockedScreenState extends State<BlockedScreen> {
                       onRefresh: _load,
                       child: ListView(
                         children: [
+                          if (unresolved)
+                            Padding(
+                              padding: const EdgeInsets.all(Space.x16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Semantics(
+                                    liveRegion: true,
+                                    child: Text(l10n.blockedScreenUnblockUnconfirmed),
+                                  ),
+                                  TextButton(
+                                    onPressed: _busy.isEmpty ? _load : null,
+                                    child: Text(l10n.blockedScreenCheckList),
+                                  ),
+                                ],
+                              ),
+                            ),
                           Padding(
                             padding: const EdgeInsets.all(Space.x16),
                             child: Text(
@@ -166,7 +198,10 @@ class _BlockedScreenState extends State<BlockedScreen> {
                                       height: 18,
                                       child: CircularProgressIndicator(strokeWidth: 2))
                                   : OutlinedButton(
-                                      onPressed: () => _unblock(account),
+                                      onPressed: _busy.isNotEmpty ||
+                                              _unconfirmed.contains(account.userId.toLowerCase())
+                                          ? null
+                                          : () => _unblock(account),
                                       style: OutlinedButton.styleFrom(
                                         minimumSize: const Size(0, 34),
                                         padding: const EdgeInsets.symmetric(horizontal: Space.x12),

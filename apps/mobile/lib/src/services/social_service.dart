@@ -241,6 +241,21 @@ class SocialService {
   Future<void> unblock(String targetId) =>
       _api.delete('/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}');
 
+  /// The explicit settings action for an entry from the caller's own block list.
+  /// Acknowledges this request, not whether it removed a row or changed anyone else's access.
+  Future<bool> confirmOwnUnblock(String targetId) async {
+    if (!_blockedId.hasMatch(targetId)) return false;
+    try {
+      return await _api.deleteExactSessionNoContent(
+        '/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}',
+      );
+    } on ApiException {
+      return false;
+    } on FormatException {
+      return false;
+    }
+  }
+
   Future<List<BlockedAccount>> blocks({String? cursor, int limit = 30}) async {
     final json = await _api.get('/api/v1/graph/blocks', query: {'limit': limit, 'cursor': cursor});
     return _array(json).map(BlockedAccount.fromJson).toList(growable: false);

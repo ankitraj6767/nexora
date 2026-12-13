@@ -163,6 +163,14 @@ class NexoraApiClient {
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
 
+  /// One private DELETE with an exact no-content receipt, without redirect or auth replay.
+  Future<bool> deleteExactSessionNoContent(String path) async {
+    final epoch = _credentialEpoch;
+    if (!hasSession) return false;
+    await _send('DELETE', path, expectedStatus: 204, retrying: true);
+    return hasSession && epoch == _credentialEpoch;
+  }
+
   Future<dynamic> patch(String path, {Object? body}) => _send('PATCH', path, body: body);
 
   Future<dynamic> put(String path, {Object? body}) => _send('PUT', path, body: body);

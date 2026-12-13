@@ -1329,8 +1329,10 @@
       }
     }
   },
-  "blockedScreenUnblockBody": "They’ll be able to see your profile and posts again. Any follows you had before the block are gone and will not come back.",
-  "blockedScreenUnblocked": "Unblocked",
+  "blockedScreenUnblockBody": "This removes only your block. Other privacy settings still apply, and follows will not be restored.",
+  "blockedScreenUnblocked": "Unblock confirmed",
+  "blockedScreenUnblockUnconfirmed": "We couldn’t confirm the unblock. You can check your current blocked list.",
+  "blockedScreenCheckList": "Check blocked list",
   "blockedScreenEmptyTitle": "Nobody blocked",
   "blockedScreenEmptyBody": "Accounts you block will be listed here.",
   "blockedScreenExplainer": "Blocked accounts can’t see your profile, posts or comments, and you won’t see theirs. Neither of you can message the other.",
