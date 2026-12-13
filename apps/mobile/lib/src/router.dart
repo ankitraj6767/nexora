@@ -17,6 +17,7 @@ import 'features/communities/community_invites_screen.dart';
 import 'features/communities/community_members_screen.dart';
 import 'features/communities/community_moderation_screen.dart';
 import 'features/communities/community_settings_screen.dart';
+import 'features/communities/pending_community_posts_screen.dart';
 import 'features/communities/communities_screen.dart';
 import 'features/discover/discover_screen.dart';
 import 'features/events/event_attendees_screen.dart';
@@ -346,6 +347,10 @@ GoRouter buildRouter(Services services) {
       // ------------------------------------------------------------ communities
       GoRoute(path: '/communities', builder: (context, state) => const CommunitiesScreen()),
       GoRoute(path: '/communities/new', builder: (context, state) => const CommunityCreateScreen()),
+      GoRoute(
+        path: '/communities/pending',
+        builder: (context, state) => const PendingCommunityPostsScreen(),
+      ),
       GoRoute(
         path: '/communities/invites',
         builder: (context, state) => const CommunityInvitesScreen(),

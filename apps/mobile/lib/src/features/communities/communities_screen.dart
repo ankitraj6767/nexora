@@ -81,7 +81,26 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
             ],
           ),
         ),
-        body: TabBarView(
+        body: Column(
+          children: [
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: () => context.push('/communities/pending'),
+                icon: const Icon(Icons.pending_actions_outlined),
+                label: Text(l10n.communityOwnPendingTitle),
+              ),
+            ),
+            Expanded(
+              child: _communityTabs(services, l10n),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _communityTabs(Services services, L10n l10n) => TabBarView(
           children: [
             Column(
               children: [
@@ -134,10 +153,7 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
               itemBuilder: (context, community, index) => CommunityTile(community: community),
             ),
           ],
-        ),
-      ),
-    );
-  }
+        );
 }
 
 /// One community in a list.

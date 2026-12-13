@@ -6,6 +6,21 @@ import '../models/post_insights.dart';
 
 enum ScheduledPostStatus { scheduled, published, unavailable, unconfirmed }
 
+/// Minimal read-only row from the signed-in writer's own community review queue.
+class PendingCommunityPost {
+  const PendingCommunityPost({
+    required this.id,
+    required this.createdAt,
+    required this.body,
+    required this.reviewUnavailable,
+  });
+
+  final String id;
+  final DateTime createdAt;
+  final String? body;
+  final bool reviewUnavailable;
+}
+
 /// Posts: composing, reading, saving and sharing.
 ///
 /// Reactions live in [ReactionService] rather than here, because the reaction endpoint is generic over
@@ -246,9 +261,65 @@ class PostService {
   Future<List<Post>> mine({DateTime? before, int limit = 20}) =>
       _list('/api/v1/posts/mine', before: before, limit: limit);
 
-  /// The caller's posts still awaiting community approval.
-  Future<List<Post>> minePending({int limit = 20}) =>
-      _list('/api/v1/posts/mine/pending', limit: limit);
+  /// Exact authenticated current-owner list. Null is unconfirmed; only a valid empty array is empty.
+  Future<List<PendingCommunityPost>?> readOwnPendingCommunityPosts(String ownerId) async {
+    if (!_pendingQueueId.hasMatch(ownerId)) return null;
+    try {
+      final payload = await _api.readExactSession('/api/v1/posts/mine/pending?limit=25');
+      if (payload is! List || payload.length > 25) return null;
+      final posts = <PendingCommunityPost>[];
+      final ids = <String>{};
+      for (final row in payload) {
+        if (row is! Map<String, dynamic> ||
+            row['authorId'] != ownerId ||
+            row['isOwn'] != true ||
+            row['pendingApproval'] != true ||
+            row['state'] != 'PENDING_APPROVAL') {
+          return null;
+        }
+        final id = row['id'];
+        final communityId = row['communityId'];
+        final rawDate = row['createdAt'];
+        final body = row['body'];
+        final unavailable = row['pendingReviewUnavailable'];
+        if (id is! String ||
+            !_pendingQueueId.hasMatch(id) ||
+            !ids.add(id) ||
+            communityId is! String ||
+            !_pendingQueueId.hasMatch(communityId) ||
+            rawDate is! String ||
+            (body != null && body is! String) ||
+            (unavailable != null && unavailable is! bool)) {
+          return null;
+        }
+        final createdAt = DateTime.tryParse(rawDate);
+        if (createdAt == null) return null;
+        posts.add(PendingCommunityPost(
+          id: id,
+          createdAt: createdAt,
+          body: _pendingBodyPreview(body as String?),
+          reviewUnavailable: unavailable == true,
+        ));
+      }
+      return List.unmodifiable(posts);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static String? _pendingBodyPreview(String? body) {
+    final text = body?.trim();
+    if (text == null || text.isEmpty) return null;
+    final preview = text.runes.take(181).toList(growable: false);
+    return preview.length > 180 ? '${String.fromCharCodes(preview.take(180))}…' : text;
+  }
+
+  static final _pendingQueueId = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
 
   /// Newest public posts — the honest signed-out discovery surface, not a ranked feed.
   Future<List<Post>> publicRecent({DateTime? before, int limit = 20}) =>
