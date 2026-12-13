@@ -378,7 +378,9 @@ export async function publishScheduledNow(
 }
 
 /** Cancels only a still-scheduled post. Do not fall back to deleting an ordinary post. */
-export async function deleteScheduledPost(postId: string): Promise<ActionResult> {
+export type ScheduledCancelResult = ActionResult & { checkStatus?: true };
+
+export async function deleteScheduledPost(postId: string): Promise<ScheduledCancelResult> {
   if (!UUID.test(postId)) {
     return { ok: false, error: (await getT())('post.errors.deleteFailed') };
   }
@@ -392,7 +394,15 @@ export async function deleteScheduledPost(postId: string): Promise<ActionResult>
     return { ok: true };
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
-      return { ok: false, error: (await getT())('scheduled.noLongerScheduled') };
+      return { ok: false, error: (await getT())('scheduled.noLongerScheduled'), checkStatus: true };
+    }
+    if (
+      !(error instanceof ApiError) ||
+      error.status === 408 ||
+      error.status >= 500 ||
+      (error.status >= 200 && error.status < 300)
+    ) {
+      return { ok: false, error: (await getT())('scheduled.cancelUnconfirmed'), checkStatus: true };
     }
     return failure(error, (await getT())('post.errors.deleteFailed'));
   }

@@ -5,6 +5,8 @@ import type { Page, PostView } from '@/lib/types';
 import { getT } from '@/i18n/server';
 import { PostBody } from '../PostBody';
 import { ScheduledPostActions } from './ScheduledPostActions';
+import { readScheduledStatus } from './read-status';
+import { scheduledListHref } from './status-path';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('scheduled.title') };
@@ -23,10 +25,35 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function ScheduledPage({
   searchParams,
 }: {
-  searchParams: Promise<{ cursor?: string }>;
+  searchParams: Promise<{ cursor?: string; status?: string | string[] }>;
 }) {
-  const { cursor } = await searchParams;
+  const { cursor, status } = await searchParams;
   const t = await getT();
+
+  // Check mode is read-only and independent of the list. Never fetch a queue to infer an outcome.
+  if (status !== undefined) {
+    const checked = await readScheduledStatus(status);
+    const message = {
+      scheduled: 'scheduled.statusScheduled',
+      published: 'scheduled.statusPublished',
+      unavailable: 'scheduled.statusUnavailable',
+      unconfirmed: 'scheduled.statusUnconfirmed',
+    } as const;
+    return (
+      <div className="space-y-16">
+        <header>
+          <h1 className="text-xl">{t('scheduled.statusTitle')}</h1>
+          <p className="mt-4 text-sm text-text-muted">{t('scheduled.statusLead')}</p>
+        </header>
+        <p role="status" className="nx-card p-16 text-text">
+          {t(message[checked])}
+        </p>
+        <Link href={scheduledListHref(cursor)} prefetch={false} className="nx-btn-secondary">
+          {t('scheduled.title')}
+        </Link>
+      </div>
+    );
+  }
 
   let page: Page<PostView> | null = null;
   let error: string | null = null;
@@ -83,7 +110,11 @@ export default async function ScheduledPage({
                     {t('scheduled.attachments', { count: post.media.length })}
                   </p>
                 ) : null}
-                <ScheduledPostActions postId={post.id} scheduledFor={post.scheduledFor} />
+                <ScheduledPostActions
+                  postId={post.id}
+                  scheduledFor={post.scheduledFor}
+                  cursor={cursor}
+                />
               </li>
             ))}
           </ul>

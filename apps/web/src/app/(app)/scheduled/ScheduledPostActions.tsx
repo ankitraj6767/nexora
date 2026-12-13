@@ -1,10 +1,17 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
+import Link from 'next/link';
+import { useEffect, useId, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { absoluteTime } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
-import { deleteScheduledPost, publishScheduledNow, reschedulePost } from '@/app/_post/post-actions';
+import {
+  deleteScheduledPost,
+  publishScheduledNow,
+  reschedulePost,
+  type ScheduledCancelResult,
+} from '@/app/_post/post-actions';
+import { scheduledStatusHref } from './status-path';
 
 /**
  * Controls for one scheduled post: move it, publish it now, or delete it.
@@ -16,9 +23,11 @@ import { deleteScheduledPost, publishScheduledNow, reschedulePost } from '@/app/
 export function ScheduledPostActions({
   postId,
   scheduledFor,
+  cursor,
 }: {
   postId: string;
   scheduledFor?: string;
+  cursor?: string;
 }) {
   const { t, formatLocale } = useLocale();
   const router = useRouter();
@@ -28,7 +37,23 @@ export function ScheduledPostActions({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [checkStatus, setCheckStatus] = useState(false);
+  const recoveryHref = checkStatus ? scheduledStatusHref(postId, cursor) : null;
+  const recoveryRef = useRef<HTMLAnchorElement>(null);
   const [isPending, startTransition] = useTransition();
+
+  useEffect(() => {
+    if (recoveryHref) recoveryRef.current?.focus();
+  }, [recoveryHref]);
+
+  async function cancelPost(): Promise<ScheduledCancelResult> {
+    try {
+      return await deleteScheduledPost(postId);
+    } catch {
+      // No acknowledgement is not proof of failure. A transport rejection may arrive after commit.
+      return { ok: false, error: t('scheduled.cancelUnconfirmed'), checkStatus: true };
+    }
+  }
 
   // Date inputs are local, minute-resolution views of the current server instant. Keep only an
   // actual draft; treating the displayed minute as a change can silently truncate existing seconds.
@@ -43,13 +68,10 @@ export function ScheduledPostActions({
     setEditing(false);
   }
 
-  function run(
-    action: () => Promise<{ ok: boolean; error?: string }>,
-    fallback: string,
-    success?: string,
-  ) {
+  function run(action: () => Promise<ScheduledCancelResult>, fallback: string, success?: string) {
     setError(null);
     setNotice(null);
+    setCheckStatus(false);
     startTransition(async () => {
       const result = await action();
       if (result.ok) {
@@ -61,6 +83,10 @@ export function ScheduledPostActions({
         router.refresh();
       } else {
         setError(result.error ?? fallback);
+        if (result.checkStatus) {
+          setConfirmingDelete(false);
+          setCheckStatus(true);
+        }
       }
     });
   }
@@ -129,7 +155,7 @@ export function ScheduledPostActions({
           <p className="text-xs text-text">{t('scheduled.confirmDelete')}</p>
           <button
             type="button"
-            onClick={() => run(() => deleteScheduledPost(postId), t('scheduled.deleteFailed'))}
+            onClick={() => run(cancelPost, t('scheduled.deleteFailed'))}
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
@@ -188,6 +214,16 @@ export function ScheduledPostActions({
         <p role="alert" className="text-xs text-danger">
           {error}
         </p>
+      ) : null}
+      {recoveryHref && !editing && !confirmingDelete ? (
+        <Link
+          ref={recoveryRef}
+          href={recoveryHref}
+          prefetch={false}
+          className="nx-btn-secondary text-xs"
+        >
+          {t('scheduled.checkStatus')}
+        </Link>
       ) : null}
     </div>
   );

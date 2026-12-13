@@ -1623,6 +1623,14 @@
     "confirmDelete": "Delete this scheduled post? This cannot be undone.",
     "deleteFailed": "We could not delete that post.",
     "noLongerScheduled": "This post is no longer available as a scheduled post.",
+    "cancelUnconfirmed": "We could not confirm that the scheduled post was cancelled.",
+    "checkStatus": "Check current post status",
+    "statusTitle": "Post status",
+    "statusLead": "This check does not change the post.",
+    "statusScheduled": "This post was still scheduled when checked.",
+    "statusPublished": "This post had already been published when checked.",
+    "statusUnavailable": "This post is unavailable. That does not confirm it was cancelled.",
+    "statusUnconfirmed": "We could not confirm the current status of this post.",
     "loading": "Loading scheduled posts…"
   },
   "interests": {

@@ -37,6 +37,7 @@ it.each([200, 404, 405, 503])(
     const result = await deleteScheduledPost(id);
     expect(result.ok).toBe(false);
     if (status === 404) expect(result.error).toBe('scheduled.noLongerScheduled');
+    expect(result.checkStatus).toBe(status === 405 ? undefined : true);
     expect(api).toHaveBeenCalledExactlyOnceWith(schedule, {
       method: 'DELETE',
       expectedStatus: 204,
@@ -45,6 +46,28 @@ it.each([200, 404, 405, 503])(
     expect(revalidatePath).not.toHaveBeenCalled();
   },
 );
+
+it('offers a separate read without repeating an ambiguous cancellation transport failure', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new TypeError('Synthetic transport failure'));
+  expect(await deleteScheduledPost(id)).toEqual({
+    ok: false,
+    error: 'scheduled.cancelUnconfirmed',
+    checkStatus: true,
+  });
+  expect(api).toHaveBeenCalledExactlyOnceWith(schedule, {
+    method: 'DELETE',
+    expectedStatus: 204,
+    rejectRedirect: true,
+  });
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('does not offer status recovery for a confirmed permission refusal', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new ApiError(403, undefined, 'Synthetic refusal'));
+  expect((await deleteScheduledPost(id)).checkStatus).toBeUndefined();
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
 
 it('does not send a request with an invalid scheduled post identity', async () => {
   expect((await deleteScheduledPost('invalid-id')).ok).toBe(false);

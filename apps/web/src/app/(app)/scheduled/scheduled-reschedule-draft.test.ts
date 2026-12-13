@@ -4,6 +4,7 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from 'rea
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { scheduledStatusHref } from './status-path';
 
 type Component = typeof import('./ScheduledPostActions').ScheduledPostActions;
 type Result = { ok: boolean; error?: string };
@@ -61,6 +62,8 @@ function mount() {
   const dep: Record<string, unknown> = {
     react: {
       useId: () => 'fixture-field',
+      useEffect: () => undefined,
+      useRef: (value: unknown) => ({ current: value }),
       useState: (input: unknown) => {
         const at = hook++;
         if (!(at in slots))
@@ -88,6 +91,8 @@ function mount() {
       ],
     },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
+    'next/link': { default: 'a' },
+    './status-path': { scheduledStatusHref },
     'next/navigation': { useRouter: () => ({ refresh }) },
     '@/lib/format': { absoluteTime: (value: string) => value },
     '@/i18n/client': { useLocale: () => ({ t: (key: string) => key, formatLocale: 'en' }) },
