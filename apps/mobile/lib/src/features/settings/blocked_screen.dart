@@ -111,7 +111,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
     setState(() => _busy.add(account.userId));
     try {
       final confirmed = await services.social.confirmOwnUnblock(account.userId);
-      if (!stillSelected()) return;
+      if (!mounted || !stillSelected()) return;
       if (!confirmed) {
         setState(() {
           _unconfirmedEpoch = epoch;
