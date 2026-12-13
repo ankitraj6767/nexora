@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -25,6 +26,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
   Object? _error;
   bool _loading = true;
   final _busy = <String>{};
+  bool _revokingOthers = false;
+  int? _unconfirmedEpoch;
+  bool _recoveringDevices = false;
 
   @override
   void initState() {
@@ -54,6 +58,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
   }
 
   Future<void> _revoke(SessionInfo session) async {
+    if (_revokingOthers || _busy.contains(session.sessionId)) return;
     final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
@@ -62,7 +67,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
       confirmLabel: l10n.sessionsScreenEndConfirm,
       cancelLabel: l10n.actionCancel,
     );
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || _revokingOthers || _busy.contains(session.sessionId)) return;
 
     setState(() => _busy.add(session.sessionId));
     try {
@@ -77,21 +82,88 @@ class _SessionsScreenState extends State<SessionsScreen> {
   }
 
   Future<void> _revokeOthers() async {
+    if (_revokingOthers || _recoveringDevices || _busy.isNotEmpty) return;
+    final services = NexoraScope.of(context);
+    final epoch = services.api.credentialEpoch;
+    if (_unconfirmedEpoch == epoch || _sessions.where((device) => device.current).length != 1) return;
+    final userId = services.session.me?.userId;
+    bool current() =>
+        mounted &&
+        identical(services, NexoraScope.of(context)) &&
+        services.session.status == AuthStatus.signedIn &&
+        services.session.isValidated &&
+        services.api.hasSession &&
+        services.api.credentialEpoch == epoch &&
+        userId != null &&
+        userId == services.session.me?.userId;
+    if (!current()) return;
     final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.sessionsScreenOthersTitle,
-      message: l10n.sessionsScreenOthersBody,
-      confirmLabel: l10n.sessionsScreenOthersConfirm,
-      cancelLabel: l10n.actionCancel,
-    );
-    if (!ok || !mounted) return;
+    setState(() => _revokingOthers = true);
     try {
-      await NexoraScope.of(context).account.revokeOtherSessions();
+      final ok = await confirmDestructive(
+        context,
+        title: l10n.sessionsScreenOthersTitle,
+        message: l10n.sessionsScreenOthersBody,
+        confirmLabel: l10n.sessionsScreenOthersConfirm,
+        cancelLabel: l10n.actionCancel,
+      );
+      if (!ok || !current()) return;
+      final count = await services.account.revokeOtherSessions();
+      if (!current()) return;
+      if (count == null) {
+        setState(() => _unconfirmedEpoch = epoch);
+        return;
+      }
       await _load();
-      if (mounted) showMessage(context, l10n.sessionsScreenOthersEnded);
+      if (mounted && current()) {
+        showMessage(
+          context,
+          count == 0 ? l10n.sessionsScreenNoOtherRevocations : l10n.sessionsScreenOthersEnded,
+        );
+      }
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _revokingOthers = false);
+    }
+  }
+
+  Future<void> _refreshDevices() async {
+    if (_revokingOthers || _recoveringDevices) return;
+    final services = NexoraScope.of(context);
+    final epoch = services.api.credentialEpoch;
+    if (_unconfirmedEpoch != epoch) {
+      await _load();
+      return;
+    }
+    final userId = services.session.me?.userId;
+    bool current() =>
+        mounted &&
+        identical(services, NexoraScope.of(context)) &&
+        services.session.status == AuthStatus.signedIn &&
+        services.session.isValidated &&
+        services.api.hasSession &&
+        services.api.credentialEpoch == epoch &&
+        _unconfirmedEpoch == epoch &&
+        userId != null &&
+        userId == services.session.me?.userId;
+    if (!current()) return;
+    final existingCurrent = _sessions.where((device) => device.current);
+    if (existingCurrent.length != 1) return;
+    setState(() => _recoveringDevices = true);
+    try {
+      final devices = await services.account.currentSessionsAfterUnconfirmedRevocation(
+        existingCurrent.single.sessionId,
+      );
+      if (!current() || devices == null) return;
+      setState(() {
+        _sessions = devices;
+        _unconfirmedEpoch = null;
+      });
+    } finally {
+      if (mounted) setState(() => _recoveringDevices = false);
     }
   }
 
@@ -100,6 +172,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final others = _sessions.where((session) => !session.current).length;
+    final unconfirmed = _unconfirmedEpoch == NexoraScope.of(context).api.credentialEpoch;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsSessions)),
@@ -108,7 +181,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
               : RefreshIndicator(
-                  onRefresh: _load,
+                  onRefresh: _refreshDevices,
                   child: ListView(
                     children: [
                       SettingsSection(
@@ -159,7 +232,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
                                           height: 18,
                                           child: CircularProgressIndicator(strokeWidth: 2))
                                       : IconButton(
-                                          onPressed: () => _revoke(session),
+                                          onPressed: _revokingOthers || unconfirmed
+                                              ? null
+                                              : () => _revoke(session),
                                           icon: const Icon(Icons.logout),
                                           iconSize: 18,
                                           tooltip: l10n.sessionsScreenEndTooltip,
@@ -168,11 +243,32 @@ class _SessionsScreenState extends State<SessionsScreen> {
                             ),
                         ],
                       ),
+                      if (unconfirmed)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: Space.x16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Semantics(
+                                liveRegion: true,
+                                child: Text(l10n.sessionsScreenRevocationUnconfirmed),
+                              ),
+                              TextButton(
+                                onPressed: _revokingOthers || _recoveringDevices
+                                    ? null
+                                    : _refreshDevices,
+                                child: Text(l10n.sessionsScreenReloadDevices),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (others > 0)
                         Padding(
                           padding: const EdgeInsets.all(Space.x16),
                           child: OutlinedButton.icon(
-                            onPressed: _revokeOthers,
+                            onPressed: _revokingOthers || _busy.isNotEmpty || unconfirmed
+                                ? null
+                                : _revokeOthers,
                             icon: const Icon(Icons.logout, size: 16),
                             label: Text(l10n.settingsSignOutEverywhere),
                             style: OutlinedButton.styleFrom(foregroundColor: colors.danger),

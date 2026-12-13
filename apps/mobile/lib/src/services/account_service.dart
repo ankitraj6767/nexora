@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../models/account_preferences.dart';
 import '../models/appeal.dart';
 import '../models/app_config.dart';
@@ -22,12 +23,73 @@ class AccountService {
     return _array(json).map(SessionInfo.fromJson).toList(growable: false);
   }
 
+  /// Read the native device list without switching credentials or treating an invalid list as empty.
+  /// Used only to recover from an unconfirmed bulk sign-out, never as its receipt.
+  Future<List<SessionInfo>?> currentSessionsAfterUnconfirmedRevocation(
+    String currentSessionId,
+  ) async {
+    try {
+      final result = await _api.readExactSession('/api/v1/auth/sessions');
+      if (result is! List) return null;
+      final ids = <String>{};
+      final devices = <SessionInfo>[];
+      var currentCount = 0;
+      for (final row in result) {
+        if (row is! Map<String, dynamic>) return null;
+        final id = row['sessionId'];
+        final current = row['current'];
+        if (id is! String ||
+            !_sessionUuid.hasMatch(id) ||
+            !ids.add(id) ||
+            current is! bool ||
+            current != (id == currentSessionId)) {
+          return null;
+        }
+        if (current) currentCount++;
+        for (final field in const ['platform', 'appVersion', 'approximateCity']) {
+          if (row[field] != null && row[field] is! String) return null;
+        }
+        for (final field in const ['createdAt', 'lastSeenAt']) {
+          final date = row[field];
+          if (date != null && (date is! String || DateTime.tryParse(date) == null)) return null;
+        }
+        final methods = row['authMethods'];
+        if (methods != null && (methods is! List || methods.any((value) => value is! String))) {
+          return null;
+        }
+        // SessionInfo projects only the published fields, not the response object or credential fields.
+        devices.add(SessionInfo.fromJson(row));
+      }
+      return currentCount == 1 ? List.unmodifiable(devices) : null;
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static final _sessionUuid = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
   /// Ends one session immediately, rather than at its natural expiry.
   Future<void> revokeSession(String sessionId) =>
       _api.delete('/api/v1/auth/sessions/${Uri.encodeComponent(sessionId)}');
 
-  /// Ends every session but this one — the "sign out everywhere else" control.
-  Future<void> revokeOtherSessions() => _api.post('/api/v1/auth/sessions/revoke-others');
+  /// Ends every session but this one. Null means the exact native outcome was not confirmed.
+  Future<int?> revokeOtherSessions() async {
+    try {
+      final result = await _api.postExactSession(
+        '/api/v1/auth/sessions/revoke-others',
+        expectedStatus: 200,
+      );
+      final count = result is Map<String, dynamic> ? result['sessionsEnded'] : null;
+      return count is int && count >= 0 && count <= 2147483647 ? count : null;
+    } on ApiException catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status != 408) rethrow;
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
 
   /// Recent sign-in attempts, successful and not. The failures are the point: this is how somebody
   /// notices an attempt they did not make.

@@ -1539,6 +1539,9 @@
   "sessionsScreenOthersBody": "Every other signed-in device will be signed out. This one stays signed in.",
   "sessionsScreenOthersConfirm": "Sign out others",
   "sessionsScreenOthersEnded": "Other sessions ended",
+  "sessionsScreenNoOtherRevocations": "No other sessions were ended.",
+  "sessionsScreenRevocationUnconfirmed": "We couldn’t confirm sign-out. Refresh the device list before trying again.",
+  "sessionsScreenReloadDevices": "Refresh device list",
   "sessionsScreenFootnote": "Locations are approximate and come from the network address, not from your phone’s location.",
   "sessionsScreenActive": "Active {time}",
   "@sessionsScreenActive": {
