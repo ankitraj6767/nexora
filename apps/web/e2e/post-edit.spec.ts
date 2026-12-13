@@ -1,9 +1,10 @@
-import { test, expect } from '@playwright/test';
-import { createVerifiedAccount, signIn } from './helpers/account';
+import { test, expect, type Request, type Route } from '@playwright/test';
+import type { PostView } from '@/lib/types';
+import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { tokenFor } from './helpers/graph';
 import { apiAs } from './helpers/api';
 import { observePostEditOrdering } from './helpers/post-edit-ordering';
-import { readFixtureRevision } from './helpers/post-edit-outcome';
+import { matchesFixtureRevision, readFixtureRevision } from './helpers/post-edit-outcome';
 
 /**
  * Editing a post from its page: `PATCH /posts/{postId}` with only the fields that changed.
@@ -135,5 +136,181 @@ test.describe('post edit', () => {
     await signIn(page, reader);
     await page.goto(`/p/${post.id}`);
     await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  });
+
+  test('keeps the same confirmed author edit visible while its separate post read is held', async ({
+    page,
+  }) => {
+    test.slow();
+    test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), 'Requires an isolated local fixture');
+    const local = (url: URL) =>
+      url.protocol === 'http:' &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) &&
+      !url.username &&
+      !url.password;
+    const backend = new URL(API_URL);
+    test.skip(
+      !local(backend) || backend.pathname !== '/' || Boolean(backend.search || backend.hash),
+      'Requires the loopback fixture API',
+    );
+
+    const author = await createVerifiedAccount('e2eeditheldread');
+    const token = await tokenFor(author);
+    const original = `Original held-read body ${Date.now()}`;
+    const revised = `Confirmed held-read body ${Date.now()}`;
+    const otherText = `Independent post ${Date.now()}`;
+    const marker = `Refresh witness ${Date.now()}`;
+    const create = (body: string) =>
+      apiAs<{ id: string }>(token, 'POST', '/api/v1/posts', { body, audience: 'PUBLIC' });
+    const post = await create(original);
+    const other = await create(otherText);
+    await signIn(page, author);
+    const visit = await page.goto(`/p/${post.id}`);
+    expect(visit?.ok()).toBe(true);
+    await expect(page.getByText(original, { exact: true })).toBeVisible();
+    const thread = page.getByRole('main').locator('section[aria-labelledby="comments-heading"]');
+    await expect(thread).toBeVisible();
+    await expect(page.getByText(/^edited/)).toHaveCount(0);
+    const target = new URL(page.url());
+    expect(local(target)).toBe(true);
+    expect(target.pathname).toBe(`/p/${post.id}`);
+
+    const exact = (url: URL) => url.origin === target.origin && url.pathname === target.pathname;
+    const rscRead = (request: Request) =>
+      request.method() === 'GET' &&
+      Object.hasOwn(request.headers(), 'rsc') &&
+      !Object.hasOwn(request.headers(), 'next-router-prefetch') &&
+      !Object.hasOwn(request.headers(), 'next-router-segment-prefetch');
+    let releaseRead: () => void = () => undefined;
+    const release = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const editAction = (request: Request) =>
+      request.method() === 'POST' && Object.hasOwn(request.headers(), 'next-action');
+    let actions = 0;
+    const heldReads = new Set<Request>();
+    const continuedReads = new Set<Request>();
+    let holdExpired = false;
+    let holdTimer: ReturnType<typeof setTimeout> | undefined;
+    const finishBounded = async <T>(pending: Promise<T>, label: string): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`${label} did not finish`)), 15_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const hold = async (route: Route) => {
+      const request = route.request();
+      if (editAction(request)) {
+        actions++;
+      } else if (actions > 0 && rscRead(request)) {
+        heldReads.add(request);
+        holdTimer ??= setTimeout(() => {
+          holdExpired = true;
+          releaseRead();
+        }, 40_000);
+        await release;
+      }
+      // Deliver the real request and its real response unchanged; this is not a stub or replay.
+      await route.fallback();
+      if (heldReads.has(request)) continuedReads.add(request);
+    };
+
+    await page.route(exact, hold);
+    try {
+      await page.getByRole('button', { name: 'Edit', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Edit post' });
+      await dialog.getByLabel('Post text').fill(revised);
+      await dialog.getByLabel('Location').fill('Pune');
+      await dialog.getByLabel('How are you feeling?').selectOption('GRATEFUL');
+      const [savedAction] = await Promise.all([
+        page.waitForResponse(
+          (response) => exact(new URL(response.url())) && editAction(response.request()),
+          { timeout: 15_000 },
+        ),
+        dialog.getByRole('button', { name: 'Save', exact: true }).click(),
+      ]);
+      expect(savedAction.ok()).toBe(true);
+      // The action's Flight stream may overlap the held read. The dialog and an independent real
+      // API read establish Save success before release without waiting for the raw stream to end.
+      await expect(dialog).toBeHidden({ timeout: 15_000 });
+      await expect.poll(() => heldReads.size, { timeout: 15_000 }).toBeGreaterThan(0);
+      expect(actions).toBe(1);
+
+      const fixtureHeaders = {
+        Authorization: `Bearer ${token}`,
+        'X-Nexora-Platform': 'web',
+        'X-Nexora-App-Version': '0.1.0',
+      };
+      const read = async (): Promise<PostView> => {
+        const response = await fetch(new URL(`/api/v1/posts/${post.id}`, backend), {
+          headers: fixtureHeaders,
+          redirect: 'error',
+          signal: AbortSignal.timeout(6_000),
+        });
+        expect(response.status).toBe(200);
+        return (await response.json()) as PostView;
+      };
+      const saved = await read();
+      expect(
+        matchesFixtureRevision(saved, {
+          id: post.id,
+          body: revised,
+          locationName: 'Pune',
+          feeling: 'GRATEFUL',
+        }),
+      ).toBe(true);
+      await expect(page.getByText(revised, { exact: true })).toBeVisible();
+      await expect(page.getByText(original, { exact: true })).toHaveCount(0);
+      await expect(page.getByText(/feeling grateful · at Pune/)).toBeVisible();
+      await expect(page.getByText(/^edited/)).toBeVisible();
+
+      // The real post page supplies the comment thread. A newly created fictional marker on this
+      // exact post is a positive UI witness for fresh server data, not another browser navigation.
+      const created = await fetch(new URL(`/api/v1/posts/${post.id}/comments`, backend), {
+        method: 'POST',
+        headers: { ...fixtureHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: marker }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(6_000),
+      });
+      expect(created.status).toBe(201);
+      await created.body?.cancel();
+      await expect(thread.getByText(marker, { exact: true })).toHaveCount(0);
+      expect(holdExpired).toBe(false);
+
+      const refreshed = page.waitForResponse((response) => heldReads.has(response.request()), {
+        timeout: 15_000,
+      });
+      releaseRead();
+      clearTimeout(holdTimer);
+      const refresh = await refreshed;
+      expect(refresh.ok()).toBe(true);
+      await expect
+        .poll(() => continuedReads.has(refresh.request()), { timeout: 15_000 })
+        .toBe(true);
+      await expect(thread.getByText(marker, { exact: true })).toBeVisible();
+      await expect(page.getByText(revised, { exact: true })).toBeVisible();
+      expect(await read()).toMatchObject({ id: post.id, isOwn: true, editedAt: saved.editedAt });
+      expect(actions).toBe(1);
+    } finally {
+      clearTimeout(holdTimer);
+      releaseRead();
+      if (!page.isClosed()) {
+        await finishBounded(page.unroute(exact, hold), 'The test route cleanup');
+      }
+    }
+
+    await page.goto(`/p/${other.id}`);
+    await expect(page.getByText(otherText, { exact: true })).toBeVisible();
+    await expect(page.getByText(marker, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(revised, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(/^edited/)).toHaveCount(0);
   });
 });
