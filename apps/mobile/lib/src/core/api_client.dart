@@ -24,6 +24,7 @@ class NexoraApiClient {
 
   TokenPair? _tokens;
   int _credentialEpoch = 0;
+  final _credentialEpochChanges = StreamController<void>.broadcast();
   Future<bool>? _refreshInFlight;
 
   /// Invoked when a refresh fails and the session is unrecoverable, so the app can drop to sign-in.
@@ -51,6 +52,15 @@ class NexoraApiClient {
   /// Opaque in-memory fence: token adoption, refresh or removal retires an optional read.
   int get credentialEpoch => _credentialEpoch;
 
+  /// Notifies optional private projections that their captured credential scope is retired.
+  /// Carries no token or user data and never triggers a request.
+  Stream<void> get credentialEpochChanges => _credentialEpochChanges.stream;
+
+  void _advanceCredentialEpoch() {
+    _credentialEpoch++;
+    if (!_credentialEpochChanges.isClosed) _credentialEpochChanges.add(null);
+  }
+
   Map<String, String> get _clientHeaders => {
         'X-Nexora-Platform': Environment.platform,
         'X-Nexora-App-Version': Environment.appVersion,
@@ -59,20 +69,20 @@ class NexoraApiClient {
   /// Loads any persisted session into memory. Called once at startup.
   Future<void> restore() async {
     _tokens = await _tokenStore.read();
-    _credentialEpoch++;
+    _advanceCredentialEpoch();
   }
 
   /// Adopts a fresh token pair and persists it.
   Future<void> setTokens(TokenPair tokens) async {
     _tokens = tokens;
-    _credentialEpoch++;
+    _advanceCredentialEpoch();
     await _tokenStore.write(tokens);
   }
 
   /// Forgets the session locally.
   Future<void> clear() async {
     _tokens = null;
-    _credentialEpoch++;
+    _advanceCredentialEpoch();
     await _tokenStore.clear();
   }
 
@@ -524,5 +534,8 @@ class NexoraApiClient {
     }
   }
 
-  void dispose() => _http.close();
+  void dispose() {
+    _http.close();
+    unawaited(_credentialEpochChanges.close());
+  }
 }

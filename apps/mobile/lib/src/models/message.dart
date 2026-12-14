@@ -17,6 +17,8 @@ class Message {
     required this.senderDisplayName,
     required this.body,
     required this.sentAt,
+    this.recordedSentAt,
+    this.mayDiscloseRecordedTime = false,
     required this.kind,
     this.clientId,
     this.replyToMessageId,
@@ -45,6 +47,12 @@ class Message {
   /// there is no copy of the text left to leak through a client that ignores [deletedForEveryone].
   final String body;
   final DateTime sentAt;
+
+  /// The exact server instant, never the local ordering fallback or optimistic clock.
+  final DateTime? recordedSentAt;
+
+  /// All native visibility flags were present and permitted timing disclosure for this text row.
+  final bool mayDiscloseRecordedTime;
 
   /// `TEXT` | `IMAGE` | `VIDEO` | `GIF` | `AUDIO` (a voice note) | `DOCUMENT` | `SYSTEM`.
   final String kind;
@@ -113,6 +121,10 @@ class Message {
         senderDisplayName: json['senderDisplayName'] as String? ?? '',
         body: json['body'] as String? ?? '',
         sentAt: _date(json['sentAt']) ?? DateTime.now(),
+        recordedSentAt: _serverInstant(json['sentAt']),
+        mayDiscloseRecordedTime: json['kind'] == 'TEXT' &&
+            json['deletedForEveryone'] == false && json['fromBlockedAccount'] == false &&
+            json['pendingReview'] == false && json['forwarded'] == false,
         kind: json['kind'] as String? ?? 'TEXT',
         clientId: json['clientId'] as String?,
         replyToMessageId: json['replyToMessageId'] as String?,
@@ -174,6 +186,25 @@ class Message {
         pendingReview: false,
         status: MessageStatus.sending,
       );
+}
+
+final _serverInstantPattern = RegExp(
+  r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$',
+);
+
+DateTime? _serverInstant(Object? data) {
+  if (data is! String) return null;
+  final match = _serverInstantPattern.firstMatch(data);
+  if (match == null || match.end != data.length) return null;
+  final fraction = match.group(1) ?? '';
+  if (fraction.length > 6 && fraction.substring(6).contains(RegExp(r'[1-9]'))) {
+    return null;
+  }
+  final parsed = DateTime.tryParse(data);
+  return parsed != null &&
+          parsed.toIso8601String().substring(0, 19) == data.substring(0, 19)
+      ? parsed
+      : null;
 }
 
 /// One target of a forward — `ForwardResult.Item`.

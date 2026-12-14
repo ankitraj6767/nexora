@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart' show DateFormat;
 
 import '../../core/api_exception.dart';
 import '../../core/realtime_client.dart';
@@ -18,6 +19,7 @@ import '../../models/presence.dart';
 import '../../services/media_service.dart';
 import '../../services/outbox.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
@@ -70,6 +72,12 @@ class ConversationScreen extends StatefulWidget {
 /// collapsed again, because the block is still in force and the reveal was a one-off.
 final Set<String> _revealedBlockedMessages = <String>{};
 
+typedef _MessageHistoryScope = ({
+  String actor,
+  int epoch,
+  String conversationId,
+});
+
 class _ConversationScreenState extends State<ConversationScreen> {
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
@@ -86,6 +94,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Conversation? _conversation;
   List<Message> _messages = [];
+  final _timeRevision = ValueNotifier<int>(0);
+  StreamSubscription<void>? _timeEpoch;
+  _MessageHistoryScope? _verifiedTimeScope;
+  int _timeObservation = 0;
+  final _historyTimes = <String, DateTime>{};
   Object? _error;
   bool _loading = true;
   bool _loadingOlder = false;
@@ -127,6 +140,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final services = _services = NexoraScope.of(context);
     services.realtime.subscribe(_channel);
     _frames = services.realtime.frames.listen(_onFrame);
+    _timeEpoch = services.api.credentialEpochChanges.listen((_) => _retireHistoryTimeScope());
+    services.session.addListener(_retireHistoryTimeScope);
     _outboxSent = services.outbox.sentMessages.listen(_onQueuedSent);
     services.outbox.addListener(_onOutboxChanged);
     services.presence.addListener(_onPresenceChanged);
@@ -142,6 +157,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final watched = _watchedUserId;
     if (watched != null) _services.presence.unwatch(watched);
     _composerFocus.dispose();
+    _timeEpoch?.cancel();
+    _services.session.removeListener(_retireHistoryTimeScope);
+    _timeRevision.dispose();
     for (final outgoing in _outgoing.values) {
       outgoing.dispose();
     }
@@ -170,6 +188,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
       _error = null;
     });
     final services = NexoraScope.of(context);
+    final observed = _metadataScope();
+    final revision = ++_timeObservation;
+    _verifiedTimeScope = null;
+    _historyTimes.clear();
+    _timeRevision.value++;
     try {
       final conversation = await services.messages.byId(widget.conversationId);
       final history = await services.messages.history(widget.conversationId);
@@ -179,6 +202,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _messages = [...history, ..._queuedBubbles(history)];
         _loading = false;
       });
+      if (revision == _timeObservation &&
+          observed != null &&
+          observed == _metadataScope() &&
+          conversation.id == observed.conversationId) {
+        _verifiedTimeScope = observed;
+        _recordHistoryTimes(history, observed);
+      }
       _markRead();
       _watchCounterpart(conversation);
     } catch (error) {
@@ -316,6 +346,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Future<void> _loadOlder() async {
     if (_loadingOlder || _messages.isEmpty) return;
+    final observed = _metadataScope();
+    final revision = _timeObservation;
     setState(() => _loadingOlder = true);
     try {
       final older = await NexoraScope.of(context)
@@ -326,6 +358,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _messages = [...older, ..._messages];
         _loadingOlder = false;
       });
+      if (revision == _timeObservation &&
+          observed != null &&
+          observed == _verifiedTimeScope &&
+          observed == _metadataScope()) {
+        _recordHistoryTimes(older, observed);
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() => _loadingOlder = false);
@@ -367,6 +405,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
             _messages.add(incoming);
           }
         });
+        _timeRevision.value++;
         _scrollToBottom();
         if (incoming.senderId != _viewerId) _markRead();
 
@@ -397,6 +436,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
               senderDisplayName: existing.senderDisplayName,
               body: existing.body,
               sentAt: existing.sentAt,
+              recordedSentAt: existing.recordedSentAt,
+              mayDiscloseRecordedTime: existing.mayDiscloseRecordedTime,
               kind: existing.kind,
               clientId: existing.clientId,
               replyToMessageId: existing.replyToMessageId,
@@ -921,6 +962,88 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   // ------------------------------------------------------------ message menu
 
+  _MessageHistoryScope? _metadataScope() {
+    final session = _services.session;
+    final actor = session.me?.userId;
+    if (actor == null ||
+        session.status != AuthStatus.signedIn ||
+        !session.isValidated ||
+        !_services.api.hasSession) {
+      return null;
+    }
+    return (
+      actor: actor,
+      epoch: _services.api.credentialEpoch,
+      conversationId: widget.conversationId,
+    );
+  }
+
+  void _retireHistoryTimeScope() {
+    final verified = _verifiedTimeScope;
+    if (verified == null || verified == _metadataScope()) return;
+    _verifiedTimeScope = null;
+    _historyTimes.clear();
+    _timeRevision.value++;
+  }
+
+  static final _nativeId = RegExp(
+    r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+  );
+
+  bool _mayDisplayTime(Message message) =>
+      message.mayDiscloseRecordedTime &&
+      !message.isOptimistic &&
+      !message.deletedForEveryone &&
+      !message.fromBlockedAccount &&
+      !message.pendingReview &&
+      !message.forwarded &&
+      message.storyId == null &&
+      message.media.isEmpty &&
+      message.kind == 'TEXT';
+
+  void _recordHistoryTimes(
+    Iterable<Message> rows,
+    _MessageHistoryScope observed,
+  ) {
+    // Only ordinary HTTP history can add to this screen-only observation. A
+    // later socket receipt or a local bubble cannot promote unknown provenance.
+    for (final row in rows) {
+      final time = row.recordedSentAt;
+      if (row.conversationId == observed.conversationId &&
+          _nativeId.hasMatch(row.id) &&
+          _mayDisplayTime(row) &&
+          time != null) {
+        _historyTimes[row.id] = time;
+      }
+    }
+    _timeRevision.value++;
+  }
+
+  DateTime? _currentHistoryTime(Message opened) {
+    final scope = _metadataScope();
+    if (scope == null ||
+        scope != _verifiedTimeScope ||
+        _conversation?.id != scope.conversationId ||
+        _conversation?.readOnlyKnown != true ||
+        _conversation?.readOnly != false ||
+        opened.conversationId != scope.conversationId ||
+        !_nativeId.hasMatch(scope.conversationId) ||
+        !_mayDisplayTime(opened)) {
+      return null;
+    }
+    final time = _historyTimes[opened.id];
+    if (time == null || time != opened.recordedSentAt) return null;
+    final matches = _messages.where((row) => row.id == opened.id);
+    final current = matches.singleOrNull;
+    if (current == null ||
+        !_mayDisplayTime(current) ||
+        current.conversationId != scope.conversationId ||
+        current.recordedSentAt != time) {
+      return null;
+    }
+    return time;
+  }
+
   Future<void> _openMessageMenu(Message message) async {
     if (message.isOptimistic) return;
     final services = NexoraScope.of(context);
@@ -933,6 +1056,24 @@ class _ConversationScreenState extends State<ConversationScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListenableBuilder(
+              listenable: _timeRevision,
+              builder: (context, _) {
+                if (!mounted) return const SizedBox.shrink();
+                final time = _currentHistoryTime(message);
+                if (time == null) return const SizedBox.shrink();
+                final locale = Localizations.localeOf(context).toLanguageTag();
+                final stamp = DateFormat.yMMMd(locale).add_Hms().format(time.toUtc());
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(Space.x16, Space.x12, Space.x16, 0),
+                  child: Text(
+                    '$stamp UTC',
+                    key: const Key('message-recorded-utc-time'),
+                    style: TextStyle(color: context.colors.textSubtle),
+                  ),
+                );
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.reply),
               title: Text(l10n.actionReply),
@@ -1524,10 +1665,17 @@ class _MessageBubble extends StatelessWidget {
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          relativeTimeOf(context, message.sentAt),
-                          style: TextStyle(fontSize: 10, color: colors.textSubtle),
-                        ),
+                        if (!message.fromBlockedAccount &&
+                            (message.isOptimistic || message.recordedSentAt != null))
+                          Text(
+                            relativeTimeOf(
+                              context,
+                              message.isOptimistic
+                                  ? message.sentAt
+                                  : message.recordedSentAt,
+                            ),
+                            style: TextStyle(fontSize: 10, color: colors.textSubtle),
+                          ),
                         if (message.editedFlag) ...[
                           const SizedBox(width: Space.x4),
                           Text(

@@ -23,6 +23,7 @@ class Conversation {
     this.ownRole,
     required this.isRequest,
     this.readOnly = false,
+    this.readOnlyKnown = false,
   });
 
   final String id;
@@ -55,6 +56,9 @@ class Conversation {
   /// A direct conversation with a block between the two people, in either direction. History stays readable;
   /// nothing can be sent, so the composer is replaced by a notice. Says nothing about who blocked whom.
   final bool readOnly;
+
+  /// This exact response supplied the read-only flag, independently of legacy defaults.
+  final bool readOnlyKnown;
 
   bool get hasUnread => unreadCount > 0;
   bool get isGroup => type == 'GROUP';
@@ -109,6 +113,7 @@ class Conversation {
       ownRole: json['ownRole'] as String?,
       isRequest: json['request'] != null,
       readOnly: json['readOnly'] as bool? ?? false,
+      readOnlyKnown: json['readOnly'] is bool,
     );
   }
 }
