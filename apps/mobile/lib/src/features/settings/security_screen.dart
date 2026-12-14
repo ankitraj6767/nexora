@@ -178,15 +178,18 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       SettingsSection(
                         title: l10n.authPassword,
                         children: [
-                          ListTile(
-                            onTap: _changePassword,
-                            leading: const Icon(Icons.password),
-                            title: Text(l10n.settingsChangePassword),
-                            subtitle: Text(
-                              l10n.securityScreenSignsOutOthers,
-                              style: TextStyle(color: colors.textMuted, fontSize: 12),
+                          Material(
+                            type: MaterialType.transparency,
+                            child: ListTile(
+                              onTap: _changePassword,
+                              leading: const Icon(Icons.password),
+                              title: Text(l10n.settingsChangePassword),
+                              subtitle: Text(
+                                l10n.securityScreenSignsOutOthers,
+                                style: TextStyle(color: colors.textMuted, fontSize: 12),
+                              ),
+                              trailing: const Icon(Icons.chevron_right),
                             ),
-                            trailing: const Icon(Icons.chevron_right),
                           ),
                         ],
                       ),
@@ -338,11 +341,14 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       ),
                       SettingsSection(
                         children: [
-                          ListTile(
-                            onTap: () => context.push('/settings/sessions'),
-                            leading: const Icon(Icons.devices),
-                            title: Text(l10n.settingsSessions),
-                            trailing: const Icon(Icons.chevron_right),
+                          Material(
+                            type: MaterialType.transparency,
+                            child: ListTile(
+                              onTap: () => context.push('/settings/sessions'),
+                              leading: const Icon(Icons.devices),
+                              title: Text(l10n.settingsSessions),
+                              trailing: const Icon(Icons.chevron_right),
+                            ),
                           ),
                         ],
                       ),
