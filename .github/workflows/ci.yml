@@ -1995,7 +1995,8 @@ jobs:
       - name: Build backend
         working-directory: backend
         # Package the executable API without installing the Maven reactor into the local repository.
-        run: mvn -B --no-transfer-progress -pl api -am package -DskipTests
+        # Retry only the known Maven Central JAR-plugin 429 before API startup and tests.
+        run: bash ../scripts/ci-build-web-browser-backend.sh
 
       - name: Start the API
         run: |
