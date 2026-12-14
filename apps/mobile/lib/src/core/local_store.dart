@@ -1,13 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Durable local state that is not a credential: the last-known profile, the chosen appearance, the
-/// chosen language, the cached feed page, and a small LRU of other people's profiles.
+/// chosen language, and a small LRU of other people's profiles.
 ///
 /// Held in the platform secure store rather than `shared_preferences` for one reason that is worth
-/// stating, because on its face it looks like over-engineering: the cached profile and the cached feed
-/// are **other people's content and the user's own PII**, sitting on the device after the app is
+/// stating, because on its face it looks like over-engineering: cached profiles contain **other
+/// people's content and the user's own PII**, sitting on the device after the app is
 /// closed. A cached feed page in plain preferences is world-readable on a rooted device, which turns an
 /// offline convenience into a disclosure. The appearance preference does not need this protection, but
 /// splitting the store in two to save a few bytes of encryption would mean two places to reason about
@@ -99,22 +100,21 @@ class LocalStore {
 
   // ----------------------------------------------------------------- feed
 
-  /// The last page of a named feed, so a cold start on a bad connection shows content rather than a
-  /// spinner. Keyed by feed name because the three feeds are different answers and caching them into
-  /// one slot would show `friends` content under `following`.
-  Future<List<dynamic>?> readFeed(String name) async {
-    final raw = await _read('$_feedPrefix$name');
-    if (raw == null) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      return decoded is List ? decoded : null;
-    } catch (_) {
-      return null;
-    }
+  /// Discards obsolete personalized post snapshots. There is no reader of
+  /// them, so storage errors can be retried on a later startup without exposing
+  /// content or making authentication wait for any of these independent deletes.
+  Future<void> removeLegacyFeedSnapshots() async {
+    const feeds = ['home', 'following', 'friends', 'communities', 'discover'];
+    await Future.wait(
+      feeds.map((name) async {
+        try {
+          await _storage.delete(key: '$_feedPrefix$name');
+        } catch (_) {
+          // A platform store can be temporarily unavailable, even at startup.
+        }
+      }),
+    );
   }
-
-  Future<void> writeFeed(String name, List<dynamic> items) =>
-      _storage.write(key: '$_feedPrefix$name', value: jsonEncode(items));
 
   // -------------------------------------------------------- mutation queue
 
@@ -271,6 +271,7 @@ class LocalStore {
   /// the sign-in screen would be a small hostility. Everything else — profile, feeds, queue, drafts,
   /// search history — is content and goes.
   Future<void> clearSessionScoped() async {
+    unawaited(removeLegacyFeedSnapshots());
     await _storage.delete(key: _profileKey);
     await _storage.delete(key: _queueKey);
     await _storage.delete(key: _draftKey);
@@ -278,9 +279,6 @@ class LocalStore {
     await _storage.delete(key: _profileCacheKey);
     await _storage.delete(key: _inboxKey);
     await _storage.delete(key: _notificationsKey);
-    for (final name in const ['home', 'following', 'friends', 'communities']) {
-      await _storage.delete(key: '$_feedPrefix$name');
-    }
   }
 
   Future<String?> _read(String key) async {

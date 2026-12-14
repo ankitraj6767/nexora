@@ -187,47 +187,22 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
     super.dispose();
   }
 
-  String get _cacheName => switch (widget.kind) {
-        _FeedKind.home => 'home',
-        _FeedKind.following => 'following',
-        _FeedKind.friends => 'friends',
-        _FeedKind.communities => 'communities',
-        _FeedKind.discover => 'discover',
-      };
-
   Future<PageResult<Post>> _load(Object? cursor) async {
     final services = NexoraScope.of(context);
     final before = cursor is DateTime ? cursor : null;
-
-    try {
-      final page = switch (widget.kind) {
-        _FeedKind.home => await services.feed.home(before: before),
-        _FeedKind.following => await services.feed.following(before: before),
-        _FeedKind.friends => await services.feed.friends(before: before),
-        _FeedKind.communities => await services.feed.communities(before: before),
-        _FeedKind.discover => await services.feed.discover(before: before),
-      };
-      _scheduleImpressions(page.items);
-      _feedKind = page.kind;
-      _rankerVersion = page.rankingVersion;
-      return PageResult(page.items, nextCursor: page.nextCursor);
-    } catch (error) {
-      // Only the *first* page falls back to cache. Falling back on a later page would splice yesterday's
-      // posts into the middle of today's list, which is worse than an honest retry row.
-      if (before == null) {
-        final cached = await services.store.readFeed(_cacheName);
-        if (cached != null && cached.isNotEmpty) {
-          final posts = cached
-              .whereType<Map<String, dynamic>>()
-              .map(Post.fromJson)
-              .toList(growable: false);
-          // No cursor: a cached page is a snapshot, not a position in a live list, so paginating from it
-          // would ask the server for a page relative to a cursor the user never actually reached.
-          return PageResult(posts);
-        }
-      }
-      rethrow;
-    }
+    // A prior feed page is not authority to read a post's current audience,
+    // block state or membership. Let the existing offline/error UI offer Retry.
+    final page = switch (widget.kind) {
+      _FeedKind.home => await services.feed.home(before: before),
+      _FeedKind.following => await services.feed.following(before: before),
+      _FeedKind.friends => await services.feed.friends(before: before),
+      _FeedKind.communities => await services.feed.communities(before: before),
+      _FeedKind.discover => await services.feed.discover(before: before),
+    };
+    _scheduleImpressions(page.items);
+    _feedKind = page.kind;
+    _rankerVersion = page.rankingVersion;
+    return PageResult(page.items, nextCursor: page.nextCursor);
   }
 
   /// Reports which posts were shown, feeding the repetition penalty.
@@ -248,8 +223,6 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
   Widget build(BuildContext context) {
     super.build(context);
     final l10n = L10n.of(context);
-    final services = NexoraScope.of(context);
-
     return PagedListView<Post>(
       key: _listKey,
       loader: _load,
@@ -273,13 +246,6 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
               child: Text(l10n.navDiscover),
             ),
       endLabel: l10n.feedCaughtUp,
-      onLoaded: (items, isFirstPage) {
-        if (!isFirstPage) return;
-        // Cache the first page only, and only what fits a cold start. The cache exists so a launch with
-        // no connection shows content, not so the whole feed is available offline.
-        final head = items.take(20).map(_toCacheJson).toList(growable: false);
-        services.store.writeFeed(_cacheName, head);
-      },
       itemBuilder: (context, post, index) => ViewportImpression(
         batcher: _impressions,
         postId: post.id,
@@ -295,17 +261,6 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
       ),
     );
   }
-
-  /// The subset of a post worth caching for a cold start.
-  ///
-  /// Deliberately not the whole object: signed media URLs expire, so caching them would produce a feed of
-  /// broken images on the next launch. Text, byline and counts survive; media is refetched.
-  ///
-  /// Delegates to [Post.toCacheJson] rather than listing the fields here. It used to list them, and that is
-  /// how the byline came to be missing from the cache when page authorship landed: a new field has to be
-  /// added in two places, one of them a screen nobody thinks about while editing a model. One method that
-  /// the model owns cannot fall out of step with itself.
-  Map<String, dynamic> _toCacheJson(Post post) => post.toCacheJson();
 }
 
 /// A compact row of shortcuts under the feed's app bar, for the surfaces that have no tab of their own.

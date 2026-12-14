@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:go_router/go_router.dart';
@@ -65,6 +67,8 @@ class _NexoraAppState extends State<NexoraApp> {
         widget.services.presence.onForeground();
       },
     );
+    // Legacy feed cleanup does not read content or depend on a signed-in account.
+    unawaited(widget.services.store.removeLegacyFeedSnapshots());
     _bootstrap();
   }
 

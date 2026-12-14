@@ -34,8 +34,10 @@ endpoint behind it exists in `packages/contracts/openapi.json`.
 - **Shell.** The bottom bar is Home, Discover, Create, Messages, Profile. Create pushes `/compose` over the
   current tab. Notifications are a bell in Home's app bar with an unread badge. `/activity` is still a
   full route for push deep links. Badge counts live in `Services.badges`.
-- **Home.** Four feeds — For you, Following, Friends and Communities (`GET /feed/communities`) — with cursor
-  pagination, pull-to-refresh and a cached first page for offline launch.
+- **Home.** For You, Following, Friends, Communities and Discover use live, authorized reads, with cursor
+  pagination and pull-to-refresh. An offline first load shows the offline state and Retry, not a saved
+  copy of personalized posts. Old feed copies cannot reflect changed audience, blocks, deletion or membership.
+  The offline outbox is unchanged.
 - **Composer.**
   - `@mention` autocomplete from `GET /search/users/suggest`.
   - `#hashtag` suggestions from `GET /search/hashtags`.
