@@ -4,6 +4,7 @@ import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/safety.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
@@ -35,6 +36,7 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
   Object? _error;
   bool _loading = true;
   bool _adding = false;
+  int _draftRevision = 0;
   String? _fieldError;
   MuteScope _scope = MuteScope.all;
 
@@ -91,35 +93,62 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
     return describeError(error);
   }
 
+  void _textEdited(String _) {
+    _draftRevision++;
+    if (_fieldError != null) setState(() => _fieldError = null);
+  }
+
   Future<void> _add() async {
+    // Both the button and keyboard Done enter here. Claim the slot before any await.
+    if (_adding) return;
     final l10n = L10n.of(context);
-    final text = _input.text.trim();
+    final draftText = _input.text;
+    final text = draftText.trim();
     if (text.isEmpty) {
       setState(() => _fieldError = l10n.mutedWordsErrorRequired);
       return;
     }
+    final services = NexoraScope.of(context);
+    final epoch = services.api.credentialEpoch;
+    final actor = services.session.me?.userId;
+    bool sameSession() =>
+        mounted &&
+        identical(NexoraScope.of(context), services) &&
+        services.api.hasSession &&
+        services.api.credentialEpoch == epoch &&
+        services.session.status == AuthStatus.signedIn &&
+        services.session.isValidated &&
+        actor != null &&
+        services.session.me?.userId == actor;
+    if (!sameSession()) return;
+
+    final revision = _draftRevision;
+    final scope = _scope;
+    final days = _days;
+    bool sameDraft() =>
+        _draftRevision == revision &&
+        _input.text == draftText &&
+        _scope == scope &&
+        _days == days;
     setState(() {
       _adding = true;
       _fieldError = null;
     });
     try {
-      final muted =
-          await NexoraScope.of(context).social.muteKeyword(text, scope: _scope, days: _days);
-      if (!mounted) return;
-      _input.clear();
+      final muted = await services.social.muteKeyword(text, scope: scope, days: days);
+      if (!mounted || !sameSession()) return;
+      if (sameDraft()) _input.clear();
       setState(() {
         // Re-muting replaces server-side, so the list replaces too.
         _keywords = [muted, ..._keywords.where((k) => k.keyword != muted.keyword)];
-        _adding = false;
       });
       showMessage(context, l10n.mutedWordsAdded(muted.keyword));
     } catch (error) {
-      if (!mounted) return;
-      // The text stays in the box, so a refusal for length can be fixed rather than retyped.
-      setState(() {
-        _adding = false;
-        _fieldError = _describe(l10n, error);
-      });
+      if (!mounted || !sameSession() || !sameDraft()) return;
+      // An old failure must not be attached to a newer word, scope or duration.
+      setState(() => _fieldError = _describe(l10n, error));
+    } finally {
+      if (mounted) setState(() => _adding = false);
     }
   }
 
@@ -177,6 +206,7 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                         controller: _input,
                         textInputAction: TextInputAction.done,
                         onSubmitted: (_) => _add(),
+                        onChanged: _textEdited,
                         decoration: InputDecoration(
                           labelText: l10n.mutedWordsAddLabel,
                           hintText: l10n.mutedWordsAddPlaceholder,
@@ -196,7 +226,11 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                           for (final scope in MuteScope.values)
                             DropdownMenuItem(value: scope, child: Text(_scopeLabel(l10n, scope))),
                         ],
-                        onChanged: (value) => setState(() => _scope = value ?? MuteScope.all),
+                        onChanged: (value) => setState(() {
+                          _scope = value ?? MuteScope.all;
+                          _draftRevision++;
+                          _fieldError = null;
+                        }),
                       ),
                       const SizedBox(height: Space.x12),
                       DropdownButtonFormField<int?>(
@@ -207,7 +241,11 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                           for (final days in const <int?>[null, 1, 7, 30])
                             DropdownMenuItem(value: days, child: Text(_durationLabel(l10n, days))),
                         ],
-                        onChanged: (value) => setState(() => _days = value),
+                        onChanged: (value) => setState(() {
+                          _days = value;
+                          _draftRevision++;
+                          _fieldError = null;
+                        }),
                       ),
                       const SizedBox(height: Space.x12),
                       Align(
