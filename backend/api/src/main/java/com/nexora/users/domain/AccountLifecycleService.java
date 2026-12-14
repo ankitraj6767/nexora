@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
@@ -394,6 +395,46 @@ public class AccountLifecycleService {
                 part,
                 partCount,
                 chosen == null ? null : chosen.byteSize());
+    }
+
+    /**
+     * Exact own open deletion, separate from the capped mixed history shown on the account page.
+     * Read current committed identity state and the ledger from the same database snapshot. Neither the
+     * authentication-time state nor a page of history proves absence, and this is not a lock or a promise
+     * that the same request stays cancellable when a later mutation starts.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Optional<OpenDeletionStatus> ownOpenDeletionStatus(NexoraPrincipal actor) {
+        UUID actorId = actor.userId();
+        var current = accounts.findById(actorId)
+                .filter(account -> actorId.equals(account.userId()) && account.state().canAuthenticate())
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        var open = requests.findOpenDeletions(actorId, Limit.of(2));
+        if (open.isEmpty() && current.state() != NexoraPrincipal.AccountState.DELETION_PENDING) {
+            return Optional.empty();
+        }
+        if (open.size() != 1) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        var request = open.getFirst();
+        if (!actorId.equals(request.getUserId())
+                || request.getRequestType() != DataRequestEntity.RequestType.DELETION) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        OpenDeletionPhase phase = switch (request.getStatus()) {
+            case RECEIVED -> OpenDeletionPhase.RECEIVED;
+            case VERIFIED -> OpenDeletionPhase.VERIFIED;
+            case IN_PROGRESS -> OpenDeletionPhase.IN_PROGRESS;
+            default -> throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        };
+        return Optional.of(new OpenDeletionStatus(request.getId(), phase, request.getGraceEndsAt(),
+                request.isCancellable()));
+    }
+
+    public enum OpenDeletionPhase { RECEIVED, VERIFIED, IN_PROGRESS }
+
+    public record OpenDeletionStatus(UUID requestId, OpenDeletionPhase phase, Instant effectiveAt,
+                                     boolean cancellable) {
     }
 
     /** The caller's own export and deletion history. */

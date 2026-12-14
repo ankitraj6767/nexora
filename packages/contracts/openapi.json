@@ -5800,6 +5800,30 @@
         ],
         "type": "object"
       },
+      "OpenDeletionStatus": {
+        "properties": {
+          "cancellable": {
+            "type": "boolean"
+          },
+          "effectiveAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "RECEIVED",
+              "VERIFIED",
+              "IN_PROGRESS"
+            ],
+            "type": "string"
+          },
+          "requestId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "OpenDirectRequest": {
         "properties": {
           "userId": {
@@ -5935,6 +5959,21 @@
           "rolloutPercent": {
             "format": "int32",
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "OwnDeletionStatusResponse": {
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/OpenDeletionStatus"
+          },
+          "state": {
+            "enum": [
+              "OPEN",
+              "NONE"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -27720,6 +27759,26 @@
               }
             },
             "description": "Accepted"
+          }
+        },
+        "tags": [
+          "account-lifecycle-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/deletion-status": {
+      "get": {
+        "operationId": "ownDeletionStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnDeletionStatusResponse"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "tags": [

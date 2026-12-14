@@ -700,6 +700,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/users/me/deactivate`                                           | `users:account:deactivate:own`                                       |
 | DELETE | `/api/v1/users/me/deletion`                                             | `users:account:delete:own`                                           |
 | POST   | `/api/v1/users/me/deletion`                                             | `users:account:delete:own`                                           |
+| GET    | `/api/v1/users/me/deletion-status`                                      | `users:account:read:own`                                             |
 | POST   | `/api/v1/users/me/export`                                               | `users:account:export:own`                                           |
 | POST   | `/api/v1/users/me/export/{requestId}/download`                          | `users:account:export:own`                                           |
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                                             |
@@ -707,7 +708,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**487 routes.** Regenerate with `scripts/list-routes.sh`.
+**488 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -853,6 +854,13 @@ primary subtag and repeats dropped; `contentLanguages` `UNSUPPORTED` · `TOO_MAN
 `translateAutomatically` (boolean, stored for clients; the server does not translate). Discover
 (`GET /feed/discover`, `rankingVersion` 2) ranks posts whose `language` is one of these higher; nothing is ever
 excluded for its language. Both are in the data export's account record.
+
+**Own deletion status.** `GET /users/me/deletion-status` uses the existing own-account read permission.
+It returns private, non-cacheable `{state: "NONE"}` or
+`{state: "OPEN", request: {requestId, phase, effectiveAt?, cancellable}}` from one committed snapshot of the
+caller and the open request ledger. An unavailable or inconsistent snapshot returns the standard unavailable
+error, not `NONE`. An in-progress deletion remains open but is not cancellable. The response is not a grant
+to cancel later. It does not depend on the capped history or perform any lifecycle action.
 
 **Data export: media originals and parts.** The archive now carries the originals of the account's images, audio and
 documents under `files/media/<assetId>.<ext>`, streamed from storage into the ZIP; each part's `manifest.json` has a

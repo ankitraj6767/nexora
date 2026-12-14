@@ -9,7 +9,9 @@ import com.nexora.users.domain.AccountLifecycleService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -201,6 +203,22 @@ public class AccountLifecycleController {
                         view.createdAt(),
                         view.completedAt()))
                 .toList();
+    }
+
+    /** Exact own open deletion, not inferred from a page of account history. */
+    @GetMapping("/deletion-status")
+    @RequiresPermission(Permission.USERS_ACCOUNT_READ_OWN)
+    public ResponseEntity<OwnDeletionStatusResponse> ownDeletionStatus() {
+        var request = lifecycle.ownOpenDeletionStatus(CurrentPrincipal.require());
+        var response = request
+                .map(open -> new OwnDeletionStatusResponse(DeletionLookup.OPEN, open))
+                .orElseGet(() -> new OwnDeletionStatusResponse(DeletionLookup.NONE, null));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore().cachePrivate()).body(response);
+    }
+
+    public enum DeletionLookup { OPEN, NONE }
+
+    public record OwnDeletionStatusResponse(DeletionLookup state, AccountLifecycleService.OpenDeletionStatus request) {
     }
 
     // ------------------------------------------------------------------ payloads

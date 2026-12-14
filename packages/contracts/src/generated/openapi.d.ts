@@ -6324,6 +6324,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/users/me/deletion-status": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["ownDeletionStatus"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/users/me/export": {
         readonly parameters: {
             readonly query?: never;
@@ -8518,6 +8534,15 @@ export interface components {
             readonly targetId: string;
             readonly targetType: string;
         };
+        readonly OpenDeletionStatus: {
+            readonly cancellable?: boolean;
+            /** Format: date-time */
+            readonly effectiveAt?: string;
+            /** @enum {string} */
+            readonly phase?: "RECEIVED" | "VERIFIED" | "IN_PROGRESS";
+            /** Format: uuid */
+            readonly requestId?: string;
+        };
         readonly OpenDirectRequest: {
             /** Format: uuid */
             readonly userId: string;
@@ -8568,6 +8593,11 @@ export interface components {
             readonly nextCursor?: string;
             /** Format: int32 */
             readonly rolloutPercent?: number;
+        };
+        readonly OwnDeletionStatusResponse: {
+            readonly request?: components["schemas"]["OpenDeletionStatus"];
+            /** @enum {string} */
+            readonly state?: "OPEN" | "NONE";
         };
         readonly Page: {
             readonly items?: readonly components["schemas"]["Gif"][];
@@ -10521,12 +10551,14 @@ export type SchemaNotificationView = components['schemas']['NotificationView'];
 export type SchemaOAuthSignInResponse = components['schemas']['OAuthSignInResponse'];
 export type SchemaOpenCaseRef = components['schemas']['OpenCaseRef'];
 export type SchemaOpenCaseRequest = components['schemas']['OpenCaseRequest'];
+export type SchemaOpenDeletionStatus = components['schemas']['OpenDeletionStatus'];
 export type SchemaOpenDirectRequest = components['schemas']['OpenDirectRequest'];
 export type SchemaOpened = components['schemas']['Opened'];
 export type SchemaOption = components['schemas']['Option'];
 export type SchemaOutcome = components['schemas']['Outcome'];
 export type SchemaOverrideView = components['schemas']['OverrideView'];
 export type SchemaOverview = components['schemas']['Overview'];
+export type SchemaOwnDeletionStatusResponse = components['schemas']['OwnDeletionStatusResponse'];
 export type SchemaPage = components['schemas']['Page'];
 export type SchemaPageCaseSummary = components['schemas']['PageCaseSummary'];
 export type SchemaPageCommunityMemberView = components['schemas']['PageCommunityMemberView'];
@@ -21585,6 +21617,26 @@ export interface operations {
                     readonly [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readonly ownDeletionStatus: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["OwnDeletionStatusResponse"];
+                };
             };
         };
     };
