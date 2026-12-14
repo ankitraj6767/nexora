@@ -1763,7 +1763,7 @@ jobs:
       - name: Build backend
         working-directory: backend
         # Package the executable API without installing the Maven reactor into the local repository.
-        run: mvn -B --no-transfer-progress -pl api -am package -DskipTests
+        run: bash ../scripts/ci-build-web-browser-backend.sh
 
       - name: Validate synthetic account fixtures
         run: node --experimental-strip-types --test apps/web/e2e/helpers/account-fixture-check.mjs
