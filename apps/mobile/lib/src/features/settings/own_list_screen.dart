@@ -8,6 +8,7 @@ import '../../models/safety.dart';
 import '../../models/search.dart';
 import '../../models/user_summary.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
@@ -39,6 +40,8 @@ class OwnListScreen extends StatefulWidget {
   State<OwnListScreen> createState() => _OwnListScreenState();
 }
 
+typedef _CloseFriendScope = ({Services services, String actor, int epoch});
+
 class _OwnListScreenState extends State<OwnListScreen> {
   List<OwnListEntry> _entries = const [];
   GraphCursor? _next;
@@ -47,6 +50,11 @@ class _OwnListScreenState extends State<OwnListScreen> {
   bool _loading = true;
   bool _loadingMore = false;
   final _busy = <String>{};
+  int _closeReadGeneration = 0;
+  _CloseFriendScope? _closeRowsScope;
+  _CloseFriendScope? _closeSearchScope;
+
+  bool get _isCloseFriends => widget.kind == OwnListKind.closeFriends;
 
   @override
   void initState() {
@@ -55,6 +63,7 @@ class _OwnListScreenState extends State<OwnListScreen> {
   }
 
   Future<void> _load() async {
+    if (_isCloseFriends) return _loadCloseFriends();
     setState(() {
       _loading = _entries.isEmpty;
       _error = null;
@@ -79,6 +88,7 @@ class _OwnListScreenState extends State<OwnListScreen> {
   }
 
   Future<void> _loadMore() async {
+    if (_isCloseFriends) return _loadCloseFriends(more: true);
     final cursor = _next;
     if (cursor == null || _loadingMore) return;
     setState(() {
@@ -103,6 +113,63 @@ class _OwnListScreenState extends State<OwnListScreen> {
     }
   }
 
+  _CloseFriendScope? _closeScope() {
+    final services = NexoraScope.of(context);
+    final actor = services.session.me?.userId;
+    if (actor == null ||
+        services.session.status != AuthStatus.signedIn ||
+        !services.session.isValidated ||
+        !services.api.hasSession) {
+      return null;
+    }
+    return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+  }
+
+  Future<void> _loadCloseFriends({bool more = false}) async {
+    final scope = _closeScope();
+    final cursor = more ? _next : null;
+    if (more &&
+        (scope == null || scope != _closeRowsScope || cursor == null || _loadingMore)) {
+      return;
+    }
+    final generation = ++_closeReadGeneration;
+    setState(() {
+      if (!more) {
+        _entries = const [];
+        _closeRowsScope = null;
+        if (scope != _closeSearchScope) _busy.clear();
+        _next = null;
+        _error = null;
+      }
+      _loading = !more && scope != null;
+      _loadingMore = more;
+      _pageError = null;
+    });
+    if (scope == null) return;
+    final page = await scope.services.social.readOwnCloseFriends(after: cursor);
+    if (!mounted || generation != _closeReadGeneration) return;
+    final current = _closeScope();
+    setState(() {
+      _loading = false;
+      _loadingMore = false;
+      if (scope != current) return;
+      if (page == null) {
+        if (more) {
+          // Keep the last verified boundary so Retry addresses exactly the same page.
+          _pageError = const FormatException('Unconfirmed close-friends page');
+        }
+        return;
+      }
+      final seen = {for (final entry in _entries) entry.userId};
+      _entries = more
+          ? [..._entries, ...page.entries.where((entry) => !seen.contains(entry.userId))]
+          : page.entries;
+      _next = page.next;
+      _closeRowsScope = scope;
+      _closeSearchScope = scope;
+    });
+  }
+
   String _title(L10n l10n, OwnListEntry entry) {
     if (entry.unavailable) return l10n.ownListUnavailable;
     final name = entry.displayName;
@@ -118,6 +185,8 @@ class _OwnListScreenState extends State<OwnListScreen> {
   Future<void> _undo(OwnListEntry entry) async {
     final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
+    final closeScope = _isCloseFriends ? _closeScope() : null;
+    if (_isCloseFriends && (closeScope == null || closeScope != _closeRowsScope)) return;
     final name = _title(l10n, entry);
     final (title, body, done) = switch (widget.kind) {
       OwnListKind.muted => (
@@ -147,6 +216,10 @@ class _OwnListScreenState extends State<OwnListScreen> {
 
     // Optimistic: out of the list now, back in its place if the server refuses.
     final index = _entries.indexWhere((candidate) => candidate.userId == entry.userId);
+    if (_isCloseFriends &&
+        (closeScope != _closeScope() || closeScope != _closeRowsScope || index < 0)) {
+      return;
+    }
     setState(() {
       _busy.add(entry.userId);
       _entries = _entries.where((candidate) => candidate.userId != entry.userId).toList();
@@ -157,9 +230,15 @@ class _OwnListScreenState extends State<OwnListScreen> {
         OwnListKind.restricted => services.social.unrestrict(entry.userId),
         OwnListKind.closeFriends => services.social.removeCloseFriend(entry.userId),
       };
-      if (mounted) showMessage(context, done);
+      if (mounted && (!_isCloseFriends || closeScope == _closeScope())) {
+        showMessage(context, done);
+      }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted ||
+          (_isCloseFriends &&
+              (closeScope != _closeScope() || closeScope != _closeRowsScope))) {
+        return;
+      }
       setState(() {
         if (!_entries.any((candidate) => candidate.userId == entry.userId)) {
           final restored = [..._entries];
@@ -169,14 +248,25 @@ class _OwnListScreenState extends State<OwnListScreen> {
       });
       showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _busy.remove(entry.userId));
+      if (mounted && (!_isCloseFriends || closeScope == _closeScope())) {
+        setState(() => _busy.remove(entry.userId));
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _isCloseFriends
+      ? ListenableBuilder(
+          listenable: NexoraScope.of(context).session,
+          builder: (context, _) => _content(context),
+        )
+      : _content(context);
+
+  Widget _content(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final closeScope = _isCloseFriends ? _closeScope() : null;
+    final verifiedCloseFriends = closeScope != null && closeScope == _closeRowsScope;
     final (screenTitle, lead, emptyTitle, emptyBody, emptyIcon) = switch (widget.kind) {
       OwnListKind.muted => (
           l10n.settingsMutedAccounts,
@@ -201,51 +291,75 @@ class _OwnListScreenState extends State<OwnListScreen> {
         ),
     };
 
+    final list = RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(Space.x16),
+            child: Text(lead, style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.45)),
+          ),
+          if (closeScope != null && closeScope == _closeSearchScope)
+            _AddCloseFriends(key: ValueKey(closeScope), onAdded: _load),
+          if (_isCloseFriends && _loading)
+            const Padding(
+              padding: EdgeInsets.all(Space.x16),
+              child: LinearProgressIndicator(),
+            )
+          else if (_isCloseFriends && !verifiedCloseFriends)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(l10n.closeFriendsReadUnavailable),
+                  TextButton(
+                    key: const Key('close-friends-retry'),
+                    onPressed: closeScope == null ? null : _load,
+                    child: Text(l10n.actionRetry),
+                  ),
+                ],
+              ),
+            )
+          else ...[
+            if (_entries.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: Space.x24),
+                child: EmptyStateView(title: emptyTitle, message: emptyBody, icon: emptyIcon),
+              )
+            else
+              for (final entry in _entries) _row(context, l10n, entry),
+            if (_loadingMore || _pageError != null)
+              PaginationFooter(
+                isLoading: _loadingMore,
+                error: _pageError,
+                onRetry: _loadMore,
+                hasMore: true,
+              )
+            else if (_next != null)
+              Center(
+                child: TextButton(
+                  onPressed: _loadMore,
+                  style: TextButton.styleFrom(minimumSize: const Size(kTapTarget, kTapTarget)),
+                  child: Text(l10n.ownListLoadMore),
+                ),
+              ),
+          ],
+          const SizedBox(height: Space.x24),
+        ],
+      ),
+    );
+
     return Scaffold(
       appBar: AppBar(title: Text(screenTitle)),
-      body: _loading
-          ? const LoadingState()
-          : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(Space.x16),
-                        child: Text(
-                          lead,
-                          style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.45),
-                        ),
-                      ),
-                      if (widget.kind == OwnListKind.closeFriends) _AddCloseFriends(onAdded: _load),
-                      if (_entries.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: Space.x24),
-                          child: EmptyStateView(title: emptyTitle, message: emptyBody, icon: emptyIcon),
-                        )
-                      else
-                        for (final entry in _entries) _row(context, l10n, entry),
-                      if (_loadingMore || _pageError != null)
-                        PaginationFooter(
-                          isLoading: _loadingMore,
-                          error: _pageError,
-                          onRetry: _loadMore,
-                          hasMore: true,
-                        )
-                      else if (_next != null)
-                        Center(
-                          child: TextButton(
-                            onPressed: _loadMore,
-                            style: TextButton.styleFrom(minimumSize: const Size(kTapTarget, kTapTarget)),
-                            child: Text(l10n.ownListLoadMore),
-                          ),
-                        ),
-                      const SizedBox(height: Space.x24),
-                    ],
-                  ),
-                ),
+      body: _isCloseFriends
+          ? list
+          : _loading
+              ? const LoadingState()
+              : _error != null
+                  ? ErrorStateView(error: _error!, onRetry: _load)
+                  : list,
     );
   }
 
@@ -309,7 +423,7 @@ class _OwnListScreenState extends State<OwnListScreen> {
 /// people through `GET /search/users` (already gated per candidate by searchability and blocks) and lets the
 /// add itself decide: a non-friend is refused with `NOT_A_FRIEND` on `targetId`, which the row says plainly.
 class _AddCloseFriends extends StatefulWidget {
-  const _AddCloseFriends({required this.onAdded});
+  const _AddCloseFriends({super.key, required this.onAdded});
 
   final Future<void> Function() onAdded;
 

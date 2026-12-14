@@ -146,6 +146,90 @@ class SocialService {
   Future<OwnListPage> closeFriends({GraphCursor? after, int limit = ownListPageSize}) =>
       _ownList('/api/v1/graph/close-friends', after, limit);
 
+  /// An exact private Close Friends page. A partial or invalid page is not an empty/last page.
+  Future<OwnListPage?> readOwnCloseFriends({GraphCursor? after}) async {
+    final uri = Uri(
+      path: '/api/v1/graph/close-friends',
+      queryParameters: {
+        'limit': ownListPageSize.toString(),
+        if (after != null) 'before': after.before.toUtc().toIso8601String(),
+        if (after != null) 'beforeId': after.beforeId,
+      },
+    );
+    try {
+      var complete = false;
+      final payload = await _api.readExactSession(
+        uri.toString(),
+        onHeaders: (headers) {
+          final type = headers['content-type'];
+          complete = type != null &&
+              !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() == 'application/json' &&
+              !headers.containsKey('content-range') &&
+              !headers.containsKey('x-next-cursor');
+        },
+      );
+      if (!complete || payload is! List || payload.length > ownListPageSize) return null;
+
+      final seen = <String>{};
+      final rows = <OwnListEntry>[];
+      var boundary = after;
+      for (final item in payload) {
+        if (item is! Map<String, dynamic>) return null;
+        final id = item['userId'];
+        final handle = item['handle'];
+        final name = item['displayName'];
+        final since = _closeFriendsTimestamp(item['since']);
+        if (id is! String ||
+            !_closeFriendsId.hasMatch(id) ||
+            !seen.add(id) ||
+            since == null ||
+            (handle != null && (handle is! String || !_closeFriendsHandle.hasMatch(handle))) ||
+            (name != null && (name is! String || handle == null))) {
+          return null;
+        }
+        // PostgreSQL keyset uses newest (instant, UUID) first; a row cannot be
+        // at or ahead of the supplied cursor, including tied timestamps.
+        if (boundary != null &&
+            (since.isAfter(boundary.before) ||
+                (since.isAtSameMomentAs(boundary.before) && id.compareTo(boundary.beforeId) >= 0))) {
+          return null;
+        }
+        rows.add(OwnListEntry(
+          userId: id,
+          handle: handle as String?,
+          displayName: name as String?,
+          since: since,
+        ));
+        boundary = GraphCursor(before: since, beforeId: id);
+      }
+      return OwnListPage.of(List.unmodifiable(rows), ownListPageSize);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static final _closeFriendsId = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+  static final _closeFriendsHandle = RegExp(r'^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$');
+  static final _closeFriendsUtc =
+      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$');
+
+  static DateTime? _closeFriendsTimestamp(Object? raw) {
+    if (raw is! String) return null;
+    final parsed = _closeFriendsUtc.firstMatch(raw);
+    if (parsed == null) return null;
+    final fraction = parsed.group(1) ?? '';
+    // The native row is read from PostgreSQL's microsecond timestamp. Never
+    // silently truncate true extra precision when returning that row as a cursor.
+    if (fraction.length > 6 && fraction.substring(6).contains(RegExp(r'[1-9]'))) return null;
+    final date = DateTime.tryParse(raw);
+    return date != null && date.toIso8601String().substring(0, 19) == raw.substring(0, 19)
+        ? date
+        : null;
+  }
+
   /// One page of any of the three, by kind.
   Future<OwnListPage> ownList(OwnListKind kind, {GraphCursor? after, int limit = ownListPageSize}) =>
       switch (kind) {

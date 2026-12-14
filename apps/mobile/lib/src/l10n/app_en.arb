@@ -1388,6 +1388,7 @@
   "closeFriendsLead": "Posts and stories you share with close friends are shown only to the people here. Nobody is told they’re on this list.",
   "closeFriendsEmptyTitle": "No close friends yet",
   "closeFriendsEmptyBody": "Search above for friends to add.",
+  "closeFriendsReadUnavailable": "Your close friends list couldn’t be checked.",
   "closeFriendsRemoveTitle": "Remove {name} from close friends?",
   "@closeFriendsRemoveTitle": {
     "placeholders": {

@@ -798,6 +798,7 @@
   "closeFriendsLead": "تظهر المنشورات والقصص التي تشاركها مع الأصدقاء المقرّبين للأشخاص المدرجين هنا فقط. ولا يتم إخبار أحد بأنه في هذه القائمة.",
   "closeFriendsEmptyTitle": "لا يوجد أصدقاء مقرّبون بعد",
   "closeFriendsEmptyBody": "ابحث في الأعلى عن أصدقاء لإضافتهم.",
+  "closeFriendsReadUnavailable": "تعذّر التحقق من قائمة أصدقائك المقرّبين.",
   "closeFriendsRemoveTitle": "إزالة {name} من الأصدقاء المقرّبين؟",
   "closeFriendsRemoveBody": "لن يروا من الآن أي شيء تشاركه مع الأصدقاء المقرّبين. ولا يتم إخبارهم.",
   "closeFriendsRemoved": "تمت إزالة {name} من الأصدقاء المقرّبين",
