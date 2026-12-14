@@ -147,6 +147,39 @@ The deploy role (not created by this Terraform — one per account, created once
 - cross-account production: the staging registry's `pull_principal_arns` must include the production
   deploy role, so the promotion can read the staging manifests.
 
+### Optional offline evidence check for synthetic staging
+
+`scripts/deploy/verify_staging_release_evidence.py` checks the completeness of an operator's private
+evidence pack for one exact `main` push. It does not fetch records, read credentials, deploy,
+validate the authenticity of supplied records, replace CI, or approve production. A skipped
+deployment or optional staging browser job is not completion evidence.
+
+Build the manifest privately from first-party records. Do not include keys, passwords, production
+data, raw logs, connection strings, backup contents, or customer identifiers.
+
+- `schemaVersion: 1`, `scope: "synthetic-staging"`, and the full `commit` SHA.
+- `ciRun`, `apiContractRun`, and `deployRun`: workflow-run metadata from GitHub Actions. For
+  `deployJobs`, put the exact attempt jobs endpoint (path only, no query) in `endpoint` and its raw
+  job records in `jobs`. The checker requires successful six-image builds, `Deploy staging`, the
+  staging smoke step and `Staging browser check`; it does not require production to have started.
+- `images`: keys `api`, `realtime`, `workers`, `web`, `admin`, and `creator-studio`. For each, record
+  `commit`, `deployRunId`, `runAttempt`, `platform` (`linux/arm64`), `builtDigest` and `stagedDigest`.
+  Compare the same platform manifest digest from the immutable build and observed running staging
+  tasks, not a tag or an OCI index digest against its child manifest.
+- `privateRestore`: `scope: "private-synthetic-staging"`, `source`, `reportSha256` (lowercase hash of
+  the private `restore-drill.sh --report` file) and operator-confirmed `deletionConfirmed: true`.
+  Use an actual private synthetic restore with nonempty core SQL checks and separately verify that
+  the disposable instance was deleted (not `--keep`). Do not infer achieved RPO or application RTO
+  from this report. Keep both input files private.
+
+```bash
+python3 -I scripts/deploy/verify_staging_release_evidence.py --commit "$EXPECTED_MAIN_SHA" \
+  --staging-source "$EXPECTED_SYNTHETIC_DB" --manifest "$PRIVATE_MANIFEST" \
+  --restore-report "$PRIVATE_RESTORE_REPORT"
+```
+
+Offline test: `python3 -m unittest discover -s scripts/deploy -p test_staging_release_evidence.py`.
+
 ## 3. Migration discipline
 
 **Every migration must be safe to run while the previous version is still serving traffic**, because
