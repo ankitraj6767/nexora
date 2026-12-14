@@ -82,9 +82,15 @@ class AccountService {
         type.split(';').first.trim().toLowerCase() == 'application/json';
   }
 
-  /// Ends one session immediately, rather than at its natural expiry.
-  Future<void> revokeSession(String sessionId) =>
-      _api.delete('/api/v1/auth/sessions/${Uri.encodeComponent(sessionId)}');
+  /// Ends one named session. Only the native HTTP 204 confirms the result.
+  Future<bool> revokeSession(String sessionId) async {
+    if (!_sessionUuid.hasMatch(sessionId)) return false;
+    try {
+      return await _api.deleteExactSessionNoContent('/api/v1/auth/sessions/$sessionId');
+    } on ApiException {
+      return false;
+    }
+  }
 
   /// Ends every session but this one. Null means the exact native outcome was not confirmed.
   Future<int?> revokeOtherSessions() async {

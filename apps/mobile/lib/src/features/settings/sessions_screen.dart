@@ -21,6 +21,8 @@ class SessionsScreen extends StatefulWidget {
   State<SessionsScreen> createState() => _SessionsScreenState();
 }
 
+typedef _DeviceScope = ({Services services, String userId, int epoch});
+
 class _SessionsScreenState extends State<SessionsScreen> {
   List<SessionInfo> _sessions = const [];
   Object? _error;
@@ -28,6 +30,8 @@ class _SessionsScreenState extends State<SessionsScreen> {
   final _busy = <String>{};
   bool _revokingOthers = false;
   int? _unconfirmedEpoch;
+  _DeviceScope? _namedListScope;
+  _DeviceScope? _namedUnconfirmed;
   bool _recoveringDevices = false;
 
   @override
@@ -36,15 +40,34 @@ class _SessionsScreenState extends State<SessionsScreen> {
     _load();
   }
 
+  _DeviceScope? _sessionScope(Services services) {
+    final userId = services.session.me?.userId;
+    if (userId == null ||
+        services.session.status != AuthStatus.signedIn ||
+        !services.session.isValidated ||
+        !services.api.hasSession) {
+      return null;
+    }
+    return (services: services, userId: userId, epoch: services.api.credentialEpoch);
+  }
+
+  bool _unconfirmedFor(Services services) =>
+      _unconfirmedEpoch == services.api.credentialEpoch ||
+      (_namedUnconfirmed != null && _namedUnconfirmed == _sessionScope(services));
+
   Future<void> _load() async {
+    final services = NexoraScope.of(context);
+    final scope = _sessionScope(services);
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final sessions = await NexoraScope.of(context).account.sessions();
+      final sessions = await services.account.sessions();
       if (!mounted) return;
       setState(() {
+        // Record provenance for a named revoke without changing the normal list or bulk result.
+        _namedListScope = scope == _sessionScope(services) ? scope : null;
         _sessions = sessions;
         _loading = false;
       });
@@ -58,24 +81,55 @@ class _SessionsScreenState extends State<SessionsScreen> {
   }
 
   Future<void> _revoke(SessionInfo session) async {
-    if (_revokingOthers || _busy.contains(session.sessionId)) return;
-    final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.sessionsScreenEndTitle,
-      message: l10n.sessionsScreenEndBody(session.deviceLabel),
-      confirmLabel: l10n.sessionsScreenEndConfirm,
-      cancelLabel: l10n.actionCancel,
-    );
-    if (!ok || !mounted || _revokingOthers || _busy.contains(session.sessionId)) return;
+    final services = NexoraScope.of(context);
+    final scope = _sessionScope(services);
+    if (scope == null ||
+        scope != _namedListScope ||
+        session.current ||
+        _loading ||
+        _error != null ||
+        _revokingOthers ||
+        _recoveringDevices ||
+        _busy.isNotEmpty ||
+        _unconfirmedFor(services)) {
+      return;
+    }
+    final currentDevices = _sessions.where((device) => device.current);
+    if (currentDevices.length != 1 || currentDevices.single.sessionId == session.sessionId) return;
+    final currentId = currentDevices.single.sessionId;
 
+    bool exactSelection() =>
+        mounted &&
+        identical(services, NexoraScope.of(context)) &&
+        scope == _sessionScope(services) &&
+        scope == _namedListScope &&
+        _sessions.where((device) => device.current).length == 1 &&
+        _sessions.any((device) => device.current && device.sessionId == currentId) &&
+        _sessions.where((device) => device.sessionId == session.sessionId).length == 1 &&
+        _sessions.any((device) => !device.current && device.sessionId == session.sessionId);
+    if (!exactSelection()) return;
+
+    final l10n = L10n.of(context);
     setState(() => _busy.add(session.sessionId));
     try {
-      await NexoraScope.of(context).account.revokeSession(session.sessionId);
-      await _load();
-      if (mounted) showMessage(context, l10n.sessionsScreenEnded);
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      final ok = await confirmDestructive(
+        context,
+        title: l10n.sessionsScreenEndTitle,
+        message: l10n.sessionsScreenEndBody(session.deviceLabel),
+        confirmLabel: l10n.sessionsScreenEndConfirm,
+        cancelLabel: l10n.actionCancel,
+      );
+      if (!ok || !exactSelection()) return;
+      final confirmed = await services.account.revokeSession(session.sessionId);
+      if (!mounted || !exactSelection()) return;
+      if (!confirmed) {
+        setState(() => _namedUnconfirmed = scope);
+        return;
+      }
+      setState(() {
+        _sessions = _sessions.where((device) => device.sessionId != session.sessionId).toList();
+      });
+      showMessage(context, l10n.sessionsScreenEnded);
     } finally {
       if (mounted) setState(() => _busy.remove(session.sessionId));
     }
@@ -85,7 +139,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
     if (_revokingOthers || _recoveringDevices || _busy.isNotEmpty) return;
     final services = NexoraScope.of(context);
     final epoch = services.api.credentialEpoch;
-    if (_unconfirmedEpoch == epoch || _sessions.where((device) => device.current).length != 1) return;
+    if (_unconfirmedFor(services) || _sessions.where((device) => device.current).length != 1) return;
     final userId = services.session.me?.userId;
     bool current() =>
         mounted &&
@@ -131,10 +185,10 @@ class _SessionsScreenState extends State<SessionsScreen> {
   }
 
   Future<void> _refreshDevices() async {
-    if (_revokingOthers || _recoveringDevices) return;
+    if (_revokingOthers || _recoveringDevices || _busy.isNotEmpty) return;
     final services = NexoraScope.of(context);
     final epoch = services.api.credentialEpoch;
-    if (_unconfirmedEpoch != epoch) {
+    if (!_unconfirmedFor(services)) {
       await _load();
       return;
     }
@@ -146,7 +200,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
         services.session.isValidated &&
         services.api.hasSession &&
         services.api.credentialEpoch == epoch &&
-        _unconfirmedEpoch == epoch &&
+        _unconfirmedFor(services) &&
         userId != null &&
         userId == services.session.me?.userId;
     if (!current()) return;
@@ -160,7 +214,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
       if (!current() || devices == null) return;
       setState(() {
         _sessions = devices;
+        _namedListScope = _sessionScope(services);
         _unconfirmedEpoch = null;
+        _namedUnconfirmed = null;
       });
     } finally {
       if (mounted) setState(() => _recoveringDevices = false);
@@ -172,7 +228,10 @@ class _SessionsScreenState extends State<SessionsScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final others = _sessions.where((session) => !session.current).length;
-    final unconfirmed = _unconfirmedEpoch == NexoraScope.of(context).api.credentialEpoch;
+    final services = NexoraScope.of(context);
+    final unconfirmed = _unconfirmedFor(services);
+    final scope = _sessionScope(services);
+    final canEndNamed = scope != null && scope == _namedListScope && _busy.isEmpty;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsSessions)),
@@ -232,7 +291,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                                           height: 18,
                                           child: CircularProgressIndicator(strokeWidth: 2))
                                       : IconButton(
-                                          onPressed: _revokingOthers || unconfirmed
+                                          onPressed: _revokingOthers || _recoveringDevices || unconfirmed || !canEndNamed
                                               ? null
                                               : () => _revoke(session),
                                           icon: const Icon(Icons.logout),
