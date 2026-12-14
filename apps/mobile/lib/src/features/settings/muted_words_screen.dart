@@ -30,11 +30,15 @@ class MutedWordsScreen extends StatefulWidget {
   State<MutedWordsScreen> createState() => _MutedWordsScreenState();
 }
 
+typedef _MutedWordsScope = ({Services services, String actor, int epoch});
+
 class _MutedWordsScreenState extends State<MutedWordsScreen> {
   final _input = TextEditingController();
   List<MutedKeyword> _keywords = const [];
   Object? _error;
   bool _loading = true;
+  bool _reading = false;
+  _MutedWordsScope? _readScope;
   bool _adding = false;
   int _draftRevision = 0;
   String? _fieldError;
@@ -56,24 +60,67 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
     super.dispose();
   }
 
+  static final _unavailable = StateError('Muted words could not be confirmed');
+
+  _MutedWordsScope? _currentScope(Services services) {
+    final actor = services.session.me?.userId;
+    if (actor == null ||
+        services.session.status != AuthStatus.signedIn ||
+        !services.session.isValidated ||
+        !services.api.hasSession) {
+      return null;
+    }
+    return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+  }
+
+  bool _canShowDraft(_MutedWordsScope? current) =>
+      current != null &&
+      _readScope?.actor == current.actor &&
+      identical(_readScope?.services, current.services);
+
+  bool _isExactRead(_MutedWordsScope? current) =>
+      !_loading && _error == null && _readScope != null && _readScope == current;
+
   Future<void> _load() async {
+    if (_reading || _adding || _removing.isNotEmpty) return;
+    final services = NexoraScope.of(context);
+    final scope = _currentScope(services);
+    _reading = true;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final keywords = await NexoraScope.of(context).social.mutedKeywords();
+      final keywords = scope == null ? null : await services.social.mutedKeywords();
       if (!mounted) return;
+      if (keywords == null || scope != _currentScope(NexoraScope.of(context))) {
+        setState(() {
+          _error = _unavailable;
+          _loading = false;
+        });
+        return;
+      }
       setState(() {
+        if (!_canShowDraft(scope)) {
+          _input.clear();
+          _fieldError = null;
+          _scope = MuteScope.all;
+          _days = null;
+          _draftRevision++;
+        }
+        _readScope = scope;
         _keywords = keywords;
         _loading = false;
       });
     } catch (error) {
       if (!mounted) return;
+      final current = scope != null && scope == _currentScope(NexoraScope.of(context));
       setState(() {
-        _error = error;
+        _error = current && error is ApiException && error.isNetwork ? error : _unavailable;
         _loading = false;
       });
+    } finally {
+      _reading = false;
     }
   }
 
@@ -184,13 +231,15 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final current = _currentScope(NexoraScope.of(context));
+    final verified = _isExactRead(current);
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.mutedWordsTitle)),
       body: _loading
           ? const LoadingState()
-          : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
+          : !_canShowDraft(current)
+              ? ErrorStateView(error: _error ?? _unavailable, onRetry: _load)
               : RefreshIndicator(
                   onRefresh: _load,
                   child: ListView(
@@ -205,7 +254,9 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                         key: const Key('muted-words-input'),
                         controller: _input,
                         textInputAction: TextInputAction.done,
-                        onSubmitted: (_) => _add(),
+                        onSubmitted: (_) {
+                          if (_isExactRead(_currentScope(NexoraScope.of(context)))) _add();
+                        },
                         onChanged: _textEdited,
                         decoration: InputDecoration(
                           labelText: l10n.mutedWordsAddLabel,
@@ -252,12 +303,18 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                         alignment: AlignmentDirectional.centerEnd,
                         child: FilledButton(
                           key: const Key('muted-words-add'),
-                          onPressed: _adding ? null : _add,
+                          onPressed: _adding || !verified
+                              ? null
+                              : () {
+                                  if (_isExactRead(_currentScope(NexoraScope.of(context)))) _add();
+                                },
                           child: Text(_adding ? l10n.mutedWordsAdding : l10n.mutedWordsAdd),
                         ),
                       ),
                       const SizedBox(height: Space.x24),
-                      if (_keywords.isEmpty)
+                      if (!verified)
+                        ErrorStateView(error: _error ?? _unavailable, onRetry: _load)
+                      else if (_keywords.isEmpty)
                         EmptyStateView(
                           title: l10n.mutedWordsEmptyTitle,
                           message: l10n.mutedWordsEmptyBody,
@@ -284,7 +341,11 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                                     height: 18,
                                     child: CircularProgressIndicator(strokeWidth: 2))
                                 : OutlinedButton(
-                                    onPressed: () => _remove(keyword),
+                                    onPressed: () {
+                                      if (_isExactRead(_currentScope(NexoraScope.of(context)))) {
+                                        _remove(keyword);
+                                      }
+                                    },
                                     style: OutlinedButton.styleFrom(
                                       minimumSize: const Size(0, 34),
                                       padding: const EdgeInsets.symmetric(horizontal: Space.x12),

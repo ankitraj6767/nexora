@@ -181,9 +181,62 @@ class SocialService {
   // ---------------------------------------------------------- muted keywords
 
   /// The caller's muted words, phrases and hashtags, newest first.
-  Future<List<MutedKeyword>> mutedKeywords() async {
-    final json = await _api.get('/api/v1/graph/muted-keywords');
-    return _array(json).map(MutedKeyword.fromJson).toList(growable: false);
+  Future<List<MutedKeyword>?> mutedKeywords() async {
+    try {
+      var completeJson = false;
+      final result = await _api.readExactSession(
+        '/api/v1/graph/muted-keywords',
+        onHeaders: (headers) {
+          final type = headers['content-type'];
+          completeJson = !headers.containsKey('content-range') &&
+              !headers.containsKey('x-next-cursor') &&
+              type != null &&
+              !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() == 'application/json';
+        },
+      );
+      if (!completeJson || result is! List) return null;
+      final words = <MutedKeyword>[];
+      final seen = <String>{};
+      for (final row in result) {
+        if (row is! Map<String, dynamic>) return null;
+        final keyword = row['keyword'];
+        final wire = row['scope'];
+        final created = _mutedKeywordInstant(row['createdAt']);
+        final rawExpiry = row['expiresAt'];
+        final expiry = _mutedKeywordInstant(rawExpiry);
+        if (keyword is! String ||
+            keyword.trim().isEmpty ||
+            !seen.add(keyword) ||
+            wire is! String ||
+            !MuteScope.values.any((value) => value.wire == wire) ||
+            created == null ||
+            (rawExpiry != null && (expiry == null || !expiry.isAfter(created)))) {
+          return null;
+        }
+        words.add(MutedKeyword(
+          keyword: keyword,
+          scope: MuteScope.fromWire(wire),
+          createdAt: created,
+          expiresAt: expiry,
+        ));
+      }
+      return List.unmodifiable(words);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static final _mutedKeywordUtc =
+      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+
+  static DateTime? _mutedKeywordInstant(Object? raw) {
+    if (raw is! String || !_mutedKeywordUtc.hasMatch(raw)) return null;
+    final parsed = DateTime.tryParse(raw);
+    return parsed != null &&
+            parsed.toIso8601String().substring(0, 19) == raw.substring(0, 19)
+        ? parsed
+        : null;
   }
 
   /// Mutes [keyword] (a word, phrase or `#hashtag`); re-muting replaces its scope and expiry. [days] null is
