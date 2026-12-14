@@ -18,7 +18,7 @@ Map<String, Object?> limitedStatus() => {
       ],
       'notices': [
         {
-          'decisionId': 'd-1',
+          'decisionId': '019b9b68-71b1-7a3b-8dd1-40d3a9c41001',
           'appealable': true,
           'reason': 'Spam in comments',
           'policyRule': 'SPAM.1',
@@ -38,13 +38,13 @@ void main() {
         ..on('POST', '/api/v1/appeals', (request) {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           appeals.add({
-            'appealId': 'ap-1',
+            'appealId': '019b9b68-71b1-7a3b-8dd1-40d3a9c41002',
             'decisionId': body['decisionId'],
             'status': 'RECEIVED',
             'createdAt': '2026-09-02T00:00:00Z',
             'slaDeadline': '2026-09-09T00:00:00Z',
           });
-          return {'appealId': 'ap-1', 'slaDeadline': '2026-09-09T00:00:00Z'};
+          return {'appealId': '019b9b68-71b1-7a3b-8dd1-40d3a9c41002', 'slaDeadline': '2026-09-09T00:00:00Z'};
         });
       await harness.boot();
       final l10n = await english();
@@ -62,7 +62,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final body = jsonDecode(harness.backend.calls('POST', '/api/v1/appeals').single.body);
-      expect(body, {'decisionId': 'd-1', 'statement': 'It was a link to my own shop.'});
+      expect(body, {'decisionId': '019b9b68-71b1-7a3b-8dd1-40d3a9c41001', 'statement': 'It was a link to my own shop.'});
       // One appeal per decision: the button is replaced by the appeal's status.
       expect(find.text(l10n.appealAction), findsNothing);
       expect(find.text(l10n.appealStatusReceived), findsWidgets);

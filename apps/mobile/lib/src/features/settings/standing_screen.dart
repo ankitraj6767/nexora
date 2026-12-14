@@ -5,6 +5,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/appeal.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
@@ -25,9 +26,15 @@ class StandingScreen extends StatefulWidget {
   State<StandingScreen> createState() => _StandingScreenState();
 }
 
+typedef _StandingScope = ({Services services, String actor, int epoch});
+
 class _StandingScreenState extends State<StandingScreen> {
   AccountStatus? _status;
-  List<Appeal> _appeals = const [];
+  OwnAppealHistory? _appeals;
+  _StandingScope? _loadedScope;
+  _StandingScope? _errorScope;
+  int _loadGeneration = 0;
+  bool _appealsLoading = false;
   Object? _error;
   bool _loading = true;
 
@@ -37,35 +44,75 @@ class _StandingScreenState extends State<StandingScreen> {
     _load();
   }
 
+  _StandingScope? _scope() {
+    final services = NexoraScope.of(context);
+    final actor = services.session.me?.userId;
+    if (actor == null ||
+        !services.session.isValidated ||
+        services.session.status != AuthStatus.signedIn ||
+        !services.api.hasSession) {
+      return null;
+    }
+    return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+  }
+
   Future<void> _load() async {
+    final scope = _scope();
+    final generation = ++_loadGeneration;
     setState(() {
-      _loading = true;
+      _loading = scope != null;
+      _appealsLoading = false;
+      _status = null;
+      _appeals = null;
+      _loadedScope = null;
+      _errorScope = null;
       _error = null;
     });
-    final services = NexoraScope.of(context);
+    if (scope == null) return;
+
     try {
-      final results = await Future.wait<Object>([
-        services.account.status(),
-        // The list is secondary: a failure to load it must not hide the standing itself.
-        services.moderation.myAppeals().catchError((_) => const <Appeal>[]),
+      final results = await Future.wait<Object?>([
+        scope.services.account.status(),
+        scope.services.moderation.ownAppealHistory(),
       ]);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
+      final current = _scope();
       setState(() {
-        _status = results[0] as AccountStatus;
-        _appeals = results[1] as List<Appeal>;
         _loading = false;
+        if (scope != current) return;
+        _status = results[0] as AccountStatus;
+        _appeals = results[1] as OwnAppealHistory?;
+        _loadedScope = scope;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
+      final current = _scope();
       setState(() {
-        _error = error;
+        if (scope == current) {
+          _error = error;
+          _errorScope = scope;
+        }
         _loading = false;
       });
     }
   }
 
-  Appeal? _appealFor(String? decisionId) =>
-      decisionId == null ? null : _appeals.where((a) => a.decisionId == decisionId).firstOrNull;
+  Future<void> _retryAppeals() async {
+    final scope = _scope();
+    if (_appealsLoading || scope == null || scope != _loadedScope) return;
+    final generation = ++_loadGeneration;
+    setState(() {
+      _appealsLoading = true;
+      _appeals = null;
+    });
+    final history = await scope.services.moderation.ownAppealHistory();
+    if (!mounted || generation != _loadGeneration) return;
+    final current = _scope();
+    setState(() {
+      _appealsLoading = false;
+      if (scope == current) _appeals = history;
+    });
+  }
 
   Future<void> _appeal(EnforcementNotice notice) async {
     final filed = await showModalBottomSheet<FiledAppeal>(
@@ -85,15 +132,24 @@ class _StandingScreenState extends State<StandingScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: NexoraScope.of(context).session,
+        builder: (context, _) => _content(context),
+      );
+
+  Widget _content(BuildContext context) {
     final l10n = L10n.of(context);
-    final status = _status;
+    final current = _scope();
+    final currentView = current != null && current == _loadedScope;
+    final status = currentView ? _status : null;
+    final history = currentView ? _appeals : null;
+    final error = current == _errorScope ? _error : null;
     return Scaffold(
       appBar: AppBar(title: Text(l10n.standingTitle)),
       body: _loading
           ? const LoadingState()
-          : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
+          : error != null
+              ? ErrorStateView(error: error, onRetry: _load)
               : RefreshIndicator(
                   onRefresh: _load,
                   child: ListView(
@@ -104,19 +160,42 @@ class _StandingScreenState extends State<StandingScreen> {
                         SettingsSection(
                           title: l10n.standingDecisions,
                           children: [
-                            for (final notice in status.notices) _notice(context, notice),
+                            for (final notice in status.notices) _notice(context, notice, history),
                           ],
                         ),
                       SettingsSection(
                         title: l10n.appealsTitle,
                         children: [
-                          if (_appeals.isEmpty)
+                          if (_appealsLoading && currentView)
+                            const LinearProgressIndicator()
+                          else if (history == null)
+                            Padding(
+                              padding: const EdgeInsets.all(Space.x16),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(l10n.appealsReadUnavailable),
+                                  TextButton(
+                                    key: const Key('own-appeals-retry'),
+                                    onPressed: currentView ? _retryAppeals : _load,
+                                    child: Text(l10n.actionRetry),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (history.rows.isEmpty)
                             ListTile(
                               title: Text(l10n.appealsNone),
                               subtitle: Text(l10n.appealsNoneBody),
                             )
-                          else
-                            for (final appeal in _appeals) _AppealTile(appeal: appeal),
+                          else ...[
+                            if (history.mayHaveOlder)
+                              Padding(
+                                padding: const EdgeInsets.all(Space.x16),
+                                child: Text(l10n.appealsRecentOnly),
+                              ),
+                            for (final appeal in history.rows) _AppealTile(appeal: appeal),
+                          ],
                         ],
                       ),
                     ],
@@ -182,11 +261,17 @@ class _StandingScreenState extends State<StandingScreen> {
     );
   }
 
-  Widget _notice(BuildContext context, EnforcementNotice notice) {
+  Widget _notice(
+    BuildContext context,
+    EnforcementNotice notice,
+    OwnAppealHistory? history,
+  ) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final existing = _appealFor(notice.decisionId);
+    final existing = history?.rows.where((row) => row.decisionId == notice.decisionId).firstOrNull;
     final canAppeal = notice.appealable && notice.decisionId != null && existing == null;
+    final priorAppealUnverified = canAppeal && (history == null || history.mayHaveOlder);
+    final displayedScope = _loadedScope;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x12),
@@ -213,14 +298,22 @@ class _StandingScreenState extends State<StandingScreen> {
               color: existing.reversed ? colors.success : colors.accentText,
               background: existing.reversed ? colors.successSubtle : colors.accentSubtle,
             )
-          else if (canAppeal)
+          else if (canAppeal) ...[
+            if (priorAppealUnverified)
+              Text(l10n.appealDecisionHistoryUnverified),
             OutlinedButton.icon(
-              onPressed: () => _appeal(notice),
+              onPressed: () {
+                if (displayedScope != null &&
+                    displayedScope == _loadedScope &&
+                    displayedScope == _scope()) {
+                  _appeal(notice);
+                }
+              },
               style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
               icon: const Icon(Icons.how_to_vote_outlined, size: 18),
               label: Text(l10n.appealAction),
-            )
-          else
+            ),
+          ] else
             // Said rather than hidden: somebody looking for the Appeal button deserves to know it is not
             // missing by accident.
             Text(l10n.appealNotAvailable, style: TextStyle(color: colors.textSubtle, fontSize: 12)),

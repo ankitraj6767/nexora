@@ -730,6 +730,89 @@ class ModerationService {
     return FiledAppeal.fromJson(json as Map<String, dynamic>);
   }
 
+  /// The signed-in account's ordinary first appeal-history slice. Unknown is not empty.
+  Future<OwnAppealHistory?> ownAppealHistory() async {
+    const limit = 20;
+    try {
+      var complete = false;
+      final payload = await _api.readExactSession(
+        '/api/v1/appeals?limit=$limit',
+        onHeaders: (headers) => complete =
+            _appealJson(headers) &&
+            !headers.containsKey('x-next-cursor'),
+      );
+      if (!complete || payload is! List || payload.length > limit) return null;
+      final appealIds = <String>{};
+      final decisionIds = <String>{};
+      final rows = <Appeal>[];
+      for (final row in payload) {
+        if (row is! Map<String, dynamic>) return null;
+        final appeal = row['appealId'];
+        final decision = row['decisionId'];
+        final status = row['status'];
+        final outcome = row['outcome'];
+        final note = row['outcomeNote'];
+        final created = _appealInstant(row['createdAt']);
+        final deadline = _appealInstant(row['slaDeadline']);
+        final decided = _appealInstant(row['decidedAt']);
+        if (appeal is! String ||
+            !_appealUuid.hasMatch(appeal) ||
+            !appealIds.add(appeal) ||
+            decision is! String ||
+            !_appealUuid.hasMatch(decision) ||
+            !decisionIds.add(decision) ||
+            (status != 'RECEIVED' && status != 'IN_REVIEW' && status != 'DECIDED') ||
+            (note != null && note is! String) ||
+            created == null ||
+            deadline == null ||
+            (status == 'DECIDED'
+                ? decided == null ||
+                    (outcome != 'UPHELD' && outcome != 'OVERTURNED' &&
+                        outcome != 'MODIFIED' && outcome != 'INVALID')
+                : outcome != null || note != null || row['decidedAt'] != null)) {
+          return null;
+        }
+        rows.add(Appeal(
+          appealId: appeal,
+          decisionId: decision,
+          status: status as String,
+          outcome: outcome as String?,
+          outcomeNote: note as String?,
+          createdAt: created,
+          slaDeadline: deadline,
+          decidedAt: decided,
+        ));
+      }
+      return OwnAppealHistory(rows: List.unmodifiable(rows), mayHaveOlder: rows.length == limit);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static bool _appealJson(Map<String, String> headers) {
+    final type = headers['content-type'];
+    return !headers.containsKey('content-range') &&
+        type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json';
+  }
+
+  static final _appealUuid = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
+  static final _appealInstantPattern =
+      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+
+  static DateTime? _appealInstant(Object? value) {
+    if (value is! String || !_appealInstantPattern.hasMatch(value)) return null;
+    final instant = DateTime.tryParse(value);
+    return instant != null &&
+            instant.toIso8601String().substring(0, 19) == value.substring(0, 19)
+        ? instant
+        : null;
+  }
+
   /// The caller's own appeals, newest first.
   Future<List<Appeal>> myAppeals({int limit = 20}) async {
     final json = await _api.get('/api/v1/appeals', query: {'limit': limit});

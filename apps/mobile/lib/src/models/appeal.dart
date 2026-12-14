@@ -41,6 +41,14 @@ class Appeal {
       );
 }
 
+/// One verified native first slice. A full slice cannot establish absence of an older appeal.
+class OwnAppealHistory {
+  const OwnAppealHistory({required this.rows, required this.mayHaveOlder});
+
+  final List<Appeal> rows;
+  final bool mayHaveOlder;
+}
+
 /// The answer to filing an appeal — the API's `Filed`.
 class FiledAppeal {
   const FiledAppeal({required this.appealId, this.slaDeadline});
