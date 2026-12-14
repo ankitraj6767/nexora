@@ -165,12 +165,15 @@ test.describe('post edit', () => {
     const post = await create(original);
     const other = await create(otherText);
     await signIn(page, author);
+    // App Router transitions can briefly keep a hidden copy of the streamed post in the DOM.
+    const visibleText = (text: string | RegExp) =>
+      page.getByText(text, { exact: typeof text === 'string' }).filter({ visible: true });
     const visit = await page.goto(`/p/${post.id}`);
     expect(visit?.ok()).toBe(true);
-    await expect(page.getByText(original, { exact: true })).toBeVisible();
+    await expect(visibleText(original)).toBeVisible();
     const thread = page.getByRole('main').locator('section[aria-labelledby="comments-heading"]');
     await expect(thread).toBeVisible();
-    await expect(page.getByText(/^edited/)).toHaveCount(0);
+    await expect(visibleText(/^edited/)).toHaveCount(0);
     const target = new URL(page.url());
     expect(local(target)).toBe(true);
     expect(target.pathname).toBe(`/p/${post.id}`);
@@ -266,10 +269,10 @@ test.describe('post edit', () => {
           feeling: 'GRATEFUL',
         }),
       ).toBe(true);
-      await expect(page.getByText(revised, { exact: true })).toBeVisible();
-      await expect(page.getByText(original, { exact: true })).toHaveCount(0);
-      await expect(page.getByText(/feeling grateful · at Pune/)).toBeVisible();
-      await expect(page.getByText(/^edited/)).toBeVisible();
+      await expect(visibleText(revised)).toBeVisible();
+      await expect(visibleText(original)).toHaveCount(0);
+      await expect(visibleText(/feeling grateful · at Pune/)).toBeVisible();
+      await expect(visibleText(/^edited/)).toBeVisible();
 
       // The real post page supplies the comment thread. A newly created fictional marker on this
       // exact post is a positive UI witness for fresh server data, not another browser navigation.
@@ -296,7 +299,7 @@ test.describe('post edit', () => {
         .poll(() => continuedReads.has(refresh.request()), { timeout: 15_000 })
         .toBe(true);
       await expect(thread.getByText(marker, { exact: true })).toBeVisible();
-      await expect(page.getByText(revised, { exact: true })).toBeVisible();
+      await expect(visibleText(revised)).toBeVisible();
       expect(await read()).toMatchObject({ id: post.id, isOwn: true, editedAt: saved.editedAt });
       expect(actions).toBe(1);
     } finally {
@@ -308,9 +311,9 @@ test.describe('post edit', () => {
     }
 
     await page.goto(`/p/${other.id}`);
-    await expect(page.getByText(otherText, { exact: true })).toBeVisible();
-    await expect(page.getByText(marker, { exact: true })).toHaveCount(0);
-    await expect(page.getByText(revised, { exact: true })).toHaveCount(0);
-    await expect(page.getByText(/^edited/)).toHaveCount(0);
+    await expect(visibleText(otherText)).toBeVisible();
+    await expect(visibleText(marker)).toHaveCount(0);
+    await expect(visibleText(revised)).toHaveCount(0);
+    await expect(visibleText(/^edited/)).toHaveCount(0);
   });
 });
