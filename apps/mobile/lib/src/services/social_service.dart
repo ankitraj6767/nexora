@@ -74,6 +74,61 @@ class SocialService {
     return _array(json).map(FollowRequest.fromJson).toList(growable: false);
   }
 
+  /// One authorized first window of the current caller's pending follows.
+  /// This producer has no stable tied-timestamp continuation contract.
+  Future<List<FollowRequest>?> readOwnFollowRequests(String actor) async {
+    const limit = 30;
+    try {
+      var whole = false;
+      final body = await _api.readExactSession(
+        '/api/v1/graph/follow-requests?limit=$limit',
+        onHeaders: (headers) => whole = _wholeFollowRequestJson(headers),
+      );
+      if (!whole || body is! List || body.length > limit) return null;
+      final requestIds = <String>{};
+      final users = <String>{};
+      final rows = <FollowRequest>[];
+      DateTime? previous;
+      for (final row in body) {
+        if (row is! Map<String, dynamic>) return null;
+        final id = row['followId'];
+        final user = row['userId'];
+        final requested = _ownListTimestamp(row['requestedAt']);
+        if (id is! String ||
+            !_ownListId.hasMatch(id) ||
+            !requestIds.add(id) ||
+            user is! String ||
+            !_ownListId.hasMatch(user) ||
+            user == actor ||
+            !users.add(user) ||
+            requested == null ||
+            (previous != null && requested.isAfter(previous))) {
+          return null;
+        }
+        // Native rows do not carry any display identity. Never accept an
+        // inline alias or apply a positional match to later summary reads.
+        rows.add(
+          FollowRequest(followId: id, userId: user, createdAt: requested),
+        );
+        previous = requested;
+      }
+      return List.unmodifiable(rows);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static bool _wholeFollowRequestJson(Map<String, String> headers) {
+    final type = headers['content-type'];
+    return type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json' &&
+        !headers.containsKey('content-range') &&
+        !headers.containsKey('x-next-cursor');
+  }
+
   Future<int> followRequestCount() => _count('/api/v1/graph/follow-requests/count');
 
   Future<void> approveFollowRequest(String followId) =>
@@ -739,6 +794,57 @@ class ProfileService {
       }
     }
     return result;
+  }
+
+  /// One bounded, privacy-filtered hydrate of a verified follow inbox window.
+  /// Nothing omitted by native authorization is looked up through another route.
+  Future<Map<String, UserSummary>?> followInboxSummaries(
+    Set<String> users,
+  ) async {
+    if (users.isEmpty ||
+        users.length > 30 ||
+        !users.every(SocialService._ownListId.hasMatch)) {
+      return null;
+    }
+    final uri = Uri(
+      path: '/api/v1/users/summaries',
+      queryParameters: {'ids': users.toList(growable: false)},
+    );
+    try {
+      var whole = false;
+      final body = await _api.readExactSession(
+        uri.toString(),
+        onHeaders: (headers) =>
+            whole = SocialService._wholeFollowRequestJson(headers),
+      );
+      if (!whole || body is! List || body.length > users.length) return null;
+      final result = <String, UserSummary>{};
+      for (final row in body) {
+        if (row is! Map<String, dynamic>) return null;
+        final id = row['userId'];
+        final handle = row['handle'];
+        final name = row['displayName'];
+        if (id is! String ||
+            !users.contains(id) ||
+            result.containsKey(id) ||
+            handle is! String ||
+            !SocialService._ownListHandle.hasMatch(handle) ||
+            (name != null && name is! String)) {
+          return null;
+        }
+        result[id] = UserSummary(
+          userId: id,
+          handle: handle,
+          displayName: name as String?,
+          verified: false,
+        );
+      }
+      return Map.unmodifiable(result);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Whether a handle is free, for the onboarding picker.

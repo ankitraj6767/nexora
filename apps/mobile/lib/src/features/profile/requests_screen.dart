@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/user_summary.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
@@ -21,10 +22,18 @@ class RequestsScreen extends StatefulWidget {
   State<RequestsScreen> createState() => _RequestsScreenState();
 }
 
+typedef _InboxScope = ({Services services, String actor, int epoch});
+
 class _RequestsScreenState extends State<RequestsScreen> {
   List<FriendRequest> _incoming = const [];
   List<FriendRequest> _outgoing = const [];
   List<FollowRequest> _follows = const [];
+  Map<String, UserSummary> _followPeople = const {};
+  _InboxScope? _verifiedFollowScope;
+  bool _followLoading = true;
+  _InboxScope? _loadingFollowScope;
+  bool _followSummariesVerified = false;
+  int _followRead = 0;
   Object? _error;
   bool _loading = true;
   final _busy = <String>{};
@@ -41,19 +50,16 @@ class _RequestsScreenState extends State<RequestsScreen> {
       _error = null;
     });
     final services = NexoraScope.of(context);
+    final followRead = _loadFollows();
     try {
       final results = await Future.wait([
         services.social.incomingFriendRequests(),
         services.social.outgoingFriendRequests(),
-        // Follow requests only exist for accounts that require approval, so an empty list is the normal
-        // case rather than a failure.
-        services.social.followRequests().catchError((_) => <FollowRequest>[]),
       ]);
       if (!mounted) return;
       setState(() {
-        _incoming = results[0] as List<FriendRequest>;
-        _outgoing = results[1] as List<FriendRequest>;
-        _follows = results[2] as List<FollowRequest>;
+        _incoming = results[0];
+        _outgoing = results[1];
         _loading = false;
       });
     } catch (error) {
@@ -62,27 +68,119 @@ class _RequestsScreenState extends State<RequestsScreen> {
         _error = error;
         _loading = false;
       });
+    } finally {
+      await followRead;
     }
   }
 
-  Future<void> _act(String key, Future<void> Function() action, String success) async {
+  _InboxScope? _currentInboxScope() {
+    final services = NexoraScope.of(context);
+    final actor = services.session.me?.userId;
+    if (actor == null ||
+        services.session.status != AuthStatus.signedIn ||
+        !services.session.isValidated ||
+        !services.api.hasSession) {
+      return null;
+    }
+    return (
+      services: services,
+      actor: actor,
+      epoch: services.api.credentialEpoch,
+    );
+  }
+
+  Future<void> _loadFollows() async {
+    final scope = _currentInboxScope();
+    final read = ++_followRead;
+    setState(() {
+      _followLoading = scope != null;
+      _loadingFollowScope = scope;
+      _verifiedFollowScope = null;
+      _follows = const [];
+      _followPeople = const {};
+      _followSummariesVerified = false;
+    });
+    if (scope == null) return;
+    final rows = await scope.services.social.readOwnFollowRequests(scope.actor);
+    if (!mounted || read != _followRead) return;
+    final people =
+        rows != null && rows.isNotEmpty && scope == _currentInboxScope()
+        ? await scope.services.profiles.followInboxSummaries({
+            for (final row in rows) row.userId,
+          })
+        : const <String, UserSummary>{};
+    if (!mounted || read != _followRead) return;
+    setState(() {
+      _followLoading = false;
+      if (rows == null || scope != _currentInboxScope()) return;
+      _verifiedFollowScope = scope;
+      _follows = rows;
+      _followPeople = people ?? const {};
+      _followSummariesVerified = people != null;
+    });
+  }
+
+  Future<void> _actFollow(
+    FollowRequest row,
+    _InboxScope scope,
+    Future<void> Function() action,
+    String success,
+  ) async {
+    if (scope != _currentInboxScope() ||
+        scope != _verifiedFollowScope ||
+        !_followSummariesVerified ||
+        !_follows.contains(row) ||
+        _busy.contains(row.followId)) {
+      return;
+    }
+    await _act(
+      row.followId,
+      action,
+      success,
+      stillCurrent: () => mounted && scope == _currentInboxScope(),
+    );
+  }
+
+  Future<void> _act(
+    String key,
+    Future<void> Function() action,
+    String success, {
+    bool Function()? stillCurrent,
+  }) async {
     setState(() => _busy.add(key));
     try {
       await action();
+      if (stillCurrent?.call() == false) return;
       await _load();
-      if (mounted) showMessage(context, success);
+      if (mounted && stillCurrent?.call() != false) {
+        showMessage(context, success);
+      }
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && stillCurrent?.call() != false) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (mounted) setState(() => _busy.remove(key));
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: NexoraScope.of(context).session,
+    builder: (context, _) => _content(context),
+  );
+
+  Widget _content(BuildContext context) {
     final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
-    final isEmpty = _incoming.isEmpty && _outgoing.isEmpty && _follows.isEmpty;
+    final followScope = _currentInboxScope();
+    final verifiedFollows =
+        followScope != null && followScope == _verifiedFollowScope;
+    final isEmpty =
+        _incoming.isEmpty &&
+        _outgoing.isEmpty &&
+        verifiedFollows &&
+        _follows.isEmpty;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.requestsTitle)),
@@ -123,28 +221,26 @@ class _RequestsScreenState extends State<RequestsScreen> {
                                 ),
                               ),
                           ],
-                          if (_follows.isNotEmpty) ...[
-                            _SectionHeader(label: l10n.requestsFollows, count: _follows.length),
-                            for (final request in _follows)
-                              _RequestRow(
-                                title: request.title,
-                                seed: request.userId,
-                                handle: request.handle,
-                                busy: _busy.contains(request.followId),
-                                primaryLabel: l10n.communityModerationApprove,
-                                onPrimary: () => _act(
-                                  request.followId,
-                                  () => services.social.approveFollowRequest(request.followId),
-                                  l10n.communityModerationApproved,
-                                ),
-                                secondaryLabel: l10n.communityModerationDeny,
-                                onSecondary: () => _act(
-                                  request.followId,
-                                  () => services.social.denyFollowRequest(request.followId),
-                                  l10n.communityModerationDenied,
-                                ),
+                          if (!verifiedFollows || _follows.isNotEmpty)
+                            _SectionHeader(label: l10n.requestsFollows),
+                          if (_followLoading && followScope == _loadingFollowScope)
+                            const Center(child: CircularProgressIndicator())
+                          else if (!verifiedFollows || !_followSummariesVerified) ...[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: Space.x16),
+                              child: Text(l10n.stateErrorGeneric),
+                            ),
+                            Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: TextButton(
+                                key: const Key('follow-requests-retry'),
+                                onPressed: followScope == null ? null : _loadFollows,
+                                child: Text(l10n.actionRetry),
                               ),
-                          ],
+                            ),
+                          ] else
+                            for (final request in _follows)
+                              _followRow(request, followScope, l10n),
                           if (_outgoing.isNotEmpty) ...[
                             _SectionHeader(label: l10n.followRequestsSent),
                             for (final request in _outgoing)
@@ -165,6 +261,33 @@ class _RequestsScreenState extends State<RequestsScreen> {
                         ],
                       ),
                     ),
+    );
+  }
+
+  Widget _followRow(FollowRequest row, _InboxScope scope, L10n l10n) {
+    final identity = _followPeople[row.userId];
+    return _RequestRow(
+      title: identity?.title ?? l10n.ownListUnavailable,
+      seed: row.userId,
+      handle: identity?.handle,
+      canOpenProfile: identity != null,
+      busy: _busy.contains(row.followId),
+      // These native decisions remain available for a verified pending edge;
+      // an omitted profile is not a denial of that independent authority.
+      primaryLabel: l10n.communityModerationApprove,
+      onPrimary: () => _actFollow(
+        row,
+        scope,
+        () => scope.services.social.approveFollowRequest(row.followId),
+        l10n.communityModerationApproved,
+      ),
+      secondaryLabel: l10n.communityModerationDeny,
+      onSecondary: () => _actFollow(
+        row,
+        scope,
+        () => scope.services.social.denyFollowRequest(row.followId),
+        l10n.communityModerationDenied,
+      ),
     );
   }
 }
@@ -199,6 +322,7 @@ class _RequestRow extends StatelessWidget {
     required this.seed,
     this.handle,
     this.note,
+    this.canOpenProfile = true,
     required this.busy,
     this.primaryLabel,
     this.onPrimary,
@@ -210,6 +334,7 @@ class _RequestRow extends StatelessWidget {
   final String seed;
   final String? handle;
   final String? note;
+  final bool canOpenProfile;
   final bool busy;
   final String? primaryLabel;
   final VoidCallback? onPrimary;
@@ -226,10 +351,13 @@ class _RequestRow extends StatelessWidget {
       ),
       child: Row(
         children: [
-          GestureDetector(
-            onTap: () => context.push('/u/${handle ?? seed}'),
-            child: Avatar(label: title, seed: seed),
-          ),
+          if (canOpenProfile)
+            GestureDetector(
+              onTap: () => context.push('/u/${handle ?? seed}'),
+              child: Avatar(label: title, seed: seed),
+            )
+          else
+            Avatar(label: title, seed: seed),
           const SizedBox(width: Space.x12),
           Expanded(
             child: Column(
