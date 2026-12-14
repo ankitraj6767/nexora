@@ -147,9 +147,20 @@ class SocialService {
       _ownList('/api/v1/graph/close-friends', after, limit);
 
   /// An exact private Close Friends page. A partial or invalid page is not an empty/last page.
-  Future<OwnListPage?> readOwnCloseFriends({GraphCursor? after}) async {
+  Future<OwnListPage?> readOwnCloseFriends({GraphCursor? after}) =>
+      _readExactOwnList('/api/v1/graph/close-friends', after: after);
+
+  /// Caller-owned active account mutes, with authoritative identity masking, scope and expiry.
+  Future<OwnListPage?> readOwnMutedAccounts({GraphCursor? after}) =>
+      _readExactOwnList('/api/v1/graph/mutes', after: after, muted: true);
+
+  Future<OwnListPage?> _readExactOwnList(
+    String path, {
+    GraphCursor? after,
+    bool muted = false,
+  }) async {
     final uri = Uri(
-      path: '/api/v1/graph/close-friends',
+      path: path,
       queryParameters: {
         'limit': ownListPageSize.toString(),
         if (after != null) 'before': after.before.toUtc().toIso8601String(),
@@ -179,12 +190,13 @@ class SocialService {
         final id = item['userId'];
         final handle = item['handle'];
         final name = item['displayName'];
-        final since = _closeFriendsTimestamp(item['since']);
+        final since = _ownListTimestamp(item['since']);
         if (id is! String ||
-            !_closeFriendsId.hasMatch(id) ||
+            !_ownListId.hasMatch(id) ||
             !seen.add(id) ||
             since == null ||
-            (handle != null && (handle is! String || !_closeFriendsHandle.hasMatch(handle))) ||
+            (handle != null &&
+                (handle is! String || !_ownListHandle.hasMatch(handle))) ||
             (name != null && (name is! String || handle == null))) {
           return null;
         }
@@ -195,11 +207,31 @@ class SocialService {
                 (since.isAtSameMomentAs(boundary.before) && id.compareTo(boundary.beforeId) >= 0))) {
           return null;
         }
+        final scope = muted
+            ? switch (item['scope']) {
+                'ALL' => MuteScope.all,
+                'FEED' => MuteScope.feed,
+                'NOTIFICATIONS' => MuteScope.notifications,
+                _ => null,
+              }
+            : null;
+        final rawExpiry = muted ? item['expiresAt'] : null;
+        final expiry = _ownListTimestamp(rawExpiry);
+        // Jackson omits null fields. An omitted expiry is genuinely open-ended,
+        // while a present malformed timestamp is not evidence of a permanent mute.
+        if (muted &&
+            (scope == null ||
+                (rawExpiry != null &&
+                    (expiry == null || !expiry.isAfter(since))))) {
+          return null;
+        }
         rows.add(OwnListEntry(
           userId: id,
           handle: handle as String?,
           displayName: name as String?,
           since: since,
+          scope: scope,
+          expiresAt: expiry,
         ));
         boundary = GraphCursor(before: since, beforeId: id);
       }
@@ -211,14 +243,16 @@ class SocialService {
     }
   }
 
-  static final _closeFriendsId = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
-  static final _closeFriendsHandle = RegExp(r'^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$');
-  static final _closeFriendsUtc =
+  static final _ownListId = RegExp(
+    r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+  );
+  static final _ownListHandle = RegExp(r'^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$');
+  static final _ownListUtc =
       RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$');
 
-  static DateTime? _closeFriendsTimestamp(Object? raw) {
+  static DateTime? _ownListTimestamp(Object? raw) {
     if (raw is! String) return null;
-    final parsed = _closeFriendsUtc.firstMatch(raw);
+    final parsed = _ownListUtc.firstMatch(raw);
     if (parsed == null) return null;
     final fraction = parsed.group(1) ?? '';
     // The native row is read from PostgreSQL's microsecond timestamp. Never
