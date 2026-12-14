@@ -2099,6 +2099,12 @@
   },
   "accountData": {
     "loadError": "हम आपके डेटा अनुरोध लोड नहीं कर सके।",
+    "deletionStatusTitle": "खाता हटाने की स्थिति",
+    "deletionStatusStarted": "खाता हटाने की प्रक्रिया चल रही है।",
+    "deletionStatusReceived": "आपका खाता हटाने का अनुरोध मिल गया है।",
+    "deletionStatusDate": "तय तारीख:",
+    "deletionStatusNone": "खाता हटाने का कोई खुला अनुरोध नहीं मिला।",
+    "deletionStatusUnavailable": "हम खाता हटाने की स्थिति की पुष्टि नहीं कर सके। फिर कोशिश करें।",
     "pendingTitle": "आपका खाता हटाए जाने के लिए शेड्यूल है",
     "pendingBefore": "यह",
     "pendingAfter": " को स्थायी हो जाएगा। तब तक आप इसे रोक सकते हैं।",

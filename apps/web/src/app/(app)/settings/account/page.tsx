@@ -5,6 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { ExportPanel } from './ExportPanel';
 import { DangerZone } from './DangerZone';
+import { loadDeletionStatus } from './deletion-status';
 import { type HistoryRequest, parseRequestHistory, requestTypeLabels } from './request-history';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -14,13 +15,12 @@ export async function generateMetadata(): Promise<Metadata> {
 /**
  * Account and data: export, deactivate, delete.
  *
- * <h2>The pending-deletion banner is rendered from the request list, not from account state</h2>
- * Signing in does not cancel a scheduled deletion, so an account can be perfectly usable and still be on
- * its way out. `GET /users/me/data-requests` is the only surface that reports it, which is why this page
- * reads it first and puts the cancel affordance at the top rather than in the danger zone at the bottom.
+ * The status panel uses the exact own-status read, not absence from the capped history. It is not a
+ * decision about which action the current session can perform afterwards.
  */
 export default async function AccountSettingsPage() {
   const t = await getT();
+  const deletion = loadDeletionStatus();
   let requests: HistoryRequest[] | null = null;
   let error: string | null = null;
 
@@ -31,9 +31,11 @@ export default async function AccountSettingsPage() {
     error = caught instanceof ApiError ? caught.message : t('accountData.loadError');
   }
 
-  const pendingDeletion = requests?.find(
+  // Keep existing action presentation independent of the read-only current status.
+  const canShowExistingCancellation = requests?.some(
     (request) => request.type === 'DELETION' && request.cancellable,
   );
+  const currentDeletion = await deletion;
   const exports = requests?.filter((request) => request.type === 'EXPORT') ?? null;
 
   return (
@@ -58,37 +60,43 @@ export default async function AccountSettingsPage() {
         </div>
       ) : null}
 
-      {/*
-        First, and prominent. Somebody who scheduled a deletion and changed their mind should not have to
-        find this among the other panels — and the grace period is the only window in which it is possible.
-      */}
-      {pendingDeletion ? (
-        <section
-          aria-labelledby="pending-deletion"
-          className="nx-card border-danger p-16"
-          role="alert"
-        >
-          <h2 id="pending-deletion" className="text-base font-semibold text-danger">
-            {t('accountData.pendingTitle')}
-          </h2>
+      <section aria-labelledby="deletion-status" className="nx-card p-16">
+        <h2 id="deletion-status" className="text-base font-semibold text-text">
+          {t('accountData.deletionStatusTitle')}
+        </h2>
+        {currentDeletion.kind === 'open' ? (
           <p className="mt-8 text-sm text-text">
-            {pendingDeletion.effectiveAt ? (
+            {currentDeletion.phase === 'IN_PROGRESS'
+              ? t('accountData.deletionStatusStarted')
+              : currentDeletion.phase === 'RECEIVED'
+                ? t('accountData.deletionStatusReceived')
+                : t('accountData.pendingTitle')}
+            {currentDeletion.effectiveAt ? (
               <>
-                {t('accountData.pendingBefore')}{' '}
-                <time
-                  dateTime={pendingDeletion.effectiveAt}
-                  title={absoluteTime(pendingDeletion.effectiveAt)}
-                  className="font-semibold"
-                >
-                  {absoluteTime(pendingDeletion.effectiveAt)}
+                {' '}
+                {t('accountData.deletionStatusDate')}{' '}
+                <time dateTime={currentDeletion.effectiveAt}>
+                  {absoluteTime(currentDeletion.effectiveAt)}
                 </time>
-                {t('accountData.pendingAfter')}
               </>
-            ) : (
-              t('accountData.pendingNoDate')
-            )}
+            ) : null}
           </p>
-          <p className="mt-8 text-xs text-text-muted">{t('accountData.pendingSignIn')}</p>
+        ) : currentDeletion.kind === 'none' ? (
+          <p className="mt-8 text-sm text-text">{t('accountData.deletionStatusNone')}</p>
+        ) : (
+          <>
+            <p className="mt-8 text-sm text-text">{t('accountData.deletionStatusUnavailable')}</p>
+            <form action="/settings/account" method="get">
+              <button type="submit" className="nx-btn-secondary mt-16">
+                {t('common.retry')}
+              </button>
+            </form>
+          </>
+        )}
+      </section>
+
+      {canShowExistingCancellation ? (
+        <section aria-label={t('accountData.keepAccount')} className="nx-card p-16">
           <DangerZone mode="cancel-deletion" />
         </section>
       ) : null}
@@ -106,7 +114,7 @@ export default async function AccountSettingsPage() {
           <DangerZone mode="deactivate" />
         </div>
 
-        {!pendingDeletion ? (
+        {!canShowExistingCancellation ? (
           <div className="nx-card border-danger p-16">
             <h3 className="text-sm font-semibold text-danger">{t('accountData.deleteTitle')}</h3>
             <p className="mt-4 text-xs text-text-muted">{t('accountData.deleteBody')}</p>

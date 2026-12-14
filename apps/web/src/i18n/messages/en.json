@@ -2099,6 +2099,12 @@
   },
   "accountData": {
     "loadError": "We could not load your data requests.",
+    "deletionStatusTitle": "Account deletion status",
+    "deletionStatusStarted": "Account deletion is in progress.",
+    "deletionStatusReceived": "Your account deletion request was received.",
+    "deletionStatusDate": "Scheduled date:",
+    "deletionStatusNone": "No open account deletion request was found.",
+    "deletionStatusUnavailable": "We couldn’t verify your account deletion status. Try again.",
     "pendingTitle": "Your account is scheduled for deletion",
     "pendingBefore": "It becomes permanent on",
     "pendingAfter": ". Until then you can call it off.",

@@ -119,6 +119,8 @@ interface RequestOptions {
   noRetry?: boolean;
   /** The documented success status when success itself is a mutation receipt. */
   expectedStatus?: number;
+  /** Bound one opt-in JSON response before parsing it. Prior callers do not opt in. */
+  boundedJsonBytes?: number;
   /** Do not follow a redirect when the exact mutation endpoint must provide its receipt. */
   rejectRedirect?: boolean;
   /**
@@ -220,6 +222,42 @@ async function refreshSession(): Promise<boolean> {
   return attempt;
 }
 
+/** Reads only bounded successful JSON for callers explicitly requesting it. */
+async function readBoundedJson<T>(response: Response, maxBytes: number): Promise<T> {
+  const media = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  const length = response.headers.get('content-length');
+  if (
+    media !== 'application/json' ||
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    (length !== null && (!/^\d+$/.test(length) || Number(length) > maxBytes)) ||
+    !response.body
+  ) {
+    throw new Error('Unusable bounded response');
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let bytes = 0;
+  let json = '';
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > maxBytes) throw new Error('Unusable bounded response');
+      json += decoder.decode(chunk.value, { stream: true });
+    }
+    const encoding = response.headers.get('content-encoding')?.trim().toLowerCase();
+    if (length !== null && (!encoding || encoding === 'identity') && bytes !== Number(length)) {
+      throw new Error('Unusable bounded response');
+    }
+    return JSON.parse(json + decoder.decode()) as T;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /**
  * Calls the API.
  *
@@ -269,6 +307,10 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   }
 
   if (!response.ok) {
+    if (options.boundedJsonBytes !== undefined) {
+      void response.body?.cancel().catch(() => {});
+      throw new ApiError(response.status, undefined, 'Response could not be confirmed');
+    }
     let parsed: ApiErrorBody | undefined;
     try {
       parsed = (await response.json()) as ApiErrorBody;
@@ -284,6 +326,16 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     // wait for it before returning an unconfirmed outcome. Never decode the rejected body.
     void response.body?.cancel().catch(() => {});
     throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
+  }
+
+  if (options.boundedJsonBytes !== undefined) {
+    try {
+      options.onHeaders?.(response.headers);
+      return await readBoundedJson<T>(response, options.boundedJsonBytes);
+    } catch {
+      void response.body?.cancel().catch(() => {});
+      throw new ApiError(response.status, undefined, 'Response could not be confirmed');
+    }
   }
 
   options.onHeaders?.(response.headers);
