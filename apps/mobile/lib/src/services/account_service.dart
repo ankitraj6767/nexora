@@ -180,10 +180,53 @@ class AccountService {
 
   // ---------------------------------------------------------------------- MFA
 
-  /// Enrolled factors and whether MFA is on.
-  Future<Map<String, dynamic>> mfaStatus() async {
-    final json = await _api.get('/api/v1/auth/mfa');
-    return json is Map<String, dynamic> ? json : <String, dynamic>{};
+  /// Only the caller's confirmed authenticator enrollment, not overall MFA.
+  /// Null means the exact current status was not confirmed.
+  Future<bool?> currentAuthenticatorEnrollment() async {
+    try {
+      var complete = false;
+      final json = await _api.readExactSession(
+        '/api/v1/auth/mfa',
+        onHeaders: (headers) => complete = _completeDeviceResponse(headers),
+      );
+      if (!complete || json is! Map<String, dynamic>) return null;
+      final enrolled = json['totpEnrolled'];
+      final unusedCodes = json['recoveryCodesRemaining'];
+      final passkeyCount = json['webauthnCredentials'];
+      final methods = json['methods'];
+      if (enrolled is! bool ||
+          unusedCodes is! int ||
+          unusedCodes < 0 ||
+          passkeyCount is! int ||
+          passkeyCount < 0 ||
+          json['webauthnAvailable'] is! bool ||
+          methods is! List ||
+          methods.length > 3) {
+        return null;
+      }
+      const knownMethods = {'totp', 'recovery-code', 'webauthn'};
+      final observed = <String>{};
+      for (final method in methods) {
+        if (method is! String ||
+            !knownMethods.contains(method) ||
+            !observed.add(method)) {
+          return null;
+        }
+      }
+      if (observed.contains('totp') != enrolled ||
+          observed.contains('recovery-code') != enrolled ||
+          observed.contains('webauthn') != (passkeyCount > 0) ||
+          (!enrolled && unusedCodes != 0)) {
+        return null;
+      }
+      return enrolled;
+    } on FormatException {
+      return null;
+    } on ApiException catch (error) {
+      // A partial or other unexpected success cannot confirm a factor.
+      if (error.status >= 200 && error.status < 300) return null;
+      rethrow;
+    }
   }
 
   /// Begins TOTP enrolment. Returns the shared secret and its `otpauth://` URI for a QR code.

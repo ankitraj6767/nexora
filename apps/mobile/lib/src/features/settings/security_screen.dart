@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -34,7 +36,12 @@ class SecurityScreen extends StatefulWidget {
 typedef _HistoryScope = ({Services services, String actor, int epoch});
 
 class _SecurityScreenState extends State<SecurityScreen> {
-  Map<String, dynamic> _mfa = const {};
+  late final Services _totpServices;
+  late final StreamSubscription<void> _totpEpochChanges;
+  _HistoryScope? _totpScope;
+  int _totpGeneration = 0;
+  bool _totpLoading = false;
+  bool? _verifiedTotp;
   List<Map<String, dynamic>> _passkeys = const [];
   List<SignInEvent>? _signIns;
   _HistoryScope? _historyScope;
@@ -45,12 +52,70 @@ class _SecurityScreenState extends State<SecurityScreen> {
   Object? _error;
   bool _loading = true;
 
-  bool get _totpEnrolled => _mfa['totpEnrolled'] as bool? ?? _mfa['totp'] as bool? ?? false;
-
   @override
   void initState() {
     super.initState();
+    _totpServices = NexoraScope.of(context);
+    _totpServices.session.addListener(_retireTotpScope);
+    _totpEpochChanges = _totpServices.api.credentialEpochChanges.listen((_) {
+      _retireTotpScope();
+    });
     _load();
+  }
+
+  @override
+  void dispose() {
+    _totpEpochChanges.cancel();
+    _totpServices.session.removeListener(_retireTotpScope);
+    super.dispose();
+  }
+
+  void _retireTotpScope() {
+    final stored = _totpScope;
+    if (!mounted ||
+        stored == null ||
+        stored == _currentHistoryScope(_totpServices)) {
+      return;
+    }
+    _totpGeneration++;
+    setState(() {
+      _totpScope = null;
+      _totpLoading = false;
+      _verifiedTotp = null;
+    });
+  }
+
+  bool _isCurrentTotpRead(int generation, _HistoryScope scope) =>
+      mounted &&
+      generation == _totpGeneration &&
+      scope == _totpScope &&
+      scope == _currentHistoryScope(_totpServices);
+
+  Future<void> _loadTotp({bool initial = false}) async {
+    final scope = _currentHistoryScope(_totpServices);
+    final generation = ++_totpGeneration;
+    setState(() {
+      _totpScope = scope;
+      _totpLoading = scope != null;
+      _verifiedTotp = null;
+    });
+    if (scope == null) return;
+    bool? enrolled;
+    try {
+      enrolled = await _totpServices.account.currentAuthenticatorEnrollment();
+    } on ApiException catch (error) {
+      if (!_isCurrentTotpRead(generation, scope)) return;
+      if (initial) {
+        setState(() => _totpLoading = false);
+        if (error.isNetwork) rethrow;
+        throw StateError('Authenticator status unavailable');
+      }
+    }
+    if (!_isCurrentTotpRead(generation, scope)) return;
+    setState(() {
+      _totpLoading = false;
+      _verifiedTotp = enrolled;
+    });
   }
 
   Future<void> _load() async {
@@ -61,12 +126,17 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final services = NexoraScope.of(context);
     final historyScope = _currentHistoryScope(services);
     try {
-      final mfa = await services.account.mfaStatus();
+      if (historyScope == null) throw StateError('Current session unavailable');
+      await _loadTotp(initial: true);
+      if (!mounted) return;
+      if (historyScope != _currentHistoryScope(services)) {
+        setState(() => _loading = false);
+        return;
+      }
       // A deployment without WebAuthn can still show the other settings.
       final passkeys = await services.account.passkeys().catchError((_) => <Map<String, dynamic>>[]);
       if (!mounted) return;
-      if (historyScope != null &&
-          historyScope == _currentHistoryScope(NexoraScope.of(context))) {
+      if (historyScope == _currentHistoryScope(NexoraScope.of(context))) {
         await _loadSignIns();
       }
       // Optional sections: absent rather than fatal if the server predates them.
@@ -82,7 +152,6 @@ class _SecurityScreenState extends State<SecurityScreen> {
       setState(() {
         _phone = phone;
         _connected = connected;
-        _mfa = mfa;
         _passkeys = passkeys;
         _loading = false;
       });
@@ -206,6 +275,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final passkeysEnrolable = webauthn && Environment.passkeysConfigured;
     final current = _currentHistoryScope(NexoraScope.of(context));
     final signIns = current != null && current == _historyScope ? _signIns : null;
+    final totp = current != null && current == _totpScope ? _verifiedTotp : null;
+    final totpOn = totp == true;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsSecurity)),
@@ -241,55 +312,71 @@ class _SecurityScreenState extends State<SecurityScreen> {
                         _connectedSection(context, _connected!),
                       SettingsSection(
                         title: l10n.settingsTwoFactor,
-                        footnote: _totpEnrolled
-                            ? l10n.securityScreenTotpOnFootnote
-                            : l10n.securityScreenTotpOffFootnote,
+                        footnote: totp == null
+                            ? null
+                            : totpOn
+                                ? l10n.securityScreenTotpOnFootnote
+                                : l10n.securityScreenTotpOffFootnote,
                         children: [
-                          ListTile(
-                            leading: Icon(
-                              _totpEnrolled ? Icons.verified_user : Icons.shield_outlined,
-                              color: _totpEnrolled ? colors.success : colors.textMuted,
-                            ),
-                            title: Text(l10n.securityScreenAuthenticatorApp),
-                            subtitle: Text(
-                              _totpEnrolled ? l10n.privacyScreenValueOn : l10n.privacyScreenValueOff,
-                              style: TextStyle(color: colors.textMuted, fontSize: 12),
-                            ),
-                            trailing: _totpEnrolled
-                                ? TextButton(
-                                    onPressed: () => _disableTotp(),
-                                    style: TextButton.styleFrom(foregroundColor: colors.danger),
-                                    child: Text(l10n.notificationSettingsScreenTurnOff),
-                                  )
-                                : TextButton(
-                                    onPressed: _enrolTotp,
-                                    child: Text(l10n.securityScreenSetUp),
-                                  ),
-                          ),
-                          if (_totpEnrolled)
+                          if (_totpLoading)
+                            const ListTile(title: LinearProgressIndicator())
+                          else if (totp == null)
                             ListTile(
-                              leading: const Icon(Icons.vpn_key_outlined),
-                              title: Text(l10n.securityScreenRecoveryCodes),
+                              title: Text(l10n.securityScreenAuthenticatorApp),
+                              subtitle: Text(l10n.stateErrorGeneric),
+                              trailing: TextButton(
+                                key: const Key('authenticator-status-retry'),
+                                onPressed: _loadTotp,
+                                child: Text(l10n.actionRetry),
+                              ),
+                            )
+                          else ...[
+                            ListTile(
+                              leading: Icon(
+                                totpOn ? Icons.verified_user : Icons.shield_outlined,
+                                color: totpOn ? colors.success : colors.textMuted,
+                              ),
+                              title: Text(l10n.securityScreenAuthenticatorApp),
                               subtitle: Text(
-                                l10n.securityScreenRegenerateBody,
+                                totpOn ? l10n.privacyScreenValueOn : l10n.privacyScreenValueOff,
                                 style: TextStyle(color: colors.textMuted, fontSize: 12),
                               ),
-                              trailing: TextButton(
-                                onPressed: () async {
-                                  final account = NexoraScope.of(context).account;
-                                  try {
-                                    final codes =
-                                        await withStepUp(context, account.regenerateRecoveryCodes);
-                                    if (codes != null && mounted) await _showRecoveryCodes(codes);
-                                  } catch (error) {
-                                    if (context.mounted) {
-                                      showMessage(context, describeError(error), isError: true);
-                                    }
-                                  }
-                                },
-                                child: Text(l10n.securityScreenRegenerate),
-                              ),
+                              trailing: totpOn
+                                  ? TextButton(
+                                      onPressed: () => _disableTotp(),
+                                      style: TextButton.styleFrom(foregroundColor: colors.danger),
+                                      child: Text(l10n.notificationSettingsScreenTurnOff),
+                                    )
+                                  : TextButton(
+                                      onPressed: _enrolTotp,
+                                      child: Text(l10n.securityScreenSetUp),
+                                    ),
                             ),
+                            if (totpOn)
+                              ListTile(
+                                leading: const Icon(Icons.vpn_key_outlined),
+                                title: Text(l10n.securityScreenRecoveryCodes),
+                                subtitle: Text(
+                                  l10n.securityScreenRegenerateBody,
+                                  style: TextStyle(color: colors.textMuted, fontSize: 12),
+                                ),
+                                trailing: TextButton(
+                                  onPressed: () async {
+                                    final account = NexoraScope.of(context).account;
+                                    try {
+                                      final codes =
+                                          await withStepUp(context, account.regenerateRecoveryCodes);
+                                      if (codes != null && mounted) await _showRecoveryCodes(codes);
+                                    } catch (error) {
+                                      if (context.mounted) {
+                                        showMessage(context, describeError(error), isError: true);
+                                      }
+                                    }
+                                  },
+                                  child: Text(l10n.securityScreenRegenerate),
+                                ),
+                              ),
+                          ],
                         ],
                       ),
                       SettingsSection(
