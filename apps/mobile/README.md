@@ -47,7 +47,10 @@ endpoint behind it exists in `packages/contracts/openapi.json`.
   - Scheduling (`scheduledFor`) for creator accounts, offered only when the own profile's
     `canSchedulePosts` is not false; a 403 drops the time and keeps the post. The queue is
     at `/posts/scheduled` (`GET /posts/scheduled`, `PATCH /posts/{id}/schedule`, `POST /posts/{id}/publish-now`).
-  - Drafts, and an offline outbox (which carries the feeling and place too).
+  - The ordinary composer saves a draft. Quote and community composers keep
+    their text only while the editor is open: Cancel keeps editing, and Discard closes it.
+    They never replace or clear the ordinary draft. The offline outbox is unchanged
+    (it also carries the feeling and place).
 - **Posts.**
   - Edit text, feeling and place (`PATCH /posts/{id}`, 24 h window) and change audience
     (`PATCH /posts/{id}/audience`). The card adopts the server's answer.

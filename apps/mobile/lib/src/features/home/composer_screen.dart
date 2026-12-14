@@ -214,9 +214,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   bool get _gifAllowed => _config.allowedImageTypes.contains('image/gif');
 
-  /// Whether this composer restores the autosaved draft: not for a quote or a community post, which are
-  /// started from a specific surface — restoring into one would put words where they were not written.
-  bool get _restoresDraft => widget.quotePostId == null && widget.communityId == null;
+  /// The existing single draft slot belongs to the ordinary composer. A quote
+  /// or community composer has no saved slot for its subject/audience, and must
+  /// not read, overwrite or clear this unrelated draft.
+  bool get _usesOrdinaryDraft =>
+      widget.quotePostId == null && widget.communityId == null;
 
   @override
   void initState() {
@@ -250,7 +252,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   /// reaped or rejected, so each is re-read (`GET /media/{id}`) on restore. An unverifiable outcome, including
   /// an opaque missing response, retains the private reference without rendering or publishing it.
   Future<void> _restoreDraft() async {
-    if (!_restoresDraft) return;
+    if (!_usesOrdinaryDraft) return;
     final services = NexoraScope.of(context);
     final sameOwner = _sameValidatedDraftOwner(services);
     final validScope = _draftReadScope(services);
@@ -368,6 +370,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   void _scheduleDraftSave() {
     if (_restoring) return;
+    if (!_usesOrdinaryDraft) {
+      // Context editors still update validation and controls as the user types.
+      setState(() {});
+      return;
+    }
     _draftTimer?.cancel();
     final services = NexoraScope.of(context);
     final validScope = _draftReadScope(services);
@@ -738,7 +745,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
         location: _place == null ? null : PostLocation(name: _place),
         scheduledFor: _canSchedule ? _scheduledFor : null,
       );
-      await services.store.writeDraft(null);
+      if (_usesOrdinaryDraft) await services.store.writeDraft(null);
       // A scheduled post is not created until it publishes, which does not happen on this device. The shape of
       // the post only: lengths and counts, never its text (`EVENT_SCHEMA.md` §3.3).
       if (!created.isScheduled) {
@@ -829,9 +836,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
         feeling: _feeling,
         locationName: _place,
       );
-      // The draft is cleared because the text now lives in the queue, which is durable. Leaving both would
-      // mean the next composer open restores a post that is already on its way.
-      await services.store.writeDraft(null);
+      // Clear only a draft owned by this composer; context posts have no saved
+      // draft slot, even when their existing outbox entry is durable.
+      if (_usesOrdinaryDraft) await services.store.writeDraft(null);
       if (!mounted) return;
       Navigator.of(context).pop();
       showMessage(context, L10n.of(context).composerQueuedOffline);
@@ -911,23 +918,28 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   Future<bool> _confirmDiscard() async {
     if (_body.text.trim().isEmpty && _attachments.isEmpty) return true;
-    // Resolved before the await, so the store is not read off a context that may be gone by the time the
-    // sheet closes.
-    final store = NexoraScope.of(context).store;
+    // Context composers can cancel the close or deliberately discard in-memory
+    // text. Only the ordinary composer can offer to leave its saved draft.
+    final store = _usesOrdinaryDraft ? NexoraScope.of(context).store : null;
     final l10n = L10n.of(context);
-    // The draft is already saved, so this is genuinely a choice between keeping and discarding rather
-    // than a warning about loss.
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (context) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.save_outlined),
-              title: Text(l10n.composerKeepDraft),
-              onTap: () => Navigator.of(context).pop('keep'),
-            ),
+            if (store != null)
+              ListTile(
+                leading: const Icon(Icons.save_outlined),
+                title: Text(l10n.composerKeepDraft),
+                onTap: () => Navigator.of(context).pop('keep'),
+              )
+            else
+              ListTile(
+                leading: const Icon(Icons.arrow_back_outlined),
+                title: Text(l10n.actionCancel),
+                onTap: () => Navigator.of(context).pop(),
+              ),
             ListTile(
               leading: const Icon(Icons.delete_outline),
               title: Text(l10n.composerDiscard),
@@ -938,7 +950,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
       ),
     );
     if (action == null) return false;
-    if (action == 'discard') {
+    if (action == 'discard' && store != null) {
       await store.writeDraft(null);
     }
     return true;
