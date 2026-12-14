@@ -998,6 +998,7 @@
   "securityScreenPasskeyAdded": "{date} को जोड़ी गई",
   "securityScreenSignInsFootnote": "अगर कोई साइन-इन आपको अनजान लगे, तो अपना पासवर्ड बदल लेना बेहतर है।",
   "securityScreenNothingRecorded": "अभी तक कुछ रिकॉर्ड नहीं हुआ",
+  "securityScreenSignInsUnavailable": "हाल के साइन-इन की पुष्टि नहीं हो सकी।",
   "securityScreenFailedSignIn": "साइन-इन नहीं हो सका",
   "securityScreenSignedIn": "साइन इन किया",
   "securityScreenPhoneNumber": "फ़ोन नंबर",

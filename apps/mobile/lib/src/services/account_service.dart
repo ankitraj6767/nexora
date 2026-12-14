@@ -114,10 +114,60 @@ class AccountService {
 
   /// Recent sign-in attempts, successful and not. The failures are the point: this is how somebody
   /// notices an attempt they did not make.
-  Future<List<SignInEvent>> signIns({int limit = 30}) async {
-    final json = await _api.get('/api/v1/auth/signins', query: {'limit': limit});
-    return _array(json).map(SignInEvent.fromJson).toList(growable: false);
+  Future<List<SignInEvent>?> signIns({int limit = 30}) async {
+    try {
+      var complete = false;
+      final result = await _api.readExactSession(
+        '/api/v1/auth/signins?limit=$limit',
+        onHeaders: (headers) =>
+            complete = _completeDeviceResponse(headers) && !headers.containsKey('x-next-cursor'),
+      );
+      if (!complete || result is! List || result.length > limit) return null;
+      final history = <SignInEvent>[];
+      for (final row in result) {
+        if (row is! Map<String, dynamic>) return null;
+        final at = row['at'];
+        final outcome = row['outcome'];
+        final platform = row['platform'];
+        final city = row['approximateCity'];
+        if (at is! String || !_signInInstant.hasMatch(at)) return null;
+        final instant = DateTime.tryParse(at);
+        if (outcome is! String ||
+            !_signInOutcomes.contains(outcome) ||
+            instant == null ||
+            instant.toIso8601String().substring(0, 19) != at.substring(0, 19) ||
+            (platform != null && platform is! String) ||
+            (city != null && city is! String)) {
+          return null;
+        }
+        history.add(SignInEvent(
+          outcome: outcome,
+          at: instant,
+          platform: platform as String?,
+          approximateCity: city as String?,
+        ));
+      }
+      return List.unmodifiable(history);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
+
+  static final _signInInstant =
+      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+
+  // LoginEventEntity.Outcome; unknown values must not look successful or failed.
+  static const _signInOutcomes = {
+    'SUCCESS',
+    'FAILED_CREDENTIALS',
+    'FAILED_MFA',
+    'FAILED_LOCKED',
+    'FAILED_UNKNOWN_ACCOUNT',
+    'FAILED_STATE',
+    'THROTTLED',
+  };
 
   // ---------------------------------------------------------------- passwords
 

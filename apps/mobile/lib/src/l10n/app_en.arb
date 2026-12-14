@@ -1717,6 +1717,7 @@
   },
   "securityScreenSignInsFootnote": "A sign-in you don’t recognise is worth changing your password over.",
   "securityScreenNothingRecorded": "Nothing recorded yet",
+  "securityScreenSignInsUnavailable": "Recent sign-ins couldn’t be checked.",
   "securityScreenFailedSignIn": "Failed sign-in",
   "securityScreenSignedIn": "Signed in",
   "securityScreenPhoneNumber": "Phone number",

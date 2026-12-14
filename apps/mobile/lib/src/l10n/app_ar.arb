@@ -998,6 +998,7 @@
   "securityScreenPasskeyAdded": "أُضيف في {date}",
   "securityScreenSignInsFootnote": "إذا رأيت تسجيل دخول لا تعرفه، فمن الأفضل تغيير كلمة المرور.",
   "securityScreenNothingRecorded": "لم يُسجَّل شيء بعد",
+  "securityScreenSignInsUnavailable": "تعذّر التحقق من عمليات تسجيل الدخول الأخيرة.",
   "securityScreenFailedSignIn": "تسجيل دخول فاشل",
   "securityScreenSignedIn": "تم تسجيل الدخول",
   "securityScreenPhoneNumber": "رقم الهاتف",

@@ -9,6 +9,7 @@ import '../../core/api_exception.dart';
 import '../../models/auth.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../services/social_sign_in.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -30,10 +31,15 @@ class SecurityScreen extends StatefulWidget {
   State<SecurityScreen> createState() => _SecurityScreenState();
 }
 
+typedef _HistoryScope = ({Services services, String actor, int epoch});
+
 class _SecurityScreenState extends State<SecurityScreen> {
   Map<String, dynamic> _mfa = const {};
   List<Map<String, dynamic>> _passkeys = const [];
-  List<SignInEvent> _signIns = const [];
+  List<SignInEvent>? _signIns;
+  _HistoryScope? _historyScope;
+  int _historyGeneration = 0;
+  bool _historyLoading = false;
   PhoneStatus? _phone;
   ConnectedAccounts? _connected;
   Object? _error;
@@ -53,12 +59,16 @@ class _SecurityScreenState extends State<SecurityScreen> {
       _error = null;
     });
     final services = NexoraScope.of(context);
+    final historyScope = _currentHistoryScope(services);
     try {
       final mfa = await services.account.mfaStatus();
-      // Both of these are allowed to be empty rather than fatal: a deployment without WebAuthn configured
-      // has no passkeys, and sign-in history may be gated by policy.
+      // A deployment without WebAuthn can still show the other settings.
       final passkeys = await services.account.passkeys().catchError((_) => <Map<String, dynamic>>[]);
-      final signIns = await services.account.signIns().catchError((_) => <SignInEvent>[]);
+      if (!mounted) return;
+      if (historyScope != null &&
+          historyScope == _currentHistoryScope(NexoraScope.of(context))) {
+        await _loadSignIns();
+      }
       // Optional sections: absent rather than fatal if the server predates them.
       PhoneStatus? phone;
       ConnectedAccounts? connected;
@@ -74,7 +84,6 @@ class _SecurityScreenState extends State<SecurityScreen> {
         _connected = connected;
         _mfa = mfa;
         _passkeys = passkeys;
-        _signIns = signIns;
         _loading = false;
       });
     } catch (error) {
@@ -84,6 +93,37 @@ class _SecurityScreenState extends State<SecurityScreen> {
         _loading = false;
       });
     }
+  }
+
+  _HistoryScope? _currentHistoryScope(Services services) {
+    final actor = services.session.me?.userId;
+    if (actor == null ||
+        services.session.status != AuthStatus.signedIn ||
+        !services.session.isValidated ||
+        !services.api.hasSession) {
+      return null;
+    }
+    return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+  }
+
+  Future<void> _loadSignIns() async {
+    final services = NexoraScope.of(context);
+    final scope = _currentHistoryScope(services);
+    final generation = ++_historyGeneration;
+    setState(() {
+      _historyLoading = true;
+      _historyScope = null;
+      _signIns = null;
+    });
+    final rows = scope == null ? null : await services.account.signIns();
+    if (!mounted || generation != _historyGeneration) return;
+    setState(() {
+      _historyLoading = false;
+      if (rows != null && scope == _currentHistoryScope(NexoraScope.of(context))) {
+        _signIns = rows;
+        _historyScope = scope;
+      }
+    });
   }
 
   Future<void> _changePassword() async {
@@ -164,6 +204,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final colors = context.colors;
     final webauthn = NexoraScope.of(context).config.config.webauthnAvailable;
     final passkeysEnrolable = webauthn && Environment.passkeysConfigured;
+    final current = _currentHistoryScope(NexoraScope.of(context));
+    final signIns = current != null && current == _historyScope ? _signIns : null;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsSecurity)),
@@ -313,10 +355,21 @@ class _SecurityScreenState extends State<SecurityScreen> {
                         title: l10n.settingsSignInHistory,
                         footnote: l10n.securityScreenSignInsFootnote,
                         children: [
-                          if (_signIns.isEmpty)
+                          if (_historyLoading)
+                            const ListTile(title: LinearProgressIndicator())
+                          else if (signIns == null)
+                            ListTile(
+                              title: Text(l10n.securityScreenSignInsUnavailable),
+                              trailing: TextButton(
+                                key: const Key('sign-in-history-retry'),
+                                onPressed: _loadSignIns,
+                                child: Text(l10n.actionRetry),
+                              ),
+                            )
+                          else if (signIns.isEmpty)
                             ListTile(title: Text(l10n.securityScreenNothingRecorded))
                           else
-                            for (final event in _signIns.take(15))
+                            for (final event in signIns.take(15))
                               ListTile(
                                 dense: true,
                                 leading: Icon(
