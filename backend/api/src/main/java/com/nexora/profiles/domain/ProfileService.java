@@ -175,8 +175,12 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
 
     /** One account's projection, read through {@code PROFILE}. */
     private Optional<ProfileProjection> projection(UUID userId) {
-        return cache.byId(userId, () -> accounts.findById(userId)
-                .map(account -> ProfileProjection.of(account, profiles.findById(userId).orElse(null))));
+        return cache.byId(userId, () -> loadProjection(userId));
+    }
+
+    private Optional<ProfileProjection> loadProjection(UUID userId) {
+        return accounts.findById(userId)
+                .map(account -> ProfileProjection.of(account, profiles.findById(userId).orElse(null)));
     }
 
     /** The batch loader for {@link ProfileCache#byIds}: two queries for the whole set, as before the cache. */
@@ -655,16 +659,19 @@ public class ProfileService implements com.nexora.profiles.api.ProfileSummaries 
         applyImage(viewer, cover, com.nexora.media.api.MediaAccess.AttachmentTarget.PROFILE_COVER,
                 profile);
         profiles.save(profile);
-        // Before the read-back below, and loud: an unreachable cache fails the edit rather than reporting success
-        // while the old avatar or bio keeps being served for the TTL. Repeated after the transaction completes, so
-        // the own() read-back cannot leave this transaction's rows cached if it rolls back.
+        // An unreachable cache still fails the edit. Repeat eviction after transaction completion to remove stale
+        // projections a concurrent reader could have loaded before the new rows became visible.
         cache.evict(viewer.userId());
 
         publishChanges(viewer.userId(), changedFields(before, FieldSnapshot.of(profile, linksAfter),
                 !java.util.Objects.equals(displayNameBefore, displayNameAfter)));
 
         log.info("Profile updated for {}", viewer.userId());
-        return own(viewer);
+        // A read-through after eviction could use the old projection prepared by a concurrent reader, or publish
+        // this transaction's uncommitted fields to shared cache. Render the same gated view from this transaction.
+        ProfileProjection receipt = loadProjection(viewer.userId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        return view(viewer, receipt);
     }
 
     /**

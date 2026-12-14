@@ -47,7 +47,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -227,6 +230,61 @@ class ProfileCacheTest {
                     ProfileService.ImageChange.KEEP, ProfileService.ImageChange.KEEP);
 
             verify(port).evictAll(CacheNamespace.PROFILE, List.of(CacheKey.of(OWNER)));
+        }
+
+        @Test
+        @DisplayName("a stale shared projection after eviction cannot become the transaction's save receipt")
+        void saveReceiptReadsTransactionRowsInsteadOfSharedProjection() {
+            ProfileService service = service(port);
+            NexoraPrincipal owner = viewer(OWNER);
+            ProfileProjection stale = ProfileProjection.of(account(OWNER, "asha"), row(OWNER, "old bio"));
+            AccountDirectory.Account renamed = new AccountDirectory.Account(OWNER, "asha", "Asha Rao",
+                    NexoraPrincipal.AccountState.ACTIVE, NexoraPrincipal.AgeBand.ADULT_18_PLUS,
+                    "en", "Asia/Kolkata", "IN", "IN", false, false);
+            when(accounts.changeDisplayName(OWNER, "Asha Rao")).thenAnswer(inv -> {
+                when(accounts.findById(OWNER)).thenReturn(Optional.of(renamed));
+                return renamed;
+            });
+            doAnswer(inv -> {
+                // A concurrent reader can still see the old committed rows while this writer is open.
+                doReturn(Optional.of(stale)).when(port).getOrLoad(eq(CacheNamespace.PROFILE), eq(CacheKey.of(OWNER)),
+                        eq(ProfileProjection.class), any());
+                return null;
+            }).when(port).evictAll(CacheNamespace.PROFILE, List.of(CacheKey.of(OWNER)));
+
+            ProfileView receipt = service.update(owner, Optional.of("Asha Rao"), Optional.of("new bio"),
+                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+                    ProfileService.ImageChange.KEEP, ProfileService.ImageChange.KEEP);
+
+            assertThat(receipt.userId()).isEqualTo(OWNER);
+            assertThat(receipt.isSelf()).isTrue();
+            assertThat(receipt.displayName()).isEqualTo("Asha Rao");
+            assertThat(receipt.bio()).isEqualTo("new bio");
+            verify(privacy).canViewProfile(owner, OWNER);
+            verify(port).evictAll(CacheNamespace.PROFILE, List.of(CacheKey.of(OWNER)));
+            verify(port, never()).getOrLoad(eq(CacheNamespace.PROFILE), eq(CacheKey.of(OWNER)),
+                    eq(ProfileProjection.class), any());
+
+            NexoraPrincipal stranger = viewer(OTHER);
+            when(privacy.canViewProfile(stranger, OWNER)).thenReturn(PrivacyDecision.denyNotFound(
+                    ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.BLOCK, "blocked"));
+            assertThatThrownBy(() -> service.byId(stranger, OWNER)).isInstanceOf(NexoraException.class);
+            assertThat(service.byId(owner, OWNER).displayName()).isEqualTo("Asha");
+        }
+
+        @Test
+        @DisplayName("the own write receipt still fails when the normal profile gate denies it")
+        void samePrivacyGateAppliesToWriteReceipt() {
+            NexoraPrincipal owner = viewer(OWNER);
+            when(privacy.canViewProfile(owner, OWNER)).thenReturn(PrivacyDecision.denyNotFound(
+                    ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.BLOCK, "withheld"));
+
+            assertThatThrownBy(() -> service(port).update(owner, Optional.empty(), Optional.of("new bio"),
+                    Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
+                    ProfileService.ImageChange.KEEP, ProfileService.ImageChange.KEEP))
+                    .isInstanceOfSatisfying(NexoraException.class,
+                            e -> assertThat(e.code()).isEqualTo(ErrorCode.USER_NOT_FOUND));
+            verify(privacy).canViewProfile(owner, OWNER);
         }
 
         @Test
