@@ -56,7 +56,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           if (status != null && !status.inGoodStanding)
             _StandingCard(status: status),
-          SettingsSection(
+          _HubSection(
             children: [
               ListTile(
                 onTap: () => context.push('/profile/edit'),
@@ -70,7 +70,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
-          SettingsSection(
+          _HubSection(
             title: l10n.settingsAccount,
             children: [
               _Row(
@@ -181,7 +181,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
-          SettingsSection(
+          _HubSection(
             title: l10n.settingsThisDevice,
             children: [
               _Row(
@@ -203,7 +203,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
-          SettingsSection(
+          _HubSection(
             title: l10n.settingsData,
             children: [
               _Row(
@@ -219,7 +219,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
-          SettingsSection(
+          _HubSection(
             children: [
               ListTile(
                 onTap: () async {
@@ -250,6 +250,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
+}
+
+/// Keep the existing painted SettingsSection; its hub rows need an ink
+/// surface inside that decoration, not the Scaffold behind it.
+class _HubSection extends StatelessWidget {
+  const _HubSection({this.title, required this.children});
+
+  final String? title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => SettingsSection(
+    title: title,
+    children: [
+      Material(
+        type: MaterialType.transparency,
+        child: Column(children: children),
+      ),
+    ],
+  );
 }
 
 class _Row extends StatelessWidget {
