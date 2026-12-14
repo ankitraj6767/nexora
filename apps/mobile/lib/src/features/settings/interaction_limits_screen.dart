@@ -4,6 +4,7 @@ import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/safety.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
@@ -27,10 +28,14 @@ class InteractionLimitsScreen extends StatefulWidget {
   State<InteractionLimitsScreen> createState() => _InteractionLimitsScreenState();
 }
 
+typedef _LimitsReadScope = ({Services services, String actor, int epoch});
+
 class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
   InteractionLimits _limits = InteractionLimits.off;
   Object? _error;
   bool _loading = true;
+  bool _reading = false;
+  _LimitsReadScope? _readScope;
   bool _saving = false;
   String? _formError;
 
@@ -45,19 +50,54 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
     _load();
   }
 
+  static final _unavailable = StateError('Interaction limits status could not be confirmed');
+
+  _LimitsReadScope? _currentReadScope(Services services) {
+    final actor = services.session.me?.userId;
+    if (actor == null ||
+        services.session.status != AuthStatus.signedIn ||
+        !services.session.isValidated ||
+        !services.api.hasSession) {
+      return null;
+    }
+    return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+  }
+
   Future<void> _load() async {
+    if (_reading) return;
+    final services = NexoraScope.of(context);
+    final scope = _currentReadScope(services);
+    final previousScope = _readScope;
+    _reading = true;
     setState(() {
       _loading = true;
       _error = null;
+      _readScope = null;
     });
     try {
-      final limits = await NexoraScope.of(context).social.interactionLimits();
+      final limits = scope == null ? null : await services.social.interactionLimits();
       if (!mounted) return;
+      if (limits == null || scope != _currentReadScope(NexoraScope.of(context))) {
+        setState(() {
+          _error = _unavailable;
+          _loading = false;
+        });
+        return;
+      }
       setState(() {
+        _readScope = scope;
         _limits = limits;
+        if (scope != previousScope) {
+          // A different verified session must not inherit a prior form.
+          _days = InteractionLimits.defaultDays;
+          _surfaces = InteractionSurface.values.toSet();
+          _nonFollowers = true;
+          _recentFollowers = true;
+          _formError = null;
+        }
         if (limits.active) {
           // Editing starts from what is in force, so "update" changes one thing rather than resetting the rest.
-          if (limits.surfaces.isNotEmpty) _surfaces = {...limits.surfaces};
+          _surfaces = {...limits.surfaces};
           _nonFollowers = limits.nonFollowers;
           _recentFollowers = limits.recentFollowers;
         }
@@ -65,10 +105,13 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
       });
     } catch (error) {
       if (!mounted) return;
+      final stillCurrent = scope != null && scope == _currentReadScope(NexoraScope.of(context));
       setState(() {
-        _error = error;
+        _error = stillCurrent && error is ApiException && error.isNetwork ? error : _unavailable;
         _loading = false;
       });
+    } finally {
+      _reading = false;
     }
   }
 
@@ -218,13 +261,15 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    final current = _currentReadScope(NexoraScope.of(context));
+    final verified = _readScope != null && _readScope == current;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.interactionLimitsTitle)),
       body: _loading
           ? const LoadingState()
-          : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
+          : _error != null || !verified
+              ? ErrorStateView(error: _error ?? _unavailable, onRetry: _load)
               : ListView(
                   padding: const EdgeInsets.all(Space.x16),
                   children: [

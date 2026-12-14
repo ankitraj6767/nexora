@@ -204,9 +204,79 @@ class SocialService {
 
   // ------------------------------------------------------- interaction limits
 
-  Future<InteractionLimits> interactionLimits() async {
-    final json = await _api.get('/api/v1/users/me/interaction-limits');
-    return json is Map<String, dynamic> ? InteractionLimits.fromJson(json) : InteractionLimits.off;
+  /// Reads the signed-in account's complete native limits view. Null is not OFF.
+  Future<InteractionLimits?> interactionLimits() async {
+    try {
+      var completeJson = false;
+      final result = await _api.readExactSession(
+        '/api/v1/users/me/interaction-limits',
+        onHeaders: (headers) {
+          final type = headers['content-type'];
+          completeJson = !headers.containsKey('content-range') &&
+              type != null &&
+              !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() == 'application/json';
+        },
+      );
+      if (!completeJson || result is! Map<String, dynamic>) return null;
+      final active = result['active'];
+      final nonFollowers = result['nonFollowers'];
+      final recentFollowers = result['recentFollowers'];
+      final wire = result['surfaces'];
+      if (active is! bool || nonFollowers is! bool || recentFollowers is! bool || wire is! List) {
+        return null;
+      }
+      if (!active) {
+        // The native OFF tuple includes its false flags and empty list. Null
+        // timestamps may be omitted by Jackson; absence of other keys is not OFF.
+        return wire.isEmpty &&
+                !nonFollowers &&
+                !recentFollowers &&
+                result['enabledAt'] == null &&
+                result['expiresAt'] == null
+            ? InteractionLimits.off
+            : null;
+      }
+
+      final enabled = _interactionLimitInstant(result['enabledAt']);
+      final expiry = _interactionLimitInstant(result['expiresAt']);
+      if (enabled == null ||
+          expiry == null ||
+          !expiry.isAfter(enabled) ||
+          wire.isEmpty ||
+          (!nonFollowers && !recentFollowers)) {
+        return null;
+      }
+      final surfaces = <InteractionSurface>{};
+      for (final value in wire) {
+        final item = value is String ? InteractionSurface.fromWire(value) : null;
+        if (item == null || !surfaces.add(item)) return null;
+      }
+      return InteractionLimits(
+        active: true,
+        enabledAt: enabled,
+        expiresAt: expiry,
+        surfaces: surfaces,
+        nonFollowers: nonFollowers,
+        recentFollowers: recentFollowers,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static final _interactionLimitUtc =
+      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+
+  static DateTime? _interactionLimitInstant(Object? value) {
+    if (value is! String || !_interactionLimitUtc.hasMatch(value)) return null;
+    final parsed = DateTime.tryParse(value);
+    // DateTime also accepts overflows such as February 31. This is a wire
+    // consistency test, not a comparison with the client's clock.
+    return parsed != null &&
+            parsed.toIso8601String().substring(0, 19) == value.substring(0, 19)
+        ? parsed
+        : null;
   }
 
   /// Turns limits on or replaces them; the duration runs from now. [surfaces] must not be empty — the server
