@@ -248,6 +248,9 @@
     }
   },
   "composerPosted": "Posted.",
+  "composerAttachmentsNotConfirmed": "Posted. Not all attachments were confirmed.",
+  "composerAttachmentsProcessing": "Posted. Media is still processing.",
+  "composerAttachmentsStatusUnavailable": "Attachment status couldn’t be verified.",
   "composerUploading": "Uploading…",
   "composerProcessing": "Processing…",
   "composerUploadFailed": "Upload failed",

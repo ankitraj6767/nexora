@@ -6,6 +6,23 @@ import '../models/post_insights.dart';
 
 enum ScheduledPostStatus { scheduled, published, unavailable, unconfirmed }
 
+enum PostAttachmentReceipt {
+  complete,
+  notAllConfirmed,
+  processing,
+  unavailable,
+}
+
+/// Optional, transient result for one normal personal compose attempt. Only the
+/// enum leaves this service; neither asset IDs nor media URLs are returned here.
+final class PostAttachmentObservation {
+  PostAttachmentObservation(this.expectedAuthor, this.expectedEpoch);
+  final String expectedAuthor;
+  final int expectedEpoch;
+  PostAttachmentReceipt _result = PostAttachmentReceipt.unavailable;
+  PostAttachmentReceipt get result => _result;
+}
+
 /// Minimal read-only row from the signed-in writer's own community review queue.
 class PendingCommunityPost {
   const PendingCommunityPost({
@@ -59,29 +76,120 @@ class PostService {
     PostLocation? location,
     String? feeling,
     DateTime? scheduledFor,
+    PostAttachmentObservation? attachmentObservation,
   }) async {
-    final json = await _api.post('/api/v1/posts', idempotencyKey: idempotencyKey, body: {
-      'body': body,
-      // A page post is always PUBLIC and the server refuses any other audience rather than reconciling
-      // it, so the caller's audience is not sent when publishing as a page. Sending it would turn "post
-      // as my page" into a validation failure whenever the composer's selector was not on Public.
-      if (authorPageId == null) 'audience': audience,
-      'authorPageId': ?authorPageId,
-      if (mediaAssetIds != null && mediaAssetIds.isNotEmpty) 'mediaAssetIds': mediaAssetIds,
-      'communityId': ?communityId,
-      'replySettings': ?replySettings,
-      'allowReshare': ?allowReshare,
-      'language': ?language,
-      if (customAudienceUserIds != null && customAudienceUserIds.isNotEmpty)
-        'customAudienceUserIds': customAudienceUserIds,
-      'poll': ?poll,
-      if (location != null && !location.isEmpty) 'location': location.toJson(),
-      'feeling': ?feeling,
-      // Refused with 403 for accounts without the creator scheduling permission, and with a field error
-      // for page, community and poll posts; the composer reports either rather than guessing.
-      if (scheduledFor != null) 'scheduledFor': scheduledFor.toUtc().toIso8601String(),
-    });
-    return Post.fromJson(json as Map<String, dynamic>);
+    final observed = attachmentObservation == null
+        ? null
+        : PostResponseObservation();
+    final json = await _api.post(
+      '/api/v1/posts',
+      idempotencyKey: idempotencyKey,
+      observation: observed,
+      body: {
+        'body': body,
+        // A page post is always PUBLIC and the server refuses any other audience rather than reconciling
+        // it, so the caller's audience is not sent when publishing as a page. Sending it would turn "post
+        // as my page" into a validation failure whenever the composer's selector was not on Public.
+        if (authorPageId == null) 'audience': audience,
+        'authorPageId': ?authorPageId,
+        if (mediaAssetIds != null && mediaAssetIds.isNotEmpty)
+          'mediaAssetIds': mediaAssetIds,
+        'communityId': ?communityId,
+        'replySettings': ?replySettings,
+        'allowReshare': ?allowReshare,
+        'language': ?language,
+        if (customAudienceUserIds != null && customAudienceUserIds.isNotEmpty)
+          'customAudienceUserIds': customAudienceUserIds,
+        'poll': ?poll,
+        if (location != null && !location.isEmpty)
+          'location': location.toJson(),
+        'feeling': ?feeling,
+        // Refused with 403 for accounts without the creator scheduling permission, and with a field error
+        // for page, community and poll posts; the composer reports either rather than guessing.
+        if (scheduledFor != null)
+          'scheduledFor': scheduledFor.toUtc().toIso8601String(),
+      },
+    );
+    final raw = json as Map<String, dynamic>;
+    final post = Post.fromJson(raw);
+    if (observed != null && attachmentObservation != null) {
+      attachmentObservation._result = _postAttachmentReceipt(
+        observed,
+        raw,
+        attachmentObservation,
+        mediaAssetIds,
+      );
+    }
+    return post;
+  }
+
+  static PostAttachmentReceipt _postAttachmentReceipt(
+    PostResponseObservation observed,
+    Map<String, dynamic> raw,
+    PostAttachmentObservation attempt,
+    List<String>? requested,
+  ) {
+    const unavailable = PostAttachmentReceipt.unavailable;
+    final contentType = observed.contentType
+        ?.split(';')
+        .first
+        .trim()
+        .toLowerCase();
+    final id = raw['id'];
+    final list = raw['media'];
+    if (observed.status != 201 ||
+        contentType != 'application/json' ||
+        observed.credentialEpoch != attempt.expectedEpoch ||
+        id is! String ||
+        !_scheduledId.hasMatch(id) ||
+        raw['isOwn'] != true ||
+        raw['authorId'] != attempt.expectedAuthor ||
+        raw['state'] != 'PUBLISHED' ||
+        raw['pendingApproval'] != false ||
+        raw['communityId'] != null ||
+        raw['authorPage'] != null ||
+        raw['scheduledFor'] != null ||
+        requested == null ||
+        requested.isEmpty ||
+        list is! List ||
+        list.length > requested.length) {
+      return unavailable;
+    }
+    final wanted = requested.toSet();
+    if (wanted.length != requested.length ||
+        !wanted.every(_scheduledId.hasMatch)) {
+      return unavailable;
+    }
+    final seen = <String>{};
+    var processing = false;
+    var unavailableAsset = false;
+    for (final row in list) {
+      if (row is! Map<String, dynamic>) return unavailable;
+      final mediaId = row['id'];
+      if (mediaId is! String ||
+          !wanted.contains(mediaId) ||
+          !seen.add(mediaId) ||
+          !const {'IMAGE', 'VIDEO', 'GIF'}.contains(row['kind']) ||
+          row['renditions'] is! List) {
+        return unavailable;
+      }
+      switch (row['status']) {
+        case 'PENDING' || 'UPLOADED' || 'PROCESSING':
+          processing = true;
+        case 'FAILED' || 'REJECTED':
+          unavailableAsset = true;
+        case 'READY':
+          break;
+        default:
+          return unavailable;
+      }
+    }
+    if (seen.length != wanted.length) {
+      return PostAttachmentReceipt.notAllConfirmed;
+    }
+    if (unavailableAsset) return unavailable;
+    if (processing) return PostAttachmentReceipt.processing;
+    return PostAttachmentReceipt.complete;
   }
 
   Future<Post> byId(String postId) async {
@@ -92,7 +200,9 @@ class PostService {
   /// One post's numbers: `GET /posts/{id}/insights`. Author only (or a role holder on the page it was
   /// published as); everybody else gets `404 POST_NOT_FOUND`, the same as for a post that does not exist.
   Future<PostInsights> insights(String postId) async {
-    final json = await _api.get('/api/v1/posts/${Uri.encodeComponent(postId)}/insights');
+    final json = await _api.get(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/insights',
+    );
     return PostInsights.fromJson(json as Map<String, dynamic>);
   }
 
@@ -110,11 +220,17 @@ class PostService {
     String? feeling,
     bool clearFeeling = false,
   }) async {
-    final json = await _api.patch('/api/v1/posts/${Uri.encodeComponent(postId)}', body: {
-      'body': ?body,
-      if (clearLocation) 'clearLocation': true else if (location != null) 'location': location.toJson(),
-      if (clearFeeling) 'clearFeeling': true else 'feeling': ?feeling,
-    });
+    final json = await _api.patch(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}',
+      body: {
+        'body': ?body,
+        if (clearLocation)
+          'clearLocation': true
+        else if (location != null)
+          'location': location.toJson(),
+        if (clearFeeling) 'clearFeeling': true else 'feeling': ?feeling,
+      },
+    );
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
@@ -123,7 +239,11 @@ class PostService {
   /// Casts or replaces the viewer's whole ballot and returns the poll as they now see it.
   ///
   /// One id for a single-choice poll. Refused with `410 POLL_CLOSED` once voting has ended.
-  Future<Poll> vote(String postId, String pollId, List<String> optionIds) async {
+  Future<Poll> vote(
+    String postId,
+    String pollId,
+    List<String> optionIds,
+  ) async {
     final json = await _api.put(
       '/api/v1/posts/${Uri.encodeComponent(postId)}/polls/${Uri.encodeComponent(pollId)}/vote',
       body: {'optionIds': optionIds},
@@ -134,7 +254,8 @@ class PostService {
   /// Withdraws the viewer's ballot. Idempotent while the poll is open; `410 POLL_CLOSED` after.
   Future<Poll> withdrawVote(String postId, String pollId) async {
     final json = await _api.delete(
-        '/api/v1/posts/${Uri.encodeComponent(postId)}/polls/${Uri.encodeComponent(pollId)}/vote');
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/polls/${Uri.encodeComponent(pollId)}/vote',
+    );
     return Poll.fromJson(json as Map<String, dynamic>);
   }
 
@@ -147,12 +268,13 @@ class PostService {
     final cached = _feelings;
     if (cached != null) return cached;
     final json = await _api.get('/api/v1/meta/feelings');
-    final list = (json is List ? json : const [])
-        .whereType<Map<String, dynamic>>()
-        .map(FeelingOption.fromJson)
-        .where((option) => option.key.isNotEmpty)
-        .toList()
-      ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+    final list =
+        (json is List ? json : const [])
+            .whereType<Map<String, dynamic>>()
+            .map(FeelingOption.fromJson)
+            .where((option) => option.key.isNotEmpty)
+            .toList()
+          ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
     return _feelings = List.unmodifiable(list);
   }
 
@@ -165,24 +287,33 @@ class PostService {
 
   /// Moves a scheduled post. The same bounds as scheduling: at least five minutes, at most 90 days ahead.
   Future<Post> reschedule(String postId, DateTime scheduledFor) async {
-    final json = await _api.patch('/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
-        body: {'scheduledFor': scheduledFor.toUtc().toIso8601String()});
+    final json = await _api.patch(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
+      body: {'scheduledFor': scheduledFor.toUtc().toIso8601String()},
+    );
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
   /// Publishes a scheduled post now; it then behaves exactly as if it had been posted at this moment.
   Future<Post> publishNow(String postId) async {
-    final json = await _api.post('/api/v1/posts/${Uri.encodeComponent(postId)}/publish-now');
+    final json = await _api.post(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/publish-now',
+    );
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
   /// Cancels only a still-scheduled post. Never fall back to the ordinary delete route.
-  Future<void> cancelScheduled(String postId) =>
-      _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/schedule', expectedStatus: 204);
+  Future<void> cancelScheduled(String postId) => _api.delete(
+    '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
+    expectedStatus: 204,
+  );
 
-  static final _scheduledId = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
-  static final _scheduledInstant =
-      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$');
+  static final _scheduledId = RegExp(
+    r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+  );
+  static final _scheduledInstant = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$',
+  );
 
   /// A deliberate owner read of a known scheduled-post ID. Missing is not a cancellation receipt.
   Future<ScheduledPostStatus> checkScheduledStatus(String postId) async {
@@ -228,8 +359,10 @@ class PostService {
   /// from followers' timelines, because a timeline is a candidate set and not an authorization decision.
   /// So the local list should drop it rather than assuming it stays put.
   Future<Post> changeAudience(String postId, String audience) async {
-    final json = await _api.patch('/api/v1/posts/${Uri.encodeComponent(postId)}/audience',
-        body: {'audience': audience});
+    final json = await _api.patch(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/audience',
+      body: {'audience': audience},
+    );
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
@@ -242,14 +375,18 @@ class PostService {
   /// deleted, and dropped from feeds and search. Idempotent. Anybody else's post answers 404, and a scheduled or
   /// held post is `409` — it is already visible to nobody but its author.
   Future<Post> archive(String postId) async {
-    final json = await _api.put('/api/v1/posts/${Uri.encodeComponent(postId)}/archive');
+    final json = await _api.put(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/archive',
+    );
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
   /// Restores an archived post to its audience (`DELETE /posts/{id}/archive`). Idempotent. Followers' feeds are
   /// not re-filled, so it is back on the profile, hashtag and search surfaces without arriving as new.
   Future<Post> unarchive(String postId) async {
-    final json = await _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/archive');
+    final json = await _api.delete(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/archive',
+    );
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
@@ -262,10 +399,14 @@ class PostService {
       _list('/api/v1/posts/mine', before: before, limit: limit);
 
   /// Exact authenticated current-owner list. Null is unconfirmed; only a valid empty array is empty.
-  Future<List<PendingCommunityPost>?> readOwnPendingCommunityPosts(String ownerId) async {
+  Future<List<PendingCommunityPost>?> readOwnPendingCommunityPosts(
+    String ownerId,
+  ) async {
     if (!_pendingQueueId.hasMatch(ownerId)) return null;
     try {
-      final payload = await _api.readExactSession('/api/v1/posts/mine/pending?limit=25');
+      final payload = await _api.readExactSession(
+        '/api/v1/posts/mine/pending?limit=25',
+      );
       if (payload is! List || payload.length > 25) return null;
       final posts = <PendingCommunityPost>[];
       final ids = <String>{};
@@ -294,12 +435,14 @@ class PostService {
         }
         final createdAt = DateTime.tryParse(rawDate);
         if (createdAt == null) return null;
-        posts.add(PendingCommunityPost(
-          id: id,
-          createdAt: createdAt,
-          body: _pendingBodyPreview(body as String?),
-          reviewUnavailable: unavailable == true,
-        ));
+        posts.add(
+          PendingCommunityPost(
+            id: id,
+            createdAt: createdAt,
+            body: _pendingBodyPreview(body as String?),
+            reviewUnavailable: unavailable == true,
+          ),
+        );
       }
       return List.unmodifiable(posts);
     } on ApiException {
@@ -313,7 +456,9 @@ class PostService {
     final text = body?.trim();
     if (text == null || text.isEmpty) return null;
     final preview = text.runes.take(181).toList(growable: false);
-    return preview.length > 180 ? '${String.fromCharCodes(preview.take(180))}…' : text;
+    return preview.length > 180
+        ? '${String.fromCharCodes(preview.take(180))}…'
+        : text;
   }
 
   static final _pendingQueueId = RegExp(
@@ -326,16 +471,29 @@ class PostService {
       _list('/api/v1/posts/public', before: before, limit: limit);
 
   /// One author's timeline, as this viewer may see it.
-  Future<List<Post>> byAuthor(String authorId, {DateTime? before, int limit = 20}) =>
-      _list('/api/v1/posts/by/${Uri.encodeComponent(authorId)}', before: before, limit: limit);
+  Future<List<Post>> byAuthor(
+    String authorId, {
+    DateTime? before,
+    int limit = 20,
+  }) => _list(
+    '/api/v1/posts/by/${Uri.encodeComponent(authorId)}',
+    before: before,
+    limit: limit,
+  );
 
   /// Posts inside a community.
-  Future<CursorPage<Post>> inCommunity(String communityId, {String? cursor, int limit = 20}) async {
+  Future<CursorPage<Post>> inCommunity(
+    String communityId, {
+    String? cursor,
+    int limit = 20,
+  }) async {
     final json = await _api.get(
       '/api/v1/posts/community/${Uri.encodeComponent(communityId)}',
       query: {'limit': limit, 'cursor': cursor},
     );
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Post.fromJson);
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, Post.fromJson);
+    }
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
@@ -343,17 +501,40 @@ class PostService {
   ///
   /// Cursor-paged (`PagePostView`), unlike [byAuthor]'s time-keyed list, and filtered by the same audience
   /// gate: the viewer only gets media posts they could already see on the Posts tab.
-  Future<CursorPage<Post>> mediaByAuthor(String authorId, {String? cursor, int limit = 24}) =>
-      _page('/api/v1/posts/by/${Uri.encodeComponent(authorId)}/media', cursor: cursor, limit: limit);
+  Future<CursorPage<Post>> mediaByAuthor(
+    String authorId, {
+    String? cursor,
+    int limit = 24,
+  }) => _page(
+    '/api/v1/posts/by/${Uri.encodeComponent(authorId)}/media',
+    cursor: cursor,
+    limit: limit,
+  );
 
   /// Posts a person has been tagged in — the profile's Tagged tab. The server applies the person's own
   /// tag review, so a tag they have not approved does not appear here for anybody else.
-  Future<CursorPage<Post>> taggedIn(String userId, {String? cursor, int limit = 20}) =>
-      _page('/api/v1/posts/tagged/${Uri.encodeComponent(userId)}', cursor: cursor, limit: limit);
+  Future<CursorPage<Post>> taggedIn(
+    String userId, {
+    String? cursor,
+    int limit = 20,
+  }) => _page(
+    '/api/v1/posts/tagged/${Uri.encodeComponent(userId)}',
+    cursor: cursor,
+    limit: limit,
+  );
 
-  Future<CursorPage<Post>> _page(String path, {String? cursor, required int limit}) async {
-    final json = await _api.get(path, query: {'limit': limit, 'cursor': cursor});
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Post.fromJson);
+  Future<CursorPage<Post>> _page(
+    String path, {
+    String? cursor,
+    required int limit,
+  }) async {
+    final json = await _api.get(
+      path,
+      query: {'limit': limit, 'cursor': cursor},
+    );
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, Post.fromJson);
+    }
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
@@ -362,36 +543,68 @@ class PostService {
   /// Anonymous-readable, like a community's timeline: a page is a public presence and a shared link has to
   /// open. A draft, unpublished or deleted page answers 404 rather than an empty list, so an empty result
   /// here genuinely means the page has published nothing.
-  Future<List<Post>> byPage(String pageId, {DateTime? before, int limit = 20}) =>
-      _list('/api/v1/posts/page/${Uri.encodeComponent(pageId)}', before: before, limit: limit);
+  Future<List<Post>> byPage(
+    String pageId, {
+    DateTime? before,
+    int limit = 20,
+  }) => _list(
+    '/api/v1/posts/page/${Uri.encodeComponent(pageId)}',
+    before: before,
+    limit: limit,
+  );
 
   /// The moderation queue for a community: posts held for approval.
   Future<List<Post>> communityPending(String communityId, {int limit = 30}) =>
-      _list('/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending', limit: limit);
+      _list(
+        '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending',
+        limit: limit,
+      );
 
-  Future<void> approveCommunityPost(String communityId, String postId) => _api.post(
-      '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending/${Uri.encodeComponent(postId)}/approve');
+  Future<void> approveCommunityPost(
+    String communityId,
+    String postId,
+  ) => _api.post(
+    '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending/${Uri.encodeComponent(postId)}/approve',
+  );
 
-  Future<void> rejectCommunityPost(String communityId, String postId, {String? reason}) => _api.post(
-      '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending/${Uri.encodeComponent(postId)}/reject',
-      body: reason == null ? null : {'reason': reason});
+  Future<void> rejectCommunityPost(
+    String communityId,
+    String postId, {
+    String? reason,
+  }) => _api.post(
+    '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending/${Uri.encodeComponent(postId)}/reject',
+    body: reason == null ? null : {'reason': reason},
+  );
 
   // ------------------------------------------------------- event discussion
   /// One page of an event's discussion thread, newest first (`GET /events/{id}/discussion`). `404` when the
   /// viewer cannot see the event, exactly like the event itself. `nextCursor` is the only end signal.
-  Future<CursorPage<Post>> eventDiscussion(String eventId, {String? cursor, int limit = 20}) =>
-      _page('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion', cursor: cursor, limit: limit);
+  Future<CursorPage<Post>> eventDiscussion(
+    String eventId, {
+    String? cursor,
+    int limit = 20,
+  }) => _page(
+    '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
+    cursor: cursor,
+    limit: limit,
+  );
 
   /// Posts to an event's discussion. `403` for somebody with no stake in the event (see `Event.canDiscuss`).
   Future<Post> postToEventDiscussion(String eventId, String body) async {
-    final json = await _api.post('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
-        body: {'body': body});
+    final json = await _api.post(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
+      body: {'body': body},
+    );
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
   /// A host or co-host removes somebody's entry. Authors delete their own through [delete].
-  Future<void> removeFromEventDiscussion(String eventId, String postId) => _api.delete(
-      '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion/${Uri.encodeComponent(postId)}');
+  Future<void> removeFromEventDiscussion(
+    String eventId,
+    String postId,
+  ) => _api.delete(
+    '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion/${Uri.encodeComponent(postId)}',
+  );
 
   // ----------------------------------------------------------- community pins
   /// A community's pinned posts, most recently pinned first. A bare array — at most a handful.
@@ -402,22 +615,31 @@ class PostService {
   /// server answers `VALIDATION_FAILED` with field `postId` code `TOO_MANY_PINS`.
   Future<List<Post>> pinInCommunity(String communityId, String postId) async {
     final json = await _api.put(
-        '/api/v1/communities/${Uri.encodeComponent(communityId)}/pins/${Uri.encodeComponent(postId)}');
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/pins/${Uri.encodeComponent(postId)}',
+    );
     return (json is List ? json : const [])
         .whereType<Map<String, dynamic>>()
         .map(Post.fromJson)
         .toList(growable: false);
   }
 
-  Future<void> unpinInCommunity(String communityId, String postId) => _api.delete(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/pins/${Uri.encodeComponent(postId)}');
+  Future<void> unpinInCommunity(
+    String communityId,
+    String postId,
+  ) => _api.delete(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/pins/${Uri.encodeComponent(postId)}',
+  );
 
   /// A community moderator removes a published post from the community (V1078). [reason] is one of
   /// `CommunityRemovalReason` and is shown to the author; [note] is for co-moderators only (the moderation log)
   /// and is sent only when non-blank. Idempotent server-side; 403 when the moderator does not outrank the
   /// author, 404 for a post that is gone, held, or by somebody in a block with the moderator.
-  Future<void> removeFromCommunity(String communityId, String postId,
-      {required String reason, String? note}) {
+  Future<void> removeFromCommunity(
+    String communityId,
+    String postId, {
+    required String reason,
+    String? note,
+  }) {
     final trimmed = note?.trim() ?? '';
     return _api.delete(
       '/api/v1/communities/${Uri.encodeComponent(communityId)}/posts/${Uri.encodeComponent(postId)}',
@@ -430,9 +652,9 @@ class PostService {
   /// PUT, so saving twice converges instead of erroring — which matters because this is an optimistic
   /// control and a retry after a flaky connection is the normal case, not the exception.
   Future<void> bookmark(String postId, {String? collection}) => _api.put(
-        '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
-        body: collection == null ? null : {'collection': collection},
-      );
+    '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
+    body: collection == null ? null : {'collection': collection},
+  );
 
   Future<void> removeBookmark(String postId) =>
       _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark');
@@ -442,19 +664,33 @@ class PostService {
   /// Follows a hashtag. [tag] without the `#`; the server lower-cases and normalises it. A blocked tag
   /// answers 404, and the follow cap 422, each with a message written for the user.
   Future<bool> followHashtag(String tag) async {
-    final json = await _api.put('/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow');
-    return json is Map<String, dynamic> ? json['following'] as bool? ?? true : true;
+    final json = await _api.put(
+      '/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow',
+    );
+    return json is Map<String, dynamic>
+        ? json['following'] as bool? ?? true
+        : true;
   }
 
   /// Unfollows a hashtag. Idempotent.
   Future<bool> unfollowHashtag(String tag) async {
-    final json = await _api.delete('/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow');
-    return json is Map<String, dynamic> ? json['following'] as bool? ?? false : false;
+    final json = await _api.delete(
+      '/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow',
+    );
+    return json is Map<String, dynamic>
+        ? json['following'] as bool? ?? false
+        : false;
   }
 
   /// One page of the tags the caller follows (`{tag, followedAt}`), newest first.
-  Future<CursorPage<String>> followedHashtags({String? cursor, int limit = 50}) async {
-    final json = await _api.get('/api/v1/users/me/hashtags', query: {'cursor': cursor, 'limit': limit});
+  Future<CursorPage<String>> followedHashtags({
+    String? cursor,
+    int limit = 50,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/users/me/hashtags',
+      query: {'cursor': cursor, 'limit': limit},
+    );
     if (json is Map<String, dynamic>) {
       return CursorPage.fromJson(json, (row) => row['tag'] as String? ?? '');
     }
@@ -472,29 +708,50 @@ class PostService {
 
   /// Posts carrying [tag], newest first: `GET /hashtags/{tag}/posts`, a cursor page of `PostView`, each
   /// gated per viewer like every other post list.
-  Future<CursorPage<Post>> hashtagPosts(String tag, {String? cursor, int limit = 20}) =>
-      _page('/api/v1/hashtags/${Uri.encodeComponent(tag)}/posts', cursor: cursor, limit: limit);
+  Future<CursorPage<Post>> hashtagPosts(
+    String tag, {
+    String? cursor,
+    int limit = 20,
+  }) => _page(
+    '/api/v1/hashtags/${Uri.encodeComponent(tag)}/posts',
+    cursor: cursor,
+    limit: limit,
+  );
 
   // ------------------------------------------------------------------- shares
 
   /// Reposts, optionally as a quote when [comment] is given.
   Future<Post?> share(String postId, {String? comment}) async {
-    final json = await _api.post('/api/v1/posts/${Uri.encodeComponent(postId)}/share',
-        body: comment == null ? null : {'body': comment});
+    final json = await _api.post(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/share',
+      body: comment == null ? null : {'body': comment},
+    );
     return json is Map<String, dynamic> ? Post.fromJson(json) : null;
   }
 
   Future<void> removeShare(String postId) =>
       _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/share');
 
-  Future<List<Post>> _list(String path, {DateTime? before, int limit = 20}) async {
-    final json = await _api.get(path, query: {
-      'limit': limit,
-      if (before != null) 'before': before.toUtc().toIso8601String(),
-    });
+  Future<List<Post>> _list(
+    String path, {
+    DateTime? before,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      path,
+      query: {
+        'limit': limit,
+        if (before != null) 'before': before.toUtc().toIso8601String(),
+      },
+    );
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().map(Post.fromJson).toList(growable: false);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
+    return items
+        .whereType<Map<String, dynamic>>()
+        .map(Post.fromJson)
+        .toList(growable: false);
   }
 }

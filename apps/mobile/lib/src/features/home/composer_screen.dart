@@ -15,6 +15,7 @@ import '../../models/media.dart';
 import '../../models/post.dart';
 import '../../models/search.dart';
 import '../../services/media_service.dart';
+import '../../services/post_service.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
@@ -33,11 +34,14 @@ import 'post_extras.dart';
 
 /// One image being attached: its bytes, its upload state, and the asset id once the server has one.
 class _Attachment {
-  _Attachment({required this.bytes, required this.contentType, required this.name})
-    : video = null,
-      providerId = null,
-      previewUrl = null,
-      restoredVideo = false;
+  _Attachment({
+    required this.bytes,
+    required this.contentType,
+    required this.name,
+  }) : video = null,
+       providerId = null,
+       previewUrl = null,
+       restoredVideo = false;
 
   bool get isGif => contentType == 'image/gif';
 
@@ -52,12 +56,15 @@ class _Attachment {
 
   /// A GIF chosen from the search provider: imported server-side by [providerId], so there are no bytes here.
   /// [previewUrl] is the provider's own thumbnail, already on screen in the picker.
-  _Attachment.providerGif({required String this.providerId, required String this.previewUrl, String? title})
-    : bytes = Uint8List(0),
-      video = null,
-      contentType = 'image/gif',
-      name = title?.trim() ?? '',
-      restoredVideo = false {
+  _Attachment.providerGif({
+    required String this.providerId,
+    required String this.previewUrl,
+    String? title,
+  }) : bytes = Uint8List(0),
+       video = null,
+       contentType = 'image/gif',
+       name = title?.trim() ?? '',
+       restoredVideo = false {
     // The provider's description is a reasonable starting point for alt text; the author can change it.
     altText = name;
   }
@@ -70,13 +77,13 @@ class _Attachment {
     required this.contentType,
     required this.name,
     required this.altText,
-  })  : bytes = Uint8List(0),
-        video = null,
-        providerId = null,
-        previewUrl = asset.thumbnail?.url,
-        restoredVideo = asset.isVideo,
-        phase = asset.isReady ? UploadPhase.ready : UploadPhase.processing,
-        fraction = 1;
+  }) : bytes = Uint8List(0),
+       video = null,
+       providerId = null,
+       previewUrl = asset.thumbnail?.url,
+       restoredVideo = asset.isVideo,
+       phase = asset.isReady ? UploadPhase.ready : UploadPhase.processing,
+       fraction = 1;
 
   /// A private local reference only. No rendition, alt-text write or publishing authority.
   _Attachment.awaitingDraftCheck(DraftAttachment entry)
@@ -109,11 +116,11 @@ class _Attachment {
 
   /// What the draft keeps: the server's id and what the row needs to draw it. Never the bytes.
   Map<String, dynamic> toDraft() => {
-        'assetId': assetId,
-        'contentType': contentType,
-        'name': name,
-        'altText': altText,
-      };
+    'assetId': assetId,
+    'contentType': contentType,
+    'name': name,
+    'altText': altText,
+  };
 
   String? assetId;
   MediaAsset? asset;
@@ -126,8 +133,12 @@ class _Attachment {
   bool draftVerificationPending = false;
   bool checkingDraftAsset = false;
 
-  bool get isUsable => assetId != null && phase != UploadPhase.failed && !draftVerificationPending;
-  bool get isDone => phase == UploadPhase.ready || phase == UploadPhase.processing;
+  bool get isUsable =>
+      assetId != null &&
+      phase != UploadPhase.failed &&
+      !draftVerificationPending;
+  bool get isDone =>
+      phase == UploadPhase.ready || phase == UploadPhase.processing;
 }
 
 /// The post composer.
@@ -293,7 +304,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (!mounted || !sameOwner()) return;
       if (!validScope()) break;
       restored.add(
-        asset == null ? _Attachment.awaitingDraftCheck(entry) : _verifiedDraftAttachment(entry, asset),
+        asset == null
+            ? _Attachment.awaitingDraftCheck(entry)
+            : _verifiedDraftAttachment(entry, asset),
       );
     }
     if (!validScope()) {
@@ -304,7 +317,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
     }
     _restoring = false;
     if (!mounted) return;
-    if (restored.isNotEmpty) setState(() => _attachments.insertAll(0, restored));
+    if (restored.isNotEmpty) {
+      setState(() => _attachments.insertAll(0, restored));
+    }
     if (!restored.any((entry) => entry.draftVerificationPending)) {
       showMessage(context, l10n.composerDraftRestored);
     }
@@ -330,17 +345,23 @@ class _ComposerScreenState extends State<ComposerScreen> {
         userId == services.session.me?.userId;
   }
 
-  _Attachment _verifiedDraftAttachment(DraftAttachment entry, MediaAsset asset) =>
-      _Attachment.restored(
-        assetId: entry.assetId,
-        asset: asset,
-        contentType: entry.contentType,
-        name: entry.name,
-        altText: entry.altText,
-      );
+  _Attachment _verifiedDraftAttachment(
+    DraftAttachment entry,
+    MediaAsset asset,
+  ) => _Attachment.restored(
+    assetId: entry.assetId,
+    asset: asset,
+    contentType: entry.contentType,
+    name: entry.name,
+    altText: entry.altText,
+  );
 
   Future<void> _recheckDraftAttachment(_Attachment row) async {
-    if (!row.draftVerificationPending || row.checkingDraftAsset || !_attachments.contains(row)) return;
+    if (!row.draftVerificationPending ||
+        row.checkingDraftAsset ||
+        !_attachments.contains(row)) {
+      return;
+    }
     final assetId = row.assetId;
     if (assetId == null) return;
     final services = NexoraScope.of(context);
@@ -354,10 +375,17 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final index = _attachments.indexOf(row);
     if (index < 0) return;
     if (validScope() && asset != null) {
-      setState(() => _attachments[index] = _verifiedDraftAttachment(
-        DraftAttachment(assetId: assetId, contentType: row.contentType, name: row.name, altText: row.altText),
-        asset,
-      ));
+      setState(
+        () => _attachments[index] = _verifiedDraftAttachment(
+          DraftAttachment(
+            assetId: assetId,
+            contentType: row.contentType,
+            name: row.name,
+            altText: row.altText,
+          ),
+          asset,
+        ),
+      );
     } else {
       setState(() => row.checkingDraftAsset = false);
       return;
@@ -385,7 +413,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
       final attachments = [
         for (final attachment in _attachments)
           if (attachment.assetId != null &&
-              (attachment.draftVerificationPending || attachment.phase != UploadPhase.failed))
+              (attachment.draftVerificationPending ||
+                  attachment.phase != UploadPhase.failed))
             attachment.toDraft(),
       ];
       if (text.trim().isEmpty && attachments.isEmpty) {
@@ -396,7 +425,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
           'audience': _audience.wire,
           if (attachments.isNotEmpty) 'attachments': attachments,
           if (_audience == Audience.custom && _customAudience.isNotEmpty)
-            'customAudience': [for (final member in _customAudience) member.toJson()],
+            'customAudience': [
+              for (final member in _customAudience) member.toJson(),
+            ],
         });
       }
     });
@@ -418,7 +449,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (_suggestions.isNotEmpty) setState(() => _suggestions = const []);
       return;
     }
-    _suggestTimer = Timer(const Duration(milliseconds: 250), () => _fetchSuggestions(token));
+    _suggestTimer = Timer(
+      const Duration(milliseconds: 250),
+      () => _fetchSuggestions(token),
+    );
   }
 
   Future<void> _fetchSuggestions(ComposeToken token) async {
@@ -433,7 +467,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
     } catch (_) {
       // Suggestions are a convenience. A failure leaves the person typing the handle by hand, which is
       // exactly what they would do without this, so it is not worth an error.
-      if (mounted && seq == _suggestSeq) setState(() => _suggestions = const []);
+      if (mounted && seq == _suggestSeq) {
+        setState(() => _suggestions = const []);
+      }
     }
   }
 
@@ -473,7 +509,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
       return;
     }
     if (_attachments.length >= _config.mediaPerPostMax) {
-      showMessage(context, l10n.composerTooManyPhotos(_config.mediaPerPostMax), isError: true);
+      showMessage(
+        context,
+        l10n.composerTooManyPhotos(_config.mediaPerPostMax),
+        isError: true,
+      );
       return;
     }
     if (_config.gifSearchAvailable) {
@@ -486,9 +526,14 @@ class _ComposerScreenState extends State<ComposerScreen> {
     }
     final XFile? file;
     try {
-      file = await ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false);
+      file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        requestFullMetadata: false,
+      );
     } catch (_) {
-      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      if (mounted) {
+        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      }
       return;
     }
     if (file == null || !mounted) return;
@@ -502,12 +547,18 @@ class _ComposerScreenState extends State<ComposerScreen> {
     if (bytes.length > _config.maxImageBytes) {
       showMessage(
         context,
-        l10n.composerImageTooLarge((_config.maxImageBytes / (1024 * 1024)).round()),
+        l10n.composerImageTooLarge(
+          (_config.maxImageBytes / (1024 * 1024)).round(),
+        ),
         isError: true,
       );
       return;
     }
-    final attachment = _Attachment(bytes: bytes, contentType: contentType, name: file.name);
+    final attachment = _Attachment(
+      bytes: bytes,
+      contentType: contentType,
+      name: file.name,
+    );
     setState(() => _attachments.add(attachment));
     _startUpload(attachment);
   }
@@ -515,7 +566,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
   /// Attaches a GIF chosen in the provider picker. No bytes pass through the device: the API fetches it from
   /// the provider's CDN and runs it through the ordinary pipeline, and the row shows that like an upload.
   void _addProviderGif(GifResult gif) {
-    final attachment = _Attachment.providerGif(providerId: gif.id, previewUrl: gif.previewUrl, title: gif.title);
+    final attachment = _Attachment.providerGif(
+      providerId: gif.id,
+      previewUrl: gif.previewUrl,
+      title: gif.title,
+    );
     setState(() => _attachments.add(attachment));
     _startUpload(attachment);
   }
@@ -534,16 +589,24 @@ class _ComposerScreenState extends State<ComposerScreen> {
       return;
     }
     if (_attachments.length >= _config.mediaPerPostMax) {
-      showMessage(context, l10n.composerTooManyPhotos(_config.mediaPerPostMax), isError: true);
+      showMessage(
+        context,
+        l10n.composerTooManyPhotos(_config.mediaPerPostMax),
+        isError: true,
+      );
       return;
     }
 
     final picker = ImagePicker();
     final List<XFile> picked;
     try {
-      picked = await picker.pickMultiImage(limit: _config.mediaPerPostMax - _attachments.length);
+      picked = await picker.pickMultiImage(
+        limit: _config.mediaPerPostMax - _attachments.length,
+      );
     } catch (error) {
-      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      if (mounted) {
+        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      }
       return;
     }
     if (picked.isEmpty || !mounted) return;
@@ -556,7 +619,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (!_config.allowedImageTypes.contains(contentType)) {
         showMessage(
           context,
-          contentType == 'image/gif' ? l10n.composerGifNotAccepted : l10n.composerUnsupportedType,
+          contentType == 'image/gif'
+              ? l10n.composerGifNotAccepted
+              : l10n.composerUnsupportedType,
           isError: true,
         );
         continue;
@@ -564,13 +629,19 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (bytes.length > _config.maxImageBytes) {
         showMessage(
           context,
-          l10n.composerImageTooLarge((_config.maxImageBytes / (1024 * 1024)).round()),
+          l10n.composerImageTooLarge(
+            (_config.maxImageBytes / (1024 * 1024)).round(),
+          ),
           isError: true,
         );
         continue;
       }
 
-      final attachment = _Attachment(bytes: bytes, contentType: contentType, name: file.name);
+      final attachment = _Attachment(
+        bytes: bytes,
+        contentType: contentType,
+        name: file.name,
+      );
       setState(() => _attachments.add(attachment));
       _startUpload(attachment);
     }
@@ -591,7 +662,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (mounted) showMessage(context, refused.message, isError: true);
       return;
     } catch (_) {
-      if (mounted) showMessage(context, l10n.composerCantOpenVideos, isError: true);
+      if (mounted) {
+        showMessage(context, l10n.composerCantOpenVideos, isError: true);
+      }
       return;
     }
     if (video == null || !mounted) return;
@@ -613,8 +686,14 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final uploads = providerId != null
         ? services.media.importGif(providerId)
         : video != null
-        ? services.media.uploadFile(file: video.file, contentType: video.contentType)
-        : services.media.upload(bytes: attachment.bytes, contentType: attachment.contentType);
+        ? services.media.uploadFile(
+            file: video.file,
+            contentType: video.contentType,
+          )
+        : services.media.upload(
+            bytes: attachment.bytes,
+            contentType: attachment.contentType,
+          );
     attachment.subscription = uploads.listen((progress) {
       if (!mounted) return;
       final hadId = attachment.assetId != null;
@@ -642,7 +721,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
     // Announced, because a drag or a button press gives a screen-reader user no other sign it worked.
     SemanticsService.sendAnnouncement(
       View.of(context),
-      l10n.composerAttachmentMoved(_attachments.indexOf(moved) + 1, _attachments.length),
+      l10n.composerAttachmentMoved(
+        _attachments.indexOf(moved) + 1,
+        _attachments.length,
+      ),
       Directionality.of(context),
     );
   }
@@ -670,7 +752,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
           maxLines: 3,
           maxLength: _config.altTextMaxChars,
           autofocus: true,
-          decoration: InputDecoration(hintText: L10n.of(context).composerAltTextHint),
+          decoration: InputDecoration(
+            hintText: L10n.of(context).composerAltTextHint,
+          ),
         ),
         actions: [
           TextButton(
@@ -702,10 +786,16 @@ class _ComposerScreenState extends State<ComposerScreen> {
   // ---------------------------------------------------------------- publishing
 
   bool get _canSubmit {
-    if (_submitting || _restoring || _attachments.any((row) => row.draftVerificationPending)) return false;
+    if (_submitting ||
+        _restoring ||
+        _attachments.any((row) => row.draftVerificationPending)) {
+      return false;
+    }
     final hasText = _body.text.trim().isNotEmpty;
     final hasMedia = _attachments.any((a) => a.isUsable);
-    final hasPoll = _pollEnabled && _pollOptions.where((o) => o.text.trim().isNotEmpty).length >= 2;
+    final hasPoll =
+        _pollEnabled &&
+        _pollOptions.where((o) => o.text.trim().isNotEmpty).length >= 2;
     if (!hasText && !hasMedia && !hasPoll) return false;
     // An upload still in flight blocks publishing rather than being silently dropped: the server drops
     // an unknown asset id without failing the post, so publishing early loses the photo quietly.
@@ -718,7 +808,22 @@ class _ComposerScreenState extends State<ComposerScreen> {
     setState(() => _submitting = true);
 
     final services = NexoraScope.of(context);
-    final mediaIds = _attachments.where((a) => a.isUsable).map((a) => a.assetId!).toList(growable: false);
+    final mediaIds = _attachments
+        .where((a) => a.isUsable)
+        .map((a) => a.assetId!)
+        .toList(growable: false);
+
+    final owner = services.session.me?.userId;
+    final receiptScope = _draftReadScope(services);
+    final attachmentObservation =
+        owner != null &&
+            receiptScope() &&
+            mediaIds.isNotEmpty &&
+            _usesOrdinaryDraft &&
+            widget.authorPageId == null &&
+            _scheduledFor == null
+        ? PostAttachmentObservation(owner, services.api.credentialEpoch)
+        : null;
 
     Map<String, Object?>? poll;
     if (_pollEnabled) {
@@ -744,6 +849,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
         feeling: _feeling,
         location: _place == null ? null : PostLocation(name: _place),
         scheduledFor: _canSchedule ? _scheduledFor : null,
+        attachmentObservation: attachmentObservation,
       );
       if (_usesOrdinaryDraft) await services.store.writeDraft(null);
       // A scheduled post is not created until it publishes, which does not happen on this device. The shape of
@@ -759,13 +865,25 @@ class _ComposerScreenState extends State<ComposerScreen> {
             'audience': widget.authorPageId == null ? _audience.wire : 'PUBLIC',
             'mediaCount': mediaIds.length,
             'bodyLength': _body.text.trim().runes.length,
-            'hasAltText': _attachments.any((attachment) => attachment.altText.trim().isNotEmpty),
+            'hasAltText': _attachments.any(
+              (attachment) => attachment.altText.trim().isNotEmpty,
+            ),
           },
         );
       }
       if (!mounted) return;
       final l10n = L10n.of(context);
       final scheduledFor = created.scheduledFor;
+      final attachmentMessage = switch (receiptScope()
+          ? attachmentObservation?.result
+          : null) {
+        PostAttachmentReceipt.notAllConfirmed =>
+          l10n.composerAttachmentsNotConfirmed,
+        PostAttachmentReceipt.processing => l10n.composerAttachmentsProcessing,
+        PostAttachmentReceipt.unavailable =>
+          l10n.composerAttachmentsStatusUnavailable,
+        _ => l10n.composerPosted,
+      };
       Navigator.of(context).pop(created.id);
       showMessage(
         context,
@@ -773,7 +891,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
             ? l10n.composerScheduledFor(dateTimeOf(context, scheduledFor))
             : created.pendingApproval
             ? l10n.composerSentForApproval
-            : l10n.composerPosted,
+            : attachmentMessage,
       );
     } on ApiException catch (error) {
       // A transport failure means the request never reached the server, so nothing was created and the
@@ -811,7 +929,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
           _submitting = false;
           _scheduledFor = null;
         });
-        showMessage(context, L10n.of(context).composerScheduleNotAllowed, isError: true);
+        showMessage(
+          context,
+          L10n.of(context).composerScheduleNotAllowed,
+          isError: true,
+        );
         return;
       }
       setState(() => _submitting = false);
@@ -858,7 +980,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   Future<void> _choosePlace() async {
     final name = await showPlaceDialog(context, current: _place);
-    if (name != null && mounted) setState(() => _place = name.isEmpty ? null : name);
+    if (name != null && mounted) {
+      setState(() => _place = name.isEmpty ? null : name);
+    }
   }
 
   Future<void> _chooseSchedule() async {
@@ -884,7 +1008,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 leading: Text(feelingEmoji[feeling] ?? ''),
                 label: l10n.postFeelingLine(feelingLabel(l10n, feeling)),
                 onTap: _submitting ? null : _chooseFeeling,
-                onRemove: _submitting ? null : () => setState(() => _feeling = null),
+                onRemove: _submitting
+                    ? null
+                    : () => setState(() => _feeling = null),
                 removeLabel: l10n.composerFeelingRemove,
               ),
             if (place != null)
@@ -892,16 +1018,22 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 leading: const Icon(Icons.place_outlined, size: 18),
                 label: place,
                 onTap: _submitting ? null : _choosePlace,
-                onRemove: _submitting ? null : () => setState(() => _place = null),
+                onRemove: _submitting
+                    ? null
+                    : () => setState(() => _place = null),
                 removeLabel: l10n.composerLocationRemove,
               ),
             if (scheduledFor != null && _canSchedule)
               ExtraChip(
                 key: const Key('composer-schedule-chip'),
                 leading: const Icon(Icons.schedule, size: 18),
-                label: l10n.composerScheduledChip(dateTimeOf(context, scheduledFor)),
+                label: l10n.composerScheduledChip(
+                  dateTimeOf(context, scheduledFor),
+                ),
                 onTap: _submitting ? null : _chooseSchedule,
-                onRemove: _submitting ? null : () => setState(() => _scheduledFor = null),
+                onRemove: _submitting
+                    ? null
+                    : () => setState(() => _scheduledFor = null),
                 removeLabel: l10n.composerScheduleRemove,
               ),
           ],
@@ -988,7 +1120,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
           ),
           actions: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Space.x8, vertical: Space.x8),
+              padding: const EdgeInsets.symmetric(
+                horizontal: Space.x8,
+                vertical: Space.x8,
+              ),
               child: FilledButton(
                 onPressed: _canSubmit ? _submit : null,
                 style: FilledButton.styleFrom(minimumSize: const Size(72, 36)),
@@ -996,10 +1131,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
                     ? const SizedBox(
                         width: 16,
                         height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
                       )
                     : Text(
-                        _scheduledFor != null && _canSchedule ? l10n.composerScheduleAction : l10n.actionPost,
+                        _scheduledFor != null && _canSchedule
+                            ? l10n.composerScheduleAction
+                            : l10n.actionPost,
                       ),
               ),
             ),
@@ -1009,7 +1149,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
           padding: const EdgeInsets.all(Space.x16),
           children: [
             _audienceRow(context),
-            if (_audience == Audience.custom && widget.authorPageId == null && widget.communityId == null)
+            if (_audience == Audience.custom &&
+                widget.authorPageId == null &&
+                widget.communityId == null)
               Row(
                 children: [
                   Expanded(
@@ -1017,10 +1159,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
                       // Said plainly: the server treats an empty custom audience as "only me".
                       _customAudience.isEmpty
                           ? l10n.composerCustomAudienceEmpty
-                          : _customAudience.map((member) => member.name).take(3).join(', ') +
-                              (_customAudience.length > 3
-                                  ? l10n.composerCustomAudienceMore(_customAudience.length - 3)
-                                  : ''),
+                          : _customAudience
+                                    .map((member) => member.name)
+                                    .take(3)
+                                    .join(', ') +
+                                (_customAudience.length > 3
+                                    ? l10n.composerCustomAudienceMore(
+                                        _customAudience.length - 3,
+                                      )
+                                    : ''),
                       style: TextStyle(color: colors.textMuted, fontSize: 12),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -1029,7 +1176,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
                   TextButton(
                     key: const Key('composer-custom-audience-edit'),
                     onPressed: _submitting ? null : _chooseCustomAudience,
-                    style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                    ),
                     child: Text(l10n.composerCustomAudienceEdit),
                   ),
                 ],
@@ -1053,7 +1202,11 @@ class _ComposerScreenState extends State<ComposerScreen> {
               style: const TextStyle(fontSize: 17, height: 1.45),
             ),
             if (_suggestions.isNotEmpty && _token != null)
-              _SuggestionList(kind: _token!.kind, results: _suggestions, onSelected: _complete),
+              _SuggestionList(
+                kind: _token!.kind,
+                results: _suggestions,
+                onSelected: _complete,
+              ),
             if (_attachments.isNotEmpty) ...[
               const SizedBox(height: Space.x8),
               // Reorderable by dragging the handle and, for anyone who cannot drag, by the Move earlier / later
@@ -1092,22 +1245,34 @@ class _ComposerScreenState extends State<ComposerScreen> {
                               ),
                             )
                           : null,
-                      onMoveEarlier: reorderable && index > 0 ? () => _moveAttachment(index, index - 1) : null,
-                      onMoveLater: reorderable && index < _attachments.length - 1
+                      onMoveEarlier: reorderable && index > 0
+                          ? () => _moveAttachment(index, index - 1)
+                          : null,
+                      onMoveLater:
+                          reorderable && index < _attachments.length - 1
                           ? () => _moveAttachment(index, index + 1)
                           : null,
                       onRemove: () => _removeAttachment(attachment),
                       onRetry: attachment.draftVerificationPending
-                          ? (attachment.checkingDraftAsset ? null : () => _recheckDraftAttachment(attachment))
-                          : (attachment.canRetry ? () => _startUpload(attachment) : null),
+                          ? (attachment.checkingDraftAsset
+                                ? null
+                                : () => _recheckDraftAttachment(attachment))
+                          : (attachment.canRetry
+                                ? () => _startUpload(attachment)
+                                : null),
                       onAltText: () => _editAltText(attachment),
                     ),
                   );
                 },
               ),
             ],
-            if (_pollEnabled) ...[const SizedBox(height: Space.x8), _pollEditor(context)],
-            if (_feeling != null || _place != null || _scheduledFor != null) ...[
+            if (_pollEnabled) ...[
+              const SizedBox(height: Space.x8),
+              _pollEditor(context),
+            ],
+            if (_feeling != null ||
+                _place != null ||
+                _scheduledFor != null) ...[
               const SizedBox(height: Space.x8),
               _extras(context),
             ],
@@ -1147,10 +1312,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
                                   // A poll cannot be scheduled; the server refuses the combination.
                                   if (_pollEnabled) _scheduledFor = null;
                                   if (_pollEnabled && _pollOptions.isEmpty) {
-                                    _pollOptions.addAll([TextEditingController(), TextEditingController()]);
+                                    _pollOptions.addAll([
+                                      TextEditingController(),
+                                      TextEditingController(),
+                                    ]);
                                   }
                                 }),
-                          icon: Icon(_pollEnabled ? Icons.poll : Icons.poll_outlined),
+                          icon: Icon(
+                            _pollEnabled ? Icons.poll : Icons.poll_outlined,
+                          ),
                           tooltip: l10n.composerPoll,
                           color: _pollEnabled ? colors.accent : null,
                         ),
@@ -1227,7 +1397,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
           const SizedBox(width: Space.x6),
           Expanded(
             child: Text(
-              l10n.composerPostingAsPage(widget.authorPageName ?? l10n.composerYourPage),
+              l10n.composerPostingAsPage(
+                widget.authorPageName ?? l10n.composerYourPage,
+              ),
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
           ),
@@ -1245,7 +1417,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
           const SizedBox(width: Space.x6),
           Expanded(
             child: Text(
-              l10n.composerVisibleToMembers(widget.communityName ?? l10n.composerThisCommunity),
+              l10n.composerVisibleToMembers(
+                widget.communityName ?? l10n.composerThisCommunity,
+              ),
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
           ),
@@ -1271,8 +1445,12 @@ class _ComposerScreenState extends State<ComposerScreen> {
                             ListTile(
                               key: Key('composer-audience-${value.wire}'),
                               title: Text(audienceLabelOf(l10n, value.wire)),
-                              subtitle: Text(audienceDescriptionOf(l10n, value)),
-                              trailing: _audience == value ? const Icon(Icons.check) : null,
+                              subtitle: Text(
+                                audienceDescriptionOf(l10n, value),
+                              ),
+                              trailing: _audience == value
+                                  ? const Icon(Icons.check)
+                                  : null,
                               onTap: () => Navigator.of(context).pop(value),
                             ),
                         ],
@@ -1289,7 +1467,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 setState(() => _audience = chosen);
                 _scheduleDraftSave();
               },
-        icon: Icon(_audience == Audience.custom ? Icons.group_outlined : Icons.public, size: 16),
+        icon: Icon(
+          _audience == Audience.custom ? Icons.group_outlined : Icons.public,
+          size: 16,
+        ),
         label: Text(
           _audience == Audience.custom
               ? l10n.composerCustomAudienceLabel(_customAudience.length)
@@ -1306,7 +1487,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   /// Opens the member picker for a `CUSTOM` audience. Returns whether the person confirmed a selection.
   Future<bool> _chooseCustomAudience() async {
-    final picked = await showCustomAudienceSheet(context, selected: _customAudience);
+    final picked = await showCustomAudienceSheet(
+      context,
+      selected: _customAudience,
+    );
     if (picked == null || !mounted) return false;
     setState(() => _customAudience = picked);
     _scheduleDraftSave();
@@ -1321,7 +1505,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
         Icon(Icons.mode_comment_outlined, size: 16, color: colors.textMuted),
         const SizedBox(width: Space.x8),
         Expanded(
-          child: Text(l10n.composerWhoCanReply, style: TextStyle(color: colors.textMuted, fontSize: 13)),
+          child: Text(
+            l10n.composerWhoCanReply,
+            style: TextStyle(color: colors.textMuted, fontSize: 13),
+          ),
         ),
         DropdownButton<ReplySettings>(
           value: _replySettings,
@@ -1330,11 +1517,16 @@ class _ComposerScreenState extends State<ComposerScreen> {
           style: TextStyle(fontSize: 13, color: colors.text),
           items: [
             for (final value in ReplySettings.values)
-              DropdownMenuItem(value: value, child: Text(replySettingsLabelOf(l10n, value))),
+              DropdownMenuItem(
+                value: value,
+                child: Text(replySettingsLabelOf(l10n, value)),
+              ),
           ],
           onChanged: _submitting
               ? null
-              : (value) => setState(() => _replySettings = value ?? ReplySettings.everyone),
+              : (value) => setState(
+                  () => _replySettings = value ?? ReplySettings.everyone,
+                ),
         ),
       ],
     );
@@ -1384,7 +1576,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
-                onPressed: () => setState(() => _pollOptions.add(TextEditingController())),
+                onPressed: () =>
+                    setState(() => _pollOptions.add(TextEditingController())),
                 icon: const Icon(Icons.add, size: 16),
                 label: Text(l10n.composerPollAddOption),
               ),
@@ -1445,9 +1638,12 @@ class _AttachmentRow extends StatelessWidget {
       UploadPhase.uploading => l10n.composerUploading,
       UploadPhase.finalising => l10n.composerProcessing,
       UploadPhase.processing => l10n.composerProcessing,
-      UploadPhase.ready => attachment.name.isEmpty
-          ? (attachment.isGif ? l10n.composerGifBadge : l10n.composerAttachmentPosition(position, count))
-          : attachment.name,
+      UploadPhase.ready =>
+        attachment.name.isEmpty
+            ? (attachment.isGif
+                  ? l10n.composerGifBadge
+                  : l10n.composerAttachmentPosition(position, count))
+            : attachment.name,
       UploadPhase.failed => l10n.composerUploadFailed,
       UploadPhase.cancelled => l10n.composerUploadCancelled,
     };
@@ -1513,14 +1709,21 @@ class _AttachmentRow extends StatelessWidget {
                 error: attachment.draftVerificationPending
                     ? l10n.composerDraftAttachmentUnconfirmed
                     : attachment.error,
-                onRetry: attachment.draftVerificationPending || attachment.error != null ? onRetry : null,
+                onRetry:
+                    attachment.draftVerificationPending ||
+                        attachment.error != null
+                    ? onRetry
+                    : null,
                 onCancel: attachment.draftVerificationPending ? null : onRemove,
               ),
             ),
           ],
         ),
         Padding(
-          padding: EdgeInsetsDirectional.only(start: dragHandle == null ? 52 : 52 + kTapTarget, top: Space.x4),
+          padding: EdgeInsetsDirectional.only(
+            start: dragHandle == null ? 52 : 52 + kTapTarget,
+            top: Space.x4,
+          ),
           child: Wrap(
             spacing: Space.x4,
             crossAxisAlignment: WrapCrossAlignment.center,
@@ -1534,15 +1737,24 @@ class _AttachmentRow extends StatelessWidget {
               if (attachment.isDone)
                 TextButton.icon(
                   onPressed: onAltText,
-                  icon: Icon(attachment.altText.isEmpty ? Icons.add_comment_outlined : Icons.check, size: 14),
+                  icon: Icon(
+                    attachment.altText.isEmpty
+                        ? Icons.add_comment_outlined
+                        : Icons.check,
+                    size: 14,
+                  ),
                   label: Text(
-                    attachment.altText.isEmpty ? l10n.composerAddAltText : l10n.composerAltTextAdded,
+                    attachment.altText.isEmpty
+                        ? l10n.composerAddAltText
+                        : l10n.composerAltTextAdded,
                     style: const TextStyle(fontSize: 12),
                   ),
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     minimumSize: const Size(0, 32),
-                    foregroundColor: attachment.altText.isEmpty ? colors.warning : colors.success,
+                    foregroundColor: attachment.altText.isEmpty
+                        ? colors.warning
+                        : colors.success,
                   ),
                 ),
               if (dragHandle != null) ...[
@@ -1573,7 +1785,11 @@ class _AttachmentRow extends StatelessWidget {
 /// caret, which moves with the keyboard and the text, and gets clipped by the app bar at exactly the
 /// moment it is needed. A list the keyboard pushes along with the field is always where the eye is.
 class _SuggestionList extends StatelessWidget {
-  const _SuggestionList({required this.kind, required this.results, required this.onSelected});
+  const _SuggestionList({
+    required this.kind,
+    required this.results,
+    required this.onSelected,
+  });
 
   final ComposeTokenKind kind;
   final List<SearchResult> results;
@@ -1586,7 +1802,9 @@ class _SuggestionList extends StatelessWidget {
     final mention = kind == ComposeTokenKind.mention;
     return Semantics(
       container: true,
-      label: mention ? l10n.composerMentionSuggestions : l10n.composerHashtagSuggestions,
+      label: mention
+          ? l10n.composerMentionSuggestions
+          : l10n.composerHashtagSuggestions,
       child: Padding(
         key: const Key('composer-suggestions'),
         padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
@@ -1610,12 +1828,16 @@ class _SuggestionList extends StatelessWidget {
                         ? Avatar(label: result.title, seed: result.id, size: 32)
                         : Icon(Icons.tag, color: colors.textMuted),
                     title: Text(
-                      mention ? result.title : '#${result.title.replaceFirst(RegExp(r'^#'), '')}',
+                      mention
+                          ? result.title
+                          : '#${result.title.replaceFirst(RegExp(r'^#'), '')}',
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: mention
                         ? Text('@${result.handle}')
-                        : (result.subtitle == null ? null : Text(result.subtitle!)),
+                        : (result.subtitle == null
+                              ? null
+                              : Text(result.subtitle!)),
                     onTap: () => onSelected(result),
                   ),
             ],

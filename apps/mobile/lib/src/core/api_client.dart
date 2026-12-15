@@ -8,6 +8,17 @@ import '../config/environment.dart';
 import 'api_exception.dart';
 import 'token_store.dart';
 
+/// Optional metadata from an already successful POST response. This does not
+/// validate, retry or change the request or decoded body.
+final class PostResponseObservation {
+  int? _status;
+  String? _contentType;
+  int? _credentialEpoch;
+  int? get credentialEpoch => _credentialEpoch;
+  int? get status => _status;
+  String? get contentType => _contentType;
+}
+
 /// The one place a request leaves this app.
 ///
 /// Everything funnels through [_send] for the same reason the web client funnels through one module:
@@ -15,9 +26,9 @@ import 'token_store.dart';
 /// produces a session that expires mid-scroll.
 class NexoraApiClient {
   NexoraApiClient({required TokenStore tokenStore, http.Client? httpClient})
-      // ignore: prefer_initializing_formals — the field is private but the parameter is public.
-      : _tokenStore = tokenStore,
-        _http = httpClient ?? http.Client();
+    // ignore: prefer_initializing_formals — the field is private but the parameter is public.
+    : _tokenStore = tokenStore,
+      _http = httpClient ?? http.Client();
 
   final TokenStore _tokenStore;
   final http.Client _http;
@@ -62,9 +73,9 @@ class NexoraApiClient {
   }
 
   Map<String, String> get _clientHeaders => {
-        'X-Nexora-Platform': Environment.platform,
-        'X-Nexora-App-Version': Environment.appVersion,
-      };
+    'X-Nexora-Platform': Environment.platform,
+    'X-Nexora-App-Version': Environment.appVersion,
+  };
 
   /// Loads any persisted session into memory. Called once at startup.
   Future<void> restore() async {
@@ -94,8 +105,7 @@ class NexoraApiClient {
     String path, {
     Map<String, Object?>? query,
     void Function(Map<String, String> headers)? onHeaders,
-  }) =>
-      _send('GET', _withQuery(path, query), onHeaders: onHeaders);
+  }) => _send('GET', _withQuery(path, query), onHeaders: onHeaders);
 
   /// One signed-in HTTP 200 read; no redirect, refresh, replay, or anonymous fallback.
   /// For an explicit status check, not a replacement for ordinary authenticated reads.
@@ -130,9 +140,15 @@ class NexoraApiClient {
     bool anonymous = false,
     Map<String, Object?>? query,
     String? idempotencyKey,
-  }) =>
-      _send('POST', _withQuery(path, query),
-          body: body, anonymous: anonymous, idempotencyKey: idempotencyKey);
+    PostResponseObservation? observation,
+  }) => _send(
+    'POST',
+    _withQuery(path, query),
+    body: body,
+    anonymous: anonymous,
+    idempotencyKey: idempotencyKey,
+    observation: observation,
+  );
 
   /// A destructive action requiring its exact native receipt, without auth refresh or replay.
   Future<dynamic> postExactSession(
@@ -181,9 +197,11 @@ class NexoraApiClient {
     return hasSession && epoch == _credentialEpoch;
   }
 
-  Future<dynamic> patch(String path, {Object? body}) => _send('PATCH', path, body: body);
+  Future<dynamic> patch(String path, {Object? body}) =>
+      _send('PATCH', path, body: body);
 
-  Future<dynamic> put(String path, {Object? body}) => _send('PUT', path, body: body);
+  Future<dynamic> put(String path, {Object? body}) =>
+      _send('PUT', path, body: body);
 
   /// [body] is for the few deletes that carry one — a required reason, or moderator text that must not travel in
   /// a query string (and so in access logs), e.g. `DELETE /communities/{id}/posts/{postId}`.
@@ -193,8 +211,12 @@ class NexoraApiClient {
     Map<String, Object?>? query,
     Object? body,
     int? expectedStatus,
-  }) =>
-      _send('DELETE', _withQuery(path, query), body: body, expectedStatus: expectedStatus);
+  }) => _send(
+    'DELETE',
+    _withQuery(path, query),
+    body: body,
+    expectedStatus: expectedStatus,
+  );
 
   /// One cheap anonymous request whose only purpose is to update [onReachabilityChanged].
   ///
@@ -223,7 +245,9 @@ class NexoraApiClient {
       if (value == null) return;
       if (value is Iterable) {
         for (final item in value) {
-          if (item != null) pairs.add('$key=${Uri.encodeQueryComponent('$item')}');
+          if (item != null) {
+            pairs.add('$key=${Uri.encodeQueryComponent('$item')}');
+          }
         }
         return;
       }
@@ -357,7 +381,11 @@ class NexoraApiClient {
     try {
       uri = Uri.parse(url);
     } on FormatException {
-      throw ApiException(status: 0, code: 'BAD_URL', message: 'That file link is not valid.');
+      throw ApiException(
+        status: 0,
+        code: 'BAD_URL',
+        message: 'That file link is not valid.',
+      );
     }
     late http.Response response;
     try {
@@ -388,8 +416,10 @@ class NexoraApiClient {
     String? idempotencyKey,
     int? expectedStatus,
     void Function(Map<String, String> headers)? onHeaders,
+    PostResponseObservation? observation,
   }) async {
     final uri = Uri.parse('${Environment.apiBaseUrl}$path');
+    final observedEpoch = observation == null ? null : _credentialEpoch;
     final headers = <String, String>{..._clientHeaders};
     if (body != null) headers['Content-Type'] = 'application/json';
     if (!anonymous && _tokens != null) {
@@ -404,7 +434,9 @@ class NexoraApiClient {
       final request = http.Request(method, uri)..headers.addAll(headers);
       if (expectedStatus != null) request.followRedirects = false;
       if (body != null) request.body = jsonEncode(body);
-      final streamed = await _http.send(request).timeout(const Duration(seconds: 20));
+      final streamed = await _http
+          .send(request)
+          .timeout(const Duration(seconds: 20));
       response = await http.Response.fromStream(streamed);
     } on TimeoutException {
       _setReachable(false);
@@ -432,13 +464,17 @@ class NexoraApiClient {
       // this a different operation, and sending a fresh key would defeat the dedupe in the one case where
       // the original request may already have been executed.
       if (await _refresh()) {
-        return _send(method, path,
-            body: body,
-            anonymous: anonymous,
-            retrying: true,
-            idempotencyKey: idempotencyKey,
-            expectedStatus: expectedStatus,
-            onHeaders: onHeaders);
+        return _send(
+          method,
+          path,
+          body: body,
+          anonymous: anonymous,
+          retrying: true,
+          idempotencyKey: idempotencyKey,
+          expectedStatus: expectedStatus,
+          onHeaders: onHeaders,
+          observation: observation,
+        );
       }
     }
 
@@ -452,7 +488,13 @@ class NexoraApiClient {
       }
       onHeaders?.call(response.headers);
       if (response.statusCode == 204 || response.body.isEmpty) return null;
-      return jsonDecode(utf8.decode(response.bodyBytes));
+      final body = jsonDecode(utf8.decode(response.bodyBytes));
+      if (observation != null) {
+        observation._status = response.statusCode;
+        observation._contentType = response.headers['content-type'];
+        observation._credentialEpoch = observedEpoch;
+      }
+      return body;
     }
 
     throw _errorFrom(response);
@@ -493,7 +535,9 @@ class NexoraApiClient {
 
   /// Refresh, guarded against concurrency. Every caller shares one in-flight attempt.
   Future<bool> _refresh() {
-    return _refreshInFlight ??= _doRefresh().whenComplete(() => _refreshInFlight = null);
+    return _refreshInFlight ??= _doRefresh().whenComplete(
+      () => _refreshInFlight = null,
+    );
   }
 
   Future<bool> _doRefresh() async {
@@ -518,10 +562,14 @@ class NexoraApiClient {
         return false;
       }
 
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      final decoded =
+          jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
       final access = decoded['accessToken'] as String?;
       final refresh = decoded['refreshToken'] as String?;
-      if (access == null || access.isEmpty || refresh == null || refresh.isEmpty) {
+      if (access == null ||
+          access.isEmpty ||
+          refresh == null ||
+          refresh.isEmpty) {
         return false;
       }
       await setTokens(TokenPair(accessToken: access, refreshToken: refresh));
