@@ -115,6 +115,11 @@ def validate(pack, report, report_bytes, *, commit, staging_source, now):
     require(type(steps) is list, "missing staging smoke step")
     smoke = [step for step in steps if type(step) is dict and step.get("name") == "Smoke test"]
     require(len(smoke) == 1 and success(smoke[0]), "staging smoke was not successful")
+    steps = matched["Staging browser check"].get("steps")
+    require(type(steps) is list, "missing staging browser journey step")
+    journeys = [step for step in steps if type(step) is dict
+                and step.get("name") == "Run the critical journeys against staging"]
+    require(len(journeys) == 1 and success(journeys[0]), "staging browser journeys were not successful")
 
     images = member(pack.get("images"), "missing image evidence")
     require(images.keys() == DEPLOYABLES, "missing or unexpected deployable")

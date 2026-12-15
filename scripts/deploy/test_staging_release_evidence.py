@@ -44,6 +44,9 @@ def fixture():
     }
     staging = job(200, "Deploy staging")
     staging["steps"] = [{"name": "Smoke test", "status": "completed", "conclusion": "success"}]
+    browser = job(201, "Staging browser check")
+    browser["steps"] = [{"name": "Run the critical journeys against staging",
+                         "status": "completed", "conclusion": "success"}]
     manifest = {
         "schemaVersion": 1, "scope": "synthetic-staging", "commit": COMMIT,
         "ciRun": run(411, "ci.yml"), "apiContractRun": run(412, "api-contract-push.yml"),
@@ -52,7 +55,7 @@ def fixture():
         "deployJobs": {
             "endpoint": f"/repos/{REPOSITORY}/actions/runs/{RUN_ID}/attempts/{ATTEMPT}/jobs",
             "jobs": [
-                staging, job(201, "Staging browser check"),
+                staging, browser,
                 *[job(index + 1, f"Build and push {name}") for index, name in enumerate(sorted(DEPLOYABLES))],
             ],
         },
@@ -103,6 +106,22 @@ class StagingEvidenceTests(unittest.TestCase):
                 mutate(copy)
                 with self.assertRaises(InvalidEvidence):
                     validate(copy, r, report_bytes(r), commit=COMMIT, staging_source=SOURCE, now=NOW)
+
+    def test_staging_browser_job_needs_exactly_one_successful_journey_step(self):
+        p, r = fixture()
+        step = p["deployJobs"]["jobs"][1]["steps"][0]
+        for steps in (None, [], [{**step, "conclusion": "skipped"}],
+                      [{**step, "status": "in_progress", "conclusion": None}],
+                      [{**step, "name": "Install Playwright browsers"}], [step, step]):
+            with self.subTest(steps=steps):
+                bad = deepcopy(p)
+                browser = bad["deployJobs"]["jobs"][1]
+                if steps is None:
+                    browser.pop("steps")
+                else:
+                    browser["steps"] = steps
+                with self.assertRaisesRegex(InvalidEvidence, "staging browser"):
+                    validate(bad, r, report_bytes(r), commit=COMMIT, staging_source=SOURCE, now=NOW)
 
     def test_even_correctly_hashed_dry_run_stale_or_unsafe_restore_fails(self):
         p, r = fixture()
