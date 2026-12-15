@@ -45,7 +45,7 @@ def check_load_segments(stream, size, machine):
         if (
             align < PAGE
             or align & (align - 1)
-            or addr % PAGE != offset % PAGE
+            or addr % align != offset % align
             or filesz > memsz
             or offset + filesz > size
         ):

@@ -10,12 +10,12 @@ from check_aab_elf_16k import BASE_FILES, FLUTTER_LIBS, main, validate
 from check_apk_16k import ELF64, MACHINE, PAGE, PROGRAM64, InvalidNativeLayout
 
 
-def elf(abi="arm64-v8a", align=PAGE, segment_type=1):
+def elf(abi="arm64-v8a", align=PAGE, segment_type=1, address=0):
     ident = b"\x7fELF\x02\x01\x01" + bytes(9)
     header = ELF64.pack(
         ident, 3, MACHINE[abi], 1, 0, ELF64.size, 0, 0, ELF64.size, PROGRAM64.size, 1, 0, 0, 0
     )
-    return header + PROGRAM64.pack(segment_type, 0, 0, 0, 0, len(header), len(header), align)
+    return header + PROGRAM64.pack(segment_type, 0, 0, address, 0, len(header), len(header), align)
 
 
 def rows(abis=("arm64-v8a",)):
@@ -57,6 +57,16 @@ class AppBundleElfTests(unittest.TestCase):
     def test_feature_is_checked(self):
         with self.assertRaisesRegex(InvalidNativeLayout, "feature/lib/arm64-v8a/libplugin.so"):
             check(rows() + [("feature/lib/arm64-v8a/libplugin.so", elf(align=4096))])
+
+    def test_larger_declared_elf_alignment_matches_the_address(self):
+        path = "feature/lib/arm64-v8a/libplugin.so"
+        self.assertEqual(
+            check(rows() + [(path, elf(align=4 * PAGE, address=4 * PAGE))]),
+            {"arm64-v8a": 3},
+        )
+        # Matching the 16 KiB page alone is insufficient when the segment declares 64 KiB.
+        with self.assertRaisesRegex(InvalidNativeLayout, "PT_LOAD is not valid"):
+            check(rows() + [(path, elf(align=4 * PAGE, address=PAGE))])
 
     def test_permissions_or_alignment_of_aab_zip_not_asserted(self):
         self.assertEqual(check(rows() + [("feature/lib/arm64-v8a/libfeature.so", elf())]), {"arm64-v8a": 3})
