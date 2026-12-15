@@ -7,6 +7,7 @@ name: Mobile release
 #              A platform whose secrets are absent is SKIPPED, not failed — the
 #              same stance as deploy.yml with vars.AWS_DEPLOY_ROLE_ARN, so the
 #              workflow is a clean no-op until someone wires a store account.
+#              Explicit iOS-only requests fail if iOS signing is not configured.
 #   android    signed release App Bundle → Google Play internal track
 #              (r0adkll/upload-google-play, pinned by commit SHA).
 #   ios        release archive signed with the App Store Connect API key
@@ -95,6 +96,9 @@ jobs:
           if [ -n "$APP_STORE_CONNECT_KEY_ID" ] && [ -n "$APP_STORE_CONNECT_ISSUER_ID" ] \
               && [ -n "$APP_STORE_CONNECT_KEY_BASE64" ] && [ -n "$IOS_TEAM_ID" ]; then
             ios=true
+          elif [ "$PLATFORM" = ios ]; then
+            echo "::error::iOS release requested, but its required App Store Connect secrets or vars.IOS_TEAM_ID are missing"
+            exit 1
           else
             echo "::notice::App Store Connect secrets or vars.IOS_TEAM_ID are not all set; skipping the iOS release"
           fi
