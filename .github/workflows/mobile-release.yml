@@ -358,6 +358,12 @@ jobs:
             DEVELOPMENT_TEAM="$IOS_TEAM_ID" CODE_SIGN_STYLE=Automatic \
             archive
 
+      - name: Verify the archived iOS app version and build number
+        run: |
+          python3 -I scripts/mobile/verify-ios-archive-version.py \
+            "$RUNNER_TEMP/Runner.xcarchive/Products/Applications/Runner.app/Info.plist" \
+            "$BUILD_NAME" "$BUILD_NUMBER"
+
       - name: Export and upload to App Store Connect
         # destination=upload sends the build to App Store Connect from xcodebuild
         # itself; it shows in TestFlight once Apple has processed it.
