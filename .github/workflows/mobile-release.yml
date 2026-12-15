@@ -140,7 +140,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate the release endpoints
+      - name: Validate the release endpoints and Android package
         # A release build without it would talk to http://localhost:8080.
         env:
           MOBILE_API_URL: ${{ vars.MOBILE_API_URL }}
@@ -148,6 +148,22 @@ jobs:
           MOBILE_WEB_URL: ${{ vars.MOBILE_WEB_URL }}
         run: |
           python3 -I scripts/mobile/verify-release-api-url.py
+          # Compare against the single literal applicationId used by this Gradle project.
+          # ANDROID_PACKAGE_NAME selects the Play upload target, not the bundle's ID.
+          gradle_package="$(awk '
+            /^[[:space:]]*applicationId[[:space:]]*=/ {
+              count++
+              if ($0 ~ /^[[:space:]]*applicationId[[:space:]]*=[[:space:]]*"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+"[[:space:]]*$/) {
+                split($0, fields, "\"")
+                package_id = fields[2]
+              }
+            }
+            END { if (count == 1 && package_id != "") print package_id }
+          ' apps/mobile/android/app/build.gradle.kts)"
+          if [[ -z "$gradle_package" || "$PACKAGE_NAME" != "$gradle_package" ]]; then
+            echo "::error::The Android upload package must match the single literal applicationId in apps/mobile/android/app/build.gradle.kts" >&2
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
