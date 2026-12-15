@@ -7,7 +7,7 @@ name: Mobile release
 #              A platform whose secrets are absent is SKIPPED, not failed — the
 #              same stance as deploy.yml with vars.AWS_DEPLOY_ROLE_ARN, so the
 #              workflow is a clean no-op until someone wires a store account.
-#              Explicit iOS-only requests fail if iOS signing is not configured.
+#              Explicit single-platform requests fail if its required signing or upload setup is missing.
 #   android    signed release App Bundle → Google Play internal track
 #              (r0adkll/upload-google-play, pinned by commit SHA).
 #   ios        release archive signed with the App Store Connect API key
@@ -90,6 +90,9 @@ jobs:
               && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ] \
               && [ -n "$PLAY_SERVICE_ACCOUNT_JSON" ]; then
             android=true
+          elif [ "$PLATFORM" = android ]; then
+            echo "::error::Android release requested, but its required Android signing or Play upload secrets are missing"
+            exit 1
           else
             echo "::notice::Android signing or Play upload secrets are not all set; skipping the Android release"
           fi
