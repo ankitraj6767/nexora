@@ -121,9 +121,8 @@ jobs:
         # warnings by asserting the log is clean below rather than by failing javac.
         run: |
           set -o pipefail
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests \
-            | tee /tmp/build.log
+          # Keep both attempts in the existing compiler-warning log; retry only the known Central 429.
+          bash scripts/ci-build-staff-console-backend.sh 2>&1 | tee /tmp/build.log
 
       - name: JUnit suite
         # Runs here rather than in `verify` because none of these tests touch a
