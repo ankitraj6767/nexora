@@ -1,0 +1,35 @@
+name: Resolve the semver verification lockfile
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  lockfile:
+    if: ${{ github.repository == 'ankitraj6767/nexora' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'verify/semver-lockfile' && github.event.pull_request.base.ref == 'main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve and verify the workspace lockfile
+        shell: bash
+        run: |
+          test "$(pnpm --version)" = 9.15.4
+          pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
+          pnpm install --lockfile-only --frozen-lockfile --ignore-scripts
+          git diff --exit-code -- . ':(exclude)pnpm-lock.yaml'
+          git diff -- pnpm-lock.yaml > "$RUNNER_TEMP/semver-lockfile.patch"
+          test -s "$RUNNER_TEMP/semver-lockfile.patch"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: semver-lockfile-patch
+          path: ${{ runner.temp }}/semver-lockfile.patch
+          if-no-files-found: error
+          retention-days: 1
