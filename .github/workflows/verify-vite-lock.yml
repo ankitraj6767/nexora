@@ -1,0 +1,81 @@
+name: Candidate-only Nexora Vite lock generation
+
+on:
+  push:
+    branches:
+      - verify/vite-lock-4e9173e
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    if: ${{ github.repository == 'ankitraj6767/nexora' && github.ref == 'refs/heads/verify/vite-lock-4e9173e' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check out exact public package source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: 1b3d263e90312814b5630a269a3107eea4ddb0ef
+          persist-credentials: false
+
+      - name: Set up exact Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.22.0'
+
+      - name: Set up exact workspace pnpm without install
+        uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+        with:
+          version: '9.15.4'
+          run_install: false
+
+      - name: Update only exact approved Vite manifest pins
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == 1b3d263e90312814b5630a269a3107eea4ddb0ef ]]
+          [[ "$(git hash-object pnpm-lock.yaml)" == 93569cafc3a9188d5777b3bc7c2ee6360a07254e ]]
+          [[ "$(node --version)" == v22.22.0 && "$(pnpm --version)" == 9.15.4 ]]
+          node --input-type=module - <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const pins = [["package.json","d46aca3738264d9f2087727c66f485bae2a61eab","5acb8268f878ee103766a80f57287f12ae4d4d99"],["apps/admin/package.json","d4090447f0d8da9975d730eefa93696bb756ad87","5a8ffa726713fb0c317c74416b548c28b8ee54b5"],["apps/creator-studio/package.json","92c6e15a9d7524cbd18f0fe9682eb40b6db1f4f0","415d879213483c4823228b92d9178126f4152e97"],["apps/web/package.json","4187de3c0d5ad8a6d12980bdac9fabdc5551604b","78dad66c7a7599d7ba2696f77575f2db2336851e"]];
+          const gitBlob = (path) => execFileSync('git', ['hash-object', path], { encoding: 'utf8' }).trim();
+          for (const [path, before, after] of pins) {
+            assert.equal(gitBlob(path), before);
+            const isRoot = path === 'package.json';
+            const original = readFileSync(path, 'utf8');
+            const oldPin = isRoot ? '"vite@>=8.3.0 <8.3.3": "8.3.3"' : '"vite": "8.3.3"';
+            const newPin = isRoot ? '"vite@>=8.3.0 <8.3.7": "8.3.7"' : '"vite": "8.3.7"';
+            assert.equal(original.split(oldPin).length, 2);
+            writeFileSync(path, original.replace(oldPin, newPin), 'utf8');
+            assert.equal(gitBlob(path), after);
+          }
+          NODE
+
+      - name: Generate and validate frozen lock without package scripts
+        run: |
+          set -euo pipefail
+          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
+          first="$(git hash-object pnpm-lock.yaml)"
+          [[ "$first" != 93569cafc3a9188d5777b3bc7c2ee6360a07254e ]]
+          pnpm install --lockfile-only --ignore-scripts --frozen-lockfile
+          [[ "$(git hash-object pnpm-lock.yaml)" == "$first" ]]
+          git diff --check
+          mapfile -t changed < <(git diff --name-only)
+          [[ "${changed[*]}" == 'apps/admin/package.json apps/creator-studio/package.json apps/web/package.json package.json pnpm-lock.yaml' ]]
+          ! grep -Eq 'vite@8\.3\.[0-6]([(: ]|$)|specifier: 8\.3\.3([[:space:]]|$)' pnpm-lock.yaml
+          [[ "$(grep -c 'specifier: 8\.3\.7$' pnpm-lock.yaml)" == 3 ]]
+          grep -q '^  vite@8.3.7:$' pnpm-lock.yaml
+          printf 'Generated lock Git blob: %s\n' "$first"
+          sha256sum pnpm-lock.yaml
+
+      - name: Retain only the generated public lockfile for private review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nexora-vite-lock-${{ github.run_attempt }}
+          path: pnpm-lock.yaml
+          if-no-files-found: error
+          retention-days: 1
