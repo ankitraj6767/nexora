@@ -1618,11 +1618,63 @@ jobs:
   # No mocks. A mocked E2E verifies that components render a fixture, which was
   # never the part in doubt.
   # --------------------------------------------------------------------------
+  browser-api-package:
+    name: Package API for browser end-to-end
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: static
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      source-sha: ${{ steps.stage.outputs.source-sha }}
+      jar-sha256: ${{ steps.stage.outputs.jar-sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - name: Package the browser API once
+        run: bash scripts/ci-build-web-browser-backend.sh
+
+      - name: Stage the exact checkout's executable API JAR
+        id: stage
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" == "$GITHUB_SHA" ]]
+          shopt -s nullglob
+          jars=(backend/api/target/nexora-api-*-app.jar)
+          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" || -L "${jars[0]:-}" || ! -s "${jars[0]:-}" ]]; then
+            echo "::error::expected exactly one nonempty executable Nexora API JAR"
+            exit 1
+          fi
+          out="$RUNNER_TEMP/nexora-browser-api-upload"
+          mkdir -m 0700 "$out"
+          cp -- "${jars[0]}" "$out/nexora-api.jar"
+          digest="$(sha256sum -- "$out/nexora-api.jar")"
+          printf 'source-sha=%s\njar-sha256=%s\n' "$sha" "${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the executable API JAR for this run only
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-api-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nexora-browser-api-upload/nexora-api.jar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   browser-projects:
     name: Browser end-to-end (${{ matrix.project }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: static
+    needs: [static, browser-api-package]
     strategy:
       # Each project gets its own database, Redis limiter and object store.
       # Keep one Playwright worker per project; don't multiply writers inside a runner.
@@ -1759,10 +1811,28 @@ jobs:
         # brand constants, so its dist/ has to exist before `next build`.
         run: pnpm build:packages
 
-      - name: Build backend
-        working-directory: backend
-        # Package the executable API without installing the Maven reactor into the local repository.
-        run: bash ../scripts/ci-build-web-browser-backend.sh
+      - name: Validate the same-run browser API package selection
+        env:
+          BROWSER_API_ARTIFACT_ID: ${{ needs.browser-api-package.outputs.artifact-id }}
+          BROWSER_API_SOURCE: ${{ needs.browser-api-package.outputs.source-sha }}
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          if [[ ! "$BROWSER_API_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ||
+                ! "$BROWSER_API_SOURCE" =~ ^[0-9a-f]{40}$ ||
+                "$BROWSER_API_SOURCE" != "$GITHUB_SHA" ||
+                "$BROWSER_API_SOURCE" != "$sha" ||
+                ! "$BROWSER_API_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::missing or mismatched same-run browser API package metadata"
+            exit 1
+          fi
+
+      - name: Download the exact browser API package from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.browser-api-package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/nexora-browser-api
 
       - name: Validate synthetic account fixtures
         run: node --experimental-strip-types --test apps/web/e2e/helpers/account-fixture-check.mjs
@@ -1771,16 +1841,21 @@ jobs:
         run: bash scripts/start-browser-e2e-storage.sh
 
       - name: Start the API
+        env:
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
         run: |
           set -euo pipefail
-          cd backend/api
-          shopt -s nullglob
-          jars=(target/nexora-api-*-app.jar)
-          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" ]]; then
-            echo "::error::expected exactly one executable Nexora API jar"
+          jar="$RUNNER_TEMP/nexora-browser-api/nexora-api.jar"
+          if [[ ! -f "$jar" || -L "$jar" || ! -s "$jar" ]]; then
+            echo "::error::missing executable Nexora API JAR from the same-run package"
             exit 1
           fi
-          nohup java -jar "${jars[0]}" > "$NEXORA_API_LOG" 2>&1 &
+          if ! printf '%s  %s\n' "$BROWSER_API_SHA256" "$jar" | sha256sum --check --status; then
+            echo "::error::browser API package checksum did not match the producer"
+            exit 1
+          fi
+          cd backend/api
+          nohup java -jar "$jar" > "$NEXORA_API_LOG" 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
