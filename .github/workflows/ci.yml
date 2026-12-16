@@ -406,9 +406,8 @@ jobs:
           sudo apt-get install -y -qq postgresql-client redis-tools
 
       - name: Build
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+        # Reuse the bounded retry for the verified Maven Central install-plugin throttle.
+        run: bash scripts/ci-build-staff-console-backend.sh
 
       - name: Start the API
         # Flyway applies all migrations at boot, then Hibernate validates every
@@ -2288,9 +2287,8 @@ jobs:
       - name: Build backend
         if: steps.probe.outputs.found == 'true'
         working-directory: backend
-        # Use the same executable-API build as the browser and staff jobs;
-        # Studio does not need the reactor installed in Maven's local repository.
-        run: mvn -B --no-transfer-progress -pl api -am package -DskipTests
+        # Match the staff job's bounded retry for the verified Maven Central plugin throttle.
+        run: bash ../scripts/ci-build-web-browser-backend.sh
 
       - name: Start the API
         if: steps.probe.outputs.found == 'true'
