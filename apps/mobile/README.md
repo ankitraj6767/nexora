@@ -198,11 +198,14 @@ It exits `0` within budget (with a warning past `warnAtPercent`, 90 %), `1` over
 build error. CI runs it in the `mobile` job only when the runner has an Android SDK (`ANDROID_HOME` or
 `ANDROID_SDK_ROOT`), and writes the measured size to the job summary.
 
-The budget is **40 MiB**. It is an estimate, not a measurement, because no Android SDK was available when it was set:
-about 32 MiB for this dependency set (Flutter engine for three ABIs, AOT app code, R8-shrunk plugin code for
-Firebase, Google Sign-In, media3, passkeys, recording and the pickers), plus about 25 % headroom. The reasoning is
-in `estimateBasis` in the JSON. After the first CI run, replace `estimateBytes` with the size it printed and set
-`maxBytes` to that plus 15–20 %. Raise it only in a reviewed change that says what grew.
+The enforced ceiling is **40 MiB** (41,943,040 bytes). The [Mobile CI job on `b392cb3`](https://github.com/ankitraj6767/nexora/actions/runs/49646897076/job/152908720706)
+measured **33,559,016 bytes (32.00 MiB)** for the universal debug-signed release APK, leaving 8,384,024 bytes
+of headroom. That is a measurement for that commit; use each run's own measurement for later builds.
+The JSON's `estimateBasis` describes how the original ceiling was set. Raise the ceiling only in a reviewed
+change that explains what grew and why.
+
+This check does not measure the signed App Bundle, the size of a Play-generated device download, or
+installation on a device. Those are separate release checks.
 
 ## Localisation
 
