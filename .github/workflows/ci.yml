@@ -1833,6 +1833,8 @@ jobs:
         with:
           artifact-ids: ${{ needs.browser-api-package.outputs.artifact-id }}
           path: ${{ runner.temp }}/nexora-browser-api
+          # The producer supplies exactly one validated artifact ID.
+          merge-multiple: true
 
       - name: Validate synthetic account fixtures
         run: node --experimental-strip-types --test apps/web/e2e/helpers/account-fixture-check.mjs
