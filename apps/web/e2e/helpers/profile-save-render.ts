@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import type { Page, TestInfo } from '@playwright/test';
+import type { Page, Request, Response, TestInfo } from '@playwright/test';
 
 /** Runs in the synthetic test document. Reports flags only, never DOM text or input values. */
 export function installProfileSaveObserver() {
@@ -47,6 +47,69 @@ export function installProfileSaveObserver() {
   return { sample, disconnect: () => observer.disconnect() };
 }
 
+/** Track terminal transport evidence without inspecting request/response bodies or recording identifiers. */
+export function observeProfileActionTransport(page: Page, origin: string) {
+  let action: Request | undefined;
+  let multipleActions = false;
+  let responseSeen = false;
+  let flightResponseSeen = false;
+  let requestFinished = false;
+  let requestFailed = false;
+
+  const requested = (request: Request) => {
+    const target = URL.canParse(request.url()) ? new URL(request.url()) : undefined;
+    if (
+      request.method() !== 'POST' ||
+      target?.origin !== origin ||
+      target.pathname !== '/settings/profile' ||
+      !request.headers()['next-action']
+    ) {
+      return;
+    }
+    if (action) {
+      multipleActions = true;
+      return;
+    }
+    action = request;
+  };
+
+  const responded = (response: Response) => {
+    if (!action || response.request() !== action) return;
+    responseSeen = true;
+    flightResponseSeen = (response.headers()['content-type'] ?? '')
+      .split(';')[0]
+      ?.trim()
+      .toLowerCase() === 'text/x-component';
+  };
+  const finished = (request: Request) => {
+    if (action && request === action) requestFinished = true;
+  };
+  const failed = (request: Request) => {
+    if (action && request === action) requestFailed = true;
+  };
+
+  page.on('request', requested);
+  page.on('response', responded);
+  page.on('requestfinished', finished);
+  page.on('requestfailed', failed);
+  return {
+    sample: () => ({
+      actionRequestSeen: !!action,
+      multipleActions,
+      responseSeen,
+      flightResponseSeen,
+      requestFinished,
+      requestFailed,
+    }),
+    disconnect: () => {
+      page.off('request', requested);
+      page.off('response', responded);
+      page.off('requestfinished', finished);
+      page.off('requestfailed', failed);
+    },
+  };
+}
+
 export async function observeProfileSaveRender(page: Page) {
   const url = URL.canParse(page.url()) ? new URL(page.url()) : undefined;
   if (
@@ -59,6 +122,8 @@ export async function observeProfileSaveRender(page: Page) {
 
   const handle = await page.evaluateHandle(installProfileSaveObserver).catch(() => undefined);
 
+  const transport = observeProfileActionTransport(page, url.origin);
+
   return {
     async finish(failed: boolean, testInfo: TestInfo) {
       try {
@@ -66,16 +131,23 @@ export async function observeProfileSaveRender(page: Page) {
           const flags = await handle
             ?.evaluate((value) => value?.sample() ?? null)
             .catch(() => null);
+          const transportFlags = transport.sample();
           writeFileSync(
             testInfo.outputPath('profile-save-render.json'),
-            JSON.stringify({ schema: 1, retry: testInfo.retry, available: !!flags, ...flags }) +
-              '\n',
+            JSON.stringify({
+              schema: 2,
+              retry: testInfo.retry,
+              available: !!flags,
+              ...flags,
+              transport: transportFlags,
+            }) + '\n',
             { mode: 0o600 },
           );
         }
       } catch {
         // This auxiliary evidence cannot change or replace the assertion result.
       } finally {
+        transport.disconnect();
         await handle?.evaluate((value) => value?.disconnect()).catch(() => {});
         await handle?.dispose().catch(() => {});
       }
