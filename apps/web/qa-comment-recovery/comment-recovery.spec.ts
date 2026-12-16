@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, expect, type Browser } from '@playwright/test';
 
 const web = 'http://127.0.0.1:3212';
@@ -36,6 +38,26 @@ test('the post page retries its selected sort and shows held recovery only to it
   browser,
   request,
 }) => {
+  const scratch = process.env.NEXORA_COMMENT_RECOVERY_SCRATCH;
+  if (!scratch) {
+    throw new Error('An isolated comment recovery scratch directory is required.');
+  }
+  const stage = (
+    value:
+      | 'fixture-reset'
+      | 'owner-context'
+      | 'owner-document'
+      | 'owner-alerts'
+      | 'owner-read-proof'
+      | 'fixture-recovery'
+      | 'retry-document'
+      | 'restored-queue'
+      | 'reader-render'
+      | 'anonymous-render'
+      | 'final-read-proof'
+      | 'cleanup',
+  ) => writeFileSync(join(scratch, 'stage'), value + '\n');
+  stage('fixture-reset');
   const stopped = await request.post(fixture + '/fail');
   expect(stopped.ok()).toBe(true);
   const observed = async () =>
@@ -43,10 +65,15 @@ test('the post page retries its selected sort and shows held recovery only to it
       reads: { role: string; kind: string; exactSort: boolean }[];
       nonRead: number;
     };
+  stage('owner-context');
   const owner = await viewer(browser, 'owner');
   try {
     const page = await owner.newPage();
-    await page.goto(path);
+    stage('owner-document');
+    const ownerDocument = await page.goto(path);
+    expect(ownerDocument?.status()).toBe(200);
+    expect(ownerDocument?.url()).toBe(web + path);
+    stage('owner-alerts');
     const listAlert = page.getByRole('alert').filter({ hasText: publicFailure });
     const heldAlert = page.getByRole('alert').filter({ hasText: heldFailure });
     const retry = listAlert.getByRole('link', { name: 'Retry', exact: true });
@@ -62,6 +89,7 @@ test('the post page retries its selected sort and shows held recovery only to it
     );
     await expect(page.getByText(held, { exact: true })).toHaveCount(0);
     await expect(page.locator('#held-comments-heading')).toHaveCount(0);
+    stage('owner-read-proof');
     const first = await observed();
     expect(first.reads).toHaveLength(2);
     expect(first.reads).toEqual(
@@ -72,14 +100,17 @@ test('the post page retries its selected sort and shows held recovery only to it
     );
     expect(first.nonRead).toBe(0);
 
+    stage('fixture-recovery');
     expect((await request.post(fixture + '/recover')).ok()).toBe(true);
+    stage('retry-document');
     // Retry is a plain anchor and must load a fresh document, not an RSC prefetch.
-    const retryDocument = page.waitForRequest(
-      (request) => request.isNavigationRequest() && request.url() === web + path,
+    const retryDocument = page.waitForResponse(
+      (response) => response.request().isNavigationRequest() && response.url() === web + path,
     );
     await retry.click();
-    await retryDocument;
+    expect((await retryDocument).status()).toBe(200);
     await expect(page).toHaveURL(web + path);
+    stage('restored-queue');
     await expect(
       page
         .getByRole('navigation', { name: 'Sort comments' })
@@ -91,10 +122,13 @@ test('the post page retries its selected sort and shows held recovery only to it
     await expect(heldAlert).toHaveCount(0);
 
     for (const role of ['reader', 'anonymous'] as const) {
+      stage(role === 'reader' ? 'reader-render' : 'anonymous-render');
       const context = await viewer(browser, role);
       try {
         const other = await context.newPage();
-        await other.goto(path);
+        const otherDocument = await other.goto(path);
+        expect(otherDocument?.status()).toBe(200);
+        expect(otherDocument?.url()).toBe(web + path);
         await expect(other.getByText(published, { exact: true })).toBeVisible();
         await expect(other.getByText(held, { exact: true })).toHaveCount(0);
         await expect(other.getByText(heldFailure, { exact: true })).toHaveCount(0);
@@ -103,6 +137,7 @@ test('the post page retries its selected sort and shows held recovery only to it
         await context.close();
       }
     }
+    stage('final-read-proof');
     const final = await observed();
     expect(final.reads.filter((read) => read.kind === 'held').map((read) => read.role)).toEqual([
       'owner',
@@ -116,6 +151,7 @@ test('the post page retries its selected sort and shows held recovery only to it
     ]);
     expect(final.reads.every((read) => read.exactSort)).toBe(true);
     expect(final.nonRead).toBe(0);
+    stage('cleanup');
   } finally {
     await owner.close();
   }

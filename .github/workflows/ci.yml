@@ -1849,7 +1849,15 @@ jobs:
             --config=playwright.comment-recovery.config.ts > "$scratch/playwright.log" 2>&1; then
             printf '%s\n' 'Comment recovery: isolated Chromium checks passed.'
           else
-            printf '%s\n' 'Comment recovery: isolated Chromium checks failed.' >&2
+            stage=runner-bootstrap
+            if [ -f "$scratch/stage" ]; then
+              IFS= read -r stage < "$scratch/stage" || stage=runner-bootstrap
+            fi
+            case "$stage" in
+              fixture-reset|owner-context|owner-document|owner-alerts|owner-read-proof|fixture-recovery|retry-document|restored-queue|reader-render|anonymous-render|final-read-proof|cleanup) ;;
+              *) stage=runner-bootstrap ;;
+            esac
+            printf 'Comment recovery: isolated Chromium checks failed (%s).\n' "$stage" >&2
             exit 1
           fi
 
