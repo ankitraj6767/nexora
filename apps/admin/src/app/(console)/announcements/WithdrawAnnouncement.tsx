@@ -1,6 +1,5 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import { NoteAction } from '../NoteAction';
 import { withdrawAnnouncement } from './actions';
@@ -13,7 +12,6 @@ import { withdrawAnnouncement } from './actions';
  * header the route requires.
  */
 export function WithdrawAnnouncement({ id, title }: { id: string; title: string }) {
-  const router = useRouter();
   return (
     <NoteAction
       label="Withdraw"
@@ -26,7 +24,13 @@ export function WithdrawAnnouncement({ id, title }: { id: string; title: string 
       pendingLabel="Withdrawing…"
       consequence={<p>It stops showing on every client on their next fetch, for every viewer.</p>}
       run={(note) => withdrawAnnouncement(id, note)}
-      onDone={() => router.refresh()}
+      onDone={() => {
+        // Re-read the committed terminal state as a document. A soft refresh can leave the old
+        // editor and withdrawal control mounted even after the server renders the withdrawn state.
+        if (window.location.pathname.toLowerCase() === `/announcements/${id.toLowerCase()}`) {
+          window.location.reload();
+        }
+      }}
     />
   );
 }

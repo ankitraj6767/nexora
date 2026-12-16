@@ -93,8 +93,18 @@ test.describe('announcements', () => {
     await page
       .getByLabel(/^Why it is being withdrawn/)
       .fill('Console suite clean-up after the scheduling round trip.');
-    await confirm(page, /^Withdraw$/, /^Withdraw$/);
-    // The refresh re-renders the screen as withdrawn: the editor and the withdraw control are gone, because
+    const detailUrl = page.url();
+    const [detail] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url() === detailUrl &&
+          response.request().isNavigationRequest() &&
+          response.request().method() === 'GET',
+      ),
+      confirm(page, /^Withdraw$/, /^Withdraw$/),
+    ]);
+    expect(detail.status()).toBe(200);
+    // The exact document read renders the screen as withdrawn: the editor and withdraw control are gone, because
     // the server refuses to edit a withdrawn announcement.
     await expect(page.getByText('Withdrawn', { exact: true }).first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
