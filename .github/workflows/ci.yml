@@ -1593,7 +1593,57 @@ jobs:
       - name: Build for the iOS simulator
         if: steps.probe.outputs.found == 'true'
         working-directory: apps/mobile
-        run: flutter build ios --simulator --no-codesign
+        run: |
+          set -euo pipefail
+          umask 077
+          log=$(mktemp "${RUNNER_TEMP:?}/nexora-ios-simulator.XXXXXXXX")
+          trap 'rm -f -- "$log"' EXIT
+          build=(flutter build ios --simulator --no-codesign)
+          if "${build[@]}" 2>&1 | tee "$log"; then
+            exit 0
+          else
+            status=("${PIPESTATUS[@]}")
+          fi
+          if (( status[1] != 0 )); then
+            if (( status[0] != 0 )); then exit "${status[0]}"; fi
+            exit "${status[1]}"
+          fi
+          if (( status[0] != 1 )); then exit "${status[0]}"; fi
+
+          # Only the observed dropped connection for this pinned SwiftPM binary
+          # gets one retry. Never retry compile or signing errors.
+          if ! LC_ALL=C awk '
+            BEGIN {
+              quote = sprintf("%c", 39)
+              url = "https://dl.google.com/firebase/ios/bin/grpc/1.69.1/rc0/grpcpp.zip"
+              transport = "failed downloading " quote url quote
+              transport = transport " which is required by binary target " quote "grpcpp" quote
+              transport = transport ": downloadError(\"The network connection was lost.\")"
+            }
+            {
+              gsub(/\033\[[0-9;]*m/, "")
+              sub(/^[[:space:]]+/, "")
+              sub(/[[:space:]]+$/, "")
+              if ($0 == "") next
+              if (stage == 0) {
+                if ($0 == "Xcode failed to resolve Swift Package Manager dependencies:") stage = 1
+                else if (tolower($0) ~ /(^|[[:space:][:punct:]])(error|fatal)([[:space:][:punct:]]|$)/) rejected = 1
+              } else if (stage == 1) {
+                if ($0 == "xcodebuild: error: Could not resolve package dependencies:") stage = 2
+                else if ($0 ~ /^[0-9].* xcodebuild\[[0-9]+:[0-9]+\] Writing error result bundle to / && ++bundle == 1) next
+                else rejected = 1
+              } else if (stage == 2 && $0 == transport) stage = 3
+              else if (stage == 3 && $0 == "fatalError") stage = 4
+              else rejected = 1
+            }
+            END { exit !(stage == 4 && !rejected) }
+          ' "$log"; then
+            exit "${status[0]}"
+          fi
+
+          printf '%s\n' 'The pinned iOS binary download disconnected. Retrying the unsigned simulator build once in 20 seconds.' >&2
+          sleep 20
+          "${build[@]}"
 
       - name: Upload the simulator app
         if: steps.probe.outputs.found == 'true'
