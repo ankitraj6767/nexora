@@ -47,7 +47,12 @@ test('the post page retries its selected sort and shows held recovery only to it
       | 'fixture-reset'
       | 'owner-context'
       | 'owner-document'
-      | 'owner-alerts'
+      | 'owner-body'
+      | 'owner-public-alert'
+      | 'owner-held-alert'
+      | 'owner-public-retry'
+      | 'owner-held-retry'
+      | 'owner-hidden-output'
       | 'owner-read-proof'
       | 'fixture-recovery'
       | 'retry-document'
@@ -73,20 +78,25 @@ test('the post page retries its selected sort and shows held recovery only to it
     const ownerDocument = await page.goto(path);
     expect(ownerDocument?.status()).toBe(200);
     expect(ownerDocument?.url()).toBe(web + path);
-    stage('owner-alerts');
     const listAlert = page.getByRole('alert').filter({ hasText: publicFailure });
     const heldAlert = page.getByRole('alert').filter({ hasText: heldFailure });
     const retry = listAlert.getByRole('link', { name: 'Retry', exact: true });
+    stage('owner-body');
     await expect(
       page.getByText('Fictional public post for comment recovery', { exact: true }),
     ).toBeVisible();
+    stage('owner-public-alert');
     await expect(listAlert).toBeVisible();
+    stage('owner-held-alert');
     await expect(heldAlert).toBeVisible();
+    stage('owner-public-retry');
     await expect(retry).toHaveAttribute('href', path);
+    stage('owner-held-retry');
     await expect(heldAlert.getByRole('link', { name: 'Retry', exact: true })).toHaveAttribute(
       'href',
       path,
     );
+    stage('owner-hidden-output');
     await expect(page.getByText(held, { exact: true })).toHaveCount(0);
     await expect(page.locator('#held-comments-heading')).toHaveCount(0);
     stage('owner-read-proof');
