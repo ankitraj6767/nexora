@@ -519,6 +519,7 @@
     "shownMuted": "Shown although it matches a word you muted.",
     "revealFailed": "We could not show that comment. It may have been removed.",
     "held": {
+      "loadError": "We couldn’t load the comments waiting for your review.",
       "title": {
         "one": "{count} comment waiting for your review",
         "other": "{count} comments waiting for your review"

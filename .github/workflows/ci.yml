@@ -1955,6 +1955,39 @@ jobs:
           NEXORA_BROWSER_PROJECT: ${{ matrix.project }}
         run: pnpm --filter @nexora/web test:e2e --project="$NEXORA_BROWSER_PROJECT"
 
+      - name: Verify candidate comment recovery on disposable loopback
+        if: >-
+          ${{ matrix.project == 'chromium' && (github.event_name == 'push' ||
+              (github.event_name == 'pull_request' &&
+               github.event.pull_request.head.repo.full_name == github.repository)) }}
+        # Reuse only the mandatory browser job's candidate output, never a deployed site.
+        # Keep faults and detailed Playwright diagnostics out of the uploaded ordinary report.
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/nexora-comment-recovery.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export NEXORA_COMMENT_RECOVERY_SCRATCH="$scratch"
+          export TMPDIR="$scratch"
+          printf '%s\n' 'Comment recovery: starting isolated Chromium checks.'
+          if pnpm --filter @nexora/web exec playwright test \
+            --config=playwright.comment-recovery.config.ts > "$scratch/playwright.log" 2>&1; then
+            printf '%s\n' 'Comment recovery: isolated Chromium checks passed.'
+          else
+            stage=runner-bootstrap
+            if [ -f "$scratch/stage" ]; then
+              IFS= read -r stage < "$scratch/stage" || stage=runner-bootstrap
+            fi
+            case "$stage" in
+              fixture-reset|owner-context|owner-document|owner-body|owner-public-alert|owner-held-alert|owner-public-retry|owner-held-retry|owner-hidden-output|owner-read-proof|fixture-recovery|retry-document|restored-queue|reader-render|anonymous-render|final-read-proof|cleanup) ;;
+              *) stage=runner-bootstrap ;;
+            esac
+            printf 'Comment recovery: isolated Chromium checks failed (%s).\n' "$stage" >&2
+            exit 1
+          fi
+
       - name: Core Web Vitals (LCP, CLS, TBT, INP proxy)
         if: ${{ success() && matrix.project == 'chromium' }}
         # scripts/check-web-vitals.mjs against the production build the suite above just
