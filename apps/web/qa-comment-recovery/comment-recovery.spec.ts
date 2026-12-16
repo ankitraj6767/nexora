@@ -80,7 +80,7 @@ test('the post page retries its selected sort and shows held recovery only to it
     expect(ownerDocument?.url()).toBe(web + path);
     const listAlert = page.getByRole('alert').filter({ hasText: publicFailure });
     const heldAlert = page.getByRole('alert').filter({ hasText: heldFailure });
-    const retry = listAlert.getByRole('link', { name: 'Retry', exact: true });
+    const retry = listAlert.getByRole('link', { name: 'Try again', exact: true });
     stage('owner-body');
     await expect(
       page.getByText('Fictional public post for comment recovery', { exact: true }),
@@ -92,7 +92,7 @@ test('the post page retries its selected sort and shows held recovery only to it
     stage('owner-public-retry');
     await expect(retry).toHaveAttribute('href', path);
     stage('owner-held-retry');
-    await expect(heldAlert.getByRole('link', { name: 'Retry', exact: true })).toHaveAttribute(
+    await expect(heldAlert.getByRole('link', { name: 'Try again', exact: true })).toHaveAttribute(
       'href',
       path,
     );
