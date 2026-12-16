@@ -246,6 +246,7 @@
   "feed": {
     "title": "होम",
     "tabs": "फ़ीड",
+    "skipToTabs": "फ़ीड टैब पर जाएँ",
     "forYou": "आपके लिए",
     "following": "फ़ॉलो किए गए",
     "friends": "दोस्त",

@@ -129,6 +129,9 @@ export default async function FeedPage({
 
   return (
     <div className="space-y-16">
+      <a href="#feed-tabs" className="nx-skip-link">
+        {t('feed.skipToTabs')}
+      </a>
       <Composer
         key={viewerId ? `owner:${viewerId}` : 'unknown-viewer'}
         draftOwner={viewerId}
@@ -146,8 +149,10 @@ export default async function FeedPage({
       />
 
       <nav
+        id="feed-tabs"
+        tabIndex={-1}
         aria-label={t('feed.tabs')}
-        className="flex gap-4 overflow-x-auto border-b border-border"
+        className="flex scroll-mt-[calc(theme(height.header)+16px)] gap-4 overflow-x-auto border-b border-border"
       >
         {TABS.map((candidate) => {
           const isActive = candidate.key === active.key;
