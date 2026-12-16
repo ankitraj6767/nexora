@@ -47,7 +47,7 @@ it.each([{ rows: [] }, { rows: [{ id: 'fixture-held' }] }])(
   },
 );
 
-it.each([401, 403, 404])('keeps refusal or absence %s silent with no second read', async (status) => {
+it.each([401, 403, 404])('keeps refusal or absence %s silent', async (status) => {
   vi.mocked(api).mockRejectedValueOnce(new ApiError(status, undefined, 'Synthetic refusal.'));
   await expect(readHeldComments(postId, true, true)).resolves.toEqual([]);
   expect(api).toHaveBeenCalledExactlyOnceWith(heldPath);
