@@ -56,7 +56,10 @@ test('the post page retries its selected sort and shows held recovery only to it
     await expect(listAlert).toBeVisible();
     await expect(heldAlert).toBeVisible();
     await expect(retry).toHaveAttribute('href', path);
-    await expect(heldAlert.getByRole('link', { name: 'Retry', exact: true })).toHaveAttribute('href', path);
+    await expect(heldAlert.getByRole('link', { name: 'Retry', exact: true })).toHaveAttribute(
+      'href',
+      path,
+    );
     await expect(page.getByText(held, { exact: true })).toHaveCount(0);
     await expect(page.locator('#held-comments-heading')).toHaveCount(0);
     const first = await observed();
@@ -102,10 +105,14 @@ test('the post page retries its selected sort and shows held recovery only to it
     }
     const final = await observed();
     expect(final.reads.filter((read) => read.kind === 'held').map((read) => read.role)).toEqual([
-      'owner', 'owner',
+      'owner',
+      'owner',
     ]);
     expect(final.reads.filter((read) => read.kind === 'public').map((read) => read.role)).toEqual([
-      'owner', 'owner', 'reader', 'anonymous',
+      'owner',
+      'owner',
+      'reader',
+      'anonymous',
     ]);
     expect(final.reads.every((read) => read.exactSort)).toBe(true);
     expect(final.nonRead).toBe(0);
