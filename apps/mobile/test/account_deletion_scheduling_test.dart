@@ -239,6 +239,40 @@ void main() {
     await tester.tap(submitPassword);
   }
 
+  testWidgets('password recovery guidance opens and closes without changing the session', (
+    tester,
+  ) async {
+    final harness = TestHarness();
+    final backend = harness.backend;
+    backend.on('GET', _history, (_) => <Object>[]);
+    await harness.boot();
+    final l10n = await english();
+    await pumpScreen(tester, harness, const DeleteAccountScreen());
+    await tester.pumpAndSettle();
+    final requestsBeforeHelp = backend.requests.length;
+    final help = find.widgetWithText(TextButton, l10n.deleteAccountScreenRecoveryHelp);
+    final instructions = find.text(l10n.deleteAccountScreenRecoveryInstructions);
+
+    expect(instructions, findsNothing);
+    await tester.ensureVisible(help);
+    await tester.tap(help);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(instructions, findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(harness.services.session.isValidated, isTrue);
+    expect(backend.requests, hasLength(requestsBeforeHelp));
+
+    await tester.tap(find.widgetWithText(TextButton, l10n.actionClose));
+    await tester.pumpAndSettle();
+
+    expect(instructions, findsNothing);
+    expect(help, findsOneWidget);
+    expect(harness.services.session.isValidated, isTrue);
+    expect(backend.requests, hasLength(requestsBeforeHelp));
+  });
+
   testWidgets('real-shaped receipt retires immediately when a mounted session changes', (
     tester,
   ) async {
@@ -283,6 +317,7 @@ void main() {
     expect(find.text(l10n.deleteAccountScreenScheduled), findsNothing);
     expect(find.text(l10n.deleteAccountScreenSessionChanged), findsOneWidget);
     expect(find.text(l10n.settingsDelete), findsNothing);
+    expect(find.text(l10n.deleteAccountScreenRecoveryHelp), findsNothing);
     expect(backend.calls('POST', _schedule), hasLength(1));
   });
 
@@ -305,6 +340,7 @@ void main() {
     expect(find.text(l10n.deleteAccountScreenSubmissionUnconfirmed), findsOneWidget);
     expect(find.text(l10n.deleteAccountScreenScheduled), findsNothing);
     expect(find.text(l10n.settingsDelete), findsNothing);
+    expect(find.text(l10n.deleteAccountScreenRecoveryHelp), findsNothing);
     expect(find.text(l10n.deleteAccountScreenCancelDeletion), findsNothing);
     expect(backend.calls('POST', _schedule), hasLength(1));
     expect(backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
