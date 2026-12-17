@@ -1955,6 +1955,39 @@ jobs:
           NEXORA_BROWSER_PROJECT: ${{ matrix.project }}
         run: pnpm --filter @nexora/web test:e2e --project="$NEXORA_BROWSER_PROJECT"
 
+      - name: Verify candidate comment recovery on disposable loopback
+        if: >-
+          ${{ matrix.project == 'chromium' && (github.event_name == 'push' ||
+              (github.event_name == 'pull_request' &&
+               github.event.pull_request.head.repo.full_name == github.repository)) }}
+        # Reuse only the mandatory browser job's candidate output, never a deployed site.
+        # Keep faults and detailed Playwright diagnostics out of the uploaded ordinary report.
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/nexora-comment-recovery.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export NEXORA_COMMENT_RECOVERY_SCRATCH="$scratch"
+          export TMPDIR="$scratch"
+          printf '%s\n' 'Comment recovery: starting isolated Chromium checks.'
+          if pnpm --filter @nexora/web exec playwright test \
+            --config=playwright.comment-recovery.config.ts > "$scratch/playwright.log" 2>&1; then
+            printf '%s\n' 'Comment recovery: isolated Chromium checks passed.'
+          else
+            stage=runner-bootstrap
+            if [ -f "$scratch/stage" ]; then
+              IFS= read -r stage < "$scratch/stage" || stage=runner-bootstrap
+            fi
+            case "$stage" in
+              fixture-reset|owner-context|owner-document|owner-body|owner-public-alert|owner-held-alert|owner-public-retry|owner-held-retry|owner-hidden-output|owner-read-proof|fixture-recovery|retry-document|restored-queue|reader-render|anonymous-render|final-read-proof|cleanup) ;;
+              *) stage=runner-bootstrap ;;
+            esac
+            printf 'Comment recovery: isolated Chromium checks failed (%s).\n' "$stage" >&2
+            exit 1
+          fi
+
       - name: Core Web Vitals (LCP, CLS, TBT, INP proxy)
         if: ${{ success() && matrix.project == 'chromium' }}
         # scripts/check-web-vitals.mjs against the production build the suite above just
@@ -2483,15 +2516,23 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-client redis-tools
 
-      - name: Build
-        # Retry the same narrowly recognized Maven Central install-plugin 429
-        # already handled by the staff-console fixture; never retry the k6 tests.
-        run: bash scripts/ci-build-staff-console-backend.sh
+      - name: Package the API and realtime gateway
+        working-directory: backend
+        # Package both executable entry points in one reactor build. Neither
+        # process needs a reactor artifact installed into the local repository.
+        run: mvn -B --no-transfer-progress -pl realtime -am package -DskipTests
 
       - name: Start the API
         run: |
+          set -euo pipefail
           cd backend/api
-          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          shopt -s nullglob
+          jars=(target/nexora-api-*-app.jar)
+          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" ]]; then
+            echo "::error::expected exactly one executable Nexora API jar"
+            exit 1
+          fi
+          nohup java -jar "${jars[0]}" > /tmp/boot.log 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
@@ -2513,8 +2554,15 @@ jobs:
           SERVER_PORT: '8081'
           NEXORA_BOOTSTRAP_ADMIN_ENABLED: 'false'
         run: |
-          cd backend
-          nohup mvn -B --no-transfer-progress -pl realtime spring-boot:run > /tmp/realtime.log 2>&1 &
+          set -euo pipefail
+          cd backend/realtime
+          shopt -s nullglob
+          jars=(target/nexora-realtime-*.jar)
+          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" ]]; then
+            echo "::error::expected exactly one executable Nexora realtime jar"
+            exit 1
+          fi
+          nohup java -jar "${jars[0]}" > /tmp/realtime.log 2>&1 &
           echo "waiting for the realtime gateway to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \

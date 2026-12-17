@@ -32,6 +32,7 @@ import { SharedPostCard } from '@/app/_post/SharedPostCard';
 import { LinkPreviewCard } from '@/app/_post/LinkPreviewCard';
 import { Translatable } from '@/app/_post/Translatable';
 import { CommentThread } from './CommentThread';
+import { COMMENT_SORTS, postCommentSelection, readHeldComments } from './post-comment-read';
 import { HeldComments } from './HeldComments';
 import { PostOwnerActions } from './PostOwnerActions';
 import { PostEditContent, PostEditProjection } from './PostEditProjection';
@@ -60,9 +61,6 @@ import { TrackPostOpened } from '@/app/_analytics/TrackEvent';
  */
 
 const COMMENT_PAGE_SIZE = 50;
-
-/** `comments/api/CommentSort`. `OLDEST` is the server's default. */
-const COMMENT_SORTS = ['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'] as const;
 
 /** The author's profile as a stranger sees it, for the indexability decision. */
 async function publicAuthor(post: PostView): Promise<ProfileView | null> {
@@ -118,8 +116,7 @@ export default async function PostPage({
 }) {
   const { postId } = await params;
   const { sort: requestedSort } = await searchParams;
-  // Only the server's own values reach the query string; anything else is the default order.
-  const sort = COMMENT_SORTS.find((candidate) => candidate === requestedSort) ?? 'OLDEST';
+  const { sort, retryHref: retryCommentsHref } = postCommentSelection(postId, requestedSort);
   const [viewer, t] = await Promise.all([getViewer(), getT()]);
   const anonymous = viewer.kind !== 'signed-in';
 
@@ -172,11 +169,7 @@ export default async function PostPage({
           .catch(() => ({ id: video.id, tracks: null })),
       ),
     ),
-    // The author's approval queue: comments held by their own controls, by a restriction, or by interaction
-    // limits. Only the author may read it, and a failure leaves the queue undrawn rather than the page broken.
-    post.isOwn && !anonymous
-      ? api<CommentView[]>(`/api/v1/posts/${postId}/comments/held`).catch(() => [])
-      : Promise.resolve([]),
+    readHeldComments(postId, post.isOwn, !anonymous),
   ]);
   const manageableVideos = captionLists.filter((video) => video.tracks !== null);
 
@@ -393,14 +386,24 @@ export default async function PostPage({
         <CaptionsPanel postId={post.id} videos={manageableVideos} />
       ) : null}
 
-      {held.length > 0 ? <HeldComments postId={post.id} comments={held} /> : null}
+      {held === null ? (
+        <div role="alert" className="nx-card p-24 text-center">
+          <p className="text-base text-text">{t('comments.held.loadError')}</p>
+          <a href={retryCommentsHref} className="nx-btn-secondary mt-16">
+            {t('common.retry')}
+          </a>
+        </div>
+      ) : held.length > 0 ? (
+        <HeldComments postId={post.id} comments={held} />
+      ) : null}
 
       {comments === null ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{t('comments.loadError')}</p>
-          <Link href={`/p/${postId}`} className="nx-btn-secondary mt-16">
+          {/* A same-URL retry must make a fresh document request rather than reuse route state. */}
+          <a href={retryCommentsHref} className="nx-btn-secondary mt-16">
             {t('common.retry')}
-          </Link>
+          </a>
         </div>
       ) : (
         <CommentThread
