@@ -56,54 +56,58 @@ test('a pending profile save offers a fresh own profile without submitting again
     }
   };
   context.on('request', observeRead);
-  session.on('Fetch.requestPaused', async (event) => {
-    const { requestId, request, responseStatusCode, responseErrorReason, responseHeaders } = event;
-    try {
-      if (request.url !== target.href || request.method !== 'POST') {
-        await session.send('Fetch.continueRequest', { requestId });
-        return;
-      }
-      const responseStage = responseStatusCode !== undefined || responseErrorReason !== undefined;
-      if (!responseStage) {
-        const isAction = Object.keys(request.headers).some(
-          (name) => name.toLowerCase() === 'next-action',
-        );
-        actionCount++;
-        if (!isAction || actionCount !== 1) {
+  session.on('Fetch.requestPaused', (event) => {
+    const onPaused = async () => {
+      const { requestId, request, responseStatusCode, responseErrorReason, responseHeaders } =
+        event;
+      try {
+        if (request.url !== target.href || request.method !== 'POST') {
+          await session.send('Fetch.continueRequest', { requestId });
+          return;
+        }
+        const responseStage = responseStatusCode !== undefined || responseErrorReason !== undefined;
+        if (!responseStage) {
+          const isAction = Object.keys(request.headers).some(
+            (name) => name.toLowerCase() === 'next-action',
+          );
+          actionCount++;
+          if (!isAction || actionCount !== 1) {
+            fixtureFailed = true;
+            await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+            return;
+          }
+          originalAction = requestId;
+          await session.send('Fetch.continueRequest', { requestId, interceptResponse: true });
+          return;
+        }
+        if (requestId !== originalAction || responseErrorReason) {
           fixtureFailed = true;
           await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
           return;
         }
-        originalAction = requestId;
-        await session.send('Fetch.continueRequest', { requestId, interceptResponse: true });
-        return;
-      }
-      if (requestId !== originalAction || responseErrorReason) {
+        const headers = responseHeaders ?? [];
+        receipt = {
+          status: responseStatusCode ?? 0,
+          flight: headers.some(
+            ({ name, value }) =>
+              name.toLowerCase() === 'content-type' &&
+              value.split(';', 1)[0]?.trim() === 'text/x-component',
+          ),
+          redirect: headers.some(({ name }) =>
+            ['location', 'x-action-redirect'].includes(name.toLowerCase()),
+          ),
+        };
+        if (receipt.status !== 200 || !receipt.flight || receipt.redirect) {
+          fixtureFailed = true;
+          await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+          return;
+        }
+        responseHeld = true;
+      } catch {
         fixtureFailed = true;
-        await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
-        return;
       }
-      const headers = responseHeaders ?? [];
-      receipt = {
-        status: responseStatusCode ?? 0,
-        flight: headers.some(
-          ({ name, value }) =>
-            name.toLowerCase() === 'content-type' &&
-            value.split(';', 1)[0]?.trim() === 'text/x-component',
-        ),
-        redirect: headers.some(({ name }) =>
-          ['location', 'x-action-redirect'].includes(name.toLowerCase()),
-        ),
-      };
-      if (receipt.status !== 200 || !receipt.flight || receipt.redirect) {
-        fixtureFailed = true;
-        await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
-        return;
-      }
-      responseHeld = true;
-    } catch {
-      fixtureFailed = true;
-    }
+    };
+    void onPaused();
   });
   try {
     await session.send('Fetch.enable', {
