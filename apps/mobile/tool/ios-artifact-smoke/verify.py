@@ -146,6 +146,25 @@ def configure_test_run(products_path):
     return path
 
 
+def boot_state(inventory, udid):
+    """Coarse failure evidence only, never used as a readiness predicate."""
+    devices = inventory.get("devices") if isinstance(inventory, dict) else None
+    if not isinstance(devices, dict):
+        return "unavailable"
+    matches = [
+        device for entries in devices.values() if isinstance(entries, list)
+        for device in entries
+        if isinstance(device, dict) and isinstance(device.get("udid"), str)
+        and device["udid"].lower() == udid.lower()
+    ]
+    if len(matches) != 1:
+        return "unavailable"
+    state = matches[0].get("state")
+    if state not in ("Booted", "Booting", "Shutdown"):
+        return "unavailable"
+    return {"Booted": "booted", "Booting": "booting", "Shutdown": "shutdown"}[state]
+
+
 def verify_summary(summary):
     expected = {"passedTests": 1, "failedTests": 0, "skippedTests": 0,
                 "expectedFailures": 0, "totalTestCount": 1}
@@ -160,6 +179,8 @@ def main():
         print(*choose_device(json.load(sys.stdin)))
     elif command == "manifest":
         print(manifest(sys.argv[2]))
+    elif command == "boot-state":
+        print(boot_state(json.load(sys.stdin), sys.argv[2]))
     elif command == "summary":
         verify_summary(json.load(sys.stdin))
     elif command == "test-config":

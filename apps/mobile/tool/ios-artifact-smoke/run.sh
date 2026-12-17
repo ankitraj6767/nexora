@@ -26,8 +26,14 @@ import tempfile
 def stop(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    except OSError:
+        # Some macOS simulator process groups contain protected services.
+        # Treat cleanup as best effort: target only our own direct child as a
+        # fallback and preserve the original timeout/interrupt status.
+        try:
+            process.kill()
+        except OSError:
+            pass
 
 
 with tempfile.TemporaryFile() as output:
@@ -129,8 +135,17 @@ if [[ ! "$device" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4
 fi
 phase simulator-boot-request 25 xcrun simctl boot "$device" >/dev/null ||
   fail 'Could not boot the disposable simulator.'
-phase simulator-boot-ready 120 xcrun simctl bootstatus "$device" -b >/dev/null ||
+if ! phase simulator-boot-ready 120 xcrun simctl bootstatus "$device" -b >/dev/null; then
+  # An inventory state is not readiness. Report only a fixed label for this
+  # device, never dump the inventory or continue to install on this path.
+  boot_state=unavailable
+  if inventory="$(run_bounded 8 xcrun simctl list -j 2>/dev/null)" &&
+      observed="$(run_bounded 4 "$tool_dir/verify.py" boot-state "$device" <<< "$inventory" 2>/dev/null)"; then
+    boot_state="$observed"
+  fi
+  printf 'iOS smoke simulator state after readiness failure: %s\n' "$boot_state" >&2
   fail 'The disposable simulator did not become ready.'
+fi
 phase exact-app-install 45 xcrun simctl install "$device" "$app" >/dev/null ||
   fail 'Could not install the exact Runner.app.'
 
