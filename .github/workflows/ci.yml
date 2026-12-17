@@ -1184,13 +1184,19 @@ jobs:
           queries: security-and-quality
 
       - name: Build the backend for analysis
-        # An explicit build rather than autobuild. Autobuild guesses, and it guesses
-        # wrong on a multi-module reactor where the api module needs platform
-        # installed first — producing an analysis of a fraction of the code and
-        # reporting success.
+        # Trace compilation of the same API reactor, including test sources.
+        # Neither publishing to the local repository nor packaging is needed for extraction.
         if: matrix.language == 'java-kotlin'
-        # Keep the same traced reactor build. Retry only the exact known install-plugin 429.
-        run: bash scripts/ci-build-staff-console-backend.sh
+        working-directory: backend
+        shell: bash
+        run: |
+          mvn -B --no-transfer-progress -Dstyle.color=never -pl api -am test-compile -DskipTests
+          for classes in platform/target/classes api/target/classes api/target/test-classes; do
+            if [[ ! -d "$classes" ]] || [[ -z "$(find "$classes" -type f -name '*.class' -print -quit)" ]]; then
+              printf '::error::CodeQL reactor compilation produced no classes in %s\n' "$classes" >&2
+              exit 1
+            fi
+          done
 
       - name: Analyze
         uses: github/codeql-action/analyze@v3
