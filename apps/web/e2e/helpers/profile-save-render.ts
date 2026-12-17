@@ -109,7 +109,46 @@ export function observeProfileActionTransport(page: Page, origin: string) {
   };
 }
 
-export async function observeProfileSaveRender(page: Page) {
+/** Read only the same synthetic account's own profile in a separate document. */
+async function readProfileAfterLostReceipt(
+  page: Page,
+  origin: string,
+  expected: { handle: string; displayName: string },
+) {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(expected.handle)) return null;
+  const target = new URL(`/u/${expected.handle}`, origin);
+  let readback: Page | undefined;
+  try {
+    readback = await page.context().newPage();
+    const response = await readback.goto(target.href, {
+      waitUntil: 'domcontentloaded',
+      timeout: 2_500,
+    });
+    const request = response?.request();
+    const status = response?.status() ?? null;
+    const exactDocument =
+      readback.url() === target.href &&
+      request?.isNavigationRequest() === true &&
+      request.resourceType() === 'document' &&
+      request.redirectedFrom() === null;
+    const expectedHeadingVisible =
+      status === 200 &&
+      exactDocument &&
+      (await readback
+        .getByRole('heading', { level: 1, name: expected.displayName, exact: true })
+        .isVisible());
+    return { status, exactDocument, expectedHeadingVisible };
+  } catch {
+    return null;
+  } finally {
+    await readback?.close().catch(() => {});
+  }
+}
+
+export async function observeProfileSaveRender(
+  page: Page,
+  expected: { handle: string; displayName: string },
+) {
   const url = URL.canParse(page.url()) ? new URL(page.url()) : undefined;
   if (
     process.env.PLAYWRIGHT_BASE_URL ||
@@ -131,6 +170,17 @@ export async function observeProfileSaveRender(page: Page) {
             ?.evaluate((value) => value?.sample() ?? null)
             .catch(() => null);
           const transportFlags = transport.sample();
+          const freshProfile =
+            flags?.sameForm &&
+            flags.observedSubmitBusy &&
+            !flags.submitIdle &&
+            !flags.observedReceipt &&
+            transportFlags.flightResponseSeen &&
+            transportFlags.requestFinished &&
+            !transportFlags.requestFailed &&
+            !transportFlags.multipleActions
+              ? await readProfileAfterLostReceipt(page, url.origin, expected)
+              : null;
           writeFileSync(
             testInfo.outputPath('profile-save-render.json'),
             JSON.stringify({
@@ -139,6 +189,7 @@ export async function observeProfileSaveRender(page: Page) {
               available: !!flags,
               ...flags,
               transport: transportFlags,
+              freshProfile,
             }) + '\n',
             { mode: 0o600 },
           );
