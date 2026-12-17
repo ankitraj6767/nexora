@@ -36,10 +36,44 @@ def stop(process):
             pass
 
 
+def report_last_boot_phase(output):
+    labels = {
+        b"Booting": "booting",
+        b"Waiting on Data Migration": "data-migration",
+        b"Waiting on BackBoard": "backboard",
+        b"Waiting on System App": "system-app",
+    }
+    observed = "unclassified"
+    try:
+        end = output.seek(0, os.SEEK_END)
+        start = max(0, end - 65536)
+        output.seek(start)
+        tail = output.read(end - start)
+        lines = tail.splitlines()
+        if start:
+            lines = lines[1:]
+        if tail and not tail.endswith((b"\n", b"\r")):
+            lines = lines[:-1]
+        observed = next(
+            (labels[line.strip()] for line in reversed(lines) if line.strip() in labels),
+            observed,
+        )
+    except OSError:
+        pass
+    print("iOS smoke last recognized simulator boot phase: " + observed, file=sys.stderr)
+
+
+observe_boot = (
+    os.environ.get("NEXORA_SMOKE_OBSERVE_BOOT") == "1"
+    and sys.argv[2:5] == ["xcrun", "simctl", "bootstatus"]
+)
 with tempfile.TemporaryFile() as output:
     try:
         child = subprocess.Popen(
-            sys.argv[2:], stdout=output, stderr=subprocess.DEVNULL, start_new_session=True
+            sys.argv[2:],
+            stdout=output,
+            stderr=output if observe_boot else subprocess.DEVNULL,
+            start_new_session=True,
         )
     except OSError:
         sys.exit(125)
@@ -53,11 +87,15 @@ with tempfile.TemporaryFile() as output:
         status = child.wait(timeout=int(sys.argv[1]))
     except subprocess.TimeoutExpired:
         stop(child)
+        if observe_boot:
+            report_last_boot_phase(output)
         sys.exit(124)
     except KeyboardInterrupt:
         stop(child)
         sys.exit(130)
     if status:
+        if observe_boot:
+            report_last_boot_phase(output)
         sys.exit(125)
     output.seek(0)
     shutil.copyfileobj(output, sys.stdout.buffer)
@@ -135,13 +173,22 @@ if [[ ! "$device" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4
 fi
 phase simulator-boot-request 25 xcrun simctl boot "$device" >/dev/null ||
   fail 'Could not boot the disposable simulator.'
-if ! phase simulator-boot-ready 120 xcrun simctl bootstatus "$device" -b >/dev/null; then
+if ! NEXORA_SMOKE_OBSERVE_BOOT=1 phase simulator-boot-ready 120 \
+    xcrun simctl bootstatus "$device" -b >/dev/null; then
   # An inventory state is not readiness. Report only a fixed label for this
   # device, never dump the inventory or continue to install on this path.
-  boot_state=unavailable
-  if inventory="$(run_bounded 8 xcrun simctl list -j 2>/dev/null)" &&
-      observed="$(run_bounded 4 "$tool_dir/verify.py" boot-state "$device" <<< "$inventory" 2>/dev/null)"; then
-    boot_state="$observed"
+  if inventory="$(run_bounded 8 xcrun simctl list -j 2>/dev/null)"; then
+    if boot_state="$(run_bounded 4 "$tool_dir/verify.py" boot-state "$device" <<< "$inventory" 2>/dev/null)"; then
+      :
+    elif [[ "$?" == 124 ]]; then
+      boot_state=inventory-decode-timeout
+    else
+      boot_state=inventory-decode-failed
+    fi
+  elif [[ "$?" == 124 ]]; then
+    boot_state=inventory-query-timeout
+  else
+    boot_state=inventory-query-failed
   fi
   printf 'iOS smoke simulator state after readiness failure: %s\n' "$boot_state" >&2
   fail 'The disposable simulator did not become ready.'

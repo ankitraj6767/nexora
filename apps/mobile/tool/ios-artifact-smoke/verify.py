@@ -149,19 +149,21 @@ def configure_test_run(products_path):
 def boot_state(inventory, udid):
     """Coarse failure evidence only, never used as a readiness predicate."""
     devices = inventory.get("devices") if isinstance(inventory, dict) else None
-    if not isinstance(devices, dict):
-        return "unavailable"
+    if not isinstance(devices, dict) or not all(isinstance(rows, list) for rows in devices.values()):
+        return "inventory-invalid"
     matches = [
         device for entries in devices.values() if isinstance(entries, list)
         for device in entries
         if isinstance(device, dict) and isinstance(device.get("udid"), str)
         and device["udid"].lower() == udid.lower()
     ]
+    if not matches:
+        return "device-absent"
     if len(matches) != 1:
-        return "unavailable"
+        return "device-ambiguous"
     state = matches[0].get("state")
     if state not in ("Booted", "Booting", "Shutdown"):
-        return "unavailable"
+        return "device-state-unrecognized"
     return {"Booted": "booted", "Booting": "booting", "Shutdown": "shutdown"}[state]
 
 
