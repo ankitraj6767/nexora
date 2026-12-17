@@ -79,11 +79,12 @@ it('does not switch archive forms or dispatch a second part while one result is 
       },
     },
   ).outputText;
-  compileFunction(source, ['exports', 'require', 'window'])(
-    output,
-    (name: string) => dependencies[name],
-    navigation,
-  );
+  const loadPanel = compileFunction(source, ['exports', 'require', 'window']) as (
+    exports: typeof output,
+    require: (name: string) => unknown,
+    window: typeof navigation,
+  ) => void;
+  loadPanel(output, (name) => dependencies[name], navigation);
   const requests = [fixture('archive-a'), fixture('archive-b')];
   function read() {
     cursor = 0;
@@ -99,7 +100,7 @@ it('does not switch archive forms or dispatch a second part while one result is 
   const click = (node: Element | undefined) => {
     const onClick = node?.props.onClick;
     if (typeof onClick !== 'function') throw new Error('Expected an actionable button');
-    onClick();
+    (onClick as () => void)();
   };
 
   click(read().button('settings.exportParts.get')[0]);
@@ -115,11 +116,9 @@ it('does not switch archive forms or dispatch a second part while one result is 
   click(view.button('common.cancel')[0]);
   expect(download.mock.calls).toEqual([['archive-a', 'synthetic-password', 1]]);
   expect(read().password?.props.id).toBe('export-password-archive-a');
-  expect(
-    read()
-      .button('settings.exportParts.get')
-      .every((n) => n.props.disabled === true),
-  ).toBe(true);
+  const archiveButtons = read().button('settings.exportParts.get');
+  expect(archiveButtons).toHaveLength(2);
+  expect(archiveButtons.every((n) => n.props.disabled === true)).toBe(true);
   expect(navigation.location.href).toBe('');
 
   complete({ ok: true, url: 'https://example.invalid/synthetic-part' });
