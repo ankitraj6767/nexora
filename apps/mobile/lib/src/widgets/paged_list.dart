@@ -86,6 +86,7 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
       widget.controller ?? ScrollController();
 
   Object? _cursor;
+  int _pageGeneration = 0;
   bool _hasMore = true;
   bool _loadingFirst = true;
   bool _loadingMore = false;
@@ -118,6 +119,19 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
     }
   }
 
+  // A successfully replaced first page starts a new cursor chain. Any pending
+  // older page belongs to the previous list, even if the cursor value repeats.
+  void _replaceFirstPage(PageResult<T> page) {
+    _pageGeneration++;
+    _items
+      ..clear()
+      ..addAll(page.items);
+    _cursor = page.nextCursor;
+    _hasMore = page.nextCursor != null;
+    _loadingMore = false;
+    _pageError = null;
+  }
+
   Future<void> _loadFirst() async {
     setState(() {
       _loadingFirst = true;
@@ -127,11 +141,7 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
       final page = await widget.loader(null);
       if (!mounted) return;
       setState(() {
-        _items
-          ..clear()
-          ..addAll(page.items);
-        _cursor = page.nextCursor;
-        _hasMore = page.nextCursor != null;
+        _replaceFirstPage(page);
         _loadingFirst = false;
       });
       widget.onLoaded?.call(List.unmodifiable(_items), true);
@@ -146,10 +156,12 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
 
   Future<void> _loadMore() async {
     if (_loadingMore || !_hasMore || _loadingFirst || _pageError != null) return;
+    final generation = _pageGeneration;
+    final cursor = _cursor;
     setState(() => _loadingMore = true);
     try {
-      final page = await widget.loader(_cursor);
-      if (!mounted) return;
+      final page = await widget.loader(cursor);
+      if (!mounted || generation != _pageGeneration) return;
       setState(() {
         _items.addAll(page.items);
         _cursor = page.nextCursor;
@@ -158,7 +170,7 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
       });
       widget.onLoaded?.call(List.unmodifiable(_items), false);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _pageGeneration) return;
       // Held rather than shown as a snackbar, so the retry lives at the point of failure — the bottom of
       // the list — where the user is already looking.
       setState(() {
@@ -179,13 +191,8 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
       final page = await widget.loader(null);
       if (!mounted) return;
       setState(() {
-        _items
-          ..clear()
-          ..addAll(page.items);
-        _cursor = page.nextCursor;
-        _hasMore = page.nextCursor != null;
+        _replaceFirstPage(page);
         _firstError = null;
-        _pageError = null;
       });
       widget.onLoaded?.call(List.unmodifiable(_items), true);
     } catch (_) {
