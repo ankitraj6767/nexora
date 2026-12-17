@@ -107,7 +107,9 @@ describe('announcement creation receipts', () => {
     expect(await createAnnouncement(input)).toEqual({
       kind: 'created',
       announcementId,
-      feedback: { success: 'Scheduled “Synthetic scheduled notice”. It goes live at the start time.' },
+      feedback: {
+        success: 'Scheduled “Synthetic scheduled notice”. It goes live at the start time.',
+      },
     });
     expect(api).toHaveBeenCalledWith(
       '/api/v1/admin/announcements',

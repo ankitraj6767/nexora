@@ -105,7 +105,9 @@ function definitelyRefusedCreation(error: unknown): error is ApiError {
   );
 }
 
-export async function createAnnouncement(input: AnnouncementInput): Promise<CreateAnnouncementResult> {
+export async function createAnnouncement(
+  input: AnnouncementInput,
+): Promise<CreateAnnouncementResult> {
   const invalid = check(input);
   if (invalid) {
     return { kind: 'not_created', feedback: invalid };

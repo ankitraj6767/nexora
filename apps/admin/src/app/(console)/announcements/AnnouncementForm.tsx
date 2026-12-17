@@ -332,7 +332,8 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
           const unconfirmed = () => {
             setCreateReceipt({ href: null });
             setResult({
-              error: 'The saved announcement could not be verified. Check the announcement list before trying again.',
+              error:
+                'The saved announcement could not be verified. Check the announcement list before trying again.',
             });
           };
           let outcome: Awaited<ReturnType<typeof createAnnouncement>>;
