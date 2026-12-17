@@ -1,5 +1,6 @@
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
+import '../models/account_deletion_receipt.dart';
 import '../models/account_preferences.dart';
 import '../models/appeal.dart';
 import '../models/app_config.dart';
@@ -642,11 +643,66 @@ class AccountService {
   Future<void> deactivate({required String password}) =>
       _api.post('/api/v1/users/me/deactivate', body: {'password': password});
 
-  /// Schedules deletion after a grace period. [cancelDeletion] withdraws it while the grace period runs.
-  Future<DataRequest> requestDeletion({required String password, String? reason}) async {
-    final json = await _api.post('/api/v1/users/me/deletion',
-        body: {'password': password, 'reason': ?reason});
-    return DataRequest.fromJson(json as Map<String, dynamic>);
+  /// Confirms only this session's exact native scheduling receipt; no refresh or replay.
+  /// Null is uncertain. The current session may have been revoked whether or not the reply arrived.
+  Future<DateTime?> requestDeletion({
+    required String password,
+    String? reason,
+  }) async {
+    if (password.trim().isEmpty ||
+        password.length > 200 ||
+        (reason != null && reason.length > 500)) {
+      throw ApiException(
+        status: 400,
+        code: 'VALIDATION_FAILED',
+        message: 'Some of the information you entered isn’t valid.',
+      );
+    }
+    var completeJson = false;
+    Map<String, String>? refusalHeaders;
+    try {
+      final body = await _api
+          .postExactSession(
+            '/api/v1/users/me/deletion',
+            expectedStatus: 202,
+            maxResponseBytes: 2048,
+            body: {'password': password, 'reason': ?reason},
+            onHeaders: (headers) => completeJson = _deletionJson(headers),
+            onErrorHeaders: (headers) => refusalHeaders = headers,
+          )
+          .timeout(const Duration(seconds: 20));
+      return completeJson ? scheduledDeletionDate(body) : null;
+    } on ApiException catch (error) {
+      if (_definiteSchedulingRefusal(error, refusalHeaders)) rethrow;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _deletionJson(Map<String, String> headers) {
+    final contentType = headers['content-type'];
+    return !headers.containsKey('content-range') &&
+        contentType != null &&
+        !contentType.contains(',') &&
+        contentType.split(';').first.trim().toLowerCase() == 'application/json';
+  }
+
+  static bool _definiteSchedulingRefusal(
+    ApiException error,
+    Map<String, String>? headers,
+  ) {
+    final requestId = error.requestId;
+    // This native password denial occurs before looking up or creating a deletion request.
+    // All uncorrelated or ambiguous responses keep scheduling locked on this screen.
+    return error.status == 401 &&
+        error.code == 'INVALID_CREDENTIALS' &&
+        requestId != null &&
+        headers != null &&
+        _deletionJson(headers) &&
+        headers['x-request-id'] == requestId &&
+        RegExp(r'^[A-Za-z0-9_-]{8,64}$').matchAsPrefix(requestId)?.end ==
+            requestId.length;
   }
 
   Future<void> cancelDeletion() => _api.delete('/api/v1/users/me/deletion');
