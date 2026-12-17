@@ -100,17 +100,63 @@ it('refreshes deletion status only after exact no-content cancellation', async (
     method: 'DELETE',
     expectedStatus: 204,
     noRetry: true,
+    rejectRedirect: true,
   });
   expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/settings/account');
 });
 
+const cancellationError = (status: number, code: string, requestId = 'native_fixture_001') =>
+  new ApiError(status, { error: { code, message: 'Fixture refusal', requestId } }, 'Fixture');
+
 it.each([
   new Error('transport closed'),
   new ApiError(202, undefined, 'Not confirmed'),
+  new ApiError(206, undefined, 'Fixture partial'),
+  new ApiError(401, undefined, 'Unauthenticated but no native envelope'),
+  new ApiError(403, undefined, 'Forbidden but no native envelope'),
+  new ApiError(404, undefined, 'Unstructured not found'),
+  new ApiError(410, undefined, 'Unstructured gone'),
   new ApiError(408, undefined, 'Fixture timeout'),
+  cancellationError(429, 'RATE_LIMITED'),
+  cancellationError(499, 'FORBIDDEN'),
+  cancellationError(409, 'CONFLICT'),
+  cancellationError(403, 'NOT_FOUND'),
+  cancellationError(404, 'USER_NOT_FOUND'),
+  cancellationError(403, 'FORBIDDEN', '-'),
+  new ApiError(403, { error: { code: 'FORBIDDEN', message: 'Fixture refusal' } }, 'Fixture'),
+  new ApiError(503, undefined, 'Fixture upstream error'),
 ])('does not claim cancellation after an unknown result %#', async (error) => {
   vi.mocked(api).mockRejectedValueOnce(error);
-  expect(await cancelDeletion()).toEqual(unconfirmed);
+  expect(await cancelDeletion()).toEqual({ ok: false, unconfirmed: true });
   expect(api).toHaveBeenCalledOnce();
   expect(revalidatePath).not.toHaveBeenCalled();
+  expect(clearSession).not.toHaveBeenCalled();
+});
+
+it.each([
+  [401, 'UNAUTHENTICATED'],
+  [401, 'SESSION_REVOKED'],
+  [403, 'FORBIDDEN'],
+  [403, 'ACCOUNT_RESTRICTED'],
+  [403, 'ACCOUNT_SUSPENDED'],
+  [403, 'MFA_REQUIRED'],
+  [404, 'NOT_FOUND'],
+  [410, 'GONE'],
+] as const)('preserves the exact native %i %s refusal without refreshing', async (status, code) => {
+  vi.mocked(api).mockRejectedValueOnce(cancellationError(status, code));
+  expect(await cancelDeletion()).toEqual({ ok: false, error: 'Fixture refusal', code });
+  expect(api).toHaveBeenCalledOnce();
+  expect(revalidatePath).not.toHaveBeenCalled();
+  expect(clearSession).not.toHaveBeenCalled();
+});
+
+it('does not repeat cancellation if refreshing the account view throws after 204', async () => {
+  vi.mocked(api).mockResolvedValueOnce(undefined);
+  vi.mocked(revalidatePath).mockImplementationOnce(() => {
+    throw new Error('Refresh unavailable');
+  });
+  expect(await cancelDeletion()).toEqual({ ok: false, unconfirmed: true });
+  expect(api).toHaveBeenCalledOnce();
+  expect(revalidatePath).toHaveBeenCalledOnce();
+  expect(clearSession).not.toHaveBeenCalled();
 });
