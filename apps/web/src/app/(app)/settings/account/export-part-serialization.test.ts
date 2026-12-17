@@ -96,7 +96,11 @@ it('does not switch archive forms or dispatch a second part while one result is 
       );
     return { button, password: tree.find((n) => n.props.type === 'password') };
   }
-  const click = (node: Element) => (node.props.onClick as () => void)();
+  const click = (node: Element | undefined) => {
+    const onClick = node?.props.onClick;
+    if (typeof onClick !== 'function') throw new Error('Expected an actionable button');
+    onClick();
+  };
 
   click(read().button('settings.exportParts.get')[0]);
   let view = read();
