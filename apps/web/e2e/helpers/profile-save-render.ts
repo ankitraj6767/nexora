@@ -76,10 +76,9 @@ export function observeProfileActionTransport(page: Page, origin: string) {
   const responded = (response: Response) => {
     if (!action || response.request() !== action) return;
     responseSeen = true;
-    flightResponseSeen = (response.headers()['content-type'] ?? '')
-      .split(';')[0]
-      ?.trim()
-      .toLowerCase() === 'text/x-component';
+    flightResponseSeen =
+      (response.headers()['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() ===
+      'text/x-component';
   };
   const finished = (request: Request) => {
     if (action && request === action) requestFinished = true;
