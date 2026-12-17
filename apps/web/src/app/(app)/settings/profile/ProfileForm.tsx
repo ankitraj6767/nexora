@@ -8,7 +8,6 @@ import type { MessageKey } from '@/i18n/translate';
 import type { ProfileLink } from '@/lib/types';
 import { updateProfile, type ProfileActionResult } from '../settings-actions';
 import { ProfileLinksEditor, linksSubmittable } from './ProfileLinksEditor';
-import { ProfilePendingRecovery } from './ProfilePendingRecovery';
 
 /**
  * The profile edit form.
@@ -98,7 +97,14 @@ function ProfileSaveControls({ handle }: { handle: string }) {
           </Link>
         ) : null}
       </div>
-      {pending ? <ProfilePendingRecovery /> : null}
+      <a
+        href="/settings/profile"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="nx-focusable inline-block rounded-sm text-sm underline"
+      >
+        {t('settings.profilePage.checkSavedProfile')}
+      </a>
     </>
   );
 }

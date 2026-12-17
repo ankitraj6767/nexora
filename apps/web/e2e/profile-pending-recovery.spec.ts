@@ -10,7 +10,7 @@ function isLoopback(url: URL) {
   );
 }
 
-test('a pending profile save offers a fresh own profile without submitting again', async ({
+test('the saved-profile link opens one fresh own profile without submitting again', async ({
   page,
 }) => {
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), 'Requires an isolated local fixture');
@@ -22,40 +22,39 @@ test('a pending profile save offers a fresh own profile without submitting again
   const account = await createVerifiedAccount('e2eprofilepending');
   await signIn(page, account);
   const route = '/settings/profile';
+  const target = new URL(route, page.url());
+  expect(isLoopback(target)).toBe(true);
+  const context = page.context();
+  let profileReads = 0;
+  let otherReads = 0;
+  const observeRead = (request: Request) => {
+    const url = new URL(request.url());
+    if (url.origin !== target.origin || url.pathname !== route || request.method() !== 'GET')
+      return;
+    if (url.href === target.href && request.isNavigationRequest()) profileReads++;
+    else otherReads++;
+  };
+  // Count from before the initial render so an immediate recovery-link prefetch cannot slip by.
+  context.on('request', observeRead);
   const original = await page.goto(route);
   expect(original?.ok()).toBe(true);
-  const target = new URL(page.url());
-  expect(isLoopback(target)).toBe(true);
-  expect(target.pathname).toBe(route);
-  expect(target.search + target.hash).toBe('');
+  expect(page.url()).toBe(target.href);
 
-  const context = page.context();
   const initialPages = context.pages().length;
-  const ctrl = page.getByRole('link', { name: 'Open profile settings in a new tab', exact: true });
+  const ctrl = page.getByRole('link', { name: 'Check saved profile in a new tab', exact: true });
   const renamed = `Review ${account.handle.slice(-8)}`;
   const name = page.getByLabel('Display name', { exact: true });
-  await expect(ctrl).toHaveCount(0);
+  await expect(ctrl).toBeVisible();
 
   // Both browser projects use Chromium. Pause the original browser request at the native
   // response stage: route.fetch would instead create a second request outside the browser.
   const session = await context.newCDPSession(page);
   let actionCount = 0;
-  let manualReads = 0;
   let originalAction: string | undefined;
   let responseHeld = false;
   let interceptionEnabled = false;
   let receipt: { status: number; flight: boolean; redirect: boolean } | undefined;
   let fixtureFailed = false;
-  const observeRead = (request: Request) => {
-    if (
-      request.url() === target.href &&
-      request.method() === 'GET' &&
-      request.isNavigationRequest()
-    ) {
-      manualReads++;
-    }
-  };
-  context.on('request', observeRead);
   session.on('Fetch.requestPaused', (event) => {
     const onPaused = async () => {
       const { requestId, request, responseStatusCode, responseErrorReason, responseHeaders } =
@@ -121,11 +120,13 @@ test('a pending profile save offers a fresh own profile without submitting again
     await expect
       .poll(() => ({ receipt, fixtureFailed }))
       .toEqual({ receipt: { status: 200, flight: true, redirect: false }, fixtureFailed: false });
+    // A missing or interrupted acknowledgement can also take the form back to idle.
+    // The neutral check is available in either state and must not claim that a save was confirmed.
     await expect(ctrl).toBeVisible();
-    await expect(pending).toBeDisabled();
     await expect(page.getByText('Saved.', { exact: true })).toHaveCount(0);
     expect(context.pages()).toHaveLength(initialPages);
-    expect(manualReads).toBe(0);
+    expect(profileReads).toBe(1); // the original page only
+    expect(otherReads).toBe(0);
     expect(actionCount).toBe(1);
     await expect(ctrl).toHaveAttribute('href', route);
     await expect(ctrl).toHaveAttribute('target', '_blank');
@@ -138,10 +139,11 @@ test('a pending profile save offers a fresh own profile without submitting again
       await expect(fresh.getByLabel('Display name', { exact: true })).toHaveValue(renamed);
       await expect(page).toHaveURL(target.href);
       await expect(name).toHaveValue(renamed);
-      await expect(pending).toBeDisabled();
+      await expect(ctrl).toBeVisible();
       await expect(page.getByText('Saved.', { exact: true })).toHaveCount(0);
       expect(actionCount).toBe(1);
-      expect(manualReads).toBe(1);
+      expect(profileReads).toBe(2); // one additional document, opened by the click
+      expect(otherReads).toBe(0);
       expect(fixtureFailed).toBe(false);
     } finally {
       await fresh.close();
