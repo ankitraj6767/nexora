@@ -2143,6 +2143,7 @@
     "deactivating": "Deactivating…",
     "deleteMine": "Delete my account",
     "downloadFailed": "We could not prepare your download.",
+    "downloadUnconfirmed": "We couldn’t confirm the download. Check your browser’s downloads before trying again.",
     "exportTitle": "Download your data",
     "exportBody": "A ZIP containing your posts, comments, messages, profile, settings and the accounts you have blocked. Building it takes a few minutes, and we will keep it available for a limited time.",
     "exportPassword": "Confirming your password is required to download, because the archive is everything.",
