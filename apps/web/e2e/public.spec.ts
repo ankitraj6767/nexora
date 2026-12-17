@@ -12,6 +12,46 @@ import { apiAs } from './helpers/api';
  * anonymous render describes (metadata, JSON-LD) comes from anywhere but the public read.
  */
 test.describe('public pages for signed-out visitors', () => {
+  test('the outside-app deletion guide is public and keeps the signed-in action separate', async ({
+    page,
+  }) => {
+    const response = await page.goto('/account-deletion');
+    expect(response?.status()).toBe(200);
+    await expect(page).toHaveURL(/\/account-deletion$/);
+    const guide = page.getByRole('main');
+    await expect(
+      guide.getByRole('heading', { level: 1, name: 'Request deletion of your Nexora account' }),
+    ).toBeVisible();
+    await expect(guide.locator('form, input')).toHaveCount(0);
+    const openSettings = guide.getByRole('link', { name: 'Open account deletion settings' });
+    await expect(openSettings).toBeVisible();
+    await expect(openSettings).toHaveAttribute('href', '/settings/account#danger');
+    await expect(guide.getByRole('link', { name: 'Forgot your password?' })).toHaveAttribute(
+      'href',
+      '/forgot-password',
+    );
+    const signInLink = guide.getByRole('link', { name: 'Sign in (opens a new tab)' });
+    await expect(signInLink).toHaveAttribute('href', '/login');
+    await expect(signInLink).toHaveAttribute('target', '_blank');
+    await expect(signInLink).toHaveAttribute('rel', 'noopener noreferrer');
+    const [signInPage] = await Promise.all([
+      page.context().waitForEvent('page'),
+      signInLink.click(),
+    ]);
+    await expect(signInPage).toHaveURL(/\/login$/);
+    await expect(signInPage.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    expect(await signInPage.evaluate(() => window.opener === null)).toBe(true);
+    await expect(page).toHaveURL(/\/account-deletion$/);
+    await signInPage.close();
+
+    // The guide does not mint a session or begin a mutation. Its authenticated link still gates.
+    await openSettings.click();
+    await expect(page).toHaveURL(/\/login(?:#danger)?$/);
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Account and data', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Delete account', exact: true })).toHaveCount(0);
+  });
+
   test('a public post renders in the public shell with canonical and noindex for an unindexed author', async ({
     page,
   }) => {
