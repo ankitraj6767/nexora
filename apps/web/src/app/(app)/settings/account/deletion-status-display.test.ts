@@ -74,7 +74,8 @@ load(page, (specifier) => {
   return deps[specifier];
 });
 
-const render = async () => renderToStaticMarkup(await page.default());
+const render = async () =>
+  renderToStaticMarkup(await page.default({ searchParams: Promise.resolve({}) }));
 
 function fixture(status: unknown, history: unknown, headers?: Headers) {
   read.mockImplementation((path: string, options?: { onHeaders?: (headers: Headers) => void }) => {

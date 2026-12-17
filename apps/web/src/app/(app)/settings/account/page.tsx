@@ -22,10 +22,10 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function AccountSettingsPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ deletionStatus?: string | string[] }>;
-} = {}) {
+  searchParams: Promise<{ deletionStatus?: string | string[] }>;
+}) {
   const t = await getT();
-  if ((await searchParams)?.deletionStatus === 'check') {
+  if ((await searchParams).deletionStatus === 'check') {
     const status = await loadDeletionStatus();
     return (
       <div className="space-y-24">
