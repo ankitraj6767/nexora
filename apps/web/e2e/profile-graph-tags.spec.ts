@@ -26,7 +26,10 @@ test.describe('profile, graph lists, tags and insights', () => {
     await expect(name).toHaveAttribute('aria-invalid', 'true');
 
     const renamed = `Renamed ${account.handle.slice(-6)}`;
-    const render = await observeProfileSaveRender(page);
+    const render = await observeProfileSaveRender(page, {
+      handle: account.handle,
+      displayName: renamed,
+    });
     let failed = true;
     try {
       await name.fill(renamed);
