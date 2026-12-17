@@ -286,13 +286,16 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                   title: l10n.deleteAccountScreenBreakTitle,
                   footnote: l10n.deleteAccountScreenBreakFootnote,
                   children: [
-                    ListTile(
-                      onTap: _busy ? null : _deactivate,
-                      leading: const Icon(Icons.pause_circle_outline),
-                      title: Text(l10n.settingsDeactivate),
-                      subtitle: Text(
-                        l10n.deleteAccountScreenDeactivateSubtitle,
-                        style: TextStyle(color: colors.textMuted, fontSize: 12),
+                    Material(
+                      type: MaterialType.transparency,
+                      child: ListTile(
+                        onTap: _busy ? null : _deactivate,
+                        leading: const Icon(Icons.pause_circle_outline),
+                        title: Text(l10n.settingsDeactivate),
+                        subtitle: Text(
+                          l10n.deleteAccountScreenDeactivateSubtitle,
+                          style: TextStyle(color: colors.textMuted, fontSize: 12),
+                        ),
                       ),
                     ),
                   ],
@@ -302,13 +305,16 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                     title: l10n.deleteAccountScreenLeaveTitle,
                     footnote: l10n.deleteAccountScreenLeaveFootnote,
                     children: [
-                      ListTile(
-                        onTap: _busy ? null : _delete,
-                        leading: Icon(Icons.delete_forever_outlined, color: colors.danger),
-                        title: Text(l10n.settingsDelete, style: TextStyle(color: colors.danger)),
-                        subtitle: Text(
-                          l10n.deleteAccountScreenDeleteSubtitle,
-                          style: TextStyle(color: colors.textMuted, fontSize: 12),
+                      Material(
+                        type: MaterialType.transparency,
+                        child: ListTile(
+                          onTap: _busy ? null : _delete,
+                          leading: Icon(Icons.delete_forever_outlined, color: colors.danger),
+                          title: Text(l10n.settingsDelete, style: TextStyle(color: colors.danger)),
+                          subtitle: Text(
+                            l10n.deleteAccountScreenDeleteSubtitle,
+                            style: TextStyle(color: colors.textMuted, fontSize: 12),
+                          ),
                         ),
                       ),
                     ],

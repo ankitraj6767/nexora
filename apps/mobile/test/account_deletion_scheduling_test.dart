@@ -208,18 +208,35 @@ void main() {
     });
   });
 
+  // The confirmation is modal, but the mounted settings screen intentionally
+  // animates its busy indicator until the result. Wait for the specific control
+  // or receipt instead of requiring every widget to stop scheduling frames.
+  Future<void> pumpUntilVisible(WidgetTester tester, Finder target) async {
+    final visible = target.hitTestable();
+    for (var step = 0; step < 20; step++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      if (visible.evaluate().length == 1) return;
+    }
+    expect(visible, findsOneWidget);
+  }
+
   Future<void> submit(WidgetTester tester) async {
     final l10n = await english();
     final action = find.text(l10n.settingsDelete);
+    final confirmDialog = find.widgetWithText(AlertDialog, l10n.deleteAccountScreenDeleteTitle);
+    final passwordDialog = find.widgetWithText(AlertDialog, l10n.deleteAccountScreenConfirmTitle);
+    final continueButton = find.widgetWithText(TextButton, l10n.deleteAccountScreenContinue);
+    final confirm = find.descendant(of: confirmDialog, matching: continueButton);
+    final password = find.descendant(of: passwordDialog, matching: find.byType(TextField));
+    final submitPassword = find.descendant(of: passwordDialog, matching: continueButton);
+
     await tester.ensureVisible(action);
     await tester.tap(action);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l10n.deleteAccountScreenContinue));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'fixture-password');
-    await tester.tap(find.text(l10n.deleteAccountScreenContinue));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+    await pumpUntilVisible(tester, confirm);
+    await tester.tap(confirm);
+    await pumpUntilVisible(tester, submitPassword);
+    await tester.enterText(password, 'fixture-password');
+    await tester.tap(submitPassword);
   }
 
   testWidgets('real-shaped receipt retires immediately when a mounted session changes', (
@@ -246,7 +263,7 @@ void main() {
     await pumpScreen(tester, harness, const DeleteAccountScreen());
     await tester.pumpAndSettle();
     await submit(tester);
-    await tester.pumpAndSettle();
+    await pumpUntilVisible(tester, find.text(l10n.deleteAccountScreenScheduled));
 
     expect(revoked, isTrue);
     expect(find.text(l10n.deleteAccountScreenScheduled), findsOneWidget);
@@ -284,7 +301,7 @@ void main() {
     await pumpScreen(tester, harness, const DeleteAccountScreen());
     await tester.pumpAndSettle();
     await submit(tester);
-    await tester.pumpAndSettle();
+    await pumpUntilVisible(tester, find.text(l10n.deleteAccountScreenSubmissionUnconfirmed));
     expect(find.text(l10n.deleteAccountScreenSubmissionUnconfirmed), findsOneWidget);
     expect(find.text(l10n.deleteAccountScreenScheduled), findsNothing);
     expect(find.text(l10n.settingsDelete), findsNothing);
