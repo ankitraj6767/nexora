@@ -406,9 +406,8 @@ jobs:
           sudo apt-get install -y -qq postgresql-client redis-tools
 
       - name: Build
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+        # Retry only the verified Maven Central install-plugin POM rate limit.
+        run: bash scripts/ci-build-staff-console-backend.sh
 
       - name: Start the API
         # Flyway applies all migrations at boot, then Hibernate validates every
