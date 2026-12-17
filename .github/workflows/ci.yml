@@ -2513,10 +2513,8 @@ jobs:
           sudo apt-get install -y -qq postgresql-client redis-tools
 
       - name: Package the API and realtime gateway
-        working-directory: backend
-        # Package both executable entry points in one reactor build. Neither
-        # process needs a reactor artifact installed into the local repository.
-        run: mvn -B --no-transfer-progress -pl realtime -am package -DskipTests
+        # Package the same reactor; only this setup may retry the exact Central JAR POM 429.
+        run: bash scripts/ci-build-web-browser-backend.sh --k6-package
 
       - name: Start the API
         run: |

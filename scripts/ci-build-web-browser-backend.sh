@@ -8,17 +8,26 @@ artifact=org.apache.maven.plugins:maven-jar-plugin
 version=3.4.2
 label='JAR'
 sbom=
+unknown_task() {
+  printf 'Unknown Maven setup task.\n' >&2
+  exit 2
+}
 if (( $# != 0 )); then
-  if (( $# != 1 )) || [[ "$1" != --cyclonedx-sbom ]]; then
-    printf 'Unknown Maven setup task.\n' >&2
-    exit 2
-  fi
-  artifact=org.cyclonedx:cyclonedx-maven-plugin
-  version=2.9.3
-  label='CycloneDX'
-  sbom=target/bom.json
-  build=(mvn -B --no-transfer-progress "$artifact:$version:makeAggregateBom"
-         -DskipTests -DoutputFormat=json -DoutputName=bom)
+  (( $# == 1 )) || unknown_task
+  case "$1" in
+    --cyclonedx-sbom)
+      artifact=org.cyclonedx:cyclonedx-maven-plugin
+      version=2.9.3
+      label='CycloneDX'
+      sbom=target/bom.json
+      build=(mvn -B --no-transfer-progress "$artifact:$version:makeAggregateBom"
+             -DskipTests -DoutputFormat=json -DoutputName=bom)
+      ;;
+    --k6-package)
+      build=(mvn -B --no-transfer-progress -pl realtime -am package -DskipTests)
+      ;;
+    *) unknown_task ;;
+  esac
 fi
 
 log=$(mktemp)

@@ -22,8 +22,10 @@ if [ "$MODE" = sbom ]; then
      "$5" == -DoutputFormat=json && "$6" == -DoutputName=bom ]]
   [ ! -e target/bom.json ] || exit 92
 else
+  reactor=api
+  if [ "$MODE" = k6 ]; then reactor=realtime; fi
   [ "$#" = 7 ]
-  [[ "$3" == -pl && "$4" == api && "$5" == -am && "$6" == package && "$7" == -DskipTests ]]
+  [[ "$3" == -pl && "$4" == "$reactor" && "$5" == -am && "$6" == package && "$7" == -DskipTests ]]
 fi
 write_sbom() {
   if [ "$MODE" = sbom ]; then
@@ -111,7 +113,10 @@ test_case() {
   local name="$1" expected_status="$2" expected_attempts="$3" expected_sleeps="$4" second="${5:-0}"
   local mode="${6:-web}" status=0
   local args=()
-  if [[ "$mode" == sbom ]]; then args=(--cyclonedx-sbom); fi
+  case "$mode" in
+    sbom) args=(--cyclonedx-sbom) ;;
+    k6) args=(--k6-package) ;;
+  esac
   rm -rf -- "$sandbox/repo/backend/target"
   if [[ "$name" == stale-missing ]]; then
     mkdir -p "$sandbox/repo/backend/target"
@@ -167,3 +172,16 @@ test_case log-error 1 1 0 0 sbom
 test_case stale-missing 1 1 0 0 sbom
 test_case invalid-json 1 1 0 0 sbom
 test_case partial 1 1 0 0 sbom
+test_case success 0 1 0 0 k6
+test_case exact-429 0 2 1 0 k6
+test_case persistent-429 1 3 2 0 k6
+test_case wrong-artifact 1 1 0 0 k6
+test_case wrong-origin 1 1 0 0 k6
+test_case wrong-packaging 1 1 0 0 k6
+test_case auth 1 1 0 0 k6
+test_case forbidden 1 1 0 0 k6
+test_case compile 1 1 0 0 k6
+test_case mixed 1 1 0 0 k6
+test_case fatal 1 1 0 0 k6
+test_case killed 143 1 0 0 k6
+test_case log-error 1 1 0 0 k6
