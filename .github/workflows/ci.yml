@@ -1117,11 +1117,7 @@ jobs:
         # OSV's POM resolver independently downloads every parent and can be
         # throttled by Maven Central. Let Maven resolve the reactor once, then
         # scan the resulting complete CycloneDX graph.
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress \
-            org.cyclonedx:cyclonedx-maven-plugin:2.9.3:makeAggregateBom \
-            -DskipTests -DoutputFormat=json -DoutputName=bom
+        run: bash scripts/ci-build-web-browser-backend.sh --cyclonedx-sbom
 
       - name: Scan the Maven and pnpm dependency graphs
         uses: google/osv-scanner-action/osv-scanner-action@9a498708959aeaef5ef730655706c5a1df1edbc2 # v2.3.8
