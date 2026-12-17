@@ -274,18 +274,63 @@ export async function deleteAccount(password: string, reason: string): Promise<A
   return { ok: true };
 }
 
+type CancelDeletionResult =
+  | { ok: true }
+  | { ok: false; unconfirmed: true }
+  | { ok: false; error: string; code?: string };
+
+function isNativeCancellationRefusal(error: unknown): error is ApiError {
+  // RequestContextFilter/ProblemMapper give native refusals this correlation-ID shape.
+  // It is structural evidence, not authorization or a credential.
+  if (
+    !(error instanceof ApiError) ||
+    typeof error.requestId !== 'string' ||
+    !/^[A-Za-z0-9_-]{8,64}$/.test(error.requestId)
+  ) {
+    return false;
+  }
+  switch (error.status) {
+    // Both originate from the security layer before the controller executes.
+    case 401:
+      return error.code === 'UNAUTHENTICATED' || error.code === 'SESSION_REVOKED';
+    case 403:
+      return (
+        error.code === 'FORBIDDEN' ||
+        error.code === 'ACCOUNT_RESTRICTED' ||
+        error.code === 'ACCOUNT_SUSPENDED' ||
+        error.code === 'MFA_REQUIRED'
+      );
+    // The service's own request lookup and grace-window check precede the first write.
+    case 404:
+      return error.code === 'NOT_FOUND';
+    case 410:
+      return error.code === 'GONE';
+    default:
+      return false;
+  }
+}
+
 /** Calls off a scheduled deletion. Takes no password: the worst outcome is that an account survives. */
-export async function cancelDeletion(): Promise<ActionResult> {
+export async function cancelDeletion(): Promise<CancelDeletionResult> {
   try {
     await api<void>('/api/v1/users/me/deletion', {
       method: 'DELETE',
       expectedStatus: 204,
       noRetry: true,
+      rejectRedirect: true,
     });
   } catch (error) {
-    return lifecycleFailure(error);
+    if (isNativeCancellationRefusal(error)) {
+      return { ok: false, error: error.message, code: error.code };
+    }
+    return { ok: false, unconfirmed: true };
   }
 
-  revalidatePath('/settings/account');
+  try {
+    revalidatePath('/settings/account');
+  } catch {
+    // The native write was delivered, but the screen cannot rely on a refreshed receipt.
+    return { ok: false, unconfirmed: true };
+  }
   return { ok: true };
 }

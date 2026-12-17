@@ -178,3 +178,32 @@ it.each([
   expect(statusText(html)).toContain(en.accountData.deletionStatusUnavailable);
   expect(statusText(html)).not.toContain(en.accountData.deletionStatusNone);
 });
+
+it.each([
+  [open(), 'pendingTitle'],
+  [{ state: 'NONE' }, 'deletionStatusNone'],
+  [new ApiError(401, undefined, 'fixture-auth-unavailable'), 'deletionStatusUnavailable'],
+  [{ state: 'OPEN', request: {} }, 'deletionStatusUnavailable'],
+] as const)(
+  'explicit cancellation recheck is read-only regardless of native status %#',
+  async (status, key) => {
+    fixture(status, new Error('Do not load history in recovery'));
+    const html = renderToStaticMarkup(
+      await page.default({ searchParams: Promise.resolve({ deletionStatus: 'check' }) }),
+    );
+    expect(statusText(html)).toContain(en.accountData[key]);
+    expect(html).not.toContain('fixture-history-only');
+    expect(html).not.toContain('fixture-action');
+    expect(html).not.toContain('fixture-export-panel');
+    expect(html).not.toContain(ownRequest);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      statusPath,
+      expect.objectContaining({
+        cache: 'no-store',
+        noRetry: true,
+        rejectRedirect: true,
+        expectedStatus: 200,
+      }),
+    );
+  },
+);

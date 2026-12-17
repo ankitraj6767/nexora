@@ -1,11 +1,12 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
+import type { Translator } from '@/i18n/translate';
 import { api, ApiError } from '@/lib/api';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { ExportPanel } from './ExportPanel';
 import { DangerZone } from './DangerZone';
-import { loadDeletionStatus } from './deletion-status';
+import { loadDeletionStatus, type DeletionStatus } from './deletion-status';
 import { type HistoryRequest, parseRequestHistory, requestTypeLabels } from './request-history';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -18,8 +19,24 @@ export async function generateMetadata(): Promise<Metadata> {
  * The status panel uses the exact own-status read, not absence from the capped history. It is not a
  * decision about which action the current session can perform afterwards.
  */
-export default async function AccountSettingsPage() {
+export default async function AccountSettingsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ deletionStatus?: string | string[] }>;
+} = {}) {
   const t = await getT();
+  if ((await searchParams)?.deletionStatus === 'check') {
+    const status = await loadDeletionStatus();
+    return (
+      <div className="space-y-24">
+        <h1 className="text-xl">{t('accountData.checkDeletionStatus')}</h1>
+        <DeletionStatusPanel currentDeletion={status} t={t} readOnly />
+        <a href="/settings/account" className="nx-btn-secondary">
+          {t('accountData.returnToAccount')}
+        </a>
+      </div>
+    );
+  }
   const deletion = loadDeletionStatus();
   let requests: HistoryRequest[] | null = null;
   let error: string | null = null;
@@ -60,40 +77,7 @@ export default async function AccountSettingsPage() {
         </div>
       ) : null}
 
-      <section aria-labelledby="deletion-status" className="nx-card p-16">
-        <h2 id="deletion-status" className="text-base font-semibold text-text">
-          {t('accountData.deletionStatusTitle')}
-        </h2>
-        {currentDeletion.kind === 'open' ? (
-          <p className="mt-8 text-sm text-text">
-            {currentDeletion.phase === 'IN_PROGRESS'
-              ? t('accountData.deletionStatusStarted')
-              : currentDeletion.phase === 'RECEIVED'
-                ? t('accountData.deletionStatusReceived')
-                : t('accountData.pendingTitle')}
-            {currentDeletion.effectiveAt ? (
-              <>
-                {' '}
-                {t('accountData.deletionStatusDate')}{' '}
-                <time dateTime={currentDeletion.effectiveAt}>
-                  {absoluteTime(currentDeletion.effectiveAt)}
-                </time>
-              </>
-            ) : null}
-          </p>
-        ) : currentDeletion.kind === 'none' ? (
-          <p className="mt-8 text-sm text-text">{t('accountData.deletionStatusNone')}</p>
-        ) : (
-          <>
-            <p className="mt-8 text-sm text-text">{t('accountData.deletionStatusUnavailable')}</p>
-            <form action="/settings/account" method="get">
-              <button type="submit" className="nx-btn-secondary mt-16">
-                {t('common.retry')}
-              </button>
-            </form>
-          </>
-        )}
-      </section>
+      <DeletionStatusPanel currentDeletion={currentDeletion} t={t} />
 
       {canShowExistingCancellation ? (
         <section aria-label={t('accountData.keepAccount')} className="nx-card p-16">
@@ -174,5 +158,58 @@ export default async function AccountSettingsPage() {
         </section>
       ) : null}
     </div>
+  );
+}
+
+function DeletionStatusPanel({
+  currentDeletion,
+  t,
+  readOnly = false,
+}: {
+  currentDeletion: DeletionStatus;
+  t: Translator;
+  readOnly?: boolean;
+}) {
+  return (
+    <section aria-labelledby="deletion-status" className="nx-card p-16">
+      <h2 id="deletion-status" className="text-base font-semibold text-text">
+        {t('accountData.deletionStatusTitle')}
+      </h2>
+      {currentDeletion.kind === 'open' ? (
+        <p className="mt-8 text-sm text-text">
+          {currentDeletion.phase === 'IN_PROGRESS'
+            ? t('accountData.deletionStatusStarted')
+            : currentDeletion.phase === 'RECEIVED'
+              ? t('accountData.deletionStatusReceived')
+              : t('accountData.pendingTitle')}
+          {currentDeletion.effectiveAt ? (
+            <>
+              {' '}
+              {t('accountData.deletionStatusDate')}{' '}
+              <time dateTime={currentDeletion.effectiveAt}>
+                {absoluteTime(currentDeletion.effectiveAt)}
+              </time>
+            </>
+          ) : null}
+        </p>
+      ) : currentDeletion.kind === 'none' ? (
+        <p className="mt-8 text-sm text-text">{t('accountData.deletionStatusNone')}</p>
+      ) : (
+        <>
+          <p className="mt-8 text-sm text-text">{t('accountData.deletionStatusUnavailable')}</p>
+          {readOnly ? (
+            <a href="/settings/account?deletionStatus=check" className="nx-btn-secondary mt-16">
+              {t('common.retry')}
+            </a>
+          ) : (
+            <form action="/settings/account" method="get">
+              <button type="submit" className="nx-btn-secondary mt-16">
+                {t('common.retry')}
+              </button>
+            </form>
+          )}
+        </>
+      )}
+    </section>
   );
 }

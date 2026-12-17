@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { cancelDeletion, deactivateAccount, deleteAccount } from './account-actions';
@@ -21,7 +21,72 @@ import { cancelDeletion, deactivateAccount, deleteAccount } from './account-acti
  * The session is genuinely over. Rendering "deactivated" inside the authenticated shell would leave every
  * surrounding request 401ing behind a page that looks fine.
  */
+function CancelDeletionControl() {
+  const t = useT();
+  const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<'ready' | 'unconfirmed' | 'confirmed'>('ready');
+  const [isPending, startTransition] = useTransition();
+  const locked = useRef(false);
+
+  function submit() {
+    if (locked.current) return;
+    locked.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = await cancelDeletion();
+        if (result.ok) {
+          // The server revalidates; don't send another request if this screen remains mounted.
+          setOutcome('confirmed');
+        } else if ('unconfirmed' in result) {
+          setOutcome('unconfirmed');
+        } else {
+          setError(result.error || t('accountData.cancelDeletionFailed'));
+          locked.current = false;
+        }
+      } catch {
+        // A missing browser action response says nothing about whether the write happened.
+        setOutcome('unconfirmed');
+      }
+    });
+  }
+
+  return (
+    <div className="mt-12">
+      <button
+        type="button"
+        onClick={submit}
+        disabled={isPending || outcome !== 'ready'}
+        className="nx-btn-primary"
+      >
+        <span aria-live="polite">
+          {isPending ? t('accountData.cancelling') : t('accountData.keepAccount')}
+        </span>
+      </button>
+      {outcome === 'unconfirmed' ? (
+        <p role="alert" className="mt-8 text-xs text-danger">
+          {t('accountData.cancelDeletionUnconfirmed')}
+        </p>
+      ) : error ? (
+        <p role="alert" className="mt-8 text-xs text-danger">
+          {error}
+        </p>
+      ) : null}
+      {outcome !== 'ready' ? (
+        <a href="/settings/account?deletionStatus=check" className="nx-btn-secondary mt-8">
+          {t('accountData.checkDeletionStatus')}
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
 export function DangerZone({ mode }: { mode: 'deactivate' | 'delete' | 'cancel-deletion' }) {
+  if (mode === 'cancel-deletion') return <CancelDeletionControl />;
+  return <ChangeAccountControl mode={mode} />;
+}
+
+function ChangeAccountControl({ mode }: { mode: 'deactivate' | 'delete' }) {
   const t = useT();
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -29,38 +94,6 @@ export function DangerZone({ mode }: { mode: 'deactivate' | 'delete' | 'cancel-d
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-
-  if (mode === 'cancel-deletion') {
-    return (
-      <div className="mt-12">
-        <button
-          type="button"
-          onClick={() =>
-            startTransition(async () => {
-              setError(null);
-              const result = await cancelDeletion();
-              if (!result.ok) {
-                setError(result.error ?? t('accountData.cancelDeletionFailed'));
-              }
-              // On success the page revalidates server-side and the banner disappears. No local state
-              // to flip, which is what avoids the two disagreeing.
-            })
-          }
-          disabled={isPending}
-          className="nx-btn-primary"
-        >
-          <span aria-live="polite">
-            {isPending ? t('accountData.cancelling') : t('accountData.keepAccount')}
-          </span>
-        </button>
-        {error ? (
-          <p role="alert" className="mt-8 text-xs text-danger">
-            {error}
-          </p>
-        ) : null}
-      </div>
-    );
-  }
 
   const isDelete = mode === 'delete';
 
