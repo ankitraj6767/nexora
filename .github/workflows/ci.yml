@@ -1658,6 +1658,12 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - name: Verify the unsigned iOS first screen
+        if: steps.probe.outputs.found == 'true'
+        timeout-minutes: 8
+        # Use the same local Runner.app; publish no XCTest outputs.
+        run: bash apps/mobile/tool/ios-artifact-smoke/run.sh
+
   # --------------------------------------------------------------------------
   # Browser end-to-end. The Next.js app, in a real browser, against the real API.
   #

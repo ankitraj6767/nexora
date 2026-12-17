@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion="1600" version="1.7">
+  <BuildAction parallelizeBuildables="NO" buildImplicitDependencies="YES">
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="9AF710E10000000000000032" BuildableName="ArtifactSmokeUITests.xctest" BlueprintName="ArtifactSmokeUITests" ReferencedContainer="container:ArtifactSmoke.xcodeproj"/>
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="Debug" shouldUseLaunchSchemeArgsEnv="NO" systemAttachmentLifetime="keepNever" userAttachmentLifetime="keepNever" preferredScreenCaptureFormat="screenshots">
+    <Testables>
+      <TestableReference skipped="NO" parallelizable="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="9AF710E10000000000000032" BuildableName="ArtifactSmokeUITests.xctest" BlueprintName="ArtifactSmokeUITests" ReferencedContainer="container:ArtifactSmoke.xcodeproj"/>
+      </TestableReference>
+    </Testables>
+  </TestAction>
+</Scheme>
