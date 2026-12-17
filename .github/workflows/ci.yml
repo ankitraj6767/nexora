@@ -406,9 +406,8 @@ jobs:
           sudo apt-get install -y -qq postgresql-client redis-tools
 
       - name: Build
-        run: |
-          cd backend
-          mvn -B --no-transfer-progress -pl api -am install -DskipTests
+        # Retry only the verified Maven Central install-plugin POM rate limit.
+        run: bash scripts/ci-build-staff-console-backend.sh
 
       - name: Start the API
         # Flyway applies all migrations at boot, then Hibernate validates every
@@ -2059,7 +2058,7 @@ jobs:
     name: Staff console end-to-end
     runs-on: ubuntu-latest
     timeout-minutes: 50
-    needs: static
+    needs: [static, browser-api-package]
 
     services:
       postgres:
@@ -2153,23 +2152,47 @@ jobs:
       - name: Build design tokens
         run: pnpm build:packages
 
-      - name: Build backend
-        working-directory: backend
-        # Package the executable API without installing the Maven reactor into the local repository.
-        # Retry only the known Maven Central JAR-plugin 429 before API startup and tests.
-        run: bash ../scripts/ci-build-web-browser-backend.sh
-
-      - name: Start the API
+      - name: Validate the same-run browser API package selection
+        env:
+          BROWSER_API_ARTIFACT_ID: ${{ needs.browser-api-package.outputs.artifact-id }}
+          BROWSER_API_SOURCE: ${{ needs.browser-api-package.outputs.source-sha }}
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
         run: |
           set -euo pipefail
-          cd backend/api
-          shopt -s nullglob
-          jars=(target/nexora-api-*-app.jar)
-          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" ]]; then
-            echo "::error::expected exactly one executable Nexora API jar"
+          sha="$(git rev-parse HEAD)"
+          if [[ ! "$BROWSER_API_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ||
+                ! "$BROWSER_API_SOURCE" =~ ^[0-9a-f]{40}$ ||
+                "$BROWSER_API_SOURCE" != "$GITHUB_SHA" ||
+                "$BROWSER_API_SOURCE" != "$sha" ||
+                ! "$BROWSER_API_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::missing or mismatched same-run browser API package metadata"
             exit 1
           fi
-          nohup java -jar "${jars[0]}" > "$NEXORA_API_LOG" 2>&1 &
+
+      - name: Download the exact browser API package from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.browser-api-package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/nexora-browser-api
+          # The producer supplies exactly one validated artifact ID.
+          merge-multiple: true
+
+      - name: Start the API
+        env:
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+        run: |
+          set -euo pipefail
+          jar="$RUNNER_TEMP/nexora-browser-api/nexora-api.jar"
+          if [[ ! -f "$jar" || -L "$jar" || ! -s "$jar" ]]; then
+            echo "::error::missing executable Nexora API JAR from the same-run package"
+            exit 1
+          fi
+          if ! printf '%s  %s\n' "$BROWSER_API_SHA256" "$jar" | sha256sum --check --status; then
+            echo "::error::browser API package checksum did not match the producer"
+            exit 1
+          fi
+          cd backend/api
+          nohup java -jar "$jar" > "$NEXORA_API_LOG" 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
@@ -2229,7 +2252,7 @@ jobs:
     name: Creator Studio end-to-end
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: static
+    needs: [static, browser-api-package]
 
     services:
       postgres:
@@ -2320,25 +2343,50 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         run: pnpm build:packages
 
-      - name: Build backend
+      - name: Validate the same-run browser API package selection
         if: steps.probe.outputs.found == 'true'
-        working-directory: backend
-        # Use the same executable-API build as the browser and staff jobs;
-        # Studio does not need the reactor installed in Maven's local repository.
-        run: mvn -B --no-transfer-progress -pl api -am package -DskipTests
+        env:
+          BROWSER_API_ARTIFACT_ID: ${{ needs.browser-api-package.outputs.artifact-id }}
+          BROWSER_API_SOURCE: ${{ needs.browser-api-package.outputs.source-sha }}
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          if [[ ! "$BROWSER_API_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ||
+                ! "$BROWSER_API_SOURCE" =~ ^[0-9a-f]{40}$ ||
+                "$BROWSER_API_SOURCE" != "$GITHUB_SHA" ||
+                "$BROWSER_API_SOURCE" != "$sha" ||
+                ! "$BROWSER_API_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::missing or mismatched same-run browser API package metadata"
+            exit 1
+          fi
+
+      - name: Download the exact browser API package from this workflow run
+        if: steps.probe.outputs.found == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.browser-api-package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/nexora-browser-api
+          # The producer supplies exactly one validated artifact ID.
+          merge-multiple: true
 
       - name: Start the API
         if: steps.probe.outputs.found == 'true'
+        env:
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
         run: |
           set -euo pipefail
-          cd backend/api
-          shopt -s nullglob
-          jars=(target/nexora-api-*-app.jar)
-          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" ]]; then
-            echo "::error::expected exactly one executable Nexora API jar"
+          jar="$RUNNER_TEMP/nexora-browser-api/nexora-api.jar"
+          if [[ ! -f "$jar" || -L "$jar" || ! -s "$jar" ]]; then
+            echo "::error::missing executable Nexora API JAR from the same-run package"
             exit 1
           fi
-          nohup java -jar "${jars[0]}" > /tmp/boot.log 2>&1 &
+          if ! printf '%s  %s\n' "$BROWSER_API_SHA256" "$jar" | sha256sum --check --status; then
+            echo "::error::browser API package checksum did not match the producer"
+            exit 1
+          fi
+          cd backend/api
+          nohup java -jar "$jar" > /tmp/boot.log 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \

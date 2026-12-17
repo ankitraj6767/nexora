@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { ApiError, api } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import {
   ANNOUNCEMENT_BODY_MAX,
@@ -87,12 +87,30 @@ function bodyOf(input: AnnouncementInput) {
   };
 }
 
+type CreateAnnouncementResult =
+  | { kind: 'created'; announcementId: string; feedback: ActionResult }
+  | { kind: 'not_created'; feedback: ActionResult }
+  | { kind: 'unconfirmed' };
+
+function definitelyRefusedCreation(error: unknown): error is ApiError {
+  if (!(error instanceof ApiError)) {
+    return false;
+  }
+  // Request validation and these exact authorization failures occur before the service inserts a row.
+  // A status alone, an intermediary/error body without a known code, or a 5xx does not prove that.
+  return (
+    (error.status === 400 && error.code === 'VALIDATION_FAILED' && error.fieldErrors.length > 0) ||
+    (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+    (error.status === 403 && ['FORBIDDEN', 'MFA_REQUIRED'].includes(error.code))
+  );
+}
+
 export async function createAnnouncement(
   input: AnnouncementInput,
-): Promise<ActionResult & { announcement?: Announcement }> {
+): Promise<CreateAnnouncementResult> {
   const invalid = check(input);
   if (invalid) {
-    return invalid;
+    return { kind: 'not_created', feedback: invalid };
   }
   let announcement: Announcement;
   try {
@@ -101,15 +119,30 @@ export async function createAnnouncement(
       body: bodyOf(input),
     });
   } catch (error) {
-    return describeFailure(error, 'admin:announcement:write');
+    return definitelyRefusedCreation(error)
+      ? { kind: 'not_created', feedback: describeFailure(error, 'admin:announcement:write') }
+      : { kind: 'unconfirmed' };
+  }
+  if (
+    !isUuid(announcement?.id) ||
+    typeof announcement.title !== 'string' ||
+    !announcement.title.trim() ||
+    !['SCHEDULED', 'ACTIVE', 'ENDED'].includes(announcement.status)
+  ) {
+    return { kind: 'unconfirmed' };
   }
   revalidatePath('/announcements');
   return {
-    announcement,
-    success:
-      announcement.status === 'SCHEDULED'
-        ? `Scheduled “${announcement.title}”. It goes live at the start time.`
-        : `Published “${announcement.title}”. It is live now for everyone it targets.`,
+    kind: 'created',
+    announcementId: announcement.id,
+    feedback: {
+      success:
+        announcement.status === 'SCHEDULED'
+          ? `Scheduled “${announcement.title}”. It goes live at the start time.`
+          : announcement.status === 'ACTIVE'
+            ? `Published “${announcement.title}”. It is live now for everyone it targets.`
+            : `Saved “${announcement.title}”. Its end time has passed.`,
+    },
   };
 }
 
