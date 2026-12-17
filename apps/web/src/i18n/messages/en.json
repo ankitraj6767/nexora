@@ -2099,6 +2099,17 @@
     "legalUnpublished": "Terms and privacy policy are not published yet.",
     "transparency": "Transparency reports"
   },
+  "accountDeletion": {
+    "metadataTitle": "Account deletion",
+    "title": "Request deletion of your {app} account",
+    "intro": "You can request deletion from this website. You don’t need the mobile app.",
+    "stepsTitle": "How to request deletion",
+    "signInHelp": "If you’re signed out, sign in to the account you want to delete. Keep this page open so you can return to it.",
+    "signInNewTab": "Sign in (opens a new tab)",
+    "continueHelp": "Once you’re signed in, open account deletion settings below and choose “{deleteAction}”. Only confirm if you want to delete the account.",
+    "openSettings": "Open account deletion settings",
+    "effectsTitle": "What happens next"
+  },
   "accountData": {
     "loadError": "We could not load your data requests.",
     "deletionStatusTitle": "Account deletion status",
