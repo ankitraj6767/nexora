@@ -827,6 +827,7 @@
       "add": "Add {label}",
       "saveFailed": "We could not save your profile.",
       "saveUnconfirmed": "We couldn’t confirm your profile was saved. Reload your profile to check before trying again.",
+      "checkSavedProfile": "Check saved profile in a new tab",
       "photoFailed": "We could not update that photo."
     },
     "mutedWords": "Muted words",
