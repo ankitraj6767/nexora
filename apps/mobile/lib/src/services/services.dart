@@ -193,7 +193,13 @@ class Services {
     // Wired here because this is the only place that can see both, and because a screen-owned socket
     // reconnects on every navigation.
     var previous = session.status;
+    var badgeOwner = session.me?.userId;
     session.addListener(() {
+      final nextBadgeOwner = session.me?.userId;
+      if (badgeOwner != null && nextBadgeOwner != null && badgeOwner != nextBadgeOwner) {
+        badges.reset();
+      }
+      badgeOwner = nextBadgeOwner;
       final enteredSignedIn = session.status == AuthStatus.signedIn && previous != AuthStatus.signedIn;
       previous = session.status;
       if (session.status == AuthStatus.signedIn) {

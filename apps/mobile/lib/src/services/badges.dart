@@ -23,20 +23,28 @@ class BadgeCounts extends ChangeNotifier {
   int _unreadMessages = 0;
   int _unreadActivity = 0;
   Future<void>? _inFlight;
+  int _generation = 0;
 
   int get unreadMessages => _unreadMessages;
   int get unreadActivity => _unreadActivity;
 
-  /// Refreshes both counts. Concurrent callers share one round trip.
-  Future<void> refresh() => _inFlight ??= _load().whenComplete(() => _inFlight = null);
+  /// Refreshes both counts. Concurrent callers in the same account share one poll.
+  Future<void> refresh() {
+    final generation = _generation;
+    return _inFlight ??= _load(generation).whenComplete(() {
+      if (generation == _generation) _inFlight = null;
+    });
+  }
 
-  Future<void> _load() async {
-    // Both services swallow failures into 0, so a badge can never fail a screen — the same behaviour the
-    // shell had when it held these counts itself.
-    final results = await Future.wait([_messages.unreadCount(), _notifications.unreadCount()]);
-    final changed = results[0] != _unreadMessages || results[1] != _unreadActivity;
-    _unreadMessages = results[0];
-    _unreadActivity = results[1];
+  Future<void> _load(int generation) async {
+    final messageRead = _messages.unreadCount();
+    final activity = await _notifications.unreadCount();
+    final messages = await messageRead;
+    if (generation != _generation) return;
+    final nextActivity = activity ?? _unreadActivity;
+    final changed = messages != _unreadMessages || nextActivity != _unreadActivity;
+    _unreadMessages = messages;
+    _unreadActivity = nextActivity;
     if (changed) notifyListeners();
   }
 
@@ -49,8 +57,10 @@ class BadgeCounts extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// For sign-out: the next account must not inherit the last one's numbers.
+  /// The next account must not inherit the last counts or an outstanding poll.
   void reset() {
+    _generation++;
+    _inFlight = null;
     _unreadMessages = 0;
     _unreadActivity = 0;
     notifyListeners();
