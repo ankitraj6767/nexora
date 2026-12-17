@@ -40,7 +40,7 @@ void main() {
     final harness = TestHarness();
     harness.backend
       ..on('GET', '/api/v1/feed', (_) => {'items': [post('p1')], 'nextCursor': null})
-      ..on('GET', '/api/v1/notifications/unread-count', (_) => {'count': 3})
+      ..on('GET', '/api/v1/notifications/unread-count', (_) => {'unread': 3})
       ..on('GET', '/api/v1/conversations/unread-count', (_) => {'conversations': 2})
       ..on('GET', '/api/v1/notifications', (_) => {'items': <Object>[]});
     await bootApp(tester, harness);
@@ -58,6 +58,15 @@ void main() {
     expect(find.descendant(of: find.byType(NotificationBell), matching: find.text('3')), findsOneWidget);
     expect(find.descendant(of: bar, matching: find.byType(CountBadge)), findsWidgets);
     expect(harness.services.badges.unreadMessages, 2);
+
+    harness.backend.on(
+      'GET',
+      '/api/v1/notifications/unread-count',
+      (_) => FakeBackend.json({'error': {'code': 'DEPENDENCY_UNAVAILABLE'}}, 503),
+    );
+    await harness.services.badges.refresh();
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(NotificationBell), matching: find.text('3')), findsOneWidget);
 
     // Create is intercepted and pushes the composer rather than switching branch.
     await tester.tap(find.descendant(of: bar, matching: find.text(l10n.navCreate)));

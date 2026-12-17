@@ -82,17 +82,30 @@ class NotificationService {
         .toList(growable: false);
   }
 
-  /// The unread badge count. Returns 0 on any failure — a badge is not worth failing a screen over.
-  Future<int> unreadCount() async {
+  /// The exact current owner's unread count; null leaves the existing badge untouched.
+  Future<int?> unreadCount() async {
     try {
-      final json = await _api.get('/api/v1/notifications/unread-count');
-      if (json is Map<String, dynamic>) {
-        return (json['count'] as num?)?.toInt() ?? (json['unread'] as num?)?.toInt() ?? 0;
-      }
+      var complete = false;
+      final json = await _api.readExactSession(
+        '/api/v1/notifications/unread-count',
+        onHeaders: (headers) {
+          final type = headers['content-type'];
+          complete = type != null &&
+              !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() == 'application/json' &&
+              !headers.containsKey('content-range');
+        },
+      );
+      if (!complete || json is! Map<String, dynamic>) return null;
+      final unread = json['unread'];
+      // Native UnreadResponse uses a long; never coerce a float, string or unsafe web integer.
+      return unread is int && unread >= 0 && unread <= 9007199254740991
+          ? unread
+          : null;
     } catch (_) {
-      // Non-fatal.
+      // Non-fatal, but the absence of a receipt cannot clear a badge.
+      return null;
     }
-    return 0;
   }
 
   /// How many distinct people a grouped row stands for — `GET /notifications/groups/{groupId}`'s `actorCount`,
