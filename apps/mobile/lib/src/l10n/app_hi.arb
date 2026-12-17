@@ -1003,6 +1003,7 @@
   "securityScreenRegenerate": "नए बनाएँ",
   "securityScreenPasskeysFootnote": "पासकी वेब ऐप से जोड़ी जा सकती हैं। यहाँ से आप उन्हें हटा सकते हैं।",
   "securityScreenPasskeysDisabled": "इस सर्वर पर पासकी चालू नहीं हैं।",
+  "securityScreenPasskeysUnavailable": "पासकी की सूची उपलब्ध नहीं है",
   "securityScreenNoPasskeys": "कोई पासकी नहीं",
   "securityScreenNoPasskeysBody": "इस अकाउंट पर कुछ भी रजिस्टर नहीं है",
   "securityScreenPasskeyAdded": "{date} को जोड़ी गई",

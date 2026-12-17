@@ -1003,6 +1003,7 @@
   "securityScreenRegenerate": "إعادة الإنشاء",
   "securityScreenPasskeysFootnote": "يمكن إضافة مفاتيح المرور من تطبيق الويب، ويمكنك إزالتها من هنا.",
   "securityScreenPasskeysDisabled": "مفاتيح المرور غير مفعّلة على هذا الخادم.",
+  "securityScreenPasskeysUnavailable": "قائمة مفاتيح المرور غير متاحة",
   "securityScreenNoPasskeys": "لا توجد مفاتيح مرور",
   "securityScreenNoPasskeysBody": "لا شيء مسجّل في هذا الحساب",
   "securityScreenPasskeyAdded": "أُضيف في {date}",
