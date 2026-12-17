@@ -156,8 +156,7 @@ async function readNewestDocumentControl(page: Page, origin: string, postPath: s
     base?.protocol !== 'http:' ||
     !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname) ||
     !/^\/p\/[A-Za-z0-9-]+$/.test(postPath) ||
-    !target ||
-    target.origin !== origin
+    target?.origin !== origin
   ) {
     return { outcome: 'not-local-fixture' } as const;
   }
