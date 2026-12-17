@@ -160,6 +160,28 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     }
   }
 
+  Future<void> _showPasswordRecoveryHelp() async {
+    if (_busy || !_ownsScope || _submission != _DeletionSubmission.ready ||
+        _pendingDeletion != null) {
+      return;
+    }
+    final l10n = L10n.of(context);
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: Text(l10n.deleteAccountScreenRecoveryHelp),
+        content: Text(l10n.deleteAccountScreenRecoveryInstructions),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(l10n.actionClose),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _delete() async {
     if (_busy || !_ownsScope || _submission != _DeletionSubmission.ready) return;
     final l10n = L10n.of(context);
@@ -315,6 +337,13 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                             l10n.deleteAccountScreenDeleteSubtitle,
                             style: TextStyle(color: colors.textMuted, fontSize: 12),
                           ),
+                        ),
+                      ),
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton(
+                          onPressed: _busy ? null : _showPasswordRecoveryHelp,
+                          child: Text(l10n.deleteAccountScreenRecoveryHelp),
                         ),
                       ),
                     ],
