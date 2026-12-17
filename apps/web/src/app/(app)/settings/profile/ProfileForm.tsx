@@ -8,6 +8,7 @@ import type { MessageKey } from '@/i18n/translate';
 import type { ProfileLink } from '@/lib/types';
 import { updateProfile, type ProfileActionResult } from '../settings-actions';
 import { ProfileLinksEditor, linksSubmittable } from './ProfileLinksEditor';
+import { ProfilePendingRecovery } from './ProfilePendingRecovery';
 
 /**
  * The profile edit form.
@@ -80,15 +81,25 @@ const FIELDS = [
   hint: MessageKey | null;
 }[];
 
-function SaveButton() {
+function ProfileSaveControls({ handle }: { handle: string }) {
   const t = useT();
   const { pending } = useFormStatus();
   return (
-    <button type="submit" className="nx-btn-primary px-20" disabled={pending}>
-      <span aria-live="polite">
-        {pending ? t('common.saving') : t('privacySettings.saveChanges')}
-      </span>
-    </button>
+    <>
+      <div className="flex items-center gap-8">
+        <button type="submit" className="nx-btn-primary px-20" disabled={pending}>
+          <span aria-live="polite">
+            {pending ? t('common.saving') : t('privacySettings.saveChanges')}
+          </span>
+        </button>
+        {handle ? (
+          <Link href={`/u/${handle}`} className="nx-btn-secondary">
+            {t('notifications.viewProfile')}
+          </Link>
+        ) : null}
+      </div>
+      {pending ? <ProfilePendingRecovery /> : null}
+    </>
   );
 }
 
@@ -318,14 +329,7 @@ export function ProfileForm(props: {
         </p>
       ) : null}
 
-      <div className="flex items-center gap-8">
-        <SaveButton />
-        {props.handle ? (
-          <Link href={`/u/${props.handle}`} className="nx-btn-secondary">
-            {t('notifications.viewProfile')}
-          </Link>
-        ) : null}
-      </div>
+      <ProfileSaveControls handle={props.handle} />
     </form>
   );
 }
