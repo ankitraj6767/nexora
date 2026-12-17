@@ -2317,9 +2317,8 @@ jobs:
       - name: Build backend
         if: steps.probe.outputs.found == 'true'
         working-directory: backend
-        # Use the same executable-API build as the browser and staff jobs;
-        # Studio does not need the reactor installed in Maven's local repository.
-        run: mvn -B --no-transfer-progress -pl api -am package -DskipTests
+        # Same API package; retry only the matching Maven Central JAR POM throttle.
+        run: bash ../scripts/ci-build-web-browser-backend.sh
 
       - name: Start the API
         if: steps.probe.outputs.found == 'true'
