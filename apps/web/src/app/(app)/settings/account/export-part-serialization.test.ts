@@ -1,0 +1,128 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import ts from 'typescript';
+import { expect, it, vi } from 'vitest';
+import type { DataRequestView } from '@/lib/types';
+
+type Element = { type: string; props: Record<string, unknown> };
+
+function elements(tree: unknown): Element[] {
+  if (Array.isArray(tree)) return tree.flatMap(elements);
+  if (!tree || typeof tree !== 'object' || !('props' in tree)) return [];
+  const node = tree as Element;
+  return [node, ...elements(node.props.children)];
+}
+
+function fixture(requestId: string): DataRequestView {
+  return {
+    requestId,
+    type: 'EXPORT',
+    status: 'COMPLETED',
+    createdAt: '2026-06-01T00:00:00Z',
+    cancellable: false,
+    downloadable: true,
+  };
+}
+
+it('does not switch archive forms or dispatch a second part while one result is pending', async () => {
+  const cells: unknown[] = [];
+  let cursor = 0;
+  let processing: Promise<void> | undefined;
+  let complete: (response: { ok: true; url: string }) => void = () => {};
+  const download = vi.fn(
+    () => new Promise<{ ok: true; url: string }>((resolve) => (complete = resolve)),
+  );
+  const navigation = { location: { href: '' } };
+  const output = {} as { ExportPanel: (input: { requests: DataRequestView[] }) => unknown };
+  const element = (type: string, props: Record<string, unknown>) => ({ type, props });
+  const dependencies: Record<string, unknown> = {
+    react: {
+      useRef: (initial: unknown) => {
+        const slot = cursor++;
+        return (cells[slot] ??= { current: initial });
+      },
+      useState: (initial: unknown) => {
+        const slot = cursor++;
+        if (!(slot in cells)) cells[slot] = initial;
+        return [
+          cells[slot],
+          (updated: unknown) => {
+            cells[slot] = updated;
+          },
+        ];
+      },
+      useTransition: () => [
+        !!processing,
+        (work: () => Promise<void>) => {
+          processing = work().finally(() => {
+            processing = undefined;
+          });
+        },
+      ],
+    },
+    'react/jsx-runtime': { Fragment: 'fragment', jsx: element, jsxs: element },
+    '@/i18n/client': { useLocale: () => ({ t: (key: string) => key, formatLocale: 'en' }) },
+    '@/lib/format': {
+      absoluteTime: (value: string) => value,
+      relativeTime: (value: string) => value,
+    },
+    './account-actions': { requestExport: vi.fn(), downloadExport: download },
+  };
+  const source = ts.transpileModule(
+    readFileSync(new URL('./ExportPanel.tsx', import.meta.url), 'utf8'),
+    {
+      fileName: 'ExportPanel.tsx',
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        jsx: ts.JsxEmit.ReactJSX,
+      },
+    },
+  ).outputText;
+  compileFunction(source, ['exports', 'require', 'window'])(
+    output,
+    (name: string) => dependencies[name],
+    navigation,
+  );
+  const requests = [fixture('archive-a'), fixture('archive-b')];
+  function read() {
+    cursor = 0;
+    const tree = elements(output.ExportPanel({ requests }));
+    const button = (text: string) =>
+      tree.filter(
+        (n) =>
+          n.type === 'button' &&
+          (n.props.children === text || elements(n.props.children)[0]?.props.children === text),
+      );
+    return { button, password: tree.find((n) => n.props.type === 'password') };
+  }
+  const click = (node: Element) => (node.props.onClick as () => void)();
+
+  click(read().button('settings.exportParts.get')[0]);
+  let view = read();
+  (view.password?.props.onChange as (event: { target: { value: string } }) => void)({
+    target: { value: 'synthetic-password' },
+  });
+  view = read();
+  const originalDownload = view.button('accountData.getData')[0];
+  click(originalDownload);
+  click(originalDownload); // a second callback from the same frame
+  click(view.button('settings.exportParts.get')[1]); // attempted switch before the disabled rebuild
+  click(view.button('common.cancel')[0]);
+  expect(download.mock.calls).toEqual([['archive-a', 'synthetic-password', 1]]);
+  expect(read().password?.props.id).toBe('export-password-archive-a');
+  expect(
+    read()
+      .button('settings.exportParts.get')
+      .every((n) => n.props.disabled === true),
+  ).toBe(true);
+  expect(navigation.location.href).toBe('');
+
+  complete({ ok: true, url: 'https://example.invalid/synthetic-part' });
+  await processing;
+  expect(navigation.location.href).toBe('https://example.invalid/synthetic-part');
+  expect(read().password).toBeUndefined();
+  click(read().button('settings.exportParts.get')[1]);
+  expect(read().password?.props.id).toBe('export-password-archive-b');
+  expect(read().password?.props.value).toBe('');
+});

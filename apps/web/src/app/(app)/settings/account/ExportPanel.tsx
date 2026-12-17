@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import type { DataRequestView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
@@ -61,6 +61,8 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
   const [fetched, setFetched] = useState<Record<number, FetchedPart>>({});
   const [reportedPartCount, setReportedPartCount] = useState<number | null>(null);
   const [pendingPart, setPendingPart] = useState<number | null>(null);
+  const partInFlight = useRef(false);
+  const downloadBusy = isPending || pendingPart !== null;
 
   const partCountOf = (request: DataRequestView) =>
     Math.max(
@@ -74,34 +76,51 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
    * keeps the form (and the typed password) open so the next part is one press away; each part is still its own
    * server-side password check. Closing the form, or finishing the last part, forgets the password.
    */
-  const fetchPart = (request: DataRequestView, part: number) =>
+  const fetchPart = (request: DataRequestView, part: number) => {
+    if (partInFlight.current || downloadBusy || downloadingId !== request.requestId || !password) {
+      return;
+    }
+    // Fence synchronous callbacks as well as rendered buttons. A pending receipt must not
+    // finish against a different download form or mint another URL before this one returns.
+    partInFlight.current = true;
+    setPendingPart(part);
     startTransition(async () => {
-      setError(null);
-      setPendingPart(part);
-      const result = await downloadExport(request.requestId, password, part);
-      setPendingPart(null);
-      if (!result.ok || !result.url) {
-        setError(result.error ?? t('accountData.downloadFailed'));
-        return;
+      try {
+        setError(null);
+        const result = await downloadExport(request.requestId, password, part);
+        if (!result.ok || !result.url) {
+          setError(result.error ?? t('accountData.downloadFailed'));
+          return;
+        }
+        const total = Math.max(1, result.partCount ?? partCountOf(request));
+        const next = {
+          ...(fetchedFor === request.requestId ? fetched : {}),
+          [part]: { sha256: result.manifestSha256 ?? null, bytes: result.partBytes ?? null },
+        };
+        setFetchedFor(request.requestId);
+        setFetched(next);
+        setReportedPartCount(total);
+        const allDone = Array.from({ length: total }, (_, index) => index + 1).every(
+          (n) => next[n] !== undefined,
+        );
+        if (total === 1 || allDone) {
+          setPassword('');
+          setDownloadingId(null);
+        }
+        // Used immediately rather than rendered. See the class comment.
+        window.location.href = result.url;
+      } finally {
+        partInFlight.current = false;
+        setPendingPart(null);
       }
-      const total = Math.max(1, result.partCount ?? partCountOf(request));
-      const next = {
-        ...(fetchedFor === request.requestId ? fetched : {}),
-        [part]: { sha256: result.manifestSha256 ?? null, bytes: result.partBytes ?? null },
-      };
-      setFetchedFor(request.requestId);
-      setFetched(next);
-      setReportedPartCount(total);
-      const allDone = Array.from({ length: total }, (_, index) => index + 1).every(
-        (n) => next[n] !== undefined,
-      );
-      if (total === 1 || allDone) {
-        setPassword('');
-        setDownloadingId(null);
-      }
-      // Used immediately rather than rendered. See the class comment.
-      window.location.href = result.url;
     });
+  };
+
+  const closeDownload = () => {
+    if (partInFlight.current || downloadBusy) return;
+    setDownloadingId(null);
+    setPassword('');
+  };
 
   const knownRequests = requests ?? [];
   const latest = knownRequests[0];
@@ -210,6 +229,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                   <button
                     type="button"
                     onClick={() => {
+                      if (partInFlight.current || downloadBusy) return;
                       setDownloadingId(request.requestId);
                       setPassword('');
                       setError(null);
@@ -219,6 +239,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                         setReportedPartCount(null);
                       }
                     }}
+                    disabled={downloadBusy}
                     className="nx-btn-primary px-16 text-xs"
                   >
                     {t('settings.exportParts.get')}
@@ -270,7 +291,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                                 <button
                                   type="button"
                                   onClick={() => fetchPart(request, part)}
-                                  disabled={isPending || password === ''}
+                                  disabled={downloadBusy || password === ''}
                                   aria-label={t('settings.exportParts.downloadPart', { part })}
                                   className={`${done ? 'nx-btn-secondary' : 'nx-btn-primary'} px-12 text-xs`}
                                 >
@@ -290,11 +311,8 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                       <div className="flex items-center gap-8">
                         <button
                           type="button"
-                          onClick={() => {
-                            setDownloadingId(null);
-                            setPassword('');
-                          }}
-                          disabled={isPending}
+                          onClick={closeDownload}
+                          disabled={downloadBusy}
                           className="nx-btn-secondary px-12 text-xs"
                         >
                           {t('settings.exportParts.close')}
@@ -305,11 +323,8 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                     <div className="flex items-center gap-8">
                       <button
                         type="button"
-                        onClick={() => {
-                          setDownloadingId(null);
-                          setPassword('');
-                        }}
-                        disabled={isPending}
+                        onClick={closeDownload}
+                        disabled={downloadBusy}
                         className="nx-btn-secondary px-12 text-xs"
                       >
                         {t('common.cancel')}
@@ -317,7 +332,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                       <button
                         type="button"
                         onClick={() => fetchPart(request, 1)}
-                        disabled={isPending || password === ''}
+                        disabled={downloadBusy || password === ''}
                         className="nx-btn-primary px-12 text-xs"
                       >
                         <span aria-live="polite">
