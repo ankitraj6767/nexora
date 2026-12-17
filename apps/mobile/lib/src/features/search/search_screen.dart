@@ -128,23 +128,20 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _onChanged(String value) {
     _debounce?.cancel();
+    // An edit can retire a dispatched request even when it won't start a new one.
+    final current = ++_suggestSequence;
     final text = value.trim();
-    if (text.isEmpty) {
-      setState(() {
+    setState(() {
+      _suggestions = const [];
+      if (text.isEmpty) {
         _submitted = null;
         _items = const [];
         _error = null;
-        _suggestions = const [];
-      });
-      return;
-    }
-    setState(() {});
+      }
+    });
+    if (text.isEmpty) return;
     final prefix = text.replaceFirst(RegExp(r'^[@#]'), '');
-    if (text.startsWith('#') || prefix.runes.length < 2) {
-      setState(() => _suggestions = const []);
-      return;
-    }
-    final current = ++_suggestSequence;
+    if (text.startsWith('#') || prefix.runes.length < 2) return;
     _debounce = Timer(_suggestDelay, () async {
       try {
         final people = await NexoraScope.of(context).discovery.suggestUsers(prefix, limit: 6);
@@ -607,6 +604,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget _typeahead(BuildContext context, L10n l10n) {
     final colors = context.colors;
     final text = _query.text.trim();
+    final sequence = _suggestSequence;
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
@@ -633,7 +631,12 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           ),
           for (final (index, person) in _suggestions.indexed)
-            _ResultRow(result: person, onTap: () => _open(person, index)),
+            _ResultRow(
+              result: person,
+              onTap: () {
+                if (sequence == _suggestSequence) _open(person, index);
+              },
+            ),
         ],
       ],
     );
