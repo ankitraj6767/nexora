@@ -11,20 +11,47 @@ cat >"$sandbox/bin/mvn" <<'MAVEN'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$PWD" = "$EXPECTED_BACKEND" ]
-[ "$#" = 7 ]
-[[ "$1" == -B && "$2" == --no-transfer-progress && "$3" == -pl &&
-   "$4" == api && "$5" == -am && "$6" == package && "$7" == -DskipTests ]]
-printf '.\n' >> "$ATTEMPTS"
-if [ "$(wc -l < "$ATTEMPTS")" -gt 1 ]; then
-  exit "$SECOND_EXIT"
-fi
-case "$CASE" in
-  success) exit 0 ;;
-  compile) printf '%s\n' '[ERROR] Compilation failure'; exit 1 ;;
-esac
-
+[ "$1" = -B ] && [ "$2" = --no-transfer-progress ]
 artifact=org.apache.maven.plugins:maven-jar-plugin
 version=3.4.2
+if [ "$MODE" = sbom ]; then
+  artifact=org.cyclonedx:cyclonedx-maven-plugin
+  version=2.9.3
+  [ "$#" = 6 ]
+  [[ "$3" == "$artifact:$version:makeAggregateBom" && "$4" == -DskipTests &&
+     "$5" == -DoutputFormat=json && "$6" == -DoutputName=bom ]]
+  [ ! -e target/bom.json ] || exit 92
+else
+  [ "$#" = 7 ]
+  [[ "$3" == -pl && "$4" == api && "$5" == -am && "$6" == package && "$7" == -DskipTests ]]
+fi
+write_sbom() {
+  if [ "$MODE" = sbom ]; then
+    mkdir -p target
+    cat > target/bom.json <<'JSON'
+{"bomFormat":"CycloneDX","metadata":{"component":{"group":"com.nexora","name":"nexora-backend"},"properties":[{"name":"maven.goal","value":"makeAggregateBom"}]},"components":[{"purl":"pkg:maven/example/component@1"}],"dependencies":[{"ref":"pkg:maven/example/component@1"}]}
+JSON
+  fi
+}
+printf '.\n' >> "$ATTEMPTS"
+case "$CASE" in
+  persistent-429) ;;
+  *)
+    if [ "$(wc -l < "$ATTEMPTS")" -gt 1 ]; then
+      if [ "$SECOND_EXIT" = 0 ]; then write_sbom; fi
+      exit "$SECOND_EXIT"
+    fi ;;
+esac
+case "$CASE" in
+  success) write_sbom; exit 0 ;;
+  compile) printf '%s\n' '[ERROR] Compilation failure'; exit 1 ;;
+  stale-missing) exit 0 ;;
+  invalid-json) mkdir -p target; printf '%s' '{' > target/bom.json; exit 0 ;;
+  partial) mkdir -p target; printf '%s' '{"bomFormat":"CycloneDX"}' > target/bom.json; exit 0 ;;
+  partial-then-429) mkdir -p target; printf '%s' '{' > target/bom.json ;;
+esac
+
+
 pom="$artifact:pom:$version"
 origin='https://repo.maven.apache.org/maven2'
 reason='status code: 429, reason phrase: Too Many Requests (429)'
@@ -60,7 +87,12 @@ MAVEN
 cat >"$sandbox/bin/sleep" <<'SLEEP'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$#" == 1 && "$1" == 15 ]]
+[[ "$#" == 1 ]]
+if [[ ! -s "$SLEEPS" ]]; then
+  (( $1 >= 20 && $1 <= 30 ))
+else
+  (( $1 >= 60 && $1 <= 80 ))
+fi
 printf '.\n' >> "$SLEEPS"
 SLEEP
 cat >"$sandbox/bin/tee" <<'TEE'
@@ -76,12 +108,27 @@ chmod 0700 "$sandbox/bin/"*
 real_tee="$(command -v tee)"
 
 test_case() {
-  local name="$1" expected_status="$2" expected_attempts="$3" expected_sleeps="$4" second="${5:-0}" status=0
+  local name="$1" expected_status="$2" expected_attempts="$3" expected_sleeps="$4" second="${5:-0}"
+  local mode="${6:-web}" status=0
+  local args=()
+  if [[ "$mode" == sbom ]]; then args=(--cyclonedx-sbom); fi
+  rm -rf -- "$sandbox/repo/backend/target"
+  if [[ "$name" == stale-missing ]]; then
+    mkdir -p "$sandbox/repo/backend/target"
+    printf '%s\n' '{"stale":true}' > "$sandbox/repo/backend/target/bom.json"
+  fi
   : > "$sandbox/attempts"
   : > "$sandbox/sleeps"
-  PATH="$sandbox/bin:$PATH" CASE="$name" SECOND_EXIT="$second" REAL_TEE="$real_tee" \
+  PATH="$sandbox/bin:$PATH" CASE="$name" MODE="$mode" SECOND_EXIT="$second" REAL_TEE="$real_tee" \
     EXPECTED_BACKEND="$sandbox/repo/backend" ATTEMPTS="$sandbox/attempts" SLEEPS="$sandbox/sleeps" \
-    bash "$sandbox/repo/scripts/ci-build-web-browser-backend.sh" >"$sandbox/out" 2>&1 || status=$?
+    bash "$sandbox/repo/scripts/ci-build-web-browser-backend.sh" "${args[@]}" >"$sandbox/out" 2>&1 || status=$?
+  if [[ "$mode" == sbom ]]; then
+    if (( expected_status == 0 )); then
+      [[ -s "$sandbox/repo/backend/target/bom.json" ]]
+    else
+      [[ ! -e "$sandbox/repo/backend/target/bom.json" ]]
+    fi
+  fi
   if (( status != expected_status || $(wc -l < "$sandbox/attempts") != expected_attempts ||
       $(wc -l < "$sandbox/sleeps") != expected_sleeps )); then
     printf 'FAIL: %s (exit %s, attempts %s, delays %s)\n' "$name" "$status" \
@@ -104,3 +151,19 @@ test_case auth 1 1 0
 test_case forbidden 1 1 0
 test_case killed 143 1 0
 test_case log-error 1 1 0
+test_case success 0 1 0 0 sbom
+test_case exact-429 0 2 1 0 sbom
+test_case partial-then-429 0 2 1 0 sbom
+test_case persistent-429 1 3 2 0 sbom
+test_case wrong-artifact 1 1 0 0 sbom
+test_case wrong-origin 1 1 0 0 sbom
+test_case wrong-packaging 1 1 0 0 sbom
+test_case auth 1 1 0 0 sbom
+test_case compile 1 1 0 0 sbom
+test_case mixed 1 1 0 0 sbom
+test_case fatal 1 1 0 0 sbom
+test_case killed 143 1 0 0 sbom
+test_case log-error 1 1 0 0 sbom
+test_case stale-missing 1 1 0 0 sbom
+test_case invalid-json 1 1 0 0 sbom
+test_case partial 1 1 0 0 sbom
