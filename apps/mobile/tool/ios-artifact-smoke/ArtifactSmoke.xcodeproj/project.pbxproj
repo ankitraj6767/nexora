@@ -1,0 +1,133 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+    9AF710E10000000000000001 = {isa = PBXBuildFile; fileRef = 9AF710E10000000000000011; };
+    9AF710E10000000000000002 = {isa = PBXBuildFile; fileRef = 9AF710E10000000000000012; };
+
+    9AF710E10000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArtifactSmokeHost.swift; sourceTree = "<group>"; };
+    9AF710E10000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstScreenSmoke.swift; sourceTree = "<group>"; };
+    9AF710E10000000000000013 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = ArtifactSmokeHost.app; sourceTree = BUILT_PRODUCTS_DIR; };
+    9AF710E10000000000000014 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = ArtifactSmokeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+
+    9AF710E10000000000000021 = {
+      isa = PBXGroup;
+      children = (9AF710E10000000000000011, 9AF710E10000000000000012, 9AF710E10000000000000022);
+      sourceTree = "<group>";
+    };
+    9AF710E10000000000000022 = {
+      isa = PBXGroup;
+      children = (9AF710E10000000000000013, 9AF710E10000000000000014);
+      name = Products;
+      sourceTree = "<group>";
+    };
+
+    9AF710E10000000000000031 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = 9AF710E10000000000000061;
+      buildPhases = (9AF710E10000000000000041, 9AF710E10000000000000043, 9AF710E10000000000000045);
+      buildRules = ();
+      dependencies = ();
+      name = ArtifactSmokeHost;
+      productName = ArtifactSmokeHost;
+      productReference = 9AF710E10000000000000013;
+      productType = "com.apple.product-type.application";
+    };
+    9AF710E10000000000000032 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = 9AF710E10000000000000062;
+      buildPhases = (9AF710E10000000000000042, 9AF710E10000000000000044, 9AF710E10000000000000046);
+      buildRules = ();
+      dependencies = (9AF710E10000000000000052);
+      name = ArtifactSmokeUITests;
+      productName = ArtifactSmokeUITests;
+      productReference = 9AF710E10000000000000014;
+      productType = "com.apple.product-type.bundle.ui-testing";
+    };
+
+    9AF710E10000000000000041 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (9AF710E10000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+    9AF710E10000000000000042 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (9AF710E10000000000000002); runOnlyForDeploymentPostprocessing = 0; };
+    9AF710E10000000000000043 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+    9AF710E10000000000000044 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+    9AF710E10000000000000045 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+    9AF710E10000000000000046 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+
+    9AF710E10000000000000051 = {
+      isa = PBXContainerItemProxy;
+      containerPortal = 9AF710E10000000000000071;
+      proxyType = 1;
+      remoteGlobalIDString = 9AF710E10000000000000031;
+      remoteInfo = ArtifactSmokeHost;
+    };
+    9AF710E10000000000000052 = {isa = PBXTargetDependency; target = 9AF710E10000000000000031; targetProxy = 9AF710E10000000000000051; };
+
+    9AF710E10000000000000060 = {isa = XCConfigurationList; buildConfigurations = (9AF710E10000000000000063); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+    9AF710E10000000000000061 = {isa = XCConfigurationList; buildConfigurations = (9AF710E10000000000000064); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+    9AF710E10000000000000062 = {isa = XCConfigurationList; buildConfigurations = (9AF710E10000000000000065); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+    9AF710E10000000000000063 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CODE_SIGNING_ALLOWED = NO;
+        CODE_SIGNING_REQUIRED = NO;
+        IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+        SDKROOT = iphonesimulator;
+        SUPPORTED_PLATFORMS = iphonesimulator;
+        SWIFT_VERSION = 5.0;
+        TARGETED_DEVICE_FAMILY = 1;
+      };
+      name = Debug;
+    };
+    9AF710E10000000000000064 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CURRENT_PROJECT_VERSION = 1;
+        GENERATE_INFOPLIST_FILE = YES;
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+        INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+        MARKETING_VERSION = 1.0;
+        PRODUCT_BUNDLE_IDENTIFIER = com.nexora.ci.ArtifactSmokeHost;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+      };
+      name = Debug;
+    };
+    9AF710E10000000000000065 = {
+      isa = XCBuildConfiguration;
+      buildSettings = {
+        CURRENT_PROJECT_VERSION = 1;
+        GENERATE_INFOPLIST_FILE = YES;
+        LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks");
+        MARKETING_VERSION = 1.0;
+        PRODUCT_BUNDLE_IDENTIFIER = com.nexora.ci.ArtifactSmokeUITests;
+        PRODUCT_NAME = "$(TARGET_NAME)";
+        TEST_TARGET_NAME = ArtifactSmokeHost;
+      };
+      name = Debug;
+    };
+
+    9AF710E10000000000000071 = {
+      isa = PBXProject;
+      attributes = {
+        BuildIndependentTargetsInParallel = 0;
+        LastSwiftUpdateCheck = 1600;
+        LastUpgradeCheck = 1600;
+        TargetAttributes = {
+          9AF710E10000000000000031 = {CreatedOnToolsVersion = 16.0; };
+          9AF710E10000000000000032 = {CreatedOnToolsVersion = 16.0; TestTargetID = 9AF710E10000000000000031; };
+        };
+      };
+      buildConfigurationList = 9AF710E10000000000000060;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = en;
+      hasScannedForEncodings = 0;
+      knownRegions = (en, Base);
+      mainGroup = 9AF710E10000000000000021;
+      productRefGroup = 9AF710E10000000000000022;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (9AF710E10000000000000031, 9AF710E10000000000000032);
+    };
+  };
+  rootObject = 9AF710E10000000000000071;
+}

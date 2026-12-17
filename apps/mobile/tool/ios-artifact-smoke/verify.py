@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Data-only evidence checks for the signed-out simulator smoke."""
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import re
+import sys
+
+BUNDLE_ID = "com.nexora.nexoraMobile"
+IOS = "com.apple.CoreSimulator.SimRuntime.iOS-"
+TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-"
+
+
+def choose_device(data):
+    available = {}
+    for runtime in data["runtimes"]:
+        match = re.fullmatch(re.escape(IOS) + r"([0-9]+(?:-[0-9]+)*)", runtime["identifier"])
+        if match and runtime.get("isAvailable") is True:
+            version = tuple(map(int, match[1].split("-")))
+            if version >= (15,):
+                available[runtime["identifier"]] = version
+
+    candidates = []
+    for runtime, version in available.items():
+        for device in data["devices"].get(runtime, []):
+            kind = device.get("deviceTypeIdentifier", "")
+            if (
+                device.get("isAvailable") is True
+                and kind.startswith(TYPE)
+                and re.fullmatch(r"[A-Za-z0-9.-]+", kind)
+            ):
+                candidates.append((version, kind.endswith("-Pro"), kind, runtime))
+    if not candidates:
+        raise ValueError("No compatible installed iPhone simulator")
+    _, _, kind, runtime = max(candidates)
+    return kind, runtime
+
+
+def manifest(root):
+    root = Path(root).resolve(strict=True)
+    info = plistlib.loads((root / "Info.plist").read_bytes())
+    if (
+        info.get("CFBundleIdentifier") != BUNDLE_ID
+        or info.get("CFBundleExecutable") != "Runner"
+        or not (root / "Runner").is_file()
+        or not (root / "Frameworks/App.framework/App").is_file()
+    ):
+        raise ValueError("Unexpected iOS simulator application")
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(root)
+            entry = ("symlink", rel, resolved.relative_to(root).as_posix())
+        elif path.is_file():
+            with path.open("rb") as stream:
+                payload = hashlib.sha256()
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    payload.update(chunk)
+                entry = ("file", rel, payload.hexdigest())
+        elif path.is_dir():
+            entry = ("directory", rel)
+        else:
+            raise ValueError("Unexpected application entry")
+        digest.update(json.dumps(entry, ensure_ascii=True).encode() + b"\n")
+    return digest.hexdigest()
+
+
+def resolve_product(raw, root, runner=None):
+    if not isinstance(raw, str) or not raw:
+        raise ValueError("Missing XCTest product path")
+    if raw.startswith("__TESTROOT__/"):
+        candidate = root / raw[len("__TESTROOT__/"):]
+    elif runner is not None and raw.startswith("__TESTHOST__/"):
+        candidate = runner / raw[len("__TESTHOST__/"):]
+    elif Path(raw).is_absolute():
+        candidate = Path(raw)
+    else:
+        raise ValueError("Unknown XCTest product reference")
+    exact = candidate.resolve(strict=True)
+    exact.relative_to(root)
+    if candidate != exact:
+        raise ValueError("Ambiguous XCTest product path")
+    return exact
+
+
+def require_bundle(path, bundle_id):
+    info = plistlib.loads((path / "Info.plist").read_bytes())
+    if info.get("CFBundleIdentifier") != bundle_id:
+        raise ValueError("Unexpected XCTest product bundle identifier")
+
+
+def configure_test_run(products_path):
+    products = Path(products_path).resolve(strict=True)
+    configs = list(products.glob("*.xctestrun"))
+    if len(configs) != 1 or configs[0].is_symlink():
+        raise ValueError("Expected one generated XCTest run")
+    path = configs[0]
+    plan = plistlib.loads(path.read_bytes())
+    configurations = plan.get("TestConfigurations")
+    if configurations is None:
+        targets = [value for key, value in plan.items() if not key.startswith("__")]
+    elif isinstance(configurations, list) and len(configurations) == 1:
+        if configurations[0].get("IsEnabled") is False:
+            raise ValueError("The XCUI configuration is disabled")
+        targets = configurations[0]["TestTargets"]
+    else:
+        raise ValueError("Expected a single XCUI test configuration")
+    if not isinstance(targets, list) or len(targets) != 1:
+        raise ValueError("Expected a single XCUI test target")
+    target = targets[0]
+    if target.get("IsUITestBundle") is not True or target.get("UseDestinationArtifacts"):
+        raise ValueError("Expected an isolated XCUI runner")
+    if target.get("SkipTestIdentifiers"):
+        raise ValueError("The XCUI configuration skips tests")
+
+    runner = resolve_product(target.get("TestHostPath"), products)
+    host = resolve_product(target.get("UITargetAppPath"), products)
+    tests = resolve_product(target.get("TestBundlePath"), products, runner)
+    if (
+        runner.name != "ArtifactSmokeUITests-Runner.app"
+        or host.name != "ArtifactSmokeHost.app"
+        or tests != runner / "PlugIns/ArtifactSmokeUITests.xctest"
+    ):
+        raise ValueError("Unexpected XCUI runner, host or test paths")
+    require_bundle(runner, "com.nexora.ci.ArtifactSmokeUITests.xctrunner")
+    require_bundle(host, "com.nexora.ci.ArtifactSmokeHost")
+    require_bundle(tests, "com.nexora.ci.ArtifactSmokeUITests")
+    if target.get("UITargetAppBundleIdentifier", "com.nexora.ci.ArtifactSmokeHost") != (
+        "com.nexora.ci.ArtifactSmokeHost"
+    ):
+        raise ValueError("The XCUI runner targets an unexpected application")
+    if set(products.rglob("*.app")) != {runner, host}:
+        raise ValueError("An unexpected application could replace the preinstalled build")
+    for dependency in target.get("DependentProductPaths", []):
+        if resolve_product(dependency, products, runner) not in {runner, host, tests}:
+            raise ValueError("Unexpected XCUI application dependency")
+
+    # These documented xctestrun fields control retention, not which tests run.
+    target["SystemAttachmentLifetime"] = "keepNever"
+    target["UserAttachmentLifetime"] = "keepNever"
+    target["PreferredScreenCaptureFormat"] = "screenshots"
+    path.write_bytes(plistlib.dumps(plan, fmt=plistlib.FMT_BINARY, sort_keys=False))
+    return path
+
+
+def verify_summary(summary):
+    expected = {"passedTests": 1, "failedTests": 0, "skippedTests": 0,
+                "expectedFailures": 0, "totalTestCount": 1}
+    if any(type(summary.get(key)) is not int or summary[key] != value
+           for key, value in expected.items()):
+        raise ValueError("The one required first-screen test did not pass")
+
+
+def main():
+    command = sys.argv[1]
+    if command == "select":
+        print(*choose_device(json.load(sys.stdin)))
+    elif command == "manifest":
+        print(manifest(sys.argv[2]))
+    elif command == "summary":
+        verify_summary(json.load(sys.stdin))
+    elif command == "test-config":
+        print(configure_test_run(sys.argv[2]))
+    else:
+        raise ValueError("Unknown smoke verification command")
+
+
+if __name__ == "__main__":
+    main()
