@@ -1715,6 +1715,7 @@
   "securityScreenRegenerate": "Regenerate",
   "securityScreenPasskeysFootnote": "Passkeys can be added from the web app. You can remove them here.",
   "securityScreenPasskeysDisabled": "Passkeys are not enabled on this server.",
+  "securityScreenPasskeysUnavailable": "Passkey list unavailable",
   "securityScreenNoPasskeys": "No passkeys",
   "securityScreenNoPasskeysBody": "Nothing registered on this account",
   "securityScreenPasskeyAdded": "Added {date}",

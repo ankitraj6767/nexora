@@ -273,9 +273,46 @@ class AccountService {
   /// Enrolment on mobile ([passkeyRegistrationOptions] + [registerPasskey], driven by
   /// `features/settings/passkey_enrolment.dart`) is only offered on a build configured for it, because the
   /// platform authenticator refuses a relying party the app is not associated with — see README → Passkeys.
-  Future<List<Map<String, dynamic>>> passkeys() async {
-    final json = await _api.get('/api/v1/auth/webauthn/credentials');
-    return _array(json).toList(growable: false);
+  Future<List<OwnPasskey>?> ownPasskeys() async {
+    try {
+      var complete = false;
+      final json = await _api.readExactSession(
+        '/api/v1/auth/webauthn/credentials',
+        onHeaders: (headers) => complete = _completeDeviceResponse(headers),
+      );
+      if (!complete || json is! List) return null;
+
+      final ids = <String>{};
+      final keys = <OwnPasskey>[];
+      for (final row in json) {
+        if (row is! Map<String, dynamic>) return null;
+        final id = row['id'];
+        final label = row['label'];
+        final createdAt = row['createdAt'];
+        if (id is! String ||
+            _sessionUuid.matchAsPrefix(id)?.end != id.length ||
+            !ids.add(id) ||
+            (label != null && label is! String) ||
+            row['backedUp'] is! bool ||
+            row['userVerificationCapable'] is! bool ||
+            createdAt is! String ||
+            _signInInstant.matchAsPrefix(createdAt)?.end != createdAt.length) {
+          return null;
+        }
+        final instant = DateTime.tryParse(createdAt);
+        if (instant == null ||
+            !instant.isUtc ||
+            instant.toIso8601String().substring(0, 19) != createdAt.substring(0, 19)) {
+          return null;
+        }
+        keys.add((id: id, label: label as String?, createdAt: instant));
+      }
+      return List.unmodifiable(keys);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<void> removePasskey(String credentialId) =>

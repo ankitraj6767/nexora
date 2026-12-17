@@ -42,7 +42,10 @@ class _SecurityScreenState extends State<SecurityScreen> {
   int _totpGeneration = 0;
   bool _totpLoading = false;
   bool? _verifiedTotp;
-  List<Map<String, dynamic>> _passkeys = const [];
+  List<OwnPasskey>? _passkeys;
+  _HistoryScope? _passkeyScope;
+  int _passkeyGeneration = 0;
+  bool _passkeysLoading = false;
   List<SignInEvent>? _signIns;
   _HistoryScope? _historyScope;
   int _historyGeneration = 0;
@@ -56,9 +59,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
   void initState() {
     super.initState();
     _totpServices = NexoraScope.of(context);
-    _totpServices.session.addListener(_retireTotpScope);
+    _totpServices.session.addListener(_retireSecurityReadScopes);
     _totpEpochChanges = _totpServices.api.credentialEpochChanges.listen((_) {
-      _retireTotpScope();
+      _retireSecurityReadScopes();
     });
     _load();
   }
@@ -66,22 +69,29 @@ class _SecurityScreenState extends State<SecurityScreen> {
   @override
   void dispose() {
     _totpEpochChanges.cancel();
-    _totpServices.session.removeListener(_retireTotpScope);
+    _totpServices.session.removeListener(_retireSecurityReadScopes);
     super.dispose();
   }
 
-  void _retireTotpScope() {
-    final stored = _totpScope;
-    if (!mounted ||
-        stored == null ||
-        stored == _currentHistoryScope(_totpServices)) {
-      return;
-    }
-    _totpGeneration++;
+  void _retireSecurityReadScopes() {
+    if (!mounted) return;
+    final current = _currentHistoryScope(_totpServices);
+    final retireTotp = _totpScope != null && _totpScope != current;
+    final retirePasskeys = _passkeyScope != null && _passkeyScope != current;
+    if (!retireTotp && !retirePasskeys) return;
     setState(() {
-      _totpScope = null;
-      _totpLoading = false;
-      _verifiedTotp = null;
+      if (retireTotp) {
+        _totpGeneration++;
+        _totpScope = null;
+        _totpLoading = false;
+        _verifiedTotp = null;
+      }
+      if (retirePasskeys) {
+        _passkeyGeneration++;
+        _passkeyScope = null;
+        _passkeysLoading = false;
+        _passkeys = null;
+      }
     });
   }
 
@@ -133,8 +143,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
         setState(() => _loading = false);
         return;
       }
-      // A deployment without WebAuthn can still show the other settings.
-      final passkeys = await services.account.passkeys().catchError((_) => <Map<String, dynamic>>[]);
+      await _loadPasskeys();
       if (!mounted) return;
       if (historyScope == _currentHistoryScope(NexoraScope.of(context))) {
         await _loadSignIns();
@@ -152,7 +161,6 @@ class _SecurityScreenState extends State<SecurityScreen> {
       setState(() {
         _phone = phone;
         _connected = connected;
-        _passkeys = passkeys;
         _loading = false;
       });
     } catch (error) {
@@ -173,6 +181,27 @@ class _SecurityScreenState extends State<SecurityScreen> {
       return null;
     }
     return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+  }
+
+  Future<void> _loadPasskeys() async {
+    final scope = _currentHistoryScope(_totpServices);
+    final generation = ++_passkeyGeneration;
+    setState(() {
+      _passkeyScope = scope;
+      _passkeys = null;
+      _passkeysLoading = scope != null;
+    });
+    if (scope == null) return;
+    final keys = await _totpServices.account.ownPasskeys();
+    if (!mounted ||
+        generation != _passkeyGeneration ||
+        scope != _currentHistoryScope(_totpServices)) {
+      return;
+    }
+    setState(() {
+      _passkeysLoading = false;
+      _passkeys = keys;
+    });
   }
 
   Future<void> _loadSignIns() async {
@@ -277,6 +306,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final signIns = current != null && current == _historyScope ? _signIns : null;
     final totp = current != null && current == _totpScope ? _verifiedTotp : null;
     final totpOn = totp == true;
+    final passkeys = current != null && current == _passkeyScope ? _passkeys : null;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsSecurity)),
@@ -403,7 +433,18 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                 if (added && mounted) await _load();
                               },
                             ),
-                          if (_passkeys.isEmpty)
+                          if (_passkeysLoading && current == _passkeyScope)
+                            const ListTile(title: LinearProgressIndicator())
+                          else if (passkeys == null)
+                            ListTile(
+                              title: Text(l10n.securityScreenPasskeysUnavailable),
+                              trailing: TextButton(
+                                key: const Key('passkeys-status-retry'),
+                                onPressed: current == null ? null : _loadPasskeys,
+                                child: Text(l10n.actionRetry),
+                              ),
+                            )
+                          else if (passkeys.isEmpty)
                             ListTile(
                               leading: const Icon(Icons.key_off_outlined),
                               title: Text(l10n.securityScreenNoPasskeys),
@@ -413,18 +454,16 @@ class _SecurityScreenState extends State<SecurityScreen> {
                               ),
                             )
                           else
-                            for (final passkey in _passkeys)
+                            for (final passkey in passkeys)
                               ListTile(
                                 leading: const Icon(Icons.key),
                                 title: Text(
-                                  (passkey['label'] as String?) ??
-                                      (passkey['deviceName'] as String?) ??
-                                      l10n.sessionsScreenMethodPasskey,
+                                  passkey.label ?? l10n.sessionsScreenMethodPasskey,
                                   style: const TextStyle(fontSize: 14),
                                 ),
                                 subtitle: Text(
                                   l10n.securityScreenPasskeyAdded(
-                                    _formatDate(passkey['createdAt'] as String?),
+                                    _formatDate(passkey.createdAt),
                                   ),
                                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                                 ),
@@ -748,11 +787,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
     return password == null || password.isEmpty ? null : password;
   }
 
-  String _formatDate(String? raw) {
-    final when = DateTime.tryParse(raw ?? '');
-    if (when == null) return '';
-    return DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag()).format(when.toLocal());
-  }
+  String _formatDate(DateTime when) =>
+      DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag()).format(when.toLocal());
 
   static String _fieldOrMessage(Object error, String field) =>
       error is ApiException ? (error.fieldMessage(field) ?? error.message) : describeError(error);
@@ -783,9 +819,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
     }
   }
 
-  Future<void> _removePasskey(Map<String, dynamic> passkey) async {
-    final id = (passkey['credentialId'] as String?) ?? (passkey['id'] as String?);
-    if (id == null) return;
+  Future<void> _removePasskey(OwnPasskey passkey) async {
+    final scope = _passkeyScope;
+    if (scope == null || scope != _currentHistoryScope(_totpServices)) return;
     final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
@@ -794,12 +830,19 @@ class _SecurityScreenState extends State<SecurityScreen> {
       confirmLabel: l10n.actionRemove,
       cancelLabel: l10n.actionCancel,
     );
-    if (!ok || !mounted) return;
+    if (!ok ||
+        !mounted ||
+        scope != _passkeyScope ||
+        scope != _currentHistoryScope(_totpServices)) {
+      return;
+    }
     try {
-      await NexoraScope.of(context).account.removePasskey(id);
-      await _load();
+      await _totpServices.account.removePasskey(passkey.id);
+      if (mounted && scope == _currentHistoryScope(_totpServices)) await _load();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && scope == _currentHistoryScope(_totpServices)) {
+        showMessage(context, describeError(error), isError: true);
+      }
     }
   }
 }

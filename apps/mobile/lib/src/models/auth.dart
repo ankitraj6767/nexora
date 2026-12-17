@@ -1,5 +1,8 @@
 import '../core/token_store.dart';
 
+/// Display metadata for one of the current owner's registered passkeys, never key material.
+typedef OwnPasskey = ({String id, String? label, DateTime createdAt});
+
 /// The result of a password step — the API's `LoginResponse`.
 ///
 /// Exactly one of [tokens] or [mfaTicket] is populated; [status] says which, so the UI branches on a
