@@ -110,6 +110,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up JDK ${{ env.JAVA_VERSION }}
+        id: static-java
         uses: actions/setup-java@v4
         with:
           java-version: ${{ env.JAVA_VERSION }}
@@ -119,9 +120,11 @@ jobs:
       - name: Compile backend
         # -Werror is not set globally in the POM, so the build is checked for
         # warnings by asserting the log is clean below rather than by failing javac.
+        env:
+          CI_MAVEN_RESTORED_CACHE_HIT: ${{ steps.static-java.outputs.cache-hit }}
         run: |
           set -o pipefail
-          # Keep both attempts in the existing compiler-warning log; retry only the known Central 429.
+          # Keep all attempts in the compiler-warning log. The restored-cache miss retry is static-only.
           bash scripts/ci-build-staff-console-backend.sh 2>&1 | tee /tmp/build.log
 
       - name: JUnit suite
