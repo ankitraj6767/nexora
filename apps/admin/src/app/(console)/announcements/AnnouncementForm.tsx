@@ -1,10 +1,10 @@
 'use client';
 
-import { useId, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useId, useRef, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import { ANNOUNCEMENT_BODY_MAX, ANNOUNCEMENT_TITLE_MAX } from '@/lib/limits';
 import type { Announcement, AnnouncementSeverity } from '@/lib/types';
+import { isUuid } from '@/lib/validate';
 import { ConfirmButton, Feedback } from '../Confirm';
 import { createAnnouncement, updateAnnouncement, type AnnouncementInput } from './actions';
 
@@ -70,7 +70,6 @@ function splitList(value: string): string[] {
  */
 export function AnnouncementForm({ existing }: { existing?: Announcement }) {
   const id = useId();
-  const router = useRouter();
   const [title, setTitle] = useState(existing?.title ?? '');
   const [body, setBody] = useState(existing?.body ?? '');
   const [severity, setSeverity] = useState<AnnouncementSeverity>(existing?.severity ?? 'INFO');
@@ -81,6 +80,8 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
   const [endsAt, setEndsAt] = useState(toLocalInput(existing?.endsAt));
   const [dismissible, setDismissible] = useState(existing?.dismissible ?? true);
   const [result, setResult] = useState<ActionResult | null>(null);
+  const createInFlightOrSettled = useRef(false);
+  const [createReceipt, setCreateReceipt] = useState<{ href: string | null } | null>(null);
 
   const critical = severity === 'CRITICAL';
   const ready = title.trim().length > 0 && body.trim().length > 0;
@@ -115,6 +116,16 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
   return (
     <div className="space-y-16 p-16">
       <Feedback result={result} />
+      {createReceipt ? (
+        <a
+          className="text-sm underline"
+          href={createReceipt.href ?? '/announcements'}
+          target={createReceipt.href ? undefined : '_blank'}
+          rel={createReceipt.href ? undefined : 'noopener noreferrer'}
+        >
+          {createReceipt.href ? 'Open saved announcement' : 'Check announcements in a new tab'}
+        </a>
+      ) : null}
 
       <div>
         <label htmlFor={`${id}-title`} className="nx-label">
@@ -306,16 +317,47 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
         title={existing ? `Save “${title.trim()}”?` : `Publish “${title.trim()}”?`}
         confirmLabel={existing ? 'Save' : startsAt ? 'Schedule' : 'Publish now'}
         pendingLabel="Saving…"
-        disabled={!ready}
+        disabled={!ready || createReceipt !== null}
         onConfirm={async () => {
-          setResult(null);
-          const outcome = existing
-            ? await updateAnnouncement(existing.id, input())
-            : await createAnnouncement(input());
-          setResult(outcome);
-          if (outcome.announcement && !existing) {
-            router.push(`/announcements/${outcome.announcement.id}`);
+          if (existing) {
+            setResult(null);
+            setResult(await updateAnnouncement(existing.id, input()));
+            return;
           }
+          if (createInFlightOrSettled.current) {
+            return;
+          }
+          createInFlightOrSettled.current = true;
+          setResult(null);
+          const unconfirmed = () => {
+            setCreateReceipt({ href: null });
+            setResult({
+              error:
+                'The saved announcement could not be verified. Check the announcement list before trying again.',
+            });
+          };
+          let outcome: Awaited<ReturnType<typeof createAnnouncement>>;
+          try {
+            outcome = await createAnnouncement(input());
+          } catch {
+            unconfirmed();
+            return;
+          }
+          if (outcome?.kind === 'not_created') {
+            createInFlightOrSettled.current = false;
+            setResult(outcome.feedback);
+            return;
+          }
+          if (outcome?.kind !== 'created' || !isUuid(outcome.announcementId)) {
+            unconfirmed();
+            return;
+          }
+          const href = `/announcements/${outcome.announcementId}`;
+          setCreateReceipt({ href });
+          setResult(outcome.feedback);
+          // This exact detail is new. Use a document read so an interrupted client transition cannot
+          // leave the operator on an enabled creation form after the write has been confirmed.
+          window.location.assign(href);
         }}
       >
         <p>

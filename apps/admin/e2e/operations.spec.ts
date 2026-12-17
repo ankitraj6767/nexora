@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Request } from '@playwright/test';
 import { createAccount, enrolTotp, grantRole, signIn, type StaffAccount } from './helpers/staff';
 
 /**
@@ -63,11 +63,44 @@ test.describe('announcements', () => {
       .fill('Scheduled by the console suite and withdrawn.');
     await page.getByLabel('Admin console', { exact: true }).check();
     await page.getByLabel('Starts', { exact: true }).fill(local);
-    await confirm(page, 'Publish announcement', 'Schedule');
-
-    // Creation navigates to the announcement's own screen.
-    await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();
-    await expect(page.getByText('Scheduled', { exact: true }).first()).toBeVisible();
+    // Observe only the real confirmed create. After it resolves the browser must load a fresh
+    // document for the new record, not a second create or an incomplete App Router request.
+    const listUrl = new URL(page.url());
+    const createPosts: Request[] = [];
+    const recordCreate = (request: Request) => {
+      const url = new URL(request.url());
+      if (
+        url.origin === listUrl.origin &&
+        url.pathname === listUrl.pathname &&
+        request.method() === 'POST' &&
+        request.headers()['next-action']
+      ) {
+        createPosts.push(request);
+      }
+    };
+    page.on('request', recordCreate);
+    try {
+      const [createdDetail] = await Promise.all([
+        page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            url.origin === listUrl.origin &&
+            /^\/announcements\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(url.pathname) &&
+            !url.search &&
+            response.request().isNavigationRequest() &&
+            response.request().method() === 'GET'
+          );
+        }),
+        confirm(page, 'Publish announcement', 'Schedule'),
+      ]);
+      expect(createdDetail.status()).toBe(200);
+      await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();
+      expect(new URL(page.url()).pathname).toBe(new URL(createdDetail.url()).pathname);
+      await expect(page.getByText('Scheduled', { exact: true }).first()).toBeVisible();
+      expect(createPosts).toHaveLength(1);
+    } finally {
+      page.off('request', recordCreate);
+    }
 
     // A critical notice cannot be dismissible: the control is forced off rather than refused later.
     await page.getByLabel('Critical', { exact: false }).check();
