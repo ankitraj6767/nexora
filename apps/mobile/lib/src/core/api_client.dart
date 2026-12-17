@@ -19,6 +19,10 @@ final class PostResponseObservation {
   String? get contentType => _contentType;
 }
 
+class _ExactResponseTooLarge implements Exception {
+  const _ExactResponseTooLarge();
+}
+
 /// The one place a request leaves this app.
 ///
 /// Everything funnels through [_send] for the same reason the web client funnels through one module:
@@ -156,6 +160,8 @@ class NexoraApiClient {
     required int expectedStatus,
     Object? body,
     void Function(Map<String, String> headers)? onHeaders,
+    int? maxResponseBytes,
+    void Function(Map<String, String> headers)? onErrorHeaders,
   }) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return null;
@@ -166,6 +172,8 @@ class NexoraApiClient {
       expectedStatus: expectedStatus,
       retrying: true,
       onHeaders: onHeaders,
+      maxResponseBytes: maxResponseBytes,
+      onErrorHeaders: onErrorHeaders,
     );
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
@@ -415,6 +423,8 @@ class NexoraApiClient {
     bool retrying = false,
     String? idempotencyKey,
     int? expectedStatus,
+    int? maxResponseBytes,
+    void Function(Map<String, String> headers)? onErrorHeaders,
     void Function(Map<String, String> headers)? onHeaders,
     PostResponseObservation? observation,
   }) async {
@@ -437,7 +447,16 @@ class NexoraApiClient {
       final streamed = await _http
           .send(request)
           .timeout(const Duration(seconds: 20));
-      response = await http.Response.fromStream(streamed);
+      response = maxResponseBytes == null
+          ? await http.Response.fromStream(streamed)
+          : await _readExactResponse(streamed, maxResponseBytes);
+    } on _ExactResponseTooLarge {
+      _setReachable(true);
+      throw ApiException(
+        status: 0,
+        code: 'UNCONFIRMED',
+        message: 'Request outcome could not be confirmed.',
+      );
     } on TimeoutException {
       _setReachable(false);
       throw ApiException.network();
@@ -449,6 +468,7 @@ class NexoraApiClient {
     }
 
     _setReachable(true);
+    if (response.statusCode >= 400) onErrorHeaders?.call(response.headers);
 
     if (response.statusCode == 426) {
       // The server will refuse every request from this build until it is updated. Announce once and
@@ -472,6 +492,8 @@ class NexoraApiClient {
           retrying: true,
           idempotencyKey: idempotencyKey,
           expectedStatus: expectedStatus,
+          maxResponseBytes: maxResponseBytes,
+          onErrorHeaders: onErrorHeaders,
           onHeaders: onHeaders,
           observation: observation,
         );
@@ -498,6 +520,41 @@ class NexoraApiClient {
     }
 
     throw _errorFrom(response);
+  }
+
+  // Limit retention before JSON decoding. Leaving the stream early cancels
+  // this response subscription; there is no second request.
+  static Future<http.Response> _readExactResponse(
+    http.StreamedResponse response,
+    int maxBytes,
+  ) async {
+    final buffer = BytesBuilder(copy: false);
+    final chunks = StreamIterator(response.stream);
+    final reading = Stopwatch()..start();
+    try {
+      while (true) {
+        final remaining = const Duration(seconds: 20) - reading.elapsed;
+        if (remaining <= Duration.zero) throw TimeoutException('Exact response timed out');
+        if (!await chunks.moveNext().timeout(remaining)) break;
+        final chunk = chunks.current;
+        if (chunk.length > maxBytes - buffer.length) {
+          throw const _ExactResponseTooLarge();
+        }
+        buffer.add(chunk);
+      }
+    } finally {
+      // Cancel the individual read, without closing the shared client or replaying a POST.
+      unawaited(chunks.cancel().catchError((Object _) {}));
+    }
+    return http.Response.bytes(
+      buffer.takeBytes(),
+      response.statusCode,
+      headers: response.headers,
+      request: response.request,
+      isRedirect: response.isRedirect,
+      persistentConnection: response.persistentConnection,
+      reasonPhrase: response.reasonPhrase,
+    );
   }
 
   void _setReachable(bool value) {
