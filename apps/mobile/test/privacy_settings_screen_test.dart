@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -72,7 +73,7 @@ void main() {
   });
 
   group('privacy screen', () {
-    Future<(TestHarness, L10n)> open(WidgetTester tester, {bool minor = false, Object? Function(http.Request)? patch}) async {
+    Future<(TestHarness, L10n)> open(WidgetTester tester, {bool minor = false, FutureOr<Object?> Function(http.Request)? patch}) async {
       final harness = TestHarness();
       harness.backend
         ..on('GET', '/api/v1/privacy/settings', (_) => catalogue(minor: minor))
@@ -135,6 +136,63 @@ void main() {
       expect(jsonDecode(harness.backend.calls('PATCH', '/api/v1/privacy/settings').single.body), {
         'changes': {'privacy.messaging.read_receipts': 'false'},
       });
+    });
+
+    testWidgets('one pending privacy change blocks another change and a refresh', (tester) async {
+      const path = '/api/v1/privacy/settings';
+      const profileKey = 'privacy.profile.visibility';
+      const messagingKey = 'privacy.messaging.who_can_message';
+      final first = Completer<Map<String, Object?>>();
+      final firstCatalogue = catalogue(messaging: 'FRIENDS');
+      final (harness, _) = await open(tester, patch: (_) => first.future);
+      final profileRow = find.byKey(const ValueKey('privacy-$profileKey'));
+      final messageRow = find.byKey(const ValueKey('privacy-$messagingKey'));
+      final profilePicker = find.byKey(const ValueKey('privacy-picker-$profileKey'));
+      final staleProfile = tester.widget<PrivacySettingRow>(profileRow).onChanged!;
+      final messageChange = tester.widget<PrivacySettingRow>(messageRow).onChanged!;
+      final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh;
+      final initialReads = harness.backend.calls('GET', path).length;
+
+      messageChange('FRIENDS');
+      staleProfile('NO_ONE'); // A queued callback before the disabled rebuild.
+      await refresh();
+      await tester.pump();
+
+      expect(tester.widget<DropdownButton<String>>(profilePicker).onChanged, isNull);
+      expect(harness.backend.calls('GET', path), hasLength(initialReads));
+      expect(harness.backend.calls('PATCH', path), hasLength(1));
+      expect(jsonDecode(harness.backend.calls('PATCH', path).single.body), {
+        'changes': {messagingKey: 'FRIENDS'},
+      });
+
+      first.complete(firstCatalogue);
+      await tester.pumpAndSettle();
+      expect(tester.widget<DropdownButton<String>>(profilePicker).onChanged, isNotNull);
+      expect(
+        tester.widget<DropdownButton<String>>(
+          find.byKey(const ValueKey('privacy-picker-$messagingKey')),
+        ).value,
+        'FRIENDS',
+      );
+
+      staleProfile('NO_ONE'); // The old callback remains stale after the new catalogue.
+      await tester.pump();
+      expect(harness.backend.calls('PATCH', path), hasLength(1));
+
+      harness.backend.on('PATCH', path, (_) {
+        final next = catalogue(messaging: 'FRIENDS');
+        final rows = next['settings']! as List<Map<String, Object?>>;
+        rows[0] = setting(profileKey, 'LEVEL', 'NO_ONE');
+        return next;
+      });
+      tester.widget<PrivacySettingRow>(profileRow).onChanged!('NO_ONE');
+      await tester.pumpAndSettle();
+      final writes = harness.backend.calls('PATCH', path);
+      expect(writes, hasLength(2));
+      expect(jsonDecode(writes.last.body), {
+        'changes': {profileKey: 'NO_ONE'},
+      });
+      expect(tester.widget<DropdownButton<String>>(profilePicker).value, 'NO_ONE');
     });
 
     testWidgets('an audience setting is a picker over audiences', (tester) async {

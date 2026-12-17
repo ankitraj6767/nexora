@@ -43,8 +43,8 @@ class PrivacySettingsScreen extends StatefulWidget {
 class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
   PrivacySettings? _settings;
   Object? _error;
-  bool _loading = true;
-  final _saving = <String>{};
+  bool _loading = false;
+  String? _savingKey;
 
   @override
   void initState() {
@@ -53,6 +53,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
   }
 
   Future<void> _load() async {
+    if (_loading || _savingKey != null) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -74,10 +75,17 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
   }
 
   Future<void> _change(PrivacySetting setting, String value) async {
-    if (value == setting.value) return;
+    // Each response is a full catalogue, also used to apply analytics consent. Do not overlap
+    // writes or a refresh, and reject callbacks from a catalogue that has since been replaced.
+    if (_loading ||
+        _savingKey != null ||
+        !identical(_settings?.byKey(setting.key), setting) ||
+        value == setting.value) {
+      return;
+    }
     final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
-    setState(() => _saving.add(setting.key));
+    setState(() => _savingKey = setting.key);
     try {
       final updated = await services.account.updatePrivacy({setting.key: value});
       // Applied before anything else: a withdrawal of analytics consent must stop collection now, not at the
@@ -100,7 +108,7 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
       final minorLocked = error is ApiException && error.fieldCode(setting.key) == 'MINOR_LOCKED';
       showMessage(context, minorLocked ? l10n.privacyScreenMinorLocked : describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _saving.remove(setting.key));
+      if (mounted) setState(() => _savingKey = null);
     }
   }
 
@@ -143,8 +151,10 @@ class _PrivacySettingsScreenState extends State<PrivacySettingsScreen> {
                                       key: ValueKey('privacy-${setting.key}'),
                                       setting: setting,
                                       locked: setting.lockedFor(minor: settings.minor),
-                                      busy: _saving.contains(setting.key),
-                                      onChanged: (value) => _change(setting, value),
+                                      busy: _savingKey == setting.key,
+                                      onChanged: _savingKey == null
+                                          ? (value) => _change(setting, value)
+                                          : null,
                                     ),
                                   ),
                               ],
@@ -188,7 +198,7 @@ class PrivacySettingRow extends StatelessWidget {
 
   /// Forced for this account (a minor's [PrivacySetting.minorLockedKeys]); shown with the reason, not editable.
   final bool locked;
-  final void Function(String value) onChanged;
+  final void Function(String value)? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -196,6 +206,7 @@ class PrivacySettingRow extends StatelessWidget {
     final colors = context.colors;
     final label = PrivacySettingsScreenLabels.setting(l10n, setting.key);
     final options = setting.options;
+    final change = onChanged;
     final current = PrivacySettingsScreenLabels.value(l10n, setting);
     final defaultNote = setting.isDefault
         ? Text(l10n.privacyScreenDefault, style: TextStyle(color: colors.textSubtle, fontSize: 11))
@@ -230,7 +241,7 @@ class PrivacySettingRow extends StatelessWidget {
     if (setting.isBoolean) {
       return SwitchListTile(
         value: setting.isOn,
-        onChanged: (value) => onChanged(value ? 'true' : 'false'),
+        onChanged: change == null ? null : (value) => change(value ? 'true' : 'false'),
         title: Text(label, style: const TextStyle(fontSize: 14)),
         subtitle: defaultNote,
       );
@@ -262,9 +273,11 @@ class PrivacySettingRow extends StatelessWidget {
                 child: Text(PrivacySettingsScreenLabels.optionLabel(l10n, setting.kind, option)),
               ),
           ],
-          onChanged: (value) {
-            if (value != null) onChanged(value);
-          },
+          onChanged: change == null
+              ? null
+              : (value) {
+                  if (value != null) change(value);
+                },
         ),
       ),
     );
