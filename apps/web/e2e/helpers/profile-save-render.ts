@@ -53,6 +53,7 @@ export function observeProfileActionTransport(page: Page, origin: string) {
   let multipleActions = false;
   let responseSeen = false;
   let flightResponseSeen = false;
+  let successfulResponseSeen = false;
   let requestFinished = false;
   let requestFailed = false;
 
@@ -76,6 +77,7 @@ export function observeProfileActionTransport(page: Page, origin: string) {
   const responded = (response: Response) => {
     if (!action || response.request() !== action) return;
     responseSeen = true;
+    successfulResponseSeen = response.ok();
     flightResponseSeen =
       (response.headers()['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() ===
       'text/x-component';
@@ -99,6 +101,11 @@ export function observeProfileActionTransport(page: Page, origin: string) {
       flightResponseSeen,
       requestFinished,
       requestFailed,
+      terminalSuccessfulFlight:
+        successfulResponseSeen &&
+        flightResponseSeen &&
+        !multipleActions &&
+        requestFinished !== requestFailed,
     }),
     disconnect: () => {
       page.off('request', requested);
@@ -175,10 +182,7 @@ export async function observeProfileSaveRender(
             flags.observedSubmitBusy &&
             !flags.submitIdle &&
             !flags.observedReceipt &&
-            transportFlags.flightResponseSeen &&
-            transportFlags.requestFinished &&
-            !transportFlags.requestFailed &&
-            !transportFlags.multipleActions
+            transportFlags.terminalSuccessfulFlight
               ? await readProfileAfterLostReceipt(page, url.origin, expected)
               : null;
           writeFileSync(
