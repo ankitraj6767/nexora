@@ -7,10 +7,9 @@
 #   ecs-deploy.sh rollback --cluster C --state F
 #
 # deploy
-#   For each service: read the task definition it is running now, record it in the state file (one
-#   "<service> <task-definition-arn>" line, appended), register a new revision identical except for the
-#   service's own container image (<registry>/<namespace>/<service>:<tag>), and point the service at
-#   it. Then wait until every service has converged — see wait_for.
+#   For each service: read the task definition it is running now, register a new revision identical except for the
+#   service's own container image (<registry>/<namespace>/<service>:<tag>), record the prior revision
+#   in the state file, and then point the service at the new revision. Then wait until every service has converged — see wait_for.
 #
 #   Starting from the *running* revision rather than a template in the repository is deliberate:
 #   Terraform owns the task definition's shape (secrets, volumes, sizing), the pipeline owns only the
@@ -130,9 +129,6 @@ deploy() {
       --query 'services[0].taskDefinition' --output text)"
     [[ -n "$current" && "$current" != "None" ]] || die "${svc}: no such service in ${CLUSTER}"
 
-    # Recorded before anything changes, so a failure at any later point can be rolled back.
-    printf '%s %s\n' "$svc" "$current" >> "$STATE"
-
     image="${REGISTRY}/${NAMESPACE}/${svc}:${TAG}"
     aws ecs describe-task-definition --task-definition "$current" \
       --query taskDefinition --output json > "${work}/current.json"
@@ -154,6 +150,9 @@ deploy() {
       --query taskDefinition.taskDefinitionArn --output text)"
     echo "${svc}: ${current##*/} -> ${new##*/} (${image})"
 
+    # Record only before the service mutation is dispatched. Preparation failures
+    # leave this service untouched; an ambiguous update response still needs rollback.
+    printf '%s %s\n' "$svc" "$current" >> "$STATE"
     aws ecs update-service --cluster "$CLUSTER" --service "$svc" --task-definition "$new" > /dev/null
     printf '%s %s\n' "$svc" "$new" >> "$targets"
   done
