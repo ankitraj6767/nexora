@@ -1,4 +1,4 @@
-import { expect, test, type Route } from '@playwright/test';
+import { expect, test, type Request } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 
 function isLoopback(url: URL) {
@@ -27,6 +27,7 @@ test('a pending profile save offers a fresh own profile without submitting again
   const target = new URL(page.url());
   expect(isLoopback(target)).toBe(true);
   expect(target.pathname).toBe(route);
+  expect(target.search + target.hash).toBe('');
 
   const context = page.context();
   const initialPages = context.pages().length;
@@ -35,42 +36,92 @@ test('a pending profile save offers a fresh own profile without submitting again
   const name = page.getByLabel('Display name', { exact: true });
   await expect(ctrl).toHaveCount(0);
 
-  let release: () => void = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  // Both browser projects use Chromium. Pause the original browser request at the native
+  // response stage: route.fetch would instead create a second request outside the browser.
+  const session = await context.newCDPSession(page);
   let actionCount = 0;
-  let observeStatus: (status: number) => void = () => {};
-  const receivedStatus = new Promise<number>((resolve) => {
-    observeStatus = resolve;
-  });
-  const matches = (url: URL) => url.origin === target.origin && url.pathname === route;
-  const hold = async (intercepted: Route) => {
-    const request = intercepted.request();
-    if (request.method() !== 'POST' || !request.headers()['next-action']) {
-      await intercepted.fallback();
-      return;
+  let manualReads = 0;
+  let originalAction: string | undefined;
+  let responseHeld = false;
+  let interceptionEnabled = false;
+  let receipt: { status: number; flight: boolean; redirect: boolean } | undefined;
+  let fixtureFailed = false;
+  const observeRead = (request: Request) => {
+    if (
+      request.url() === target.href &&
+      request.method() === 'GET' &&
+      request.isNavigationRequest()
+    ) {
+      manualReads++;
     }
-    actionCount++;
-    if (actionCount !== 1) {
-      await intercepted.abort();
-      return;
-    }
-    // Deliver one real save to the synthetic API. Hold only its browser acknowledgement.
-    const response = await intercepted.fetch({ maxRetries: 0, maxRedirects: 0, timeout: 10_000 });
-    observeStatus(response.status());
-    await held;
-    await intercepted.fulfill({ response });
   };
-  await page.route(matches, hold);
+  context.on('request', observeRead);
+  session.on('Fetch.requestPaused', async (event) => {
+    const { requestId, request, responseStatusCode, responseErrorReason, responseHeaders } = event;
+    try {
+      if (request.url !== target.href || request.method !== 'POST') {
+        await session.send('Fetch.continueRequest', { requestId });
+        return;
+      }
+      const responseStage = responseStatusCode !== undefined || responseErrorReason !== undefined;
+      if (!responseStage) {
+        const isAction = Object.keys(request.headers).some(
+          (name) => name.toLowerCase() === 'next-action',
+        );
+        actionCount++;
+        if (!isAction || actionCount !== 1) {
+          fixtureFailed = true;
+          await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+          return;
+        }
+        originalAction = requestId;
+        await session.send('Fetch.continueRequest', { requestId, interceptResponse: true });
+        return;
+      }
+      if (requestId !== originalAction || responseErrorReason) {
+        fixtureFailed = true;
+        await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+        return;
+      }
+      const headers = responseHeaders ?? [];
+      receipt = {
+        status: responseStatusCode ?? 0,
+        flight: headers.some(
+          ({ name, value }) =>
+            name.toLowerCase() === 'content-type' &&
+            value.split(';', 1)[0]?.trim() === 'text/x-component',
+        ),
+        redirect: headers.some(({ name }) =>
+          ['location', 'x-action-redirect'].includes(name.toLowerCase()),
+        ),
+      };
+      if (receipt.status !== 200 || !receipt.flight || receipt.redirect) {
+        fixtureFailed = true;
+        await session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+        return;
+      }
+      responseHeld = true;
+    } catch {
+      fixtureFailed = true;
+    }
+  });
   try {
+    await session.send('Fetch.enable', {
+      patterns: [{ urlPattern: target.href, requestStage: 'Request' }],
+    });
+    interceptionEnabled = true;
     await name.fill(renamed);
     await page.getByRole('button', { name: 'Save changes' }).click();
+    const pending = page.getByRole('button', { name: 'Saving…', exact: true });
+    await expect(pending).toBeDisabled();
+    await expect
+      .poll(() => ({ receipt, fixtureFailed }))
+      .toEqual({ receipt: { status: 200, flight: true, redirect: false }, fixtureFailed: false });
     await expect(ctrl).toBeVisible();
-    expect(await receivedStatus).toBe(200);
-    await expect(page.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+    await expect(pending).toBeDisabled();
     await expect(page.getByText('Saved.', { exact: true })).toHaveCount(0);
     expect(context.pages()).toHaveLength(initialPages);
+    expect(manualReads).toBe(0);
     expect(actionCount).toBe(1);
     await expect(ctrl).toHaveAttribute('href', route);
     await expect(ctrl).toHaveAttribute('target', '_blank');
@@ -83,13 +134,26 @@ test('a pending profile save offers a fresh own profile without submitting again
       await expect(fresh.getByLabel('Display name', { exact: true })).toHaveValue(renamed);
       await expect(page).toHaveURL(target.href);
       await expect(name).toHaveValue(renamed);
-      await expect(page.getByRole('button', { name: 'Saving…' })).toBeDisabled();
+      await expect(pending).toBeDisabled();
+      await expect(page.getByText('Saved.', { exact: true })).toHaveCount(0);
       expect(actionCount).toBe(1);
+      expect(manualReads).toBe(1);
+      expect(fixtureFailed).toBe(false);
     } finally {
       await fresh.close();
     }
   } finally {
-    release();
-    await page.unroute(matches, hold);
+    context.off('request', observeRead);
+    try {
+      if (responseHeld && originalAction !== undefined) {
+        await session.send('Fetch.continueResponse', { requestId: originalAction });
+      }
+    } finally {
+      try {
+        if (interceptionEnabled) await session.send('Fetch.disable');
+      } finally {
+        await session.detach();
+      }
+    }
   }
 });
