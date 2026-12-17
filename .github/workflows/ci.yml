@@ -405,9 +405,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-client redis-tools
 
-      - name: Build
-        # Retry only the verified Maven Central install-plugin POM rate limit.
-        run: bash scripts/ci-build-staff-console-backend.sh
+      - name: Build the current reactor applications
+        # Keep all phases through verify; neither runtime resolves local Maven snapshots anymore.
+        run: |
+          set -euo pipefail
+          (cd backend && mvn -B --no-transfer-progress -pl api,realtime -am verify -DskipTests)
+          python3 scripts/ci-verify-reactor-jars.py
 
       - name: Start the API
         # Flyway applies all migrations at boot, then Hibernate validates every
@@ -415,7 +418,7 @@ jobs:
         # migration fails this step, which is the check working.
         run: |
           cd backend/api
-          nohup mvn -B --no-transfer-progress spring-boot:run > /tmp/boot.log 2>&1 &
+          nohup java -jar "$NEXORA_VERIFY_API_JAR" > /tmp/boot.log 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
@@ -450,7 +453,7 @@ jobs:
         run: |
           node -e 'if (typeof WebSocket !== "function") process.exit(1)'
           cd backend
-          nohup mvn -B --no-transfer-progress -pl realtime spring-boot:run > /tmp/realtime.log 2>&1 &
+          nohup java -jar "$NEXORA_VERIFY_REALTIME_JAR" > /tmp/realtime.log 2>&1 &
           echo "waiting for the realtime gateway to become healthy"
           for i in $(seq 1 90); do
             code="$(curl --silent --noproxy '*' --output /dev/null --write-out '%{http_code}' \
