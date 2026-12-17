@@ -80,15 +80,32 @@ const FIELDS = [
   hint: MessageKey | null;
 }[];
 
-function SaveButton() {
+function ProfileSaveControls({ handle }: { handle: string }) {
   const t = useT();
   const { pending } = useFormStatus();
   return (
-    <button type="submit" className="nx-btn-primary px-20" disabled={pending}>
-      <span aria-live="polite">
-        {pending ? t('common.saving') : t('privacySettings.saveChanges')}
-      </span>
-    </button>
+    <>
+      <div className="flex items-center gap-8">
+        <button type="submit" className="nx-btn-primary px-20" disabled={pending}>
+          <span aria-live="polite">
+            {pending ? t('common.saving') : t('privacySettings.saveChanges')}
+          </span>
+        </button>
+        {handle ? (
+          <Link href={`/u/${handle}`} className="nx-btn-secondary">
+            {t('notifications.viewProfile')}
+          </Link>
+        ) : null}
+      </div>
+      <a
+        href="/settings/profile"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="nx-focusable inline-block rounded-sm text-sm underline"
+      >
+        {t('settings.profilePage.checkSavedProfile')}
+      </a>
+    </>
   );
 }
 
@@ -318,14 +335,7 @@ export function ProfileForm(props: {
         </p>
       ) : null}
 
-      <div className="flex items-center gap-8">
-        <SaveButton />
-        {props.handle ? (
-          <Link href={`/u/${props.handle}`} className="nx-btn-secondary">
-            {t('notifications.viewProfile')}
-          </Link>
-        ) : null}
-      </div>
+      <ProfileSaveControls handle={props.handle} />
     </form>
   );
 }
