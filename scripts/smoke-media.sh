@@ -179,7 +179,15 @@ check "arbitrary type refused" 415 "$code" "$(body)"
 
 code="$(request POST /api/v1/media/tickets \
     '{"contentType":"image/heic","byteSize":1024}' "$TOKEN_A")"
-check "HEIC refused (no decoder, so refuse before the upload)" 415 "$code" "$(body)"
+check "HEIC ticket issued (decoded after upload, like JPEG)" 201 "$code" "$(body)"
+
+code="$(request POST /api/v1/media/tickets \
+    '{"contentType":"image/webp","byteSize":1024}' "$TOKEN_A")"
+check "WebP ticket issued" 201 "$code" "$(body)"
+
+code="$(request POST /api/v1/media/tickets \
+    '{"contentType":"image/avif","byteSize":1024}' "$TOKEN_A")"
+check "AVIF ticket issued" 201 "$code" "$(body)"
 
 # Video is accepted exactly when the API has a transcoder (meta/config says which); otherwise 501, never a
 # PROCESSING asset that can never finish.

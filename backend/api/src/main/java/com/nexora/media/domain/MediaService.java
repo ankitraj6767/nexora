@@ -763,6 +763,7 @@ public class MediaService implements MediaAccess {
             case "image/png" -> "png";
             case "image/webp" -> "webp";
             case "image/heic" -> "heic";
+            case "image/heif" -> "heif";
             case "image/avif" -> "avif";
             case "image/gif" -> "gif";
             case "video/mp4" -> "mp4";

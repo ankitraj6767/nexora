@@ -36,6 +36,19 @@
             <artifactId>webauthn4j-core</artifactId>
         </dependency>
 
+        <!--
+          Pure-Java WebP decode. A stock JDK cannot read WebP, and the ImageIO plugin is what lets
+          ImageProcessor probe a WebP header (the decompression-bomb check) without shelling out.
+          HEIC and AVIF still go through ffmpeg / libheif: there is no comparable pure-Java decoder
+          we would trust with hostile bytes. Pinned: a silent bump of an ImageIO plugin is a
+          decoder change on the upload path.
+        -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>3.12.0</version>
+        </dependency>
+
         <!-- Integration tests run against real PostgreSQL and Redis. No H2, no embedded Redis:
              they diverge exactly where we depend on Postgres (tsvector, partitioning,
              FOR UPDATE SKIP LOCKED). See docs/testing/TEST_STRATEGY.md section 14 rule 5. -->

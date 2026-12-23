@@ -392,14 +392,17 @@ nexora:
     # SVG is absent deliberately: it is a script container. Any SVG that enters the
     # system is rasterised (THREAT_MODEL.md section 7.11).
     #
-    # WebP, HEIC and AVIF are also absent, and for a different reason: a stock JDK has
-    # no decoder for them, so ImageProcessor cannot derive a rendition ladder. Listing
-    # them would accept an iPhone HEIC upload, spend the user's data allowance, and then
-    # park the asset in FAILED. Refusing at the ticket is the honest failure. Adding them
-    # is a decoder dependency (imageio-webp / libheif binding), not a code change.
+    # WebP is decoded in-process (TwelveMonkeys). HEIC/HEIF and AVIF are rasterised by
+    # the ffmpeg already bundled in the API and workers images (BtbN GPL builds open
+    # both containers), with heif-convert as a fallback on hosts whose ffmpeg cannot.
+    # Renditions are still re-encoded JPEG/PNG; the original container is never served.
     allowed-image-types:
       - image/jpeg
       - image/png
+      - image/webp
+      - image/heic
+      - image/heif
+      - image/avif
     # Declared so the size ceiling and the kind mapping exist, but POST /media/tickets
     # returns 501 for all three: there is no transcoder, and accepting a video upload to
     # leave it PROCESSING forever would present a missing feature as a slow one.

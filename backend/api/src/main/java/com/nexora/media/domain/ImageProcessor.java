@@ -41,15 +41,32 @@ import java.util.List;
  * ignored EXIF orientation tag shows every phone photo rotated ninety degrees.
  *
  * <h2>Formats</h2>
- * JPEG, PNG and GIF, because those are what a stock JDK can actually decode. WebP, HEIC and AVIF are absent
- * from the allow-list rather than accepted-and-failed: an iPhone HEIC upload that consistently ends in
- * {@code FAILED} is worse than one refused up front, because the user pays for the upload first. Adding them
- * is a decoder dependency, not a code change here.
+ * JPEG, PNG and GIF are read by the JDK. WebP is read by the TwelveMonkeys ImageIO plugin. HEIC and AVIF
+ * are rasterised to PNG by {@link ForeignImageDecoder} (ffmpeg in the API/workers images, with
+ * {@code heif-convert} as a fallback) and then enter the same pipeline. Every accepted upload is still
+ * probed from its header before pixels are allocated, and every rendition is still re-encoded from those
+ * pixels.
  */
 @Component
 public class ImageProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(ImageProcessor.class);
+
+    static {
+        // Spring Boot's nested classloader does not always pick up ImageIO plugins from the
+        // application jar. Scanning once at class-load makes the WebP reader available to probe().
+        ImageIO.scanForPlugins();
+    }
+
+    private final ForeignImageDecoder foreignImages;
+
+    public ImageProcessor() {
+        this(new ForeignImageDecoder());
+    }
+
+    ImageProcessor(ForeignImageDecoder foreignImages) {
+        this.foreignImages = foreignImages;
+    }
 
     /**
      * Pixel-count ceiling, matching the {@code media_asset_dimensions_sane} check constraint.
@@ -85,6 +102,9 @@ public class ImageProcessor {
                 // The declared content type is irrelevant here: what matters is whether the *bytes* are an
                 // image we can decode. A file called .jpg containing HTML fails at exactly this point, which
                 // is the check that makes the content-type pin meaningful rather than cosmetic.
+                if (ForeignImageDecoder.claims(bytes)) {
+                    return acceptProbe(foreignImages.probe(bytes));
+                }
                 throw new UnsupportedImageException("UNDECODABLE",
                         "No decoder for the supplied bytes (declared " + contentType + ")");
             }
@@ -96,16 +116,7 @@ public class ImageProcessor {
                 int height = reader.getHeight(0);
                 int frames = countFrames(reader);
 
-                if (width <= 0 || height <= 0 || width > MAX_EDGE || height > MAX_EDGE) {
-                    throw new UnsupportedImageException("DIMENSIONS_REJECTED",
-                            "Dimensions %dx%d are outside the accepted range".formatted(width, height));
-                }
-                if ((long) width * height > MAX_PIXELS) {
-                    throw new UnsupportedImageException("DIMENSIONS_REJECTED",
-                            "%dx%d exceeds the %d pixel ceiling".formatted(width, height, MAX_PIXELS));
-                }
-
-                return new Probe(width, height, reader.getFormatName(), frames);
+                return acceptProbe(new Probe(width, height, reader.getFormatName(), frames));
             } finally {
                 reader.dispose();
             }
@@ -200,13 +211,32 @@ public class ImageProcessor {
 
     // ------------------------------------------------------------------ internals
 
-    private static BufferedImage decode(byte[] bytes) {
+    private Probe acceptProbe(Probe probe) {
+        int width = probe.width();
+        int height = probe.height();
+        if (width <= 0 || height <= 0 || width > MAX_EDGE || height > MAX_EDGE) {
+            throw new UnsupportedImageException("DIMENSIONS_REJECTED",
+                    "Dimensions %dx%d are outside the accepted range".formatted(width, height));
+        }
+        if ((long) width * height > MAX_PIXELS) {
+            throw new UnsupportedImageException("DIMENSIONS_REJECTED",
+                    "%dx%d exceeds the %d pixel ceiling".formatted(width, height, MAX_PIXELS));
+        }
+        return probe;
+    }
+
+    private BufferedImage decode(byte[] bytes) {
         try {
             BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
+            if (image == null && ForeignImageDecoder.claims(bytes)) {
+                image = ImageIO.read(new ByteArrayInputStream(foreignImages.toPng(bytes)));
+            }
             if (image == null) {
                 throw new UnsupportedImageException("UNDECODABLE", "Decoder returned no image");
             }
             return image;
+        } catch (UnsupportedImageException e) {
+            throw e;
         } catch (IOException e) {
             throw new UnsupportedImageException("UNDECODABLE", "Decode failed");
         } catch (OutOfMemoryError e) {
