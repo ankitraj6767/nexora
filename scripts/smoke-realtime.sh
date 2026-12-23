@@ -398,10 +398,9 @@ JSON
 )"
 check "one's own notification channel is permitted" 0 "$?" "$(wsresult)"
 
-# The communities module does not exist, so there is no membership to check and the
-# channel is refused rather than silently accepted. Asserted so that building communities
-# has to revisit it — an accepted-but-never-delivered channel is indistinguishable from a
-# working one with no traffic.
+# A community channel whose id is not a community this account belongs to is refused.
+# Using a conversation id here is deliberate: a well-formed UUID that is not a community
+# the caller is in must close 4403, the same as a community that does not exist.
 ws "$(cat <<JSON
 {"url":"$WS_URL","steps":[
   {"send":{"t":"AUTH","token":"$TOKEN_A"}},
@@ -411,7 +410,40 @@ ws "$(cat <<JSON
 ]}
 JSON
 )" >/dev/null
-check "a community channel is refused (no module to ask)" 4403 "$(ws_close_code)" "$(wsresult)"
+check "a community channel is refused for a non-member" 4403 "$(ws_close_code)" "$(wsresult)"
+
+# Membership is the grant. A creates a community, A may subscribe, B may not.
+nexora_clear_rate_limits
+code="$(request POST /api/v1/communities "$(cat <<JSON
+{"slug":"rt-${SUFFIX}","name":"Realtime ${SUFFIX}",
+ "description":"Realtime membership check.","visibility":"PUBLIC",
+ "category":"general","approvalRequired":false,"memberInviteEnabled":true}
+JSON
+)" "$TOKEN_A")"
+check "A creates a community for the subscription check" 201 "$code" "$(body)"
+COMMUNITY="$(json id <<<"$(body)")"
+
+ws "$(cat <<JSON
+{"url":"$WS_URL","steps":[
+  {"send":{"t":"AUTH","token":"$TOKEN_A"}},
+  {"await":"READY","timeoutMs":5000},
+  {"send":{"t":"SUB","ch":"community:$COMMUNITY"}},
+  {"await":"SUBBED","timeoutMs":5000}
+]}
+JSON
+)"
+check "a community member may subscribe" 0 "$?" "$(wsresult)"
+
+ws "$(cat <<JSON
+{"url":"$WS_URL","steps":[
+  {"send":{"t":"AUTH","token":"$TOKEN_B"}},
+  {"await":"READY","timeoutMs":5000},
+  {"send":{"t":"SUB","ch":"community:$COMMUNITY"}},
+  {"awaitClose":true,"timeoutMs":8000}
+]}
+JSON
+)" >/dev/null
+check "a non-member cannot subscribe to that community" 4403 "$(ws_close_code)" "$(wsresult)"
 
 ws "$(cat <<JSON
 {"url":"$WS_URL","steps":[

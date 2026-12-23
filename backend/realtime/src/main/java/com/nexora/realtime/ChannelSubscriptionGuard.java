@@ -1,5 +1,6 @@
 package com.nexora.realtime;
 
+import com.nexora.communities.api.CommunityAccess;
 import com.nexora.messaging.domain.ConversationMembership;
 import com.nexora.messaging.domain.PresenceService;
 import com.nexora.platform.realtime.RealtimeChannel;
@@ -21,7 +22,8 @@ import java.util.Map;
  *
  * <h2>It delegates rather than deciding</h2>
  * Every answer comes from the module that owns the question — {@link ConversationMembership} for
- * conversations, {@link PresenceService} for presence. Reimplementing a membership check here would create a
+ * conversations, {@link PresenceService} for presence, {@link CommunityAccess} for communities.
+ * Reimplementing a membership check here would create a
  * second gate that can disagree with the first, and the whole reason {@code ConversationMembership} exists as a
  * component is that the same check in five places became five checks in five states.
  *
@@ -40,10 +42,13 @@ public class ChannelSubscriptionGuard {
 
     private final ConversationMembership membership;
     private final PresenceService presence;
+    private final CommunityAccess communities;
 
-    public ChannelSubscriptionGuard(ConversationMembership membership, PresenceService presence) {
+    public ChannelSubscriptionGuard(ConversationMembership membership, PresenceService presence,
+                                    CommunityAccess communities) {
         this.membership = membership;
         this.presence = presence;
+        this.communities = communities;
     }
 
     /**
@@ -120,21 +125,24 @@ public class ChannelSubscriptionGuard {
     }
 
     /**
-     * Refused, always, because there is nothing to ask.
+     * Community membership, via {@link CommunityAccess}.
      *
-     * <p>The {@code community:} namespace is in the architecture document and the {@code communities} module
-     * does not exist yet — there are no membership rows, so there is no gate to consult. The options were to
-     * permit it (an ungated broadcast channel keyed by any UUID, which is the covert-channel hole
-     * {@link RealtimeChannel} exists to prevent), to drop the namespace from the protocol, or to refuse it and
-     * say why. Refusing keeps the wire contract stable for the client that will eventually use it, and a
-     * subscription that returns {@code 4403} is unambiguous.
+     * <p>The grant is active membership ({@code IsCommunityMember}), not "may this viewer read the
+     * community over HTTP". A {@code PUBLIC} community is world-readable and is not a world-subscribable
+     * broadcast: attaching to {@code community:{id}} is closer to joining the room than to reading a
+     * public page. Banned accounts are refused by the same port. A missing community, a non-member and
+     * a banned member all return {@code false}, and the gateway closes {@code 4403} with no detail.
      *
-     * <p>Deliberately not silently accepted-and-never-delivered: a client cannot tell that apart from a
-     * working subscription with no activity, which is the failure mode that gets discovered in production.
+     * <p>Blocking between two members does not revoke either membership, so it is not a subscribe-time
+     * check here. Delivery of community activity, once it is published, re-reads through the same
+     * content gates the REST path uses.
      */
     private boolean permitsCommunity(NexoraPrincipal actor, RealtimeChannel channel) {
-        log.debug("Refusing {} for {}: the communities module does not exist, so membership cannot be checked",
-                channel, actor.userId());
-        return false;
+        try {
+            return communities.canSubscribeRealtime(channel.id(), actor.userId());
+        } catch (RuntimeException e) {
+            log.warn("Community subscription check failed for {}: {}", channel, e.toString());
+            return false;
+        }
     }
 }

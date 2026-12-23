@@ -47,15 +47,12 @@ class RealtimeChannelTest {
         }
 
         /**
-         * Parsed, even though {@code ChannelSubscriptionGuard} refuses every community subscription today.
-         *
-         * <p>The two are separate on purpose: the name is well-formed and the authorisation is unavailable
-         * because the {@code communities} module does not exist. Conflating them — refusing to parse — would
-         * mean a client got {@code 4400 malformed} for a name that is in the published protocol, and would
-         * hide the real reason.
+         * Parsed independently of authorisation. A well-formed {@code community:} name is in the published
+         * protocol; whether this session may subscribe is {@code ChannelSubscriptionGuard}'s question, and
+         * conflating the two would answer {@code 4400 malformed} for a name the protocol accepts.
          */
         @Test
-        void parsesACommunityChannelEvenThoughSubscribingToOneIsRefused() {
+        void parsesACommunityChannel() {
             assertThat(RealtimeChannel.parse("community:" + ID))
                     .contains(new RealtimeChannel(RealtimeChannel.Kind.COMMUNITY, ID));
         }

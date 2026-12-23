@@ -138,6 +138,18 @@ public interface CommunityAccess {
     boolean isBanned(UUID communityId, UUID userId);
 
     /**
+     * Whether this account may attach to the community's realtime channel ({@code community:{id}}).
+     *
+     * <p>The grant is active membership, matching {@code IsCommunityMember} on the WebSocket
+     * subscription in {@code RBAC_MATRIX.md}. Visibility still decides the REST read of a
+     * {@code PUBLIC} community; the live channel is members-only, the same way writing is.
+     * A banned account is refused even if a stale membership row were present. A missing or
+     * deleted community answers {@code false} rather than throwing, so a subscription refusal
+     * looks the same as a refusal for a community that does not exist.
+     */
+    boolean canSubscribeRealtime(UUID communityId, UUID userId);
+
+    /**
      * The facts other modules may see.
      *
      * @param quarantined set when staff have quarantined the community. Callers must treat it as

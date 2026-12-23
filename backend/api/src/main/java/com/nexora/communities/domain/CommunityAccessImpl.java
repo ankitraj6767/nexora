@@ -162,6 +162,30 @@ public class CommunityAccessImpl implements CommunityAccess {
     /**
      * {@inheritDoc}
      *
+     * <p>Membership is the grant. {@link #canReadContent} is deliberately not consulted: a
+     * non-member of a {@code PUBLIC} community may read its posts over HTTP and still must not
+     * attach to the live channel, which is what {@code IsCommunityMember} requires. Ban is
+     * checked separately so a banned account cannot keep a subscription by racing a stale
+     * membership row.
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public boolean canSubscribeRealtime(UUID communityId, UUID userId) {
+        if (communityId == null || userId == null) {
+            return false;
+        }
+        if (communities.findActiveById(communityId).isEmpty()) {
+            return false;
+        }
+        if (isBanned(communityId, userId)) {
+            return false;
+        }
+        return isActiveMember(communityId, userId);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
      * <p>Not {@code readOnly}, unlike every other method here — this is the port's one write. It deliberately
      * does not verify that the community exists or that the caller may write to it: the caller has already
      * created a post in it, which required both. A second check here would be a second implementation of the
