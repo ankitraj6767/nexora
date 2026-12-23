@@ -55,8 +55,8 @@ class ImageProcessorTest {
     void webpIsProbedDecodedAndReencoded() throws Exception {
         byte[] webp = webpBytes();
         ImageProcessor.Probe probe = processor.probe(webp, "image/webp");
-        assertThat(probe.width()).isEqualTo(64);
-        assertThat(probe.height()).isEqualTo(48);
+        assertThat(probe.width()).isEqualTo(32);
+        assertThat(probe.height()).isEqualTo(24);
 
         List<ImageProcessor.Rendition> ladder = processor.deriveRenditions(webp, probe);
         assertThat(ladder).isNotEmpty();
@@ -120,24 +120,16 @@ class ImageProcessorTest {
         assertThat(ForeignImageDecoder.claims(encode("png", 8, 8, false))).isFalse();
         // Declared as JPEG, bytes are WebP: the bytes win, which is the same rule JPEG already uses.
         ImageProcessor.Probe probe = processor.probe(webp, "image/jpeg");
-        assertThat(probe.width()).isEqualTo(64);
+        assertThat(probe.width()).isEqualTo(32);
     }
 
     private byte[] webpBytes() throws Exception {
-        ImageIO.scanForPlugins();
-        BufferedImage image = new BufferedImage(64, 48, BufferedImage.TYPE_INT_RGB);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        if (ImageIO.write(image, "webp", out) && out.size() > 0) {
-            return out.toByteArray();
+        try (var in = ImageProcessorTest.class.getResourceAsStream("/media/tiny.webp")) {
+            if (in != null) {
+                return in.readAllBytes();
+            }
         }
-        Path png = temp.resolve("src.png");
-        Files.write(png, encode("png", 64, 48, false));
-        Path webp = temp.resolve("src.webp");
-        if (runOk(List.of(ffmpeg(), "-y", "-hide_banner", "-loglevel", "error",
-                "-i", png.toString(), webp.toString())) && Files.size(webp) > 0) {
-            return Files.readAllBytes(webp);
-        }
-        throw new AssertionError("could not produce a WebP fixture");
+        throw new AssertionError("missing classpath fixture /media/tiny.webp");
     }
 
     private byte[] avifBytes() throws Exception {

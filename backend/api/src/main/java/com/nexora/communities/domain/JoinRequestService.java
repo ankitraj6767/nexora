@@ -11,6 +11,8 @@ import com.nexora.platform.pagination.Page;
 import com.nexora.platform.pagination.PageRequest;
 import com.nexora.platform.pagination.SignedCursor;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
@@ -55,6 +57,7 @@ public class JoinRequestService {
     private final CommunityModerationLog moderationLog;
     private final SignedCursor cursors;
     private final NexoraProperties.Limits limits;
+    private final PrivacyDecisionService privacy;
     private final Clock clock;
 
     public JoinRequestService(JoinRequestRepository joinRequests,
@@ -64,6 +67,7 @@ public class JoinRequestService {
                              CommunityModerationLog moderationLog,
                              SignedCursor cursors,
                              NexoraProperties properties,
+                             PrivacyDecisionService privacy,
                              Clock clock) {
         this.joinRequests = joinRequests;
         this.authority = authority;
@@ -72,6 +76,7 @@ public class JoinRequestService {
         this.moderationLog = moderationLog;
         this.cursors = cursors;
         this.limits = properties.limits();
+        this.privacy = privacy;
         this.clock = clock;
     }
 
@@ -114,8 +119,21 @@ public class JoinRequestService {
             nextCursor = cursors.encode(Cursor.ofInstant(last.getCreatedAt(), last.getId(),
                     viewerId, ENDPOINT_QUEUE, filterHash, clock.instant()));
         }
-        return Page.of(projector.projectJoinRequests(page, true), nextCursor,
+        return Page.of(projector.projectJoinRequests(withoutBlocked(actor, page), true), nextCursor,
                 joinRequests.countPending(communityId));
+    }
+
+    private List<JoinRequestEntity> withoutBlocked(NexoraPrincipal actor, List<JoinRequestEntity> page) {
+        if (page.isEmpty()) {
+            return page;
+        }
+        java.util.Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(actor,
+                page.stream().map(JoinRequestEntity::getUserId).toList());
+        return page.stream().filter(row -> {
+            PrivacyDecision decision = decisions.get(row.getUserId());
+            return decision == null || decision.isAllowed()
+                    || decision.rule() != PrivacyDecision.Rule.BLOCK;
+        }).toList();
     }
 
     /**
@@ -150,6 +168,7 @@ public class JoinRequestService {
     public void approve(NexoraPrincipal actor, UUID communityId, UUID requestId) {
         CommunityAuthority.Resolved resolved = authority.requireModerator(actor, communityId);
         JoinRequestEntity request = requirePendingInCommunity(communityId, requestId);
+        refuseIfBlocked(actor, request.getUserId());
 
         authority.refuseIfBanned(communityId, request.getUserId());
 
@@ -182,6 +201,7 @@ public class JoinRequestService {
     public void deny(NexoraPrincipal actor, UUID communityId, UUID requestId, String reason) {
         authority.requireModerator(actor, communityId);
         JoinRequestEntity request = requirePendingInCommunity(communityId, requestId);
+        refuseIfBlocked(actor, request.getUserId());
 
         request.deny(actor.userId(), clock.instant());
         joinRequests.save(request);
@@ -221,6 +241,17 @@ public class JoinRequestService {
      * of community A could decide community B's request by passing B's request id to A's endpoint — the
      * permission check passes, because they really are a moderator, just not of the community that owns the row.
      */
+    /**
+     * A moderator in a block with the applicant cannot decide the request. Same {@code 404} a missing
+     * request gets, so the refusal does not confirm the block ({@code PRIVACY_MODEL.md} §4.1).
+     */
+    private void refuseIfBlocked(NexoraPrincipal actor, UUID applicantId) {
+        PrivacyDecision decision = privacy.canCompleteMutualAction(actor, applicantId);
+        if (decision.isDenied() && decision.rule() == PrivacyDecision.Rule.BLOCK) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
+    }
+
     private JoinRequestEntity requirePendingInCommunity(UUID communityId, UUID requestId) {
         return joinRequests.findById(requestId)
                 .filter(request -> request.getCommunityId().equals(communityId))

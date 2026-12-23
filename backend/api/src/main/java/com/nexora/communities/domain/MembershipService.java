@@ -203,8 +203,25 @@ public class MembershipService {
             nextCursor = cursors.encode(Cursor.ofInstant(last.getJoinedAt(), last.getUserId(),
                     viewerId, ENDPOINT_ROSTER, filterHash, clock.instant()));
         }
-        return Page.of(projector.projectMembers(page), nextCursor,
+        // PRIVACY_MODEL.md §4.1: a blocked pair are absent from each other's member list. The count is
+        // unchanged — shrinking it would leak that somebody on this page is hidden. Cursor advances from
+        // the last fetched membership row, not the last rendered one, so a page whose tail was withheld
+        // still moves forward.
+        return Page.of(projector.projectMembers(withoutBlocked(actor, page)), nextCursor,
                 resolved.community().getMemberCount());
+    }
+
+    private List<MembershipEntity> withoutBlocked(NexoraPrincipal actor, List<MembershipEntity> page) {
+        if (actor == null || actor.isAnonymous() || page.isEmpty()) {
+            return page;
+        }
+        java.util.Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(actor,
+                page.stream().map(MembershipEntity::getUserId).toList());
+        return page.stream().filter(row -> {
+            PrivacyDecision decision = decisions.get(row.getUserId());
+            return decision == null || decision.isAllowed()
+                    || decision.rule() != PrivacyDecision.Rule.BLOCK;
+        }).toList();
     }
 
     // ------------------------------------------------------------------ roles

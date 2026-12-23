@@ -9,6 +9,8 @@ import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Limit;
@@ -50,6 +52,7 @@ public class CommunityContentService {
     private final CommunityAuthority authority;
     private final CommunityProjector projector;
     private final CommunityModerationLog moderationLog;
+    private final PrivacyDecisionService privacy;
     private final Clock clock;
 
     public CommunityContentService(RuleRepository rules,
@@ -58,6 +61,7 @@ public class CommunityContentService {
                                   CommunityAuthority authority,
                                   CommunityProjector projector,
                                   CommunityModerationLog moderationLog,
+                                  PrivacyDecisionService privacy,
                                   Clock clock) {
         this.rules = rules;
         this.announcements = announcements;
@@ -65,6 +69,7 @@ public class CommunityContentService {
         this.authority = authority;
         this.projector = projector;
         this.moderationLog = moderationLog;
+        this.privacy = privacy;
         this.clock = clock;
     }
 
@@ -185,8 +190,17 @@ public class CommunityContentService {
         resolved.requireContentAccess();
 
         int size = Math.min(limit == null || limit <= 0 ? 20 : limit, AnnouncementEntity.MAX_PER_COMMUNITY);
-        return projector.projectAnnouncements(
-                announcements.findForCommunity(communityId, null, null, Limit.of(size)));
+        List<AnnouncementEntity> rows = announcements.findForCommunity(communityId, null, null, Limit.of(size));
+        if (actor != null && !actor.isAnonymous() && !rows.isEmpty()) {
+            java.util.Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(actor,
+                    rows.stream().map(AnnouncementEntity::getCreatedBy).toList());
+            rows = rows.stream().filter(row -> {
+                PrivacyDecision decision = decisions.get(row.getCreatedBy());
+                return decision == null || decision.isAllowed()
+                        || decision.rule() != PrivacyDecision.Rule.BLOCK;
+            }).toList();
+        }
+        return projector.projectAnnouncements(rows);
     }
 
     /**

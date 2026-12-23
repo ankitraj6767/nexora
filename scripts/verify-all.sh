@@ -204,6 +204,9 @@ run discovery bash "$REPO_ROOT/scripts/smoke-discovery.sh" "$BASE" "$APP_LOG"
 # dependency it relies on (its assertions are all about its own fixtures) but a leftover-heavy
 # database makes its datasets non-trivial, which is the state worth exercising.
 run export  bash "$REPO_ROOT/scripts/smoke-export.sh"  "$BASE" "$APP_LOG"
+# Deletion request, session revocation and grace-period cancel. Full erasure is a
+# 30-day saga and is covered by the erasure unit tests rather than waited out here.
+run deletion bash "$REPO_ROOT/scripts/smoke-deletion.sh" "$BASE" "$APP_LOG"
 # Moderation before messaging, and the order is load-bearing in both directions.
 #
 # It grants staff roles directly in the database and clears the principal cache to make
