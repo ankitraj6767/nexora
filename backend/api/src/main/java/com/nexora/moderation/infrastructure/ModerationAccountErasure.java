@@ -54,9 +54,9 @@ public class ModerationAccountErasure implements AccountErasure {
      * the patience of somebody trying to reset their record — and long enough to defend a decision if it is
      * challenged. Not indefinite, because "forever" is not a retention period, it is the absence of one.
      *
-     * <p>Nothing enforces this today: no sweep deletes moderation rows five years after a deletion. The date
-     * returned to the person is therefore a stated commitment rather than a scheduled job, and saying so is the
-     * point of this comment. Recorded in {@code TODO.md}.
+     * <p>{@code ModerationRetentionWorker} deletes these rows once the tombstone is five years old, and
+     * earlier only when the ordinary case clocks in {@code PRIVACY_MODEL.md} §7 have also elapsed and the
+     * five-year post-deletion hold has passed.
      */
     private static final int ENFORCEMENT_RETENTION_YEARS = 5;
 

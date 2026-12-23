@@ -6,7 +6,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -40,13 +39,10 @@ public class PrivacyAccountErasure implements AccountErasure {
     /**
      * How long the consent ledger survives an erasure.
      *
-     * <p>Twelve months. Long enough to answer a complaint about processing that happened before the deletion,
-     * short enough that it is a retention period rather than a permanent copy. Nothing in the schema enforces
-     * this — {@code privacy_consent_record} has no expiry column — so the sweep that honours it does not exist
-     * yet, and the date returned to the person is a commitment we have made and not yet automated. Recorded in
-     * {@code TODO.md}.
+     * <p>Five years, matching {@code PRIVACY_MODEL.md} §7 ("5 years after withdrawal").
+     * {@code ConsentRetentionWorker} deletes the ledger once the tombstone is that old.
      */
-    private static final int CONSENT_RETENTION_MONTHS = 12;
+    private static final int CONSENT_RETENTION_YEARS = 5;
 
     private final TableEraser eraser;
     private final Clock clock;
@@ -95,8 +91,9 @@ public class PrivacyAccountErasure implements AccountErasure {
                 "Your consent history (%d record%s)".formatted(
                         consentRows, consentRows == 1 ? "" : "s"),
                 "It is our record of the permissions you gave us and when. We keep it for "
-                        + CONSENT_RETENTION_MONTHS + " months so we can answer questions about how your data "
+                        + CONSENT_RETENTION_YEARS + " years so we can answer questions about how your data "
                         + "was used before you asked us to delete it.",
-                clock.instant().plus(CONSENT_RETENTION_MONTHS * 30L, ChronoUnit.DAYS))));
+                clock.instant().atZone(java.time.ZoneOffset.UTC)
+                        .plusYears(CONSENT_RETENTION_YEARS).toInstant())));
     }
 }
