@@ -11,6 +11,7 @@ import type {
   MessageView,
 } from '@/lib/types';
 import type { ActionResult } from '../actions';
+import { messageDraftScope } from './new/message-draft-scope';
 
 /**
  * Messaging mutations.
@@ -271,7 +272,15 @@ export async function startTyping(conversationId: string): Promise<void> {
  * `redirect` throws by design in Next, so it is called after the try/catch rather than inside it —
  * inside, the catch would swallow the redirect signal and report a failure for a call that succeeded.
  */
-export async function openDirect(userId: string): Promise<ActionResult> {
+export async function openDirect(userId: string, expectedViewerId?: string): Promise<ActionResult> {
+  if (expectedViewerId !== undefined) {
+    const scope = await messageDraftScope(expectedViewerId);
+    if (scope !== 'current')
+      return {
+        ok: false,
+        code: scope === 'changed' ? 'DRAFT_SCOPE_CHANGED' : 'DRAFT_SCOPE_UNAVAILABLE',
+      };
+  }
   let conversationId: string;
   try {
     const conversation = await api<ConversationView>('/api/v1/conversations/direct', {
@@ -297,6 +306,7 @@ export async function openDirect(userId: string): Promise<ActionResult> {
 export async function createGroup(
   title: string,
   memberIds: string[],
+  expectedViewerId: string,
 ): Promise<ActionResult & { conversationId?: string; omittedMembers?: number }> {
   const trimmed = title.trim();
   if (trimmed === '') {
@@ -306,6 +316,12 @@ export async function createGroup(
     return { ok: false, error: 'Choose at least one person to add.' };
   }
 
+  const scope = await messageDraftScope(expectedViewerId);
+  if (scope !== 'current')
+    return {
+      ok: false,
+      code: scope === 'changed' ? 'DRAFT_SCOPE_CHANGED' : 'DRAFT_SCOPE_UNAVAILABLE',
+    };
   const unconfirmed = { ok: false, code: 'GROUP_CREATION_UNCONFIRMED' } as const;
   try {
     const created = await api<GroupCreated>('/api/v1/conversations/group', {

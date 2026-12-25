@@ -1387,6 +1387,7 @@
     "startFailed": "We could not start that conversation.",
     "groupCreationUnconfirmed": "We could not confirm whether the group was created. Check your inbox before trying again.",
     "reviewInbox": "Open inbox",
+    "searchAccountChanged": "Your signed-in account changed. Start a new message with the current account.",
     "starting": "Starting…",
     "createGroup": "Create group",
     "messageTo": "Message {name}",

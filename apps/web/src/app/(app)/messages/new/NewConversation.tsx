@@ -33,7 +33,15 @@ interface Candidate {
   verified: boolean;
 }
 
-export function NewConversation({ candidates }: { candidates: Candidate[] }) {
+export function NewConversation({
+  candidates,
+  viewerId,
+  onScopeChanged,
+}: {
+  candidates: Candidate[];
+  viewerId: string;
+  onScopeChanged: () => void;
+}) {
   const t = useT();
   const [selected, setSelected] = useState<Candidate[]>([]);
   const [title, setTitle] = useState('');
@@ -72,7 +80,12 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
           const result = await createGroup(
             title,
             selected.map((entry) => entry.userId),
+            viewerId,
           );
+          if (result.code === 'DRAFT_SCOPE_CHANGED') {
+            onScopeChanged();
+            return;
+          }
           if (
             result.ok &&
             typeof result.conversationId === 'string' &&
@@ -108,7 +121,11 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
 
     startTransition(async () => {
       // Direct open is idempotent and still uses its existing redirect.
-      const result = await openDirect(only.userId);
+      const result = await openDirect(only.userId, viewerId);
+      if (result.code === 'DRAFT_SCOPE_CHANGED') {
+        onScopeChanged();
+        return;
+      }
       setError(result.error ?? t('messages.startFailed'));
     });
   }
@@ -244,49 +261,51 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
         </div>
       ) : null}
 
-      <ul className="nx-card divide-y divide-border">
-        {candidates.map((candidate) => {
-          const isSelected = selected.some((entry) => entry.userId === candidate.userId);
-          const name = candidate.displayName ?? candidate.handle;
+      {candidates.length > 0 ? (
+        <ul className="nx-card divide-y divide-border">
+          {candidates.map((candidate) => {
+            const isSelected = selected.some((entry) => entry.userId === candidate.userId);
+            const name = candidate.displayName ?? candidate.handle;
 
-          return (
-            <li key={candidate.userId}>
-              {/*
+            return (
+              <li key={candidate.userId}>
+                {/*
                 A checkbox, not a button, because this is a multi-selectable set and that is what the
                 role communicates: a screen reader announces "checked"/"not checked" and the count, which
                 a styled button cannot convey without a pile of aria attributes that reimplement it.
               */}
-              <label className="flex cursor-pointer items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover">
-                <input
-                  type="checkbox"
-                  checked={isSelected}
-                  disabled={isPending || groupNeedsReview}
-                  onChange={() => toggle(candidate)}
-                  className="nx-focusable size-16 shrink-0 rounded-sm border-border accent-accent"
-                />
-                <Avatar displayName={name} size="md" />
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-6">
-                    <span className="truncate text-sm font-semibold text-text">{name}</span>
-                    {candidate.verified ? (
-                      <span
-                        title={t('common.verified')}
-                        className="shrink-0 rounded-full bg-accent px-6 text-2xs font-semibold text-text-on-accent"
-                      >
-                        <span aria-hidden="true">✓</span>
-                        <span className="sr-only">{t('common.verified')}</span>
-                      </span>
-                    ) : null}
+                <label className="flex cursor-pointer items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    disabled={isPending || groupNeedsReview}
+                    onChange={() => toggle(candidate)}
+                    className="nx-focusable size-16 shrink-0 rounded-sm border-border accent-accent"
+                  />
+                  <Avatar displayName={name} size="md" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-6">
+                      <span className="truncate text-sm font-semibold text-text">{name}</span>
+                      {candidate.verified ? (
+                        <span
+                          title={t('common.verified')}
+                          className="shrink-0 rounded-full bg-accent px-6 text-2xs font-semibold text-text-on-accent"
+                        >
+                          <span aria-hidden="true">✓</span>
+                          <span className="sr-only">{t('common.verified')}</span>
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="block truncate text-xs text-text-muted">
+                      @{candidate.handle}
+                    </span>
                   </span>
-                  <span className="block truncate text-xs text-text-muted">
-                    @{candidate.handle}
-                  </span>
-                </span>
-              </label>
-            </li>
-          );
-        })}
-      </ul>
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
     </div>
   );
 }

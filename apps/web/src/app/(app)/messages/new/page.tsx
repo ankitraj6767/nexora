@@ -1,9 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
-import type { SearchResults } from '@/lib/types';
+import type { ProfileView } from '@/lib/types';
 import { getT } from '@/i18n/server';
-import { NewConversation } from './NewConversation';
+import { ConversationSearch } from './ConversationSearch';
+import { searchMessagePeople } from './people-search-actions';
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
@@ -33,24 +34,15 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function NewMessagePage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<{ q?: string | string[] }>;
 }) {
   const { q } = await searchParams;
-  const query = (q ?? '').trim();
+  const query = typeof q === 'string' ? q.trim() : '';
   const t = await getT();
 
-  let results: SearchResults | null = null;
-  let error: string | null = null;
-
-  if (query !== '') {
-    try {
-      results = await api<SearchResults>(
-        `/api/v1/search/users?q=${encodeURIComponent(query)}&limit=25`,
-      );
-    } catch (caught) {
-      error = caught instanceof Error ? caught.message : t('messages.peopleSearchFailed');
-    }
-  }
+  const me = await api<ProfileView>('/api/v1/users/me');
+  const viewerId = me.userId ?? '';
+  const initialOutcome = await searchMessagePeople(viewerId, query);
 
   return (
     <section aria-labelledby="new-message-heading" className="space-y-16">
@@ -63,63 +55,12 @@ export default async function NewMessagePage({
         </h1>
       </div>
 
-      {/*
-        A plain GET form, so searching works before any JavaScript loads and the query stays shareable
-        and back-button-able. The selection UI below it needs client state; finding people does not.
-      */}
-      <form action="/messages/new" method="get" role="search" className="flex gap-8">
-        <label htmlFor="people-query" className="sr-only">
-          {t('messages.peopleSearchLabel')}
-        </label>
-        <input
-          id="people-query"
-          name="q"
-          type="search"
-          defaultValue={query}
-          placeholder={t('messages.peopleSearchPlaceholder')}
-          autoComplete="off"
-          className="nx-input"
-        />
-        <button type="submit" className="nx-btn-primary shrink-0">
-          {t('common.search')}
-        </button>
-      </form>
-
-      {error ? (
-        <div role="alert" className="nx-card p-24 text-center">
-          <p className="text-sm text-text">{error}</p>
-        </div>
-      ) : null}
-
-      {query === '' ? (
-        <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">{t('messages.newPrompt')}</p>
-          <p className="mt-4 text-xs text-text-muted">{t('messages.newPromptHint')}</p>
-        </div>
-      ) : null}
-
-      {results?.results.length === 0 ? (
-        <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">{t('messages.peopleNone', { query })}</p>
-          <p className="mt-4 text-xs text-text-muted">{t('messages.peopleNoneHint')}</p>
-        </div>
-      ) : null}
-
-      {results && results.results.length > 0 ? (
-        <NewConversation
-          // Only USER hits can be messaged. The people endpoint returns only those, but filtering here
-          // as well means a future change to that endpoint cannot put an unmessageable row in front of a
-          // "Message" button.
-          candidates={results.results
-            .filter((hit) => hit.type === 'USER')
-            .map((hit) => ({
-              userId: hit.id,
-              handle: hit.handle ?? '',
-              displayName: hit.title,
-              verified: hit.verified,
-            }))}
-        />
-      ) : null}
+      <ConversationSearch
+        key={viewerId}
+        viewerId={viewerId}
+        initialQuery={query}
+        initialOutcome={initialOutcome}
+      />
     </section>
   );
 }

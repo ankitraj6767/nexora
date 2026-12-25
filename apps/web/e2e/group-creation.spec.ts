@@ -15,8 +15,8 @@ test('create a group once from selected people and open its confirmed conversati
   test.slow();
   const query = 'grp' + randomBytes(4).toString('hex');
   const creator = await createVerifiedAccount('groupcreator');
-  const first = await createVerifiedAccount(query);
-  const second = await createVerifiedAccount(query);
+  const first = await createVerifiedAccount(query + 'a');
+  const second = await createVerifiedAccount(query + 'b');
   await befriend(creator, first);
   await befriend(creator, second);
   const token = await tokenFor(creator);
@@ -30,10 +30,26 @@ test('create a group once from selected people and open its confirmed conversati
     return handles.includes(first.handle) && handles.includes(second.handle);
   });
   await signIn(page, creator);
-  await page.goto(`/messages/new?q=${query}`);
+  await page.goto(`/messages/new?q=${first.handle}`);
   const main = page.getByRole('main');
   await main.getByRole('checkbox', { name: new RegExp(first.handle) }).check();
+  const search = main.getByRole('search');
+  const field = search.getByRole('searchbox');
+  const absentQuery = 'zxq' + randomBytes(12).toString('hex');
+  await field.fill(absentQuery);
+  await search.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(
+    main.getByText(`No people found for “${absentQuery}”.`, { exact: true }),
+  ).toBeVisible();
+  await expect(main.getByRole('checkbox')).toHaveCount(0);
+  await expect(main.getByRole('button', { name: /Remove.*Playwright Probe/i })).toHaveCount(1);
+  await field.fill(second.handle);
+  await search.getByRole('button', { name: 'Search', exact: true }).click();
   await main.getByRole('checkbox', { name: new RegExp(second.handle) }).check();
+  await field.fill(first.handle);
+  await search.getByRole('button', { name: 'Search', exact: true }).click();
+  await expect(main.getByRole('checkbox', { name: new RegExp(first.handle) })).toBeChecked();
+
   const title = 'Group receipt ' + query;
   await main.getByLabel('Group name').fill(title);
   await main.getByRole('button', { name: 'Create group', exact: true }).click();

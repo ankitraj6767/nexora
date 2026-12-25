@@ -26,6 +26,7 @@ function nodes(node: ReactNode): ReactElement<Props>[] {
     : [];
 }
 const id = '0191bedb-95c0-7000-8000-000000000001';
+const viewerId = '0191bedb-95c0-7000-8000-000000000004';
 const candidates = [
   { userId: 'first', handle: 'first', verified: false },
   { userId: 'second', handle: 'second', verified: false },
@@ -42,12 +43,14 @@ const output = ts.transpileModule(
 ).outputText;
 function mount() {
   let cursor = 0;
+  let visibleCandidates = candidates;
   const state: unknown[] = [];
   let pending: Promise<void> | undefined;
-  const createGroup = vi.fn<(title: string, ids: string[]) => Promise<Result>>(() =>
-    Promise.resolve({ ok: true, conversationId: id, omittedMembers: 1 }),
+  const createGroup = vi.fn<(title: string, ids: string[], viewerId: string) => Promise<Result>>(
+    () => Promise.resolve({ ok: true, conversationId: id, omittedMembers: 1 }),
   );
   const openDirect = vi.fn<() => Promise<Result>>();
+  const onScopeChanged = vi.fn();
   const assign = vi.fn(() => {
     throw new Error('navigation refused');
   });
@@ -104,7 +107,9 @@ function mount() {
   );
   function render() {
     cursor = 0;
-    const tree = nodes(exports.NewConversation({ candidates }));
+    const tree = nodes(
+      exports.NewConversation({ candidates: visibleCandidates, viewerId, onScopeChanged }),
+    );
     const button = (label: string) =>
       tree.find((n) => n.type === 'button' && n.props.children === label)?.props;
     return {
@@ -123,7 +128,17 @@ function mount() {
     render().title!.props.onChange!({ target: { value: 'Group' } });
     return render().button('messages.createGroup')!.onClick!;
   }
-  return { render, choose, createGroup, openDirect, assign, settle: () => pending };
+  return {
+    render,
+    choose,
+    createGroup,
+    openDirect,
+    assign,
+    settle: () => pending,
+    changeCandidates: (next: typeof candidates) => {
+      visibleCandidates = next;
+    },
+  };
 }
 it('cannot double-create; confirmed path preserves only the count after interrupted navigation', async () => {
   const f = mount();
@@ -132,7 +147,7 @@ it('cannot double-create; confirmed path preserves only the count after interrup
   click();
   await f.settle();
   click();
-  expect(f.createGroup).toHaveBeenCalledExactlyOnceWith('Group', ['first', 'second']);
+  expect(f.createGroup).toHaveBeenCalledExactlyOnceWith('Group', ['first', 'second'], viewerId);
   expect(f.assign).toHaveBeenCalledExactlyOnceWith('/messages/' + id + '?omitted=1');
   expect(f.render().link('common.continue')?.href).toBe('/messages/' + id + '?omitted=1');
   expect(f.render().buttons).toHaveLength(0);
@@ -152,4 +167,19 @@ it('ambiguous creation freezes selection and only offers review of the owned inb
   click();
   expect(f.createGroup).toHaveBeenCalledTimes(1);
   expect(f.assign).not.toHaveBeenCalled();
+});
+
+it('selection and title survive independent result-set changes, including an empty search', async () => {
+  const f = mount();
+  f.changeCandidates([candidates[0]!]);
+  f.render().checks[0]!.props.onChange!();
+  f.changeCandidates([]);
+  expect(f.render().checks).toHaveLength(0);
+  f.changeCandidates([candidates[1]!]);
+  f.render().checks[0]!.props.onChange!();
+  f.render().title!.props.onChange!({ target: { value: 'Retained' } });
+  f.changeCandidates([candidates[0]!]);
+  f.render().button('messages.createGroup')!.onClick!();
+  await f.settle();
+  expect(f.createGroup).toHaveBeenCalledExactlyOnceWith('Retained', ['first', 'second'], viewerId);
 });
