@@ -101,9 +101,18 @@ export function DecisionForm({
           </p>
         ) : null}
 
-        <Link href="/queues" className="nx-btn-primary mt-24">
-          Next case
-        </Link>
+        <div className="mt-24 flex flex-wrap gap-8">
+          <Link href="/queues" className="nx-btn-primary">
+            Next case
+          </Link>
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            Refresh case history
+          </button>
+        </div>
       </div>
     );
   }

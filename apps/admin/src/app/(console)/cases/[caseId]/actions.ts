@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { readCaseNotes, type CaseNotesRead } from '@/lib/case-notes';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
@@ -47,8 +46,9 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
       return { error: DECISION_UNCONFIRMED, unconfirmed: true };
     }
 
-    revalidatePath('/queues');
-    revalidatePath(`/cases/${caseId}`);
+    // Return the accepted receipt before any navigation or refresh. Immediate Flight revalidation
+    // can replace the decision form before the client sees this acknowledgement. Both the case and
+    // queue are dynamic; the reviewer can explicitly refresh history or continue to the next case.
     return { outcome };
   } catch (error) {
     if (error instanceof ApiError) {

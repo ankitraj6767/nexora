@@ -71,8 +71,8 @@ describe('decision preview and command', () => {
         durationSeconds: 1800,
       },
     });
-    expect(revalidatePath).toHaveBeenNthCalledWith(1, '/queues');
-    expect(revalidatePath).toHaveBeenNthCalledWith(2, `/cases/${caseId}`);
+    // The verified receipt must reach the client before a fresh case/history fetch.
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it('ignores duration and blank rationale when the selected action does not use them', () => {
