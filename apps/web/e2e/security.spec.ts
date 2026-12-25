@@ -105,6 +105,8 @@ test.describe('security settings', () => {
     await email.getByLabel('New email address', { exact: true }).fill(newEmail);
     await email.getByRole('button', { name: /send code/i }).click();
     await expect(email.getByLabel('Code sent to the new address', { exact: true })).toBeVisible();
+    await expect(email.getByLabel('New email address', { exact: true })).toBeDisabled();
+    await expect(email.getByLabel('New email address', { exact: true })).toHaveValue(newEmail);
     const steppedUpAt = enrolledAt;
 
     const emailCode = await readVerificationCode(newEmail);

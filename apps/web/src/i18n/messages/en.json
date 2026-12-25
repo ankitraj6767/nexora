@@ -3346,6 +3346,10 @@
       "removeNumber": "Remove number"
     },
     "email": {
+      "ownerStale": "Your account or session has changed. Reload security settings before continuing.",
+      "requestUnconfirmed": "We could not confirm whether a code was requested. A code may have been sent. Reload before trying again.",
+      "confirmUnconfirmed": "We could not confirm whether your email changed. Reload and check your account before trying again.",
+      "reload": "Reload security settings",
       "startError": "We could not start changing your email.",
       "sentDefault": "If that address can be used, a code is on its way to it.",
       "changed": "Email changed.",

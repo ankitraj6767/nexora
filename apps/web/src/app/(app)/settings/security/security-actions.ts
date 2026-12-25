@@ -280,47 +280,6 @@ export async function removePasskey(credentialId: string): Promise<ActionResult>
   }
 }
 
-// ------------------------------------------------------------------ email
-
-/**
- * Starts an email change. The response is identical whether or not the address is available — that is the
- * server's anti-enumeration rule — so the caller shows the server's own `notice` and nothing else.
- */
-export async function requestEmailChange(
-  newEmail: string,
-): Promise<ActionResult & { changeId?: string; notice?: string }> {
-  const email = newEmail.trim();
-  if (!email.includes('@')) {
-    return { ok: false, error: 'Enter the new email address.' };
-  }
-  try {
-    const result = await api<{ changeId: string; notice: string }>('/api/v1/auth/contact/email', {
-      method: 'POST',
-      body: { newEmail: email },
-    });
-    return { ok: true, changeId: result.changeId, notice: result.notice };
-  } catch (error) {
-    return failure(error, 'We could not start changing your email.');
-  }
-}
-
-export async function confirmEmailChange(
-  changeId: string,
-  newEmail: string,
-  code: string,
-): Promise<ActionResult & { otherSessionsEnded?: number }> {
-  try {
-    const result = await api<{ otherSessionsEnded: number }>(
-      `/api/v1/auth/contact/email/${encodeURIComponent(changeId)}/confirm`,
-      { method: 'POST', body: { newEmail: newEmail.trim(), code: code.replace(/\s/g, '') } },
-    );
-    revalidatePath(PATH);
-    return { ok: true, otherSessionsEnded: result.otherSessionsEnded };
-  } catch (error) {
-    return failure(error, 'That code did not work.');
-  }
-}
-
 // ------------------------------------------------------------------ phone
 
 /**

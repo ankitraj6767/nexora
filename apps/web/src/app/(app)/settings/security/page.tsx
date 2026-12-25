@@ -84,7 +84,11 @@ async function SecurityPanels({
           <p className="mt-4 text-xs text-text-muted">{t('security.passkeysUnavailable')}</p>
         </section>
       )}
-      <EmailPanel factors={factors} />
+      {viewer?.kind === 'signed-in' && typeof viewer.me.userId === 'string' ? (
+        <EmailPanel key={viewer.me.userId} userId={viewer.me.userId} factors={factors} />
+      ) : (
+        <Unavailable title={t('security.email.heading')} description={sectionError} retry={retry} />
+      )}
       {phone.kind === 'ready' ? (
         <PhonePanel status={phone.value} factors={factors} />
       ) : (
