@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { ProfileLink, ProfileView, ProfileViewWithLinks } from '@/lib/types';
+import type { ImageLike, ProfileLink, ProfileView, ProfileViewWithLinks } from '@/lib/types';
 import { getMetaConfig } from '@/lib/meta';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
@@ -445,55 +445,112 @@ export async function requestDataExport(): Promise<ActionResult> {
  * Sets or removes the avatar or cover. `mediaAssetId` is an upload the caller just completed; the API
  * refuses another account's asset, so an id alone cannot put somebody else's photo on this profile.
  */
+const profileImageUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const imageReview = { ok: false, code: 'PROFILE_MEDIA_REVIEW' } as const;
+type ImageReceipt = { assetId: string | null; image: ImageLike | null };
+function readImageAssociation(
+  value: unknown,
+  slot: 'avatar' | 'cover',
+  userId: string,
+): ImageReceipt | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as ProfileView;
+  if (
+    row.isSelf !== true ||
+    row.userId !== userId ||
+    typeof row.handle !== 'string' ||
+    !row.handle.trim()
+  )
+    return null;
+  const id = slot === 'avatar' ? row.avatarMediaId : row.coverMediaId;
+  const media = slot === 'avatar' ? row.avatar : row.cover;
+  if (id == null) return media == null ? { assetId: null, image: null } : null;
+  if (!profileImageUuid.test(id)) return null;
+  if (media != null && (typeof media !== 'object' || Array.isArray(media) || media.id !== id))
+    return null;
+  return { assetId: id, image: media ?? null };
+}
+function imageJson(headers: Headers): boolean {
+  const media = headers.get('content-type');
+  return (
+    !headers.has('content-range') &&
+    media !== null &&
+    !media.includes(',') &&
+    media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
+  );
+}
+async function readOwnImage(
+  slot: 'avatar' | 'cover',
+  userId: string,
+): Promise<ImageReceipt | null> {
+  let whole = false;
+  const profile = await api<unknown>('/api/v1/users/me', {
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    boundedJsonBytes: 65536,
+    onHeaders: (headers) => {
+      whole = imageJson(headers);
+    },
+  });
+  return whole ? readImageAssociation(profile, slot, userId) : null;
+}
+/** Mutate only the exact rendered own image slot. A native association and its current own
+ * readback are independent of processing readiness; an ambiguous result never triggers replay. */
 export async function updateProfileImage(
   slot: 'avatar' | 'cover',
   mediaAssetId: string | null,
-  expectedUserId?: string,
-): Promise<ActionResult> {
-  const body =
-    slot === 'avatar'
-      ? mediaAssetId
-        ? { avatarMediaId: mediaAssetId }
-        : { clearAvatar: true }
-      : mediaAssetId
-        ? { coverMediaId: mediaAssetId }
-        : { clearCover: true };
-  let receipt: ProfileView | null | undefined;
+  userId: string,
+  binding: string,
+  expectedMediaId: string | null,
+): Promise<ActionResult & { association?: ImageReceipt }> {
+  if (
+    (slot !== 'avatar' && slot !== 'cover') ||
+    (mediaAssetId !== null &&
+      (typeof mediaAssetId !== 'string' || !profileImageUuid.test(mediaAssetId))) ||
+    (expectedMediaId !== null &&
+      (typeof expectedMediaId !== 'string' || !profileImageUuid.test(expectedMediaId))) ||
+    mediaAssetId === expectedMediaId
+  )
+    return imageReview;
   try {
-    receipt = await api<ProfileView>('/api/v1/users/me/profile', {
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return imageReview;
+    const current = await readOwnImage(slot, userId);
+    if (current?.assetId !== expectedMediaId) return imageReview;
+    const body =
+      slot === 'avatar'
+        ? mediaAssetId
+          ? { avatarMediaId: mediaAssetId }
+          : { clearAvatar: true }
+        : mediaAssetId
+          ? { coverMediaId: mediaAssetId }
+          : { clearCover: true };
+    let whole = false;
+    const receipt = await api<unknown>('/api/v1/users/me/profile', {
       method: 'PATCH',
       body,
       expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      boundedJsonBytes: 65536,
+      onHeaders: (headers) => {
+        whole = imageJson(headers);
+      },
     });
+    const association = whole ? readImageAssociation(receipt, slot, userId) : null;
+    if (association?.assetId !== mediaAssetId) return imageReview;
   } catch (error) {
     if (
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
-      error.status !== 408
-    ) {
+      ![401, 403, 408, 409].includes(error.status) &&
+      error.code !== 'UNKNOWN'
+    )
       return failure(error, (await getT())('settings.profilePage.photoFailed'));
-    }
-    return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
+    return imageReview;
   }
-
-  const id = slot === 'avatar' ? receipt?.avatarMediaId : receipt?.coverMediaId;
-  const media = slot === 'avatar' ? receipt?.avatar : receipt?.cover;
-  // Jackson omits null image fields when a slot is cleared. Association and processing
-  // are separate: for an attachment, use the stored ID rather than readiness of renditions.
-  if (
-    receipt?.isSelf !== true ||
-    typeof receipt.userId !== 'string' ||
-    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(receipt.userId) ||
-    typeof receipt.handle !== 'string' ||
-    receipt.handle.trim() === '' ||
-    (expectedUserId !== undefined && receipt.userId !== expectedUserId) ||
-    (mediaAssetId === null ? id != null || media != null : id !== mediaAssetId)
-  ) {
-    return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
-  }
-
-  revalidatePath('/settings/profile');
-  revalidatePath('/', 'layout');
-  return { ok: true };
+  const stored = await readOwnImage(slot, userId).catch(() => null);
+  if (stored?.assetId !== mediaAssetId) return imageReview;
+  return { ok: true, association: stored };
 }

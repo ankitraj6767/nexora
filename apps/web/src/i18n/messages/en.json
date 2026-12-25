@@ -794,6 +794,7 @@
       "about": "About you",
       "clearNote": "Clearing a field and saving removes it. Only changed profile fields are sent.",
       "reloadProfile": "Reload profile settings",
+      "reviewPhoto": "Reload and check photo",
       "field": {
         "bio": {
           "label": "Bio",

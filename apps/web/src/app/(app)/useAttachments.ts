@@ -9,7 +9,14 @@ import {
   type UploadHandle,
 } from '@/lib/upload-client';
 import { useT } from '@/i18n/client';
-import { completeUpload, discardMedia, importGif, requestUploadTicket } from './media-actions';
+import {
+  completeUpload,
+  discardMedia,
+  importGif,
+  requestUploadTicket,
+  type UploadOwnerScope,
+} from './media-actions';
+import { verifyCurrentStepUpScope } from './settings/security/step-up-actions';
 
 export type AttachmentState = 'uploading' | 'finishing' | 'done' | 'failed';
 
@@ -30,6 +37,8 @@ export interface Attachment {
   progress: number;
   assetId?: string;
   error?: string;
+  /** A scoped profile attempt is retired instead of issuing another ticket after an ambiguous outcome. */
+  retryBlocked?: boolean;
   alt: string;
   /** A video, previewed with a player and required to be the only attachment. */
   video: boolean;
@@ -44,11 +53,12 @@ export interface Attachment {
  */
 export function useAttachments(
   max: number,
-  options: { allowVideo?: boolean; allowGif?: boolean } = {},
+  options: { allowVideo?: boolean; allowGif?: boolean; ownerScope?: UploadOwnerScope } = {},
 ) {
   const t = useT();
   const allowVideo = options.allowVideo ?? false;
   const allowGif = options.allowGif ?? false;
+  const ownerScope = options.ownerScope;
   const [items, setItems] = useState<Attachment[]>([]);
   const handles = useRef(new Map<string, UploadHandle>());
   const uploads = useRef(new Map<string, symbol>());
@@ -73,11 +83,17 @@ export function useAttachments(
         patch(localId, { state: 'uploading', progress: 0, error: undefined, assetId: undefined });
         let issued: Awaited<ReturnType<typeof requestUploadTicket>>;
         try {
-          issued = await requestUploadTicket(file.type, file.size);
+          issued = ownerScope
+            ? await requestUploadTicket(file.type, file.size, ownerScope)
+            : await requestUploadTicket(file.type, file.size);
         } catch {
           // A browser-to-action network failure never reaches the action's API error handler.
           if (active.get(localId) === attempt) {
-            patch(localId, { state: 'failed', error: t('attachments.startFailed') });
+            patch(localId, {
+              state: 'failed',
+              error: t('attachments.startFailed'),
+              ...(ownerScope ? { retryBlocked: true } : {}),
+            });
           }
           return;
         }
@@ -85,11 +101,35 @@ export function useAttachments(
           return;
         }
         if (!issued.ok || !issued.ticket) {
-          patch(localId, { state: 'failed', error: issued.error ?? t('attachments.startFailed') });
+          patch(localId, {
+            state: 'failed',
+            error: issued.error ?? t('attachments.startFailed'),
+            ...(ownerScope ? { retryBlocked: true } : {}),
+          });
           return;
         }
         const { ticket } = issued;
         patch(localId, { assetId: ticket.assetId });
+        if (ownerScope) {
+          try {
+            if (!(await verifyCurrentStepUpScope(ownerScope.userId, ownerScope.binding)).ok) {
+              patch(localId, {
+                state: 'failed',
+                error: t('settings.profilePage.saveUnconfirmed'),
+                retryBlocked: true,
+              });
+              return;
+            }
+          } catch {
+            patch(localId, {
+              state: 'failed',
+              error: t('settings.profilePage.saveUnconfirmed'),
+              retryBlocked: true,
+            });
+            return;
+          }
+          if (active.get(localId) !== attempt) return;
+        }
 
         const handle = putToStorage(ticket.url, ticket.method, ticket.headers, file, (fraction) =>
           patch(localId, { progress: fraction }),
@@ -102,6 +142,7 @@ export function useAttachments(
             patch(localId, {
               state: 'failed',
               error: error instanceof Error ? error.message : t('attachments.uploadFailed'),
+              ...(ownerScope ? { retryBlocked: true } : {}),
             });
           }
           return;
@@ -115,11 +156,25 @@ export function useAttachments(
         }
 
         patch(localId, { state: 'finishing' });
-        const completed = await completeUpload(ticket.assetId);
+        let completed: Awaited<ReturnType<typeof completeUpload>>;
+        try {
+          completed = ownerScope
+            ? await completeUpload(ticket.assetId, ownerScope)
+            : await completeUpload(ticket.assetId);
+        } catch {
+          patch(localId, {
+            state: 'failed',
+            error: t('attachments.uploadFailed'),
+            ...(ownerScope ? { retryBlocked: true } : {}),
+          });
+          return;
+        }
+        if (active.get(localId) !== attempt) return;
         if (!completed.ok) {
           patch(localId, {
             state: 'failed',
             error: completed.error ?? t('attachments.uploadFailed'),
+            ...(ownerScope ? { retryBlocked: true } : {}),
           });
           return;
         }
@@ -130,7 +185,7 @@ export function useAttachments(
         }
       }
     },
-    [patch, t],
+    [patch, t, ownerScope],
   );
 
   /** Imports a provider GIF by id. No bytes pass through the browser; the API fetches it from the provider. */
@@ -206,6 +261,7 @@ export function useAttachments(
   /** Adds a GIF chosen in the provider picker. Same room and video rules as a file. */
   const addProviderGif = useCallback(
     (gif: { id: string; previewUrl: string; title?: string | null }): string | null => {
+      if (ownerScope) return t('settings.profilePage.photoFailed');
       if (itemsRef.current.length >= max) {
         return t('attachments.tooMany', { count: max });
       }
@@ -229,29 +285,33 @@ export function useAttachments(
       void runImport(item.localId, gif.id);
       return null;
     },
-    [max, runImport, t],
+    [max, runImport, t, ownerScope],
   );
 
-  const remove = useCallback((localId: string) => {
-    const item = itemsRef.current.find((candidate) => candidate.localId === localId);
-    uploads.current.delete(localId);
-    handles.current.get(localId)?.abort();
-    handles.current.delete(localId);
-    if (item) {
-      if (item.file) {
-        URL.revokeObjectURL(item.preview);
+  const remove = useCallback(
+    (localId: string) => {
+      const item = itemsRef.current.find((candidate) => candidate.localId === localId);
+      uploads.current.delete(localId);
+      handles.current.get(localId)?.abort();
+      handles.current.delete(localId);
+      if (item) {
+        if (item.file) {
+          URL.revokeObjectURL(item.preview);
+        }
+        if (item.assetId) {
+          // Best effort: an orphaned upload expires from the uploads bucket on its own lifecycle anyway.
+          void (ownerScope ? discardMedia(item.assetId, ownerScope) : discardMedia(item.assetId));
+        }
       }
-      if (item.assetId) {
-        // Best effort: an orphaned upload expires from the uploads bucket on its own lifecycle anyway.
-        void discardMedia(item.assetId);
-      }
-    }
-    setItems((current) => current.filter((candidate) => candidate.localId !== localId));
-  }, []);
+      setItems((current) => current.filter((candidate) => candidate.localId !== localId));
+    },
+    [ownerScope],
+  );
 
   const retry = useCallback(
     (localId: string) => {
       const item = itemsRef.current.find((candidate) => candidate.localId === localId);
+      if (item?.retryBlocked) return;
       if (item?.providerId) {
         void runImport(localId, item.providerId);
       } else if (item?.file && item.state === 'failed') {

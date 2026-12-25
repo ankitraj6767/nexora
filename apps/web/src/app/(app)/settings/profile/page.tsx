@@ -101,6 +101,9 @@ export default async function EditProfilePage() {
         key={'images:' + binding}
         avatar={me.avatar}
         expectedUserId={me.userId}
+        binding={binding}
+        avatarMediaId={me.avatarMediaId ?? null}
+        coverMediaId={me.coverMediaId ?? null}
         cover={me.cover}
         displayName={me.displayName ?? me.handle ?? ''}
       />
