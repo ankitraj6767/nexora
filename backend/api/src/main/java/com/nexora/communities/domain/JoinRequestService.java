@@ -200,9 +200,7 @@ public class JoinRequestService {
      */
     @Transactional
     public void cancel(NexoraPrincipal actor, UUID requestId) {
-        JoinRequestEntity request = joinRequests.findById(requestId)
-                .filter(JoinRequestEntity::isPending)
-                .filter(found -> found.getUserId().equals(actor.userId()))
+        JoinRequestEntity request = joinRequests.lockOwnPending(requestId, actor.userId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
         request.cancel(clock.instant());
@@ -231,9 +229,7 @@ public class JoinRequestService {
     }
 
     private JoinRequestEntity requirePendingInCommunity(UUID communityId, UUID requestId) {
-        return joinRequests.findById(requestId)
-                .filter(request -> request.getCommunityId().equals(communityId))
-                .filter(JoinRequestEntity::isPending)
+        return joinRequests.lockPendingInCommunity(requestId, communityId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
     }
 }

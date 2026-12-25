@@ -295,6 +295,10 @@ public class MembershipService {
             refuseIfBlocked(actor, userId);
         }
 
+        // Same lock order as join approval: pending request first, then membership/ban changes.
+        // If approval committed while we waited, the following membership check sees the admission.
+        Optional<JoinRequestEntity> pending = joinRequests.lockPendingPair(communityId, userId);
+
         // The same protection as removal: a moderator cannot ban a peer or the owner.
         memberships.findActive(communityId, userId).ifPresent(target -> {
             requireRemovableTarget(actor, resolved, communityId, userId);
@@ -313,7 +317,7 @@ public class MembershipService {
             bans.save(BanEntity.of(communityId, userId, reason, actor.userId(), now, expiresAt));
         }
 
-        joinRequests.findPending(communityId, userId).ifPresent(request -> {
+        pending.ifPresent(request -> {
             request.deny(actor.userId(), now);
             joinRequests.save(request);
         });

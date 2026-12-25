@@ -107,6 +107,7 @@ public class JoinRequestEntity {
     }
 
     private void decide(State newState, UUID actorId, Instant now) {
+        if (!isPending()) throw new IllegalStateException("Join request already decided");
         this.state = newState.name();
         this.decidedBy = actorId;
         this.decidedAt = now;

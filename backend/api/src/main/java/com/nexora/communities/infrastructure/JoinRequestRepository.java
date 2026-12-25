@@ -30,6 +30,21 @@ public interface JoinRequestRepository extends JpaRepository<JoinRequestEntity, 
     Optional<JoinRequestEntity> findPending(@Param("communityId") UUID communityId,
                                             @Param("userId") UUID userId);
 
+    /** Moderator decision, scoped to the path community and locked only while still pending. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM JoinRequestEntity r WHERE r.id = :id AND r.communityId = :communityId AND r.state = 'PENDING'")
+    Optional<JoinRequestEntity> lockPendingInCommunity(@Param("id") UUID id, @Param("communityId") UUID communityId);
+
+    /** Applicant withdrawal competes for the same pending row, without revealing another account's request. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM JoinRequestEntity r WHERE r.id = :id AND r.userId = :userId AND r.state = 'PENDING'")
+    Optional<JoinRequestEntity> lockOwnPending(@Param("id") UUID id, @Param("userId") UUID userId);
+
+    /** Ban closes a pending request under the same lock before changing membership. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM JoinRequestEntity r WHERE r.communityId = :communityId AND r.userId = :userId AND r.state = 'PENDING'")
+    Optional<JoinRequestEntity> lockPendingPair(@Param("communityId") UUID communityId, @Param("userId") UUID userId);
+
     /** Whether this account has any pending request across a set of communities. For discovery cards. */
     @Query("""
             SELECT r.communityId FROM JoinRequestEntity r

@@ -50,7 +50,7 @@ class JoinRequestBlockTest {
         when(authority.requireModerator(any(), any()))
                 .thenReturn(new CommunityAuthority.Resolved(null,
                         MembershipEntity.member(COMMUNITY, MODERATOR, NOW)));
-        when(requests.findById(REQUEST)).thenReturn(Optional.of(
+        when(requests.lockPendingInCommunity(REQUEST, COMMUNITY)).thenReturn(Optional.of(
                 JoinRequestEntity.pending(REQUEST, COMMUNITY, APPLICANT, "please", NOW)));
         when(privacy.canCompleteMutualAction(any(), any()))
                 .thenReturn(PrivacyDecision.denyNotFound(
@@ -79,7 +79,7 @@ class JoinRequestBlockTest {
         when(authority.requireModerator(any(), any())).thenReturn(new CommunityAuthority.Resolved(null,
                 MembershipEntity.member(COMMUNITY, MODERATOR, NOW)));
         JoinRequestEntity request = JoinRequestEntity.pending(REQUEST, COMMUNITY, APPLICANT, "synthetic", NOW);
-        when(requests.findById(REQUEST)).thenReturn(Optional.of(request));
+        when(requests.lockPendingInCommunity(REQUEST, COMMUNITY)).thenReturn(Optional.of(request));
         NexoraPrincipal actor = new NexoraPrincipal(MODERATOR, Uuid7.generate(), Set.of(), Set.of(),
                 NexoraPrincipal.AccountState.ACTIVE, NexoraPrincipal.TrustLevel.T1,
                 NexoraPrincipal.AgeBand.ADULT_18_PLUS, Set.of("pwd"), null, null, "en", "IN");
