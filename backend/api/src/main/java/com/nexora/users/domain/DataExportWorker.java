@@ -264,8 +264,12 @@ public class DataExportWorker {
         UUID userId = request.getUserId();
         Instant startedAt = clock.instant();
 
+        // A queue read is a hint, not a claim. Do not allocate scratch space, read account contents
+        // or write an archive until the current ledger row is claimed in a committed transaction.
+        if (!claimInProgress(requestId, startedAt)) {
+            return;
+        }
         log.info("Starting data export {} for account {}", requestId, userId);
-        markInProgress(requestId, startedAt);
 
         Path workDir;
         try {
@@ -430,12 +434,25 @@ public class DataExportWorker {
     // REQUIRES_NEW, each of them, so a status write survives whatever the read transaction did. An export that
     // failed and could not record that it failed is one nobody will find.
 
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
-    void markInProgress(UUID requestId, Instant now) {
-        requests.findById(requestId).ifPresent(request -> {
-            request.markInProgress(now);
-            requests.save(request);
-        });
+    boolean claimInProgress(UUID requestId, Instant now) {
+        return Boolean.TRUE.equals(writeTransaction.execute(status ->
+                requests.findByIdForUpdate(requestId).map(request -> {
+                    // Same row lock as staff cancellation. Another worker may have claimed it,
+                    // or staff cancelled it after our due/stalled query returned.
+                    if (request.getRequestType() != DataRequestEntity.RequestType.EXPORT) {
+                        return false;
+                    }
+                    boolean due = request.getStatus() == DataRequestEntity.Status.VERIFIED;
+                    boolean stalled = request.getStatus() == DataRequestEntity.Status.IN_PROGRESS
+                            && request.getStartedAt() != null
+                            && request.getStartedAt().isBefore(now.minus(STALLED_AFTER));
+                    if (!due && !stalled) {
+                        return false;
+                    }
+                    request.markInProgress(now);
+                    requests.save(request);
+                    return true;
+                }).orElse(false)));
     }
 
     /**

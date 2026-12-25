@@ -106,7 +106,8 @@ public class DataRequestAdminService {
 
     @Transactional
     public View cancel(NexoraPrincipal actor, UUID id, String reason) {
-        DataRequestEntity request = require(id);
+        // Share the worker claim lock so a stale queue read cannot revive a cancelled export.
+        DataRequestEntity request = requireForUpdate(id);
         if (request.getRequestType() == DataRequestEntity.RequestType.DELETION) {
             throw new NexoraException(ErrorCode.UNPROCESSABLE,
                     "Only the account holder can withdraw a deletion request.");

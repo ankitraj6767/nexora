@@ -273,6 +273,7 @@ class ExportArchivePartsTest {
         }
 
         private DataExportWorker worker(AccountExport participant, long maxPartBytes) {
+            when(requests.findByIdForUpdate(request.getId())).thenReturn(Optional.of(request));
             when(requests.findById(request.getId())).thenReturn(Optional.of(request));
             return new DataExportWorker(requests, List.of(participant), Mockito.mock(TableExporter.class), storage,
                     properties, Mockito.mock(PlatformTransactionManager.class), new SimpleMeterRegistry(),
@@ -336,6 +337,7 @@ class ExportArchivePartsTest {
         void overTheFileCeilingIsRejected() {
             String key = Uuid7.generate() + "/original.jpg";
             storage.put("nexora-media", key, bytes(4_096, 1));
+            when(requests.findByIdForUpdate(request.getId())).thenReturn(Optional.of(request));
             when(requests.findById(request.getId())).thenReturn(Optional.of(request));
             DataExportWorker worker = new DataExportWorker(requests, List.of(mediaLike(List.of(key))),
                     Mockito.mock(TableExporter.class), storage, properties,
@@ -348,6 +350,22 @@ class ExportArchivePartsTest {
             assertThat(request.getStatus()).isEqualTo(DataRequestEntity.Status.REJECTED);
             assertThat(request.getExportObjectKey()).isNull();
             assertThat(storage.keys()).noneMatch(k -> k.startsWith(exports + "/"));
+        }
+
+        @Test
+        @DisplayName("cancelled stale queue entry never reads content or writes an archive")
+        void cancelledQueueEntryNeverBuilds() {
+            String key = Uuid7.generate() + "/original.jpg";
+            storage.put("nexora-media", key, bytes(2_000, 9));
+            var stale = DataRequestEntity.export(request.getId(), user, NOW);
+            request.cancel();
+            var participant = Mockito.mock(AccountExport.class);
+            worker(participant, 1_048_576).process(stale);
+            assertThat(request.getStatus()).isEqualTo(DataRequestEntity.Status.CANCELLED);
+            assertThat(request.getExportObjectKey()).isNull();
+            assertThat(storage.keys()).noneMatch(k -> k.startsWith(exports + "/"));
+            verify(participant, Mockito.never()).export(Mockito.any(), Mockito.any());
+            Mockito.verifyNoInteractions(parts);
         }
 
         @Test
