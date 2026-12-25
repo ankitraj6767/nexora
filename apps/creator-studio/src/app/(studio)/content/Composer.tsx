@@ -63,6 +63,7 @@ export function Composer({
   const [authorPageId, setAuthorPageId] = useState('');
   const [scheduling, setScheduling] = useState(false);
   const [when, setWhen] = useState('');
+  const [readbackChecked, setReadbackChecked] = useState(false);
   // React calls native form.reset() after a function action, even when the returned state reports
   // a refusal. Cancel that form's automatic reset: otherwise the remaining draft can silently
   // revert from a private audience to the first option. Only a created post clears draft fields.
@@ -76,6 +77,14 @@ export function Composer({
   // Page posts cannot be scheduled (the server answers NOT_SCHEDULABLE), so the option is withdrawn
   // rather than offered and refused.
   const schedule = canSchedule && scheduling && !asPage;
+  const scheduleInstant = schedule ? localToInstant(when) : '';
+  // If the permission changed while this draft was being scheduled, require a deliberate change to
+  // immediate publication. A rerender alone must not turn a scheduled draft into a post now.
+  const scheduleUnavailable = scheduling && !canSchedule && !asPage;
+
+  useEffect(() => {
+    setReadbackChecked(false);
+  }, [state]);
 
   // Clear the field once a post is created. Keyed on the returned id so a second identical post is
   // still cleared.
@@ -96,10 +105,54 @@ export function Composer({
 
   return (
     <form ref={keepDraftOnReset} action={action} className="nx-card mb-24 space-y-12 p-16">
+      <input type="hidden" name="publicationIdentity" value={asPage ? 'page' : 'personal'} />
+      <input
+        type="hidden"
+        name="publicationIntent"
+        value={schedule || scheduleUnavailable ? 'later' : 'now'}
+      />
+      {state.unconfirmed && readbackChecked ? (
+        <input type="hidden" name="retryAfterReadback" value="yes" />
+      ) : null}
       {state.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
           {state.error}
         </p>
+      ) : null}
+      {state.unconfirmed ? (
+        <div className="space-y-8 rounded-md border border-border p-12 text-sm">
+          <p>
+            Check both lists in a new tab without losing this draft. If you find the post, verify
+            its author, audience and publication time before trying again.
+          </p>
+          <div className="flex flex-wrap gap-12">
+            <Link
+              href="/content"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nx-focusable underline"
+            >
+              Recent posts
+            </Link>
+            <Link
+              href="/content/scheduled"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nx-focusable underline"
+            >
+              Scheduled posts
+            </Link>
+          </div>
+          <label className="flex min-h-tap items-center gap-8">
+            <input
+              id="composer-readback-check"
+              type="checkbox"
+              checked={readbackChecked}
+              onChange={(e) => setReadbackChecked(e.target.checked)}
+            />
+            I checked the lists and did not find this post.
+          </label>
+        </div>
       ) : null}
       {state.createdId ? (
         <p role="status" className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success">
@@ -202,10 +255,25 @@ export function Composer({
             Schedule for later
           </label>
         ) : null}
+        {scheduleUnavailable ? (
+          <div className="space-y-4 text-sm">
+            <p role="alert">Scheduling is no longer available. Your draft is still here.</p>
+            <button type="button" className="nx-btn-secondary" onClick={() => setScheduling(false)}>
+              Choose to publish now instead
+            </button>
+          </div>
+        ) : null}
         <button
           type="submit"
           className="nx-btn-primary ml-auto"
-          disabled={pending || over || body.trim().length === 0 || (schedule && !when)}
+          disabled={
+            pending ||
+            scheduleUnavailable ||
+            over ||
+            body.trim().length === 0 ||
+            (schedule && !scheduleInstant) ||
+            (Boolean(state.unconfirmed) && !readbackChecked)
+          }
         >
           {pending ? (schedule ? 'Scheduling…' : 'Posting…') : schedule ? 'Schedule' : 'Post'}
         </button>
@@ -240,7 +308,7 @@ export function Composer({
             </p>
           ) : null}
           {/* The instant, computed here because only the browser knows the creator's zone. */}
-          <input type="hidden" name="scheduledFor" value={localToInstant(when)} />
+          <input type="hidden" name="scheduledFor" value={scheduleInstant} />
         </div>
       ) : null}
     </form>

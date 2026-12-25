@@ -3,7 +3,8 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { formString } from '@/lib/form';
-import type { Audience, PostView } from '@/lib/types';
+import type { Audience } from '@/lib/types';
+import { checkedPostReceipt, isUuid, ownAuthorId, type ExpectedPost } from './post-receipt';
 import { SCHEDULE_FORBIDDEN } from './schedule-copy';
 
 /**
@@ -30,41 +31,62 @@ export interface ComposerState {
   createdId?: string;
   /** Set when the post was scheduled rather than published: the instant it will publish. */
   scheduledFor?: string;
+  /** A write could have committed. Keep the draft and require manual readback before retrying. */
+  unconfirmed?: true;
 }
+
+const POST_UNCONFIRMED =
+  'We could not confirm this post with the requested settings. Check your recent and scheduled posts before trying again. Your draft is still here.';
 
 export async function createPost(
   _previous: ComposerState,
   formData: FormData,
 ): Promise<ComposerState> {
+  // A prior uncertain response is not permission to submit another write automatically.
+  if (_previous.unconfirmed && formString(formData, 'retryAfterReadback') !== 'yes') {
+    return _previous;
+  }
   const body = formString(formData, 'body');
   const audienceRaw = formString(formData, 'audience');
-  const audience = (AUDIENCES as readonly string[]).includes(audienceRaw)
-    ? (audienceRaw as Audience)
-    : 'PUBLIC';
-
-  /*
-   * Which identity is publishing. Empty means the account itself.
-   *
-   * Not validated against the caller's pages here, deliberately. The server decides — it holds the role
-   * model, and a check here would be a second copy of it that can only ever be more permissive. What this
-   * does do is send the field only when it is set, because `authorPageId: ''` is not the same request as
-   * omitting it.
-   */
   const authorPageId = formString(formData, 'authorPageId');
+  const identity = formString(formData, 'publicationIdentity');
+  const intent = formString(formData, 'publicationIntent');
 
-  /*
-   * When to publish, as an ISO instant the composer converted from the browser's local time. Empty means
-   * now. Sent only for a personal post: the server refuses to schedule a page post (`NOT_SCHEDULABLE`), and
-   * the composer does not offer it there, so a value arriving alongside a page id is a crafted request.
-   */
+  // The UI declares which identity it displayed. Never turn a missing page selection into a personal
+  // post, or turn a missing personal audience into public. The server still authorizes page publishing.
+  if (
+    (identity !== 'personal' && identity !== 'page') ||
+    (identity === 'personal' && authorPageId) ||
+    (identity === 'page' && !isUuid(authorPageId))
+  ) {
+    return {
+      error: 'Choose who is publishing. Reload the composer if the selection is unavailable.',
+    };
+  }
+  if (identity === 'personal' && !(AUDIENCES as readonly string[]).includes(audienceRaw)) {
+    return { error: 'Choose a valid audience before posting. No new post was attempted.' };
+  }
+  const audience: Audience = identity === 'page' ? 'PUBLIC' : (audienceRaw as Audience);
+
+  // A missing or invalid scheduled instant must never silently become a post published now.
   const scheduledRaw = formString(formData, 'scheduledFor');
   let scheduledFor: string | undefined;
-  if (scheduledRaw) {
+  if (
+    (intent !== 'now' && intent !== 'later') ||
+    (intent === 'now' && scheduledRaw) ||
+    (intent === 'later' && !scheduledRaw)
+  ) {
+    return { error: 'Choose whether to publish now or schedule a valid date and time.' };
+  }
+  if (intent === 'later') {
     const when = new Date(scheduledRaw);
-    if (Number.isNaN(when.getTime())) {
+    if (
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(scheduledRaw) ||
+      Number.isNaN(when.getTime())
+    ) {
       return { error: 'Choose a date and time.', scheduleError: 'Choose a date and time.' };
     }
-    if (authorPageId) {
+    if (identity === 'page') {
       return { error: 'Posts from a page can’t be scheduled yet.' };
     }
     scheduledFor = when.toISOString();
@@ -76,40 +98,68 @@ export async function createPost(
     return { error: 'Write something to post.' };
   }
 
-  let created: PostView;
-  try {
-    created = await api<PostView>('/api/v1/posts', {
-      method: 'POST',
-      body: authorPageId
-        ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,
-          // so the audience is not sent at all here. Sending the composer's selected audience would turn
-          // "post as my page" into a validation error whenever the selector happened to be on Followers.
-          { body, authorPageId }
-        : { body, audience, ...(scheduledFor ? { scheduledFor } : {}) },
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      // Plain `FORBIDDEN` on a scheduled create is the scheduling permission; any other 403 (a posting
-      // restriction, say) carries its own sentence, which is the more useful one.
-      if (scheduledFor && error.isForbidden && error.code === 'FORBIDDEN') {
-        return { error: SCHEDULE_FORBIDDEN, scheduleError: SCHEDULE_FORBIDDEN };
-      }
-      const scheduleError = error.fieldErrors.find(
-        (detail) => detail.field === 'scheduledFor',
-      )?.message;
-      return { error: error.readable, scheduleError };
+  let expected: ExpectedPost;
+  if (identity === 'page') {
+    expected = { body, audience, authorPageId };
+  } else {
+    // Use the authenticated profile rather than a client-controlled account identifier to check
+    // the create response. A failed identity read has not attempted a post.
+    try {
+      const authorId = ownAuthorId(await api<unknown>('/api/v1/users/me'));
+      if (!authorId)
+        return {
+          error: 'We could not confirm your publishing identity. Your draft is still here.',
+        };
+      expected = { body, audience, authorId, ...(scheduledFor ? { scheduledFor } : {}) };
+    } catch (error) {
+      return {
+        error:
+          error instanceof ApiError
+            ? error.readable
+            : 'We could not confirm your publishing identity. Try again.',
+      };
     }
-    return { error: 'We could not reach the API. Try again.' };
   }
 
-  // The list on this screen is a server component; revalidate so the new post appears without a
-  // client-side refetch.
-  revalidatePath('/content');
-  if (created.state === 'SCHEDULED') {
-    revalidatePath('/content/scheduled');
-    return { createdId: created.id, scheduledFor: created.scheduledFor ?? scheduledFor };
+  let created: unknown;
+  try {
+    created = await api<unknown>('/api/v1/posts', {
+      method: 'POST',
+      body:
+        identity === 'page'
+          ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,
+            // so the audience is not sent at all here. Sending the composer's selected audience would turn
+            // "post as my page" into a validation error whenever the selector happened to be on Followers.
+            { body, authorPageId }
+          : { body, audience, ...(scheduledFor ? { scheduledFor } : {}) },
+    });
+  } catch (error) {
+    if (
+      !(error instanceof ApiError) ||
+      error.status === 408 ||
+      error.status >= 500 ||
+      (error.status >= 200 && error.status < 300)
+    ) {
+      return { error: POST_UNCONFIRMED, unconfirmed: true };
+    }
+    // Plain `FORBIDDEN` on a scheduled create is the scheduling permission; any other 403 (a posting
+    // restriction, say) carries its own sentence, which is the more useful one.
+    if (scheduledFor && error.isForbidden && error.code === 'FORBIDDEN') {
+      return { error: SCHEDULE_FORBIDDEN, scheduleError: SCHEDULE_FORBIDDEN };
+    }
+    const scheduleError = error.fieldErrors.find(
+      (detail) => detail.field === 'scheduledFor',
+    )?.message;
+    return { error: error.readable, scheduleError };
   }
-  return { createdId: created.id };
+
+  const receipt = checkedPostReceipt(created, expected);
+  if (!receipt) return { error: POST_UNCONFIRMED, unconfirmed: true };
+
+  // Only an exact receipt clears the draft or refreshes the content list.
+  revalidatePath('/content');
+  if (receipt.scheduledFor) revalidatePath('/content/scheduled');
+  return receipt;
 }
 
 export interface DeleteState {

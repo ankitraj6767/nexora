@@ -6,32 +6,52 @@ import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '@/lib/api';
 import { createPost, type ComposerState } from './actions';
+import * as scheduleCopy from './schedule-copy';
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
   api: vi.fn(),
-  ApiError: class extends Error {
-    readonly fieldErrors: unknown[] = [];
-    constructor(_status: number, _body: unknown, message: string) {
-      super(message);
-    }
-    get readable() {
-      return this.message;
-    }
-  },
 }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 
 type Component = typeof import('./Composer').Composer;
 type Ref = ((native: NativeForm | null) => (() => void) | void) | { current: NativeForm | null };
+const POST_ID = '00000000-0000-4000-8000-000000000001';
+const ACCOUNT_ID = '00000000-0000-4000-8000-000000000002';
+const PAGE_ID = '00000000-0000-4000-8000-000000000003';
+const PROFILE = { isSelf: true, userId: ACCOUNT_ID };
+const personalReceipt = (body: string, audience: string) => ({
+  id: POST_ID,
+  state: 'PUBLISHED',
+  isOwn: true,
+  authorId: ACCOUNT_ID,
+  body,
+  audience,
+});
+const pageReceipt = (body: string) => ({
+  id: POST_ID,
+  state: 'PUBLISHED',
+  isOwn: true,
+  authorPage: { pageId: PAGE_ID },
+  body,
+  audience: 'PUBLIC',
+});
+
 type Props = {
   children?: ReactNode;
+  id?: string;
+  type?: string;
+  disabled?: boolean;
+  checked?: boolean;
+  'aria-controls'?: string;
+  onClick?: () => void;
   name?: string;
   defaultValue?: string;
   value?: string;
   ref?: Ref;
   role?: string;
   action?: (data: FormData) => Promise<void>;
-  onChange?: (event: { target: { value: string } }) => void;
+  onChange?: (event: { target: { value: string; checked?: boolean } }) => void;
 };
 
 class NativeForm extends EventTarget {
@@ -72,6 +92,7 @@ function fixture() {
   const effects: (() => void)[] = [];
   let at = 0;
   let state: ComposerState = {};
+  let canSchedule = false;
   let mounted = false;
   let hadAudience = false;
   let cleanup: (() => void) | undefined;
@@ -111,12 +132,7 @@ function fixture() {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': 'a',
     './actions': { createPost },
-    './schedule-copy': {
-      SCHEDULE_MIN_LEAD_MINUTES: 5,
-      SCHEDULE_MAX_LEAD_DAYS: 30,
-      localToInstant: () => '',
-      toLocalInput: () => '',
-    },
+    './schedule-copy': scheduleCopy,
   };
   const compiled = {} as { Composer: Component };
   load(compiled, (key) => {
@@ -129,7 +145,8 @@ function fixture() {
     const nodes = elements(
       compiled.Composer({
         maxChars: 500,
-        pages: [{ name: 'Fixture page', pageId: 'fixture-page' }],
+        canSchedule,
+        pages: [{ name: 'Fixture page', pageId: PAGE_ID }],
       }),
     );
     const form = nodes.find(({ type }) => type === 'form')?.props;
@@ -156,6 +173,24 @@ function fixture() {
       selectedAudience: native.audience,
       error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
       status: nodes.find(({ props }) => props.role === 'status')?.props.children,
+      submitDisabled: nodes.find(({ type, props }) => type === 'button' && props.type === 'submit')
+        ?.props.disabled,
+      acknowledgeReadback: () =>
+        nodes
+          .find(({ props }) => props.id === 'composer-readback-check')
+          ?.props.onChange?.({ target: { value: '', checked: true } }),
+      schedule: (checked: boolean) =>
+        nodes
+          .find(({ props }) => props['aria-controls'] === 'composer-schedule')
+          ?.props.onChange?.({ target: { value: '', checked } }),
+      when: (value: string) =>
+        nodes
+          .find(({ props }) => props.id === 'composer-when')
+          ?.props.onChange?.({ target: { value } }),
+      chooseNow: () =>
+        nodes
+          .find(({ props }) => props.children === 'Choose to publish now instead')
+          ?.props.onClick?.(),
       enter: (value: string) => body?.onChange?.({ target: { value } }),
       choose: (value: string) => {
         if (!audience) throw new Error('No personal audience selector');
@@ -168,6 +203,15 @@ function fixture() {
         if (body?.value !== undefined) payload.set('body', body.value);
         if (author?.value) payload.set('authorPageId', author.value);
         if (native.audience) payload.set('audience', native.audience);
+        for (const node of nodes) {
+          if (
+            node.type === 'input' &&
+            node.props.type === 'hidden' &&
+            node.props.name &&
+            node.props.value !== undefined
+          )
+            payload.set(node.props.name, node.props.value);
+        }
         await submit(payload);
         // Effects run after the native form reset in ReactDOM's mutation commit.
         native.reset();
@@ -175,7 +219,14 @@ function fixture() {
     };
   }
 
-  return { render, native, unmount: () => cleanup?.() };
+  return {
+    render,
+    native,
+    setCanSchedule: (value: boolean) => {
+      canSchedule = value;
+    },
+    unmount: () => cleanup?.(),
+  };
 }
 
 beforeEach(() => vi.resetAllMocks());
@@ -183,10 +234,11 @@ beforeEach(() => vi.resetAllMocks());
 describe('Studio contributor explicit personal post audience', () => {
   it('keeps a private draft private after a returned failure and on explicit retry', async () => {
     const form = fixture();
-    vi.mocked(api).mockRejectedValueOnce(
-      new ApiError(422, undefined, 'Synthetic validation refused the post'),
-    );
-    vi.mocked(api).mockResolvedValueOnce({ id: 'fixture-created', state: 'PUBLISHED' });
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockRejectedValueOnce(new ApiError(422, undefined, 'Synthetic validation refused the post'))
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce(personalReceipt('Local private draft', 'PRIVATE'));
     form.render().enter('Local private draft');
     form.render().choose('PRIVATE');
     await form.render().submit();
@@ -196,8 +248,13 @@ describe('Studio contributor explicit personal post audience', () => {
     expect(rejected.postBody).toBe('Local private draft');
     expect(rejected.selectedAudience).toBe('PRIVATE');
     await rejected.submit();
-    expect(api).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(api).mock.calls.map((call) => call[1])).toEqual([
+    expect(api).toHaveBeenCalledTimes(4);
+    expect(
+      vi
+        .mocked(api)
+        .mock.calls.filter((call) => call[0] === '/api/v1/posts')
+        .map((call) => call[1]),
+    ).toEqual([
       { method: 'POST', body: { body: 'Local private draft', audience: 'PRIVATE' } },
       { method: 'POST', body: { body: 'Local private draft', audience: 'PRIVATE' } },
     ]);
@@ -210,27 +267,109 @@ describe('Studio contributor explicit personal post audience', () => {
 
   it('never sends the personal audience for an explicitly selected page author', async () => {
     const form = fixture();
-    vi.mocked(api).mockResolvedValueOnce({ id: 'fixture-created', state: 'PUBLISHED' });
+    vi.mocked(api).mockResolvedValueOnce(pageReceipt('Local page draft'));
     form.render().enter('Local page draft');
     form.render().choose('FRIENDS');
-    form.render().author('fixture-page');
+    form.render().author(PAGE_ID);
     const page = form.render();
     expect(page.selectedAudience).toBeUndefined();
     await page.submit();
     expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/posts', {
       method: 'POST',
-      body: { body: 'Local page draft', authorPageId: 'fixture-page' },
+      body: { body: 'Local page draft', authorPageId: PAGE_ID },
     });
   });
 
   it('keeps the personal draft audience while the page-only audience control is absent', () => {
     const form = fixture();
     form.render().choose('CLOSE_FRIENDS');
-    form.render().author('fixture-page');
+    form.render().author(PAGE_ID);
     expect(form.render().selectedAudience).toBeUndefined();
     form.render().author('');
     expect(form.render().selectedAudience).toBe('CLOSE_FRIENDS');
     expect(api).not.toHaveBeenCalled();
+  });
+
+  it('preserves private draft and stops any duplicate write until the creator explicitly checks readback', async () => {
+    const form = fixture();
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce(personalReceipt('Local private draft', 'PUBLIC'));
+    form.render().enter('Local private draft');
+    form.render().choose('PRIVATE');
+    await form.render().submit();
+
+    const uncertain = form.render();
+    expect(uncertain.error).toContain('could not confirm');
+    expect(uncertain.postBody).toBe('Local private draft');
+    expect(uncertain.selectedAudience).toBe('PRIVATE');
+    expect(uncertain.submitDisabled).toBe(true);
+    // Even an event that bypasses the disabled submit is blocked in the action.
+    await uncertain.submit();
+    expect(api).toHaveBeenCalledTimes(2);
+
+    form.render().acknowledgeReadback();
+    expect(form.render().submitDisabled).toBe(false);
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce(personalReceipt('Local private draft', 'PRIVATE'));
+    await form.render().submit();
+    expect(api).toHaveBeenCalledTimes(4);
+    expect(form.render().status).toBe('Posted.');
+    expect(form.render().postBody).toBe('');
+  });
+
+  it('submits a valid scheduled private post only with its exact converted instant', async () => {
+    const form = fixture();
+    form.setCanSchedule(true);
+    form.render().enter('Scheduled private draft');
+    form.render().choose('PRIVATE');
+    form.render().schedule(true);
+    expect(form.render().submitDisabled).toBe(true);
+    const local = '2027-01-01T12:00';
+    const instant = scheduleCopy.localToInstant(local);
+    form.render().when(local);
+    expect(form.render().submitDisabled).toBe(false);
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce({
+        ...personalReceipt('Scheduled private draft', 'PRIVATE'),
+        state: 'SCHEDULED',
+        scheduledFor: instant,
+      });
+    await form.render().submit();
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
+      method: 'POST',
+      body: { body: 'Scheduled private draft', audience: 'PRIVATE', scheduledFor: instant },
+    });
+    expect(form.render().postBody).toBe('');
+  });
+
+  it('never silently switches a scheduled draft to an immediate post when permission changes', async () => {
+    const form = fixture();
+    form.setCanSchedule(true);
+    form.render().enter('Scheduled private draft');
+    form.render().choose('PRIVATE');
+    form.render().schedule(true);
+    form.render().when('2027-01-01T12:00');
+    form.setCanSchedule(false);
+    expect(form.render().submitDisabled).toBe(true);
+    // Bypassing the button does not turn the missing scheduled instant into an immediate write.
+    await form.render().submit();
+    expect(api).not.toHaveBeenCalled();
+    expect(form.render().postBody).toBe('Scheduled private draft');
+
+    form.render().chooseNow();
+    expect(form.render().submitDisabled).toBe(false);
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce(personalReceipt('Scheduled private draft', 'PRIVATE'));
+    await form.render().submit();
+    expect(api).toHaveBeenNthCalledWith(2, '/api/v1/posts', {
+      method: 'POST',
+      body: { body: 'Scheduled private draft', audience: 'PRIVATE' },
+    });
+    expect(form.render().postBody).toBe('');
   });
 
   it('cancels the browser reset only while this specific composer is mounted', () => {
