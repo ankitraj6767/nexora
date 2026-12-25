@@ -41,6 +41,7 @@ REQUIRED = {
     "com.nexora.moderation.infrastructure.ModifiedAppealCorrectionDbTest": 1,
     "com.nexora.moderation.infrastructure.ReviewerConflictDbTest": 1,
     "com.nexora.moderation.infrastructure.TargetCaseCreationRaceDbTest": 1,
+    "com.nexora.notifications.domain.DeviceOwnershipLifecycleDbTest": 1,
     "com.nexora.notifications.domain.NotificationPreferenceDeliveryDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationCursorDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationGroupOrphanDbTest": 1,

@@ -77,7 +77,7 @@ class NotificationDeliveryPrivacyTest {
         var device = new DeviceTokenEntity(UUID.randomUUID(), owner, "synthetic-fixture-token", "FCM", "ANDROID",
                 null, null, NOW);
         var sender = mock(PushSender.class);
-        when(tokens.findActiveForUser(owner)).thenReturn(List.of(device));
+        when(tokens.findActiveForDelivery(owner)).thenReturn(List.of(device));
         when(counter.fresh(owner)).thenThrow(new IllegalStateException("synthetic badge outage"));
         when(push.sender("FCM")).thenReturn(Optional.of(sender));
         when(sender.send(eq(device.getToken()), any(PushSender.PushMessage.class)))

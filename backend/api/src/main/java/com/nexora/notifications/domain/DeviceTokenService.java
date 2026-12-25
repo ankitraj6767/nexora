@@ -69,19 +69,24 @@ public class DeviceTokenService {
         byte[] deviceHash = deviceId == null || deviceId.isBlank() ? null : sha256(deviceId);
         String version = appVersion == null ? null : appVersion.substring(0, Math.min(20, appVersion.length()));
 
-        DeviceTokenEntity entity = tokens.findByToken(value).orElse(null);
-        if (entity != null) {
-            if (!entity.getUserId().equals(actor.userId())) {
-                log.info("Push token {} moved to account {}", entity.getId(), actor.userId());
-            }
-            entity.reassign(actor.userId(), normalisedPlatform, version, deviceHash);
-        } else {
+        DeviceTokenEntity entity = tokens.findByTokenForUpdate(value).orElse(null);
+        if (entity == null) {
             if (tokens.countActiveForUser(actor.userId()) >= MAX_ACTIVE_PER_USER) {
                 throw NexoraException.rateLimited(3600);
             }
-            entity = new DeviceTokenEntity(Uuid7.generate(), actor.userId(), value, normalisedProvider,
-                    normalisedPlatform, deviceHash, version, clock.instant());
+            UUID id = Uuid7.generate();
+            if (tokens.insertIfAbsent(id, actor.userId(), value, normalisedProvider, normalisedPlatform,
+                    deviceHash, version, clock.instant()) == 1) {
+                return new Registered(id, normalisedProvider, normalisedPlatform);
+            }
+            // Another valid registration won the insert. Read its actual row under lock and reassign.
+            entity = tokens.findByTokenForUpdate(value)
+                    .orElseThrow(() -> new NexoraException(ErrorCode.CONFLICT, "Register the device again."));
         }
+        if (!entity.getUserId().equals(actor.userId())) {
+            log.info("Push token {} moved to account {}", entity.getId(), actor.userId());
+        }
+        entity.reassign(actor.userId(), normalisedPlatform, version, deviceHash);
         tokens.save(entity);
         return new Registered(entity.getId(), entity.getProvider(), entity.getPlatform());
     }
@@ -89,10 +94,9 @@ public class DeviceTokenService {
     /** Removes a token on sign-out. Only the caller's own; anybody else's is a 404. */
     @Transactional
     public void unregister(NexoraPrincipal actor, String token) {
-        DeviceTokenEntity entity = tokens.findByToken(token == null ? "" : token.strip())
-                .filter(found -> found.getUserId().equals(actor.userId()))
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
-        tokens.delete(entity);
+        if (tokens.deleteOwnToken(token == null ? "" : token.strip(), actor.userId()) != 1) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
     }
 
     @Transactional(readOnly = true)

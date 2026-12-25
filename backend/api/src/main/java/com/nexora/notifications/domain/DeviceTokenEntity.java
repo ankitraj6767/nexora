@@ -73,6 +73,9 @@ public class DeviceTokenEntity {
 
     /** Re-registration: the same token, possibly for a different account. Revives a disabled token. */
     void reassign(UUID newUserId, String newPlatform, String newAppVersion, byte[] newDeviceIdHash) {
+        if (!this.userId.equals(newUserId)) {
+            this.lastSuccessAt = null; // delivery activity belongs to the previous account
+        }
         this.userId = newUserId;
         this.platform = newPlatform;
         this.appVersion = newAppVersion;

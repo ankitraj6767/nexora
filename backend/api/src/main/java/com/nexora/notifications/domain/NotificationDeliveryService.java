@@ -163,12 +163,6 @@ public class NotificationDeliveryService {
             delivery.suppressed("QUIET_HOURS");
             return;
         }
-        List<DeviceTokenEntity> devices = tokens.findActiveForUser(note.getRecipientId());
-        if (devices.isEmpty()) {
-            delivery.suppressed("NO_DEVICE");
-            return;
-        }
-
         Map<String, String> data = new LinkedHashMap<>();
         data.put("notificationId", note.getId().toString());
         data.put("category", note.getCategory().name());
@@ -188,6 +182,12 @@ public class NotificationDeliveryService {
         String collapse = note.getGroupId() != null ? note.getGroupId().toString() : null;
         PushSender.PushMessage message = new PushSender.PushMessage(copy.title(), copy.body(), data, collapse, unread);
 
+        // Lock the current active owner rows, not a device snapshot captured before account switching.
+        List<DeviceTokenEntity> devices = tokens.findActiveForDelivery(note.getRecipientId());
+        if (devices.isEmpty()) {
+            delivery.suppressed("NO_DEVICE");
+            return;
+        }
         Instant now = clock.instant();
         String sentRef = null;
         boolean retry = false;
