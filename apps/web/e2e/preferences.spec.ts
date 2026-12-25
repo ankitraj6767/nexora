@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
+import { tokenFor } from './helpers/graph';
+import { apiAs } from './helpers/api';
 
 /**
  * Notification, language/region and appearance settings.
@@ -23,20 +25,32 @@ test.describe('preferences', () => {
     const preferences = page.getByRole('main');
     const reactions = preferences.getByLabel('Reactions to your posts — In app', { exact: true });
     await expect(reactions).toBeChecked();
-    await reactions.uncheck();
+    // Controlled settings do not optimistically flip before the exact native receipt.
+    await reactions.click();
     await expect(preferences.getByText(/reactions to your posts: saved/i)).toBeVisible();
+    await expect(reactions).not.toBeChecked();
 
-    // Push is disabled while no provider exists, rather than offered and ignored — and offered once one
-    // does. The page states which, so the test follows it instead of assuming a mode.
+    // Verify the actual native persisted preference and provider capability; do not infer
+    // availability from copy or advance only on an optimistic visual check.
+    const token = await tokenFor(account);
+    const current = await apiAs<{
+      pushAvailable: boolean;
+      emailAvailable: boolean;
+      categories: { category: string; inApp: boolean }[];
+    }>(token, 'GET', '/api/v1/users/me/notification-preferences');
+    expect(current.categories.find((row) => row.category === 'REACTION')?.inApp).toBe(false);
+    expect(current.categories.find((row) => row.category === 'MESSAGE')?.inApp).toBe(true);
     const push = preferences.getByLabel('Reactions to your posts — Push', { exact: true });
-    const pushUnavailable = await preferences
-      .getByText(/push( and email)? notifications are not available yet/i)
-      .isVisible();
-    if (pushUnavailable) {
+    if (!current.pushAvailable) {
       await expect(push).toBeDisabled();
-    } else {
-      await expect(push).toBeEnabled();
-    }
+      await expect(
+        preferences.getByText(
+          current.emailAvailable
+            ? /push notifications are not available yet/i
+            : /push and email delivery are unavailable now/i,
+        ),
+      ).toBeVisible();
+    } else await expect(push).toBeEnabled();
 
     await page.reload();
     await expect(reactions).toBeVisible();
