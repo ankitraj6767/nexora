@@ -1,7 +1,10 @@
 package com.nexora.security.infrastructure;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -17,6 +20,9 @@ import java.util.UUID;
  */
 @Component
 public class AccountRiskStore {
+
+    /** Distinct transaction lock namespace (NXTO) for staff trust override decisions. */
+    private static final int OVERRIDE_LOCK_CLASS = 0x4E58544F;
 
     private final JdbcTemplate jdbc;
 
@@ -95,6 +101,13 @@ public class AccountRiskStore {
 
     // ------------------------------------------------------------------ overrides
 
+    /** Staff mutations serialize by canonical user ID even when no override row exists yet. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockOverride(UUID userId) {
+        jdbc.query("SELECT pg_advisory_xact_lock(?, hashtext(?))",
+                (ResultSetExtractor<Void>) rs -> null, OVERRIDE_LOCK_CLASS, userId.toString());
+    }
+
     public Optional<OverrideRow> liveOverride(UUID userId, Instant now) {
         return jdbc.query("""
                 SELECT user_id, trust_level, reason, set_by, created_at, expires_at, previous_level
@@ -119,6 +132,12 @@ public class AccountRiskStore {
 
     public boolean deleteOverride(UUID userId) {
         return jdbc.update("DELETE FROM security_trust_override WHERE user_id = ?", userId) == 1;
+    }
+
+    /** A stale worker observation must not delete an override renewed before this statement. */
+    public boolean deleteExpiredOverride(UUID userId, Instant cutoff) {
+        return jdbc.update("DELETE FROM security_trust_override WHERE user_id = ? AND expires_at <= ?",
+                userId, Timestamp.from(cutoff)) == 1;
     }
 
     /** Overrides that expired, so their accounts' cached principals can be refreshed. */

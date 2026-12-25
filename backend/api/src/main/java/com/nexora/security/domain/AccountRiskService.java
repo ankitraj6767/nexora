@@ -20,6 +20,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -197,7 +199,6 @@ public class AccountRiskService implements TrustLevelSource, RiskScores {
      */
     @Transactional
     public RiskView override(NexoraPrincipal actor, UUID userId, TrustLevel level, Instant expiresAt, String reason) {
-        Instant now = clock.instant();
         if (actor.userId().equals(userId)) {
             // Raising one's own trust is exactly the power this permission must not confer.
             throw new NexoraException(ErrorCode.FORBIDDEN, "You can't change your own trust level.");
@@ -212,6 +213,9 @@ public class AccountRiskService implements TrustLevelSource, RiskScores {
             // trust-level change; the session and role controls are the right tools.
             log.warn("Trust override TR applied to staff account {} by {}", userId, actor.userId());
         }
+        // Staff writes and clears use one per-account transaction lock, including the first override.
+        store.lockOverride(userId);
+        Instant now = clock.instant();
         if (expiresAt == null || !expiresAt.isAfter(now)) {
             throw NexoraException.validation("expiresAt", "IN_THE_PAST", "An override needs an expiry in the future.");
         }
@@ -219,7 +223,10 @@ public class AccountRiskService implements TrustLevelSource, RiskScores {
             throw NexoraException.validation("expiresAt", "TOO_FAR",
                     "An override can run for at most %d days.".formatted(MAX_OVERRIDE.toDays()));
         }
-        String previous = trustLevelFor(userId).map(Enum::name).orElse(TrustLevel.T1.name());
+        // The fail-safe principal read deliberately swallows errors; an audit before-state must not.
+        String previous = store.liveOverride(userId, now).map(AccountRiskStore.OverrideRow::trustLevel)
+                .orElseGet(() -> store.find(userId).filter(row -> row.computedAt() != null)
+                        .map(AccountRiskStore.RiskRow::trustLevel).orElse(TrustLevel.T1.name()));
         store.upsertOverride(userId, level.name(), reason, actor.userId(), now, expiresAt, previous);
 
         Map<String, Object> after = new LinkedHashMap<>();
@@ -227,7 +234,7 @@ public class AccountRiskService implements TrustLevelSource, RiskScores {
         after.put("expiresAt", expiresAt.toString());
         audit.record(AuditRecorder.Entry.write(actor, "security.trust-level.overridden", "USER", userId, userId,
                 reason, Map.of("trustLevel", previous), after));
-        invalidatePrincipal(userId);
+        invalidateAfterCommit(userId);
         log.warn("Trust level of {} overridden to {} by {} until {}", userId, level, actor.userId(), expiresAt);
         return view(userId);
     }
@@ -235,6 +242,7 @@ public class AccountRiskService implements TrustLevelSource, RiskScores {
     /** Removes an override. 404 when there is none. */
     @Transactional
     public RiskView clearOverride(NexoraPrincipal actor, UUID userId, String reason) {
+        store.lockOverride(userId);
         Optional<AccountRiskStore.OverrideRow> live = store.liveOverride(userId, clock.instant());
         if (!store.deleteOverride(userId)) {
             throw NexoraException.notFound(ErrorCode.NOT_FOUND);
@@ -243,19 +251,25 @@ public class AccountRiskService implements TrustLevelSource, RiskScores {
                 userId, reason,
                 Map.of("trustLevel", live.map(AccountRiskStore.OverrideRow::trustLevel).orElse("EXPIRED")),
                 Map.of("trustLevel", "COMPUTED")));
-        invalidatePrincipal(userId);
+        invalidateAfterCommit(userId);
         return view(userId);
     }
 
     /** Refreshes principals whose override lapsed and deletes the lapsed rows. Called by the worker. */
     @Transactional
     public int expireOverrides(int limit) {
-        List<UUID> expired = store.expiredOverrides(clock.instant(), limit);
+        Instant cutoff = clock.instant();
+        List<UUID> expired = store.expiredOverrides(cutoff, limit);
+        int removed = 0;
         for (UUID userId : expired) {
-            store.deleteOverride(userId);
-            invalidatePrincipal(userId);
+            // The worker query is a hint. The current row must still be expired at the same cutoff;
+            // a newly renewed override is not ours to remove.
+            if (store.deleteExpiredOverride(userId, cutoff)) {
+                removed++;
+                invalidateAfterCommit(userId);
+            }
         }
-        return expired.size();
+        return removed;
     }
 
     public Thresholds thresholds() {
@@ -269,6 +283,21 @@ public class AccountRiskService implements TrustLevelSource, RiskScores {
         } catch (RuntimeException e) {
             log.warn("Moderation standing unavailable for {}; scoring without it: {}", userId, e.getMessage());
             return AccountStanding.Standing.CLEAN;
+        }
+    }
+
+    /** Evict only after a successful override transaction, so a concurrent reader cannot refill
+     * the cache with the pre-commit value in the meantime. Rollback must not publish a change. */
+    private void invalidateAfterCommit(UUID userId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    invalidatePrincipal(userId);
+                }
+            });
+        } else {
+            invalidatePrincipal(userId);
         }
     }
 
