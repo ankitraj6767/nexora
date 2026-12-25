@@ -157,7 +157,7 @@ export default async function FeedPage({
         {TABS.map((candidate) => {
           const isActive = candidate.key === active.key;
           return (
-            <Link
+            <a
               key={candidate.key}
               href={tabHref(candidate.key)}
               aria-current={isActive ? 'page' : undefined}
@@ -168,7 +168,7 @@ export default async function FeedPage({
               }`}
             >
               {t(candidate.label)}
-            </Link>
+            </a>
           );
         })}
       </nav>
