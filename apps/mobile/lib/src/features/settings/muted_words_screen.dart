@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/api_exception.dart';
@@ -47,15 +49,52 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
   /// Null is open-ended.
   int? _days;
   final _removing = <String>{};
+  late final Services _services;
+  _MutedWordsScope? _observedScope;
+  StreamSubscription<void>? _credentials;
+  int _readGeneration = 0;
+
+  void _scopeChanged() {
+    if (!mounted) return;
+    final scope = _currentScope(_services);
+    if (scope == _observedScope && _services.api.hasSession) return;
+    _observedScope = scope;
+    ++_readGeneration;
+    setState(() {
+      _keywords = const [];
+      _loading = false;
+      _reading = false;
+      _adding = false;
+      _removing.clear();
+      _error = _unavailable;
+      _fieldError = null;
+      // While validation is pending the draft is not visible. A proven
+      // same owner can recover it after an exact read; a different account cannot.
+      if (!_services.api.hasSession ||
+          (scope != null && _readScope?.actor != scope.actor)) {
+        _input.clear();
+        _readScope = null;
+        _draftRevision++;
+        _scope = MuteScope.all;
+        _days = null;
+      }
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _observedScope = _currentScope(_services);
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _scopeChanged());
     _load();
   }
 
   @override
   void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
     _input.dispose();
     super.dispose();
   }
@@ -63,8 +102,8 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
   static final _unavailable = StateError('Muted words could not be confirmed');
 
   _MutedWordsScope? _currentScope(Services services) {
-    final actor = services.session.me?.userId;
-    if (actor == null ||
+    final actor = services.session.profileCacheOwner;
+    if (actor == null || services.session.me?.userId != actor ||
         services.session.status != AuthStatus.signedIn ||
         !services.session.isValidated ||
         !services.api.hasSession) {
@@ -85,6 +124,7 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
     if (_reading || _adding || _removing.isNotEmpty) return;
     final services = NexoraScope.of(context);
     final scope = _currentScope(services);
+    final generation = ++_readGeneration;
     _reading = true;
     setState(() {
       _loading = true;
@@ -92,7 +132,7 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
     });
     try {
       final keywords = scope == null ? null : await services.social.mutedKeywords();
-      if (!mounted) return;
+      if (!mounted || generation != _readGeneration) return;
       if (keywords == null || scope != _currentScope(NexoraScope.of(context))) {
         setState(() {
           _error = _unavailable;
@@ -113,14 +153,14 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _readGeneration) return;
       final current = scope != null && scope == _currentScope(NexoraScope.of(context));
       setState(() {
         _error = current && error is ApiException && error.isNetwork ? error : _unavailable;
         _loading = false;
       });
     } finally {
-      _reading = false;
+      if (generation == _readGeneration) _reading = false;
     }
   }
 
@@ -147,7 +187,7 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
 
   Future<void> _add() async {
     // Both the button and keyboard Done enter here. Claim the slot before any await.
-    if (_adding) return;
+    if (_adding || _removing.isNotEmpty || !_isExactRead(_currentScope(_services))) return;
     final l10n = L10n.of(context);
     final draftText = _input.text;
     final text = draftText.trim();
@@ -156,17 +196,10 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
       return;
     }
     final services = NexoraScope.of(context);
-    final epoch = services.api.credentialEpoch;
-    final actor = services.session.me?.userId;
-    bool sameSession() =>
-        mounted &&
-        identical(NexoraScope.of(context), services) &&
-        services.api.hasSession &&
-        services.api.credentialEpoch == epoch &&
-        services.session.status == AuthStatus.signedIn &&
-        services.session.isValidated &&
-        actor != null &&
-        services.session.me?.userId == actor;
+    final origin = _currentScope(services);
+    final generation = _readGeneration;
+    bool sameSession() => mounted && origin != null &&
+        origin == _currentScope(services) && generation == _readGeneration;
     if (!sameSession()) return;
 
     final revision = _draftRevision;
@@ -195,22 +228,32 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
       // An old failure must not be attached to a newer word, scope or duration.
       setState(() => _fieldError = _describe(l10n, error));
     } finally {
-      if (mounted) setState(() => _adding = false);
+      if (sameSession()) setState(() => _adding = false);
     }
   }
 
   Future<void> _remove(MutedKeyword keyword) async {
+    final scope = _currentScope(_services);
+    final generation = _readGeneration;
+    if (_adding || _removing.isNotEmpty || !_isExactRead(scope) || !_keywords.contains(keyword)) {
+      return;
+    }
+    bool current() => mounted && scope != null && scope == _currentScope(_services) &&
+        generation == _readGeneration && _readScope == scope;
     final l10n = L10n.of(context);
     setState(() => _removing.add(keyword.keyword));
     try {
-      await NexoraScope.of(context).social.unmuteKeyword(keyword.keyword);
-      if (!mounted) return;
+      final confirmed = await _services.social.unmuteKeyword(keyword.keyword);
+      if (!mounted || !current()) return;
+      if (!confirmed) {
+        // A missing exact receipt requires a deliberate fresh own list.
+        setState(() => _error = _unavailable);
+        return;
+      }
       setState(() => _keywords = _keywords.where((k) => k.keyword != keyword.keyword).toList());
       showMessage(context, l10n.mutedWordsRemoved(keyword.keyword));
-    } catch (error) {
-      if (mounted) showMessage(context, _describe(l10n, error), isError: true);
     } finally {
-      if (mounted) setState(() => _removing.remove(keyword.keyword));
+      if (current()) setState(() => _removing.remove(keyword.keyword));
     }
   }
 
@@ -303,7 +346,7 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                         alignment: AlignmentDirectional.centerEnd,
                         child: FilledButton(
                           key: const Key('muted-words-add'),
-                          onPressed: _adding || !verified
+                          onPressed: _adding || _removing.isNotEmpty || !verified
                               ? null
                               : () {
                                   if (_isExactRead(_currentScope(NexoraScope.of(context)))) _add();
@@ -341,7 +384,7 @@ class _MutedWordsScreenState extends State<MutedWordsScreen> {
                                     height: 18,
                                     child: CircularProgressIndicator(strokeWidth: 2))
                                 : OutlinedButton(
-                                    onPressed: () {
+                                    onPressed: _adding || _removing.isNotEmpty ? null : () {
                                       if (_isExactRead(_currentScope(NexoraScope.of(context)))) {
                                         _remove(keyword);
                                       }

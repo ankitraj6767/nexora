@@ -256,10 +256,14 @@ class NexoraApiClient {
   }
 
   /// One private DELETE with an exact no-content receipt, without redirect or auth replay.
-  Future<bool> deleteExactSessionNoContent(String path) async {
+  Future<bool> deleteExactSessionNoContent(String path, {
+    Map<String, Object?>? query,
+    bool requireEmptyBody = false,
+  }) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return false;
-    await _send('DELETE', path, expectedStatus: 204, retrying: true, exactSession: true);
+    await _send('DELETE', _withQuery(path, query), expectedStatus: 204, retrying: true,
+        exactSession: true, requireEmptySuccess: requireEmptyBody);
     return hasSession && epoch == _credentialEpoch;
   }
 

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../l10n/generated/app_localizations.dart';
@@ -32,6 +34,82 @@ class _BlockedScreenState extends State<BlockedScreen> {
   int _generation = 0;
   int? _loadedEpoch;
   String? _loadedActor;
+  late final Services _services;
+  ({int epoch, String? owner})? _observedScope;
+  StreamSubscription<void>? _credentials;
+  final _scopeSignal = ValueNotifier(0);
+  bool _confirming = false;
+
+  ({int epoch, String? owner}) _scope() => (
+    epoch: _services.api.credentialEpoch,
+    owner: _services.api.hasSession &&
+        _services.session.status == AuthStatus.signedIn &&
+        _services.session.isValidated
+      ? _services.session.profileCacheOwner : null,
+  );
+
+  void _scopeChanged() {
+    if (!mounted) return;
+    final scope = _scope();
+    if (scope == _observedScope) return;
+    _observedScope = scope;
+    ++_generation;
+    _scopeSignal.value++;
+    setState(() {
+      _blocked = const [];
+      _loadedEpoch = null;
+      _loadedActor = null;
+      _loading = false;
+      _error = const FormatException();
+      _busy.clear();
+      _unconfirmed.clear();
+      _unconfirmedEpoch = null;
+      _confirming = false;
+    });
+  }
+
+  Future<bool> _confirmUnblock(BlockedAccount account, bool Function() current) async {
+    if (!current() || _confirming) return false;
+    final l10n = L10n.of(context);
+    setState(() => _confirming = true);
+    try {
+      final result = await showDialog<bool>(
+        context: context,
+        builder: (context) => ValueListenableBuilder<int>(
+          valueListenable: _scopeSignal,
+          builder: (context, _, _) {
+            if (!current()) {
+              return AlertDialog(
+                content: Text(l10n.deleteAccountScreenSessionChanged),
+                actions: [TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(l10n.actionClose),
+                )],
+              );
+            }
+            return AlertDialog(
+              title: Text(l10n.blockedScreenUnblockTitle(account.title)),
+              content: Text(l10n.blockedScreenUnblockBody),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(l10n.actionCancel),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(current()),
+                  style: TextButton.styleFrom(foregroundColor: context.colors.danger),
+                  child: Text(l10n.actionUnblock),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      return result == true && current();
+    } finally {
+      if (current()) setState(() => _confirming = false);
+    }
+  }
 
   bool _current(Services services, int epoch, String? actor) =>
       mounted &&
@@ -41,19 +119,31 @@ class _BlockedScreenState extends State<BlockedScreen> {
       services.session.status == AuthStatus.signedIn &&
       services.session.isValidated &&
       actor != null &&
-      services.session.me?.userId == actor;
+      services.session.profileCacheOwner == actor && services.session.me?.userId == actor;
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _observedScope = _scope();
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _scopeChanged());
     _load();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
+    _scopeSignal.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    if (_busy.isNotEmpty) return;
+    if (_busy.isNotEmpty || _confirming) return;
     final services = NexoraScope.of(context);
     final epoch = services.api.credentialEpoch;
-    final actor = services.session.me?.userId;
+    final actor = services.session.profileCacheOwner;
     final generation = ++_generation;
     setState(() {
       _loading = true;
@@ -88,7 +178,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
   Future<void> _unblock(BlockedAccount account) async {
     final services = NexoraScope.of(context);
     final epoch = services.api.credentialEpoch;
-    final actor = services.session.me?.userId;
+    final actor = services.session.profileCacheOwner;
     final generation = _generation;
     bool stillSelected() =>
         _current(services, epoch, actor) &&
@@ -99,13 +189,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
     final target = account.userId.toLowerCase();
     if (!stillSelected() || _busy.isNotEmpty || _unconfirmed.contains(target)) return;
     final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.blockedScreenUnblockTitle(account.title),
-      message: l10n.blockedScreenUnblockBody,
-      confirmLabel: l10n.actionUnblock,
-      cancelLabel: l10n.actionCancel,
-    );
+    final ok = await _confirmUnblock(account, stillSelected);
     if (!ok || !stillSelected() || _busy.isNotEmpty || _unconfirmed.contains(target)) return;
 
     setState(() => _busy.add(account.userId));
@@ -122,7 +206,9 @@ class _BlockedScreenState extends State<BlockedScreen> {
       setState(() => _blocked = _blocked.where((a) => a.userId != account.userId).toList());
       showMessage(context, l10n.blockedScreenUnblocked);
     } finally {
-      if (mounted) setState(() => _busy.remove(account.userId));
+      if (_current(services, epoch, actor) && _generation == generation) {
+        setState(() => _busy.remove(account.userId));
+      }
     }
   }
 
@@ -198,7 +284,7 @@ class _BlockedScreenState extends State<BlockedScreen> {
                                       height: 18,
                                       child: CircularProgressIndicator(strokeWidth: 2))
                                   : OutlinedButton(
-                                      onPressed: _busy.isNotEmpty ||
+                                      onPressed: _confirming || _busy.isNotEmpty ||
                                               _unconfirmed.contains(account.userId.toLowerCase())
                                           ? null
                                           : () => _unblock(account),

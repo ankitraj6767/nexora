@@ -147,21 +147,36 @@ void main() {
   testWidgets('late success from a retired same-user session does not adopt', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final h = TestHarness();
     final pending = Completer<Object?>();
     h.backend.on('POST', _path, (_) => pending.future);
     await _open(tester, h);
     await _submit(tester, 'first test word');
+    await tester.enterText(_input, 'new draft');
     await h.services.api.setTokens(
       const TokenPair(
         accessToken: 'synthetic-new-mute-session',
         refreshToken: 'synthetic-new-mute-refresh',
       ),
     );
-    await tester.enterText(_input, 'new draft');
+    await tester.pumpAndSettle();
+    expect(_input, findsNothing);
     pending.complete(FakeBackend.json(_row('first test word'), 201));
     await tester.pumpAndSettle();
+    expect(_input, findsNothing);
+    await h.services.session.refreshProfile();
+    await tester.pumpAndSettle();
+    final words = await english();
+    await tester.ensureVisible(find.text(words.actionRetry));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(words.actionRetry));
+    await tester.pumpAndSettle();
     expect(_draft(tester), 'new draft');
+    expect(h.backend.calls('GET', _path), hasLength(2));
     expect(find.byKey(const Key('muted-first test word')), findsNothing);
     expect(h.backend.calls('POST', _path), hasLength(1));
   });

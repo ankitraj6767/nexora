@@ -100,13 +100,28 @@ void main() {
       accessToken: 'synthetic-new-confirm-session',
       refreshToken: 'synthetic-new-confirm-refresh',
     ));
-    final confirm = find.descendant(
-      of: find.byType(AlertDialog),
-      matching: find.text(words.actionUnblock),
-    );
-    await tester.tap(confirm);
+    await tester.pumpAndSettle();
+    expect(find.text(words.actionUnblock), findsNothing);
+    expect(find.text(words.deleteAccountScreenSessionChanged), findsOneWidget);
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text(words.actionClose)));
     await tester.pumpAndSettle();
     expect(harness.backend.calls('DELETE', '$_path/*'), isEmpty);
     expect(harness.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
   });
+  testWidgets('already visible private blocked row immediately retires on owner change', (tester) async {
+    final h = TestHarness();
+    h.backend.on('GET', _path, (_) => [_row]);
+    await h.boot();
+    await pumpScreen(tester, h, const BlockedScreen());
+    await tester.pumpAndSettle();
+    final words = await english();
+    expect(find.text(words.actionUnblock), findsOneWidget);
+    await h.services.api.setTokens(const TokenPair(accessToken:'new-block-owner',refreshToken:'new-block-refresh'));
+    await tester.pumpAndSettle();
+    expect(find.text(words.actionUnblock), findsNothing);
+    expect(find.text(words.stateErrorTitle), findsOneWidget);
+    expect(h.backend.calls('GET', _path), hasLength(1));
+    expect(h.backend.calls('DELETE', '$_path/*'), isEmpty);
+  });
+
 }

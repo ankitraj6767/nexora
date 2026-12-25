@@ -224,10 +224,82 @@ void main() {
       expect(find.text(words.mutedWordsEmptyTitle), findsNothing);
       expect(find.text(words.stateErrorGeneric), findsOneWidget);
       _onlyReads(h, 1);
+      if (sameActor) await h.services.session.refreshProfile();
+      await tester.pumpAndSettle();
       await tester.tap(find.text(words.actionRetry));
       await tester.pumpAndSettle();
       expect(find.text(words.mutedWordsEmptyTitle), findsOneWidget);
       _onlyReads(h, 2);
     });
   }
+  testWidgets('wrong 2xx remove is unconfirmed; exact query and fresh read required', (tester) async {
+    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final h = TestHarness();
+    h.backend
+      ..on('GET', _path, (_) => [_entry])
+      ..on('DELETE', _path, (_) => FakeBackend.json({}, 200));
+    await _open(tester, h);
+    final words = await english();
+    await tester.tap(find.text(words.mutedWordsRemove));
+    await tester.pumpAndSettle();
+    final sent = h.backend.calls('DELETE', _path);
+    expect(sent, hasLength(1));
+    expect(sent.single.url.queryParameters['keyword'], _entry['keyword']);
+    expect(sent.single.followRedirects, isFalse);
+    expect(find.text(words.mutedWordsRemoved('synthetic word')), findsNothing);
+    expect(find.text(words.stateErrorGeneric), findsOneWidget);
+    expect(find.text(words.mutedWordsRemove), findsNothing);
+    await tester.ensureVisible(find.text(words.actionRetry));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(words.actionRetry));
+    await tester.pumpAndSettle();
+    h.backend.on('DELETE', _path, (_) => http.Response('', 204));
+    await tester.ensureVisible(find.text(words.mutedWordsRemove));
+    await tester.tap(find.text(words.mutedWordsRemove));
+    await tester.pumpAndSettle();
+    expect(find.text(words.mutedWordsRemoved('synthetic word')), findsOneWidget);
+    expect(h.backend.calls('DELETE', _path), hasLength(2));
+  });
+
+  testWidgets('late removed private keyword and old draft never reach replacement identity', (tester) async {
+    final h = TestHarness();
+    final pending = Completer<Object?>();
+    h.backend
+      ..on('GET', _path, (_) => [_entry])
+      ..on('DELETE', _path, (_) => pending.future);
+    await _open(tester, h);
+    final words = await english();
+    await tester.enterText(_input, 'private draft');
+    await tester.tap(find.text(words.mutedWordsRemove));
+    await tester.pump();
+    expect(h.backend.calls('DELETE', _path), hasLength(1));
+    await h.services.api.setTokens(const TokenPair(accessToken:'new-mute-owner',refreshToken:'new-mute-refresh'));
+    h.backend.on('GET', '/api/v1/users/me', (_) => {...viewerProfile, 'userId':'new-mute-owner'});
+    await h.services.session.refreshProfile();
+    await tester.pumpAndSettle();
+    expect(find.text('private draft'), findsNothing);
+    expect(find.byKey(const Key('muted-synthetic word')), findsNothing);
+    pending.complete(http.Response('',204));
+    await tester.pumpAndSettle();
+    expect(find.text(words.mutedWordsRemoved('synthetic word')), findsNothing);
+    expect(h.backend.calls('DELETE', _path), hasLength(1));
+    expect(h.backend.calls('POST','/api/v1/auth/refresh'),isEmpty);
+  });
+
+  test('exact keyword remove refuses nonempty 204 or 401 without refresh/replay', () async {
+    final h = TestHarness();
+    await h.boot();
+    addTearDown(h.services.dispose);
+    h.backend.on('DELETE',_path,(_) => http.Response('not empty',204));
+    expect(await h.services.social.unmuteKeyword('synthetic word'), isFalse);
+    h.backend.on('DELETE',_path,(_) => http.Response('',401));
+    expect(await h.services.social.unmuteKeyword('synthetic word'), isFalse);
+    expect(h.backend.calls('DELETE',_path),hasLength(2));
+    expect(h.backend.calls('POST','/api/v1/auth/refresh'),isEmpty);
+    expect(h.backend.calls('DELETE',_path).every((r)=>!r.followRedirects),isTrue);
+  });
+
 }

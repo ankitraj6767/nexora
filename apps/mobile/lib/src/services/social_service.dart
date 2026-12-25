@@ -505,8 +505,17 @@ class SocialService {
   }
 
   /// Unmutes a keyword. A query parameter, because a phrase or hashtag is awkward in a path.
-  Future<void> unmuteKeyword(String keyword) =>
-      _api.delete('/api/v1/graph/muted-keywords', query: {'keyword': keyword});
+  Future<bool> unmuteKeyword(String keyword) async {
+    try {
+      return await _api.deleteExactSessionNoContent(
+        '/api/v1/graph/muted-keywords',
+        query: {'keyword': keyword},
+        requireEmptyBody: true,
+      );
+    } catch (_) {
+      return false;
+    }
+  }
 
   // ------------------------------------------------------- interaction limits
 
