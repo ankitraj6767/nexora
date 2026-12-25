@@ -61,6 +61,7 @@ REQUIRED = {
     "com.nexora.posts.infrastructure.DuplicateClusterStoreDbTest": 3,
     "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.security.domain.AuditArchiveDbTest": 10,
+    "com.nexora.security.domain.SecurityTriageConcurrencyDbTest": 3,
     "com.nexora.socialgraph.domain.OutgoingFollowReceiptDbTest": 1,
     "com.nexora.socialgraph.domain.OutgoingFriendRequestReceiptDbTest": 1,
     "com.nexora.socialgraph.infrastructure.GraphAccountExportDbTest": 1,
