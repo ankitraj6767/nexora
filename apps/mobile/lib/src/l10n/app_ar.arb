@@ -1579,6 +1579,7 @@
   "notificationTag": "وسمك {name}",
   "notificationRepost": "أعاد {name} نشر منشورك",
   "notificationMessage": "أرسل إليك {name} رسالة",
+  "notificationMessageRequestAccepted": "قبل {name} طلب مراسلتك",
   "notificationCommunityInvite": "دعاك {name} إلى مجتمع",
   "notificationEventInvite": "دعاك {name} إلى فعالية",
   "notificationCreatorUpdate": "نشر {name} شيئًا جديدًا",

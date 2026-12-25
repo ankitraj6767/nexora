@@ -189,27 +189,52 @@ class CommunityInvite {
   const CommunityInvite({
     required this.inviteId,
     required this.communityId,
-    this.communityName,
+    required this.communityName,
+    required this.communityVisibility,
+    required this.communityMemberCount,
     this.communitySlug,
-    this.inviterDisplayName,
+    this.inviterHandle,
     this.createdAt,
   });
 
   final String inviteId;
   final String communityId;
-  final String? communityName;
+  final String communityName;
+  final String communityVisibility;
+  final int communityMemberCount;
   final String? communitySlug;
-  final String? inviterDisplayName;
+  final String? inviterHandle;
   final DateTime? createdAt;
 
-  factory CommunityInvite.fromJson(Map<String, dynamic> json) => CommunityInvite(
-        inviteId: (json['inviteId'] ?? json['id'] ?? '') as String,
-        communityId: json['communityId'] as String? ?? '',
-        communityName: json['communityName'] as String?,
-        communitySlug: json['communitySlug'] as String?,
-        inviterDisplayName: json['inviterDisplayName'] as String?,
-        createdAt: _date(json['createdAt']),
-      );
+  bool get mayOpenPreview => communityVisibility == 'PUBLIC' || communityVisibility == 'RESTRICTED';
+
+  static final _uuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
+
+  factory CommunityInvite.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    final communityId = json['communityId'];
+    final name = json['communityName'];
+    final visibility = json['communityVisibility'];
+    final count = json['communityMemberCount'];
+    if (id is! String || !_uuid.hasMatch(id) ||
+        communityId is! String || !_uuid.hasMatch(communityId) ||
+        name is! String || name.trim().isEmpty ||
+        !const ['PUBLIC','RESTRICTED','PRIVATE'].contains(visibility) ||
+        count is! int || count < 0 || count > 9007199254740991 ||
+        json['state'] != 'PENDING') {
+      throw const FormatException('Invalid pending community invitation.');
+    }
+    return CommunityInvite(
+      inviteId: id,
+      communityId: communityId,
+      communityName: name,
+      communityVisibility: visibility as String,
+      communityMemberCount: count,
+      communitySlug: json['communitySlug'] as String?,
+      inviterHandle: json['inviterHandle'] as String?,
+      createdAt: _date(json['createdAt']),
+    );
+  }
 }
 
 /// A pending request to join a community, as its moderators see it.

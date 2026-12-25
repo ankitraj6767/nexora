@@ -1579,6 +1579,7 @@
   "notificationTag": "{name} ने आपको टैग किया",
   "notificationRepost": "{name} ने आपकी पोस्ट रीपोस्ट की",
   "notificationMessage": "{name} ने आपको मैसेज भेजा",
+  "notificationMessageRequestAccepted": "{name} ने आपका संदेश अनुरोध स्वीकार किया",
   "notificationCommunityInvite": "{name} ने आपको एक कम्युनिटी में इनवाइट किया",
   "notificationEventInvite": "{name} ने आपको एक इवेंट में इनवाइट किया",
   "notificationCreatorUpdate": "{name} ने कुछ नया पोस्ट किया",

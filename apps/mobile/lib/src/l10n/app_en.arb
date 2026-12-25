@@ -3050,6 +3050,10 @@
       }
     }
   },
+  "notificationMessageRequestAccepted": "{name} accepted your message request",
+  "@notificationMessageRequestAccepted": {
+    "placeholders": {"name": {"type": "String"}}
+  },
   "notificationCommunityInvite": "{name} invited you to a community",
   "@notificationCommunityInvite": {
     "placeholders": {

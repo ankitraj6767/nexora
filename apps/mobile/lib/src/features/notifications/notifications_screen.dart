@@ -244,6 +244,16 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// an arbitrary screen would be worse than the row simply marking itself read.
   String? _routeFor(AppNotification notification) {
     final targetId = notification.targetId;
+    // An invitation is the recipient's decision, not permission to inspect a
+    // private community. Open the viewer's own invitation tray first.
+    if (notification.category == 'COMMUNITY_INVITE') {
+      return '/communities/invites';
+    }
+    if (notification.category == 'MESSAGE_REQUEST_ACCEPTED') {
+      return notification.targetType == 'CONVERSATION' && targetId != null && targetId.isNotEmpty
+          ? '/messages/${Uri.encodeComponent(targetId)}'
+          : '/messages';
+    }
     // Somebody joined through the viewer's invite link: the new account's profile. The server sends it as
     // both actor and `USER` target; decided by category first so it does not depend on the target type.
     if (notification.category == 'INVITE_ACCEPTED') {
@@ -494,6 +504,8 @@ class _NotificationRow extends StatelessWidget {
         return (Icons.repeat, l10n.notificationRepost(name));
       case 'MESSAGE':
         return (Icons.forum_outlined, l10n.notificationMessage(name));
+      case 'MESSAGE_REQUEST_ACCEPTED':
+        return (Icons.forum_outlined, l10n.notificationMessageRequestAccepted(name));
       case 'GROUP_INVITE':
       case 'COMMUNITY_INVITE':
         return (Icons.groups_outlined, l10n.notificationCommunityInvite(name));

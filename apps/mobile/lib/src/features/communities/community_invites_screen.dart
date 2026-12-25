@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -25,33 +27,86 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
   List<CommunityInvite> _invites = const [];
   List<CommunityJoinRequest> _requests = const [];
   Object? _error;
+  Object? _requestsError;
   bool _loading = true;
   final _busy = <String>{};
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeOwner;
+  int _loadSequence = 0;
+  StreamSubscription<void>? _credentials;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  bool _ownsRow(String? owner, int session) =>
+      mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession;
+
+  void _syncScope() {
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    if (!mounted || (_scopeOwner == owner && _scopeSession == session)) return;
+    _scopeOwner = owner;
+    _scopeSession = session;
+    _loadSequence++;
+    setState(() {
+      _invites = const [];
+      _requests = const [];
+      _busy.clear();
+      _error = null;
+      _requestsError = null;
+      _loading = true;
+    });
+    if (owner != null) _load();
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeSession = _services.api.sessionGeneration;
+    _services.session.addListener(_syncScope);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _load();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentials?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!_ownsScope) return;
+    final sequence = ++_loadSequence;
+    bool current() => mounted && _ownsScope && sequence == _loadSequence;
     setState(() {
       _loading = true;
       _error = null;
+      _requestsError = null;
     });
-    final services = NexoraScope.of(context);
     try {
-      final invites = await services.communities.invitations();
-      final requests =
-          await services.communities.myJoinRequests().catchError((_) => <CommunityJoinRequest>[]);
-      if (!mounted) return;
+      final invites = await _services.communities.invitations();
+      if (!current()) return;
+      var requests = <CommunityJoinRequest>[];
+      Object? requestsError;
+      try {
+        requests = await _services.communities.myJoinRequests();
+      } catch (error) {
+        requestsError = error;
+      }
+      if (!current()) return;
       setState(() {
         _invites = invites;
         _requests = requests;
+        _requestsError = requestsError;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -59,16 +114,20 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
     }
   }
 
-  Future<void> _act(String key, Future<void> Function() action, String success) async {
+  Future<void> _act(String key, Future<void> Function() action, String success, {
+    required String? owner, required int session,
+  }) async {
+    if (!_ownsRow(owner, session) || _busy.contains(key)) return;
     setState(() => _busy.add(key));
     try {
       await action();
+      if (!_ownsRow(owner, session)) return;
       await _load();
-      if (mounted) showMessage(context, success);
+      if (mounted && _ownsRow(owner, session)) showMessage(context, success);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsRow(owner, session)) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _busy.remove(key));
+      if (_ownsRow(owner, session)) setState(() => _busy.remove(key));
     }
   }
 
@@ -76,12 +135,14 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final services = NexoraScope.of(context);
-    final isEmpty = _invites.isEmpty && _requests.isEmpty;
+    final services = _services;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final isEmpty = _invites.isEmpty && _requests.isEmpty && _requestsError == null;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.communitiesInvitations)),
-      body: _loading
+      body: !_ownsScope || _loading
           ? const LoadingState()
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
@@ -101,7 +162,11 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                               children: [
                                 for (final invite in _invites)
                                   ListTile(
-                                    onTap: () => context.push('/c/${invite.communityId}'),
+                                    onTap: invite.mayOpenPreview ? () {
+                                      if (_ownsRow(owner, session)) {
+                                        context.push('/c/${Uri.encodeComponent(invite.communityId)}');
+                                      }
+                                    } : null,
                                     leading: Container(
                                       width: 40,
                                       height: 40,
@@ -114,14 +179,20 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                           size: 19, color: colors.textMuted),
                                     ),
                                     title: Text(
-                                      invite.communityName ?? l10n.communityInvitesUnnamed,
+                                      invite.communityName,
                                       style: const TextStyle(
                                           fontSize: 14, fontWeight: FontWeight.w600),
                                     ),
                                     subtitle: Text(
                                       [
-                                        if (invite.inviterDisplayName != null)
-                                          l10n.communityInvitesInvitedBy(invite.inviterDisplayName!),
+                                        if (invite.inviterHandle != null)
+                                          l10n.communityInvitesInvitedBy('@${invite.inviterHandle}'),
+                                        l10n.communityListMemberCount(invite.communityMemberCount, compactCount(invite.communityMemberCount)),
+                                        switch (invite.communityVisibility) {
+                                          'PRIVATE' => l10n.communitySettingsVisibilityPrivate,
+                                          'RESTRICTED' => l10n.communitySettingsVisibilityRestricted,
+                                          _ => l10n.communitySettingsVisibilityPublic,
+                                        },
                                         relativeTime(invite.createdAt),
                                       ].where((part) => part.isNotEmpty).join(' · '),
                                       style: TextStyle(color: colors.textMuted, fontSize: 12),
@@ -140,6 +211,7 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                                   () => services.communities
                                                       .acceptInvite(invite.inviteId),
                                                   l10n.communityInvitesJoined,
+                                                  owner: owner, session: session,
                                                 ),
                                                 style: FilledButton.styleFrom(
                                                   minimumSize: const Size(0, 32),
@@ -158,12 +230,13 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                                     confirmLabel: l10n.requestsDecline,
                                                     cancelLabel: l10n.actionCancel,
                                                   );
-                                                  if (!ok) return;
+                                                  if (!ok || !_ownsRow(owner, session)) return;
                                                   await _act(
                                                     invite.inviteId,
                                                     () => services.communities
                                                         .declineInvite(invite.inviteId),
                                                     l10n.communityInvitesDeclined,
+                                                    owner: owner, session: session,
                                                   );
                                                 },
                                                 icon: const Icon(Icons.close),
@@ -173,6 +246,17 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                             ],
                                           ),
                                   ),
+                              ],
+                            ),
+                          if (_requestsError != null)
+                            SettingsSection(
+                              title: l10n.communityInvitesYourRequests,
+                              children: [
+                                NoticeBanner(
+                                  message: describeError(_requestsError!),
+                                  onAction: _load,
+                                  actionLabel: l10n.actionRetry,
+                                ),
                               ],
                             ),
                           if (_requests.isNotEmpty)
@@ -195,6 +279,7 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                         () => services.communities
                                             .withdrawJoinRequest(request.requestId),
                                         l10n.communityInvitesWithdrawn,
+                                        owner: owner, session: session,
                                       ),
                                       child: Text(l10n.communityInvitesWithdraw),
                                     ),

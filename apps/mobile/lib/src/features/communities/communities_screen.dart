@@ -24,24 +24,52 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
   final _search = TextEditingController();
   Timer? _debounce;
   String _query = '';
-  int _invites = 0;
+  int? _invites;
+  late final Services _services;
+  String? _inviteOwner;
+  late int _inviteSession;
+  StreamSubscription<void>? _inviteCredentials;
+
+  void _syncInviteCount() {
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    if (!mounted || (_inviteOwner == owner && _inviteSession == session)) return;
+    _inviteOwner = owner;
+    _inviteSession = session;
+    setState(() => _invites = null);
+    if (owner != null) _loadInviteCount();
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _inviteOwner = _services.session.profileCacheOwner;
+    _inviteSession = _services.api.sessionGeneration;
+    _services.session.addListener(_syncInviteCount);
+    _inviteCredentials = _services.api.credentialEpochChanges.listen((_) => _syncInviteCount());
     _loadInviteCount();
   }
 
   @override
   void dispose() {
+    _services.session.removeListener(_syncInviteCount);
+    _inviteCredentials?.cancel();
     _debounce?.cancel();
     _search.dispose();
     super.dispose();
   }
 
   Future<void> _loadInviteCount() async {
-    final count = await NexoraScope.of(context).communities.invitationCount();
-    if (mounted) setState(() => _invites = count);
+    final services = NexoraScope.of(context);
+    final owner = services.session.profileCacheOwner;
+    final session = services.api.sessionGeneration;
+    if (owner == null) return;
+    final count = await services.communities.invitationCount();
+    if (mounted && owner == services.session.profileCacheOwner &&
+        session == services.api.sessionGeneration) {
+      setState(() => _invites = count);
+    }
   }
 
   void _onSearchChanged(String value) {
@@ -62,12 +90,17 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
         appBar: AppBar(
           title: Text(l10n.communitiesTitle),
           actions: [
-            if (_invites > 0)
-              IconButton(
-                onPressed: () => context.push('/communities/invites'),
-                icon: Badge(label: Text('$_invites'), child: const Icon(Icons.mail_outline)),
-                tooltip: l10n.communitiesInvitations,
-              ),
+            IconButton(
+              key: const Key('community-invites-open'),
+              onPressed: () async {
+                await context.push('/communities/invites');
+                if (mounted) _loadInviteCount();
+              },
+              icon: (_invites ?? 0) > 0
+                  ? Badge(label: Text('$_invites'), child: const Icon(Icons.mail_outline))
+                  : const Icon(Icons.mail_outline),
+              tooltip: l10n.communitiesInvitations,
+            ),
             IconButton(
               onPressed: () => context.push('/communities/new'),
               icon: const Icon(Icons.add),

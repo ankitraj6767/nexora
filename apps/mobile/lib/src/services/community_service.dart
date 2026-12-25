@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../models/community.dart';
 import '../models/cursor_page.dart';
 import '../models/event.dart';
@@ -185,24 +186,53 @@ class CommunityService {
 
   Future<List<CommunityInvite>> invitations({int limit = 30}) async {
     final json = await _api.get('/api/v1/communities/invites', query: {'limit': limit});
-    return _array(json).map(CommunityInvite.fromJson).toList(growable: false);
-  }
-
-  Future<int> invitationCount() async {
-    try {
-      final json = await _api.get('/api/v1/communities/invites/count');
-      if (json is Map<String, dynamic>) return (json['count'] as num?)?.toInt() ?? 0;
-    } catch (_) {
-      // Non-fatal.
+    if (json is! List) throw const FormatException('Invalid invitations list.');
+    final ids = <String>{};
+    final invites = <CommunityInvite>[];
+    for (final row in json) {
+      if (row is! Map<String, dynamic>) throw const FormatException('Invalid invitation.');
+      final invite = CommunityInvite.fromJson(row);
+      if (!ids.add(invite.inviteId)) throw const FormatException('Duplicate invitation.');
+      invites.add(invite);
     }
-    return 0;
+    return invites;
   }
 
-  Future<void> acceptInvite(String inviteId) =>
-      _api.post('/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/accept');
+  /// An unknown count never masquerades as an exact zero.
+  Future<int?> invitationCount() async {
+    try {
+      var complete = false;
+      final json = await _api.readExactSession('/api/v1/communities/invites/count', onHeaders: (headers) {
+        final type = headers['content-type'];
+        complete = type != null && !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json' &&
+            !headers.containsKey('content-range');
+      });
+      if (!complete || json is! Map<String, dynamic>) return null;
+      final pending = json['pending'];
+      return pending is int && pending >= 0 && pending <= 9007199254740991 ? pending : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
-  Future<void> declineInvite(String inviteId) =>
-      _api.post('/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/decline');
+  Future<void> acceptInvite(String inviteId) => _decideInvite(inviteId, 'accept');
+
+  Future<void> declineInvite(String inviteId) => _decideInvite(inviteId, 'decline');
+
+  Future<void> _decideInvite(String inviteId, String decision) async {
+    final epoch = _api.credentialEpoch;
+    if (!_api.hasSession) throw _inviteUnconfirmed();
+    await _api.postExactSession('/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/$decision',
+      expectedStatus: 204);
+    if (!_api.hasSession || epoch != _api.credentialEpoch) throw _inviteUnconfirmed();
+  }
+
+  static ApiException _inviteUnconfirmed() => ApiException(
+    status: 409,
+    code: 'INVITE_OUTCOME_UNCONFIRMED',
+    message: 'The invitation outcome could not be confirmed. Refresh your invitations before retrying.',
+  );
 
   // ----------------------------------------------------------- join requests
 
