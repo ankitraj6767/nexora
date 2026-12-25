@@ -127,5 +127,13 @@ class Conversation {
   }
 }
 
+/// A group mutation's actual receipt. Omitted members are a count only;
+/// the server intentionally does not say which account was unavailable.
+class GroupMembershipReceipt {
+  const GroupMembershipReceipt({required this.conversation, required this.omittedMembers});
+  final Conversation conversation;
+  final int omittedMembers;
+}
+
 DateTime? _date(Object? value) =>
     value is String && value.isNotEmpty ? DateTime.tryParse(value) : null;

@@ -149,36 +149,109 @@ class MessageService {
     return Conversation.fromJson(json as Map<String, dynamic>);
   }
 
+  /// Member management depends on the current viewer's ordinary exact
+  /// conversation receipt, not a partial body or a refreshed old credential.
+  Future<Conversation> ownedDetails(String conversationId) async {
+    var whole = false;
+    final json = await _api.readExactSession(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}',
+      onHeaders: (headers) => whole = _wholeConversationJson(headers),
+    );
+    if (!whole || json is! Map<String, dynamic>) throw _conversationUnconfirmed();
+    final request = json['request'];
+    if (request != null && (request is! Map<String, dynamic> ||
+        !const ['PENDING', 'ACCEPTED'].contains(request['state']) ||
+        request['incoming'] is! bool)) {
+      throw _conversationUnconfirmed();
+    }
+    return _conversationReceipt(json, id: conversationId);
+  }
+
   /// Opens (or finds) the direct conversation with one account.
   ///
   /// Idempotent from either side, and that is not a nicety: the defect it guards against splits one
   /// history into two threads and presents as a UI glitch that loses messages.
   Future<Conversation> openDirect(String userId) async {
-    final json = await _api.post(
-      '/api/v1/conversations/direct',
-      body: {'userId': userId},
-    );
-    return Conversation.fromJson(json as Map<String, dynamic>);
+    final json = await _conversationPost('/api/v1/conversations/direct', 200,
+        body: {'userId': userId});
+    final conversation = _conversationReceipt(json, type: 'DIRECT');
+    final viewer = _viewerId?.call();
+    final active = conversation.participants.where((p) => !p.left).toList();
+    final hasTarget = active.any((p) => p.userId == userId);
+    // An existing direct conversation can have only the caller active
+    // after the counterpart left; the server's direct-open response is
+    // still authoritative. Never accept a different active counterpart.
+    final callerOnly = viewer != null && active.length == 1 && active.single.userId == viewer;
+    if (!hasTarget && !callerOnly) throw _conversationUnconfirmed();
+    return conversation;
   }
 
-  Future<Conversation> createGroup({
+  Future<GroupMembershipReceipt> createGroup({
     required String title,
     required List<String> userIds,
   }) async {
-    final json = await _api.post(
-      '/api/v1/conversations/group',
-      body: {'title': title, 'userIds': userIds},
-    );
-    return Conversation.fromJson(json as Map<String, dynamic>);
+    final json = await _conversationPost('/api/v1/conversations/group', 201,
+        body: {'title': title, 'memberIds': userIds});
+    return _groupReceipt(json, requested: userIds.length);
   }
 
   Future<Conversation> rename(String conversationId, String title) async {
-    final json = await _api.patch(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}',
-      body: {'title': title},
-    );
-    return Conversation.fromJson(json as Map<String, dynamic>);
+    final json = await _conversationPatch('/api/v1/conversations/${Uri.encodeComponent(conversationId)}',
+        {'title': title});
+    final conversation = _conversationReceipt(json, id: conversationId, type: 'GROUP');
+    if (conversation.title != title) throw _conversationUnconfirmed();
+    return conversation;
   }
+
+  Future<Object?> _conversationPost(String path, int status, {Object? body}) async {
+    var whole = false;
+    final json = await _api.postExactSession(path, expectedStatus: status, body: body,
+        onHeaders: (headers) => whole = _wholeConversationJson(headers));
+    if (!whole) throw _conversationUnconfirmed();
+    return json;
+  }
+
+  Future<Object?> _conversationPatch(String path, Object body) async {
+    var whole = false;
+    final json = await _api.patchExactSession(path, body: body,
+        onHeaders: (headers) => whole = _wholeConversationJson(headers));
+    if (!whole) throw _conversationUnconfirmed();
+    return json;
+  }
+
+  static bool _wholeConversationJson(Map<String, String> headers) {
+    final type = headers['content-type'];
+    return type != null && !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json' &&
+        !headers.containsKey('content-range') && !headers.containsKey('x-next-cursor');
+  }
+
+  static final _conversationUuid = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
+  static Conversation _conversationReceipt(Object? json, {String? id, String? type}) {
+    if (json is! Map<String, dynamic> || json['id'] is! String ||
+        !_conversationUuid.hasMatch(json['id'] as String) ||
+        (id != null && json['id'] != id) ||
+        !const ['DIRECT', 'GROUP'].contains(json['type']) ||
+        (type != null && json['type'] != type) || json['participants'] is! List) {
+      throw _conversationUnconfirmed();
+    }
+    return Conversation.fromJson(json);
+  }
+
+  static GroupMembershipReceipt _groupReceipt(Object? json, {required int requested, String? id}) {
+    if (json is! Map<String, dynamic> || json['omittedMembers'] is! int ||
+        (json['omittedMembers'] as int) < 0 || (json['omittedMembers'] as int) > requested) {
+      throw _conversationUnconfirmed();
+    }
+    final conversation = _conversationReceipt(json['conversation'], id: id, type: 'GROUP');
+    if (!conversation.isOwnAdmin || conversation.isIncomingRequest) throw _conversationUnconfirmed();
+    return GroupMembershipReceipt(conversation: conversation, omittedMembers: json['omittedMembers'] as int);
+  }
+
+  static ApiException _conversationUnconfirmed() => ApiException(
+      status: 409, code: 'CONVERSATION_OUTCOME_UNCONFIRMED',
+      message: 'The conversation change could not be confirmed. Refresh before retrying.');
 
   Future<int> unreadCount() async {
     try {
@@ -382,48 +455,54 @@ class MessageService {
 
   // -------------------------------------------------------------- membership
 
-  Future<void> addMembers(String conversationId, List<String> userIds) =>
-      _api.post(
-        '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members',
-        body: {'userIds': userIds},
-      );
+  Future<GroupMembershipReceipt> addMembers(String conversationId, List<String> userIds) async {
+    final json = await _conversationPost(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members', 200,
+      body: {'memberIds': userIds},
+    );
+    return _groupReceipt(json, requested: userIds.length, id: conversationId);
+  }
 
-  /// Removes a member. An admin cannot remove another admin, which the server enforces and the UI
-  /// reflects by hiding the control rather than letting it fail.
-  Future<void> removeMember(
-    String conversationId,
-    String memberId,
-  ) => _api.delete(
-    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}',
-  );
+  /// Removes a member. An admin cannot remove another admin.
+  Future<void> removeMember(String conversationId, String memberId) async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}',
+    )) {
+      throw _conversationUnconfirmed();
+    }
+  }
 
-  Future<void> promote(String conversationId, String memberId) => _api.post(
-    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}/promote',
-  );
+  Future<void> _confirmConversationPost(String path) async {
+    final epoch = _api.credentialEpoch;
+    if (!_api.hasSession) throw _conversationUnconfirmed();
+    await _api.postExactSession(path, expectedStatus: 204);
+    if (!_api.hasSession || epoch != _api.credentialEpoch) throw _conversationUnconfirmed();
+  }
 
-  Future<void> leave(String conversationId) => _api.post(
-    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/leave',
-  );
+  Future<void> promote(String conversationId, String memberId) =>
+      _confirmConversationPost('/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}/promote');
 
-  Future<void> setMuted(
-    String conversationId, {
-    required bool muted,
-    DateTime? until,
-  }) => _api.patch(
-    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/mute',
-    body: {
-      'muted': muted,
-      if (until != null) 'until': until.toUtc().toIso8601String(),
-    },
-  );
+  Future<void> leave(String conversationId) =>
+      _confirmConversationPost('/api/v1/conversations/${Uri.encodeComponent(conversationId)}/leave');
 
-  Future<void> setNotificationLevel(
-    String conversationId,
-    String level,
-  ) => _api.patch(
-    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/notification-level',
-    body: {'level': level},
-  );
+  Future<void> setMuted(String conversationId, {required bool muted, DateTime? until}) async {
+    if (muted && (until == null || !until.isAfter(DateTime.now()))) throw _conversationUnconfirmed();
+    final json = await _conversationPatch('/api/v1/conversations/${Uri.encodeComponent(conversationId)}/mute',
+        {'until': muted ? until!.toUtc().toIso8601String() : null});
+    final conversation = _conversationReceipt(json, id: conversationId);
+    if (muted ? conversation.mutedUntil == null || !conversation.mutedUntil!.isAfter(DateTime.now())
+        : conversation.mutedUntil != null) {
+      throw _conversationUnconfirmed();
+    }
+  }
+
+  Future<void> setNotificationLevel(String conversationId, String level) async {
+    final json = await _conversationPatch(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/notification-level',
+      {'level': level});
+    final conversation = _conversationReceipt(json, id: conversationId);
+    if (conversation.notificationLevel != level) throw _conversationUnconfirmed();
+  }
 
   // ------------------------------------------------------------------ typing
 

@@ -317,6 +317,13 @@ GoRouter buildRouter(Services services) {
             path: 'details',
             builder: (context, state) =>
                 GroupDetailsScreen(conversationId: state.pathParameters['conversationId']!),
+            routes: [
+              GoRoute(
+                path: 'add',
+                builder: (context, state) =>
+                    NewConversationScreen(addToConversationId: state.pathParameters['conversationId']!),
+              ),
+            ],
           ),
         ],
       ),
