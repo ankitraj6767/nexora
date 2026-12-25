@@ -53,8 +53,19 @@ const deps: Record<string, unknown> = {
   '@/i18n/server': { getT: () => Promise.resolve(createTranslator('en', en)) },
   './ExportPanel': { ExportPanel: () => createElement('div', null, 'fixture-export-panel') },
   './DangerZone': {
+    LifecycleScopeProvider: ({ children }: { children: ReactNode }) => children,
     DangerZone: (props: { mode: string }) =>
       createElement('button', null, 'fixture-action-' + props.mode),
+  },
+  '@/lib/viewer': {
+    getViewer: () =>
+      Promise.resolve({
+        kind: 'signed-in',
+        me: { userId: '0195cbb9-ec7a-7501-b234-2ed90fd4c210' },
+      }),
+  },
+  '../security/passkey-session': {
+    currentPasskeyBinding: () => Promise.resolve('fixture-binding'),
   },
   './deletion-status': { loadDeletionStatus },
   './request-history': { parseRequestHistory, requestTypeLabels },
@@ -104,8 +115,8 @@ it('shows the own verified deletion even when capped history did not contain it'
   expect(statusText(html)).toContain(en.accountData.deletionStatusDate);
   expect(html).not.toContain(ownRequest);
   expect(html).not.toContain('fixture-not-for-the-view');
-  expect(html).not.toContain('fixture-action-cancel-deletion');
-  expect(html).toContain('fixture-action-delete');
+  expect(html).toContain('fixture-action-cancel-deletion');
+  expect(html).not.toContain('fixture-action-delete');
   expect(read.mock.calls).toEqual([
     [
       statusPath,
@@ -121,22 +132,23 @@ it('shows the own verified deletion even when capped history did not contain it'
   ]);
 });
 
-it('labels deletion in progress without deciding cancel availability, even with stale contradictory history', async () => {
+it('labels deletion in progress and withholds stale history cancel availability', async () => {
   fixture(open('IN_PROGRESS', false), [historyRow]);
   const html = await render();
   expect(statusText(html)).toContain(en.accountData.deletionStatusStarted);
   expect(statusText(html)).not.toContain(en.accountData.deletionStatusDate);
   expect(statusText(html)).not.toContain('fixture-action-cancel-deletion');
-  expect(html).toContain('fixture-action-cancel-deletion');
+  expect(html).not.toContain('fixture-action-cancel-deletion');
   expect(html).not.toContain('fixture-action-delete');
 });
 
-it('keeps an independent current-none result and the pre-existing history action behavior', async () => {
+it('uses current-none, not a stale history cancellation flag', async () => {
   fixture({ state: 'NONE' }, [historyRow]);
   const html = await render();
   expect(statusText(html)).toContain(en.accountData.deletionStatusNone);
   expect(statusText(html)).not.toContain(en.accountData.pendingTitle);
-  expect(html).toContain('fixture-action-cancel-deletion');
+  expect(html).not.toContain('fixture-action-cancel-deletion');
+  expect(html).toContain('fixture-action-delete');
 });
 
 it('keeps exact own status visible when history independently fails', async () => {
@@ -158,13 +170,14 @@ it.each([
   new ApiError(401, undefined, 'fixture-internal-session-detail'),
   new ApiError(200, undefined, 'fixture-oversized-detail'),
 ])(
-  'treats an unexpected or unavailable receipt as unknown without changing history actions',
+  'treats an unexpected or unavailable receipt as unknown and withholds lifecycle actions',
   async (data) => {
     fixture(data, [historyRow]);
     const html = await render();
     expect(statusText(html)).toContain(en.accountData.deletionStatusUnavailable);
     expect(statusText(html)).not.toContain(en.accountData.deletionStatusNone);
-    expect(html).toContain('fixture-action-cancel-deletion');
+    expect(html).not.toContain('fixture-action-cancel-deletion');
+    expect(html).not.toContain('fixture-action-delete');
     expect(html).not.toContain('fixture-internal-session-detail');
     expect(html).not.toContain('fixture-oversized-detail');
   },

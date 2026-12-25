@@ -1,6 +1,14 @@
 'use client';
 
-import { useRef, useState, useTransition } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useTransition,
+  type ReactNode,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { cancelDeletion, deactivateAccount, deleteAccount } from './account-actions';
@@ -21,42 +29,90 @@ import { cancelDeletion, deactivateAccount, deleteAccount } from './account-acti
  * The session is genuinely over. Rendering "deactivated" inside the authenticated shell would leave every
  * surrounding request 401ing behind a page that looks fine.
  */
-function CancelDeletionControl() {
+type Owner = { userId: string; binding: string };
+const LifecycleLock = createContext<{
+  busy: boolean;
+  acquire: () => boolean;
+  release: () => void;
+} | null>(null);
+export function LifecycleScopeProvider({ children }: { children: ReactNode }) {
+  const locked = useRef(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <LifecycleLock.Provider
+      value={{
+        busy,
+        acquire: () => {
+          if (locked.current) return false;
+          locked.current = true;
+          setBusy(true);
+          return true;
+        },
+        release: () => {
+          locked.current = false;
+          setBusy(false);
+        },
+      }}
+    >
+      {children}
+    </LifecycleLock.Provider>
+  );
+}
+function useLifecycleAttempt() {
+  const gate = useContext(LifecycleLock);
+  const mounted = useRef(true);
+  const locked = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const start = () => {
+    if (!mounted.current || locked.current || !gate?.acquire()) return null;
+    locked.current = true;
+    const href = window.location.href;
+    return () => mounted.current && window.location.href === href;
+  };
+  const release = () => {
+    locked.current = false;
+    gate?.release();
+  };
+  return { start, release, busy: Boolean(gate?.busy) };
+}
+function CancelDeletionControl({ userId, binding, marker }: Owner & { marker: string }) {
   const t = useT();
   const [error, setError] = useState<string | null>(null);
-  const [outcome, setOutcome] = useState<'ready' | 'unconfirmed' | 'confirmed'>('ready');
+  const [outcome, setOutcome] = useState<'ready' | 'unconfirmed' | 'confirmed' | 'refused'>(
+    'ready',
+  );
   const [isPending, startTransition] = useTransition();
-  const locked = useRef(false);
-
+  const attempt = useLifecycleAttempt();
   function submit() {
-    if (locked.current) return;
-    locked.current = true;
+    const alive = attempt.start();
+    if (!alive) return;
     setError(null);
     startTransition(async () => {
       try {
-        const result = await cancelDeletion();
-        if (result.ok) {
-          // The server revalidates; don't send another request if this screen remains mounted.
-          setOutcome('confirmed');
-        } else if ('unconfirmed' in result) {
-          setOutcome('unconfirmed');
-        } else {
+        const result = await cancelDeletion(userId, binding, marker);
+        if (!alive()) return;
+        if (result.ok) setOutcome('confirmed');
+        else if ('unconfirmed' in result) setOutcome('unconfirmed');
+        else {
           setError(result.error || t('accountData.cancelDeletionFailed'));
-          locked.current = false;
+          setOutcome('refused');
         }
       } catch {
-        // A missing browser action response says nothing about whether the write happened.
-        setOutcome('unconfirmed');
+        if (alive()) setOutcome('unconfirmed');
       }
     });
   }
-
   return (
     <div className="mt-12">
       <button
         type="button"
         onClick={submit}
-        disabled={isPending || outcome !== 'ready'}
+        disabled={isPending || outcome !== 'ready' || attempt.busy}
         className="nx-btn-primary"
       >
         <span aria-live="polite">
@@ -81,12 +137,18 @@ function CancelDeletionControl() {
   );
 }
 
-export function DangerZone({ mode }: { mode: 'deactivate' | 'delete' | 'cancel-deletion' }) {
-  if (mode === 'cancel-deletion') return <CancelDeletionControl />;
-  return <ChangeAccountControl mode={mode} />;
+export function DangerZone(
+  props: Owner & ({ mode: 'deactivate' | 'delete' } | { mode: 'cancel-deletion'; marker: string }),
+) {
+  if (props.mode === 'cancel-deletion') return <CancelDeletionControl {...props} />;
+  return <ChangeAccountControl {...props} />;
 }
 
-function ChangeAccountControl({ mode }: { mode: 'deactivate' | 'delete' }) {
+function ChangeAccountControl({
+  mode,
+  userId,
+  binding,
+}: Owner & { mode: 'deactivate' | 'delete' }) {
   const t = useT();
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -94,15 +156,28 @@ function ChangeAccountControl({ mode }: { mode: 'deactivate' | 'delete' }) {
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const attempt = useLifecycleAttempt();
 
   const isDelete = mode === 'delete';
 
+  if (unconfirmed) {
+    return (
+      <div role="alert" className="mt-12 space-y-8 text-sm text-danger">
+        <p>{t('accountData.lifecycleUnconfirmed')}</p>
+        <a href="/settings/account?deletionStatus=check" className="nx-btn-secondary">
+          {t('accountData.checkDeletionStatus')}
+        </a>
+      </div>
+    );
+  }
   if (!open) {
     return (
       <div className="mt-12">
         <button
           type="button"
           onClick={() => setOpen(true)}
+          disabled={attempt.busy}
           className={isDelete ? 'nx-btn-danger' : 'nx-btn-secondary'}
         >
           {isDelete ? t('accountData.deleteTitle') : t('accountData.deactivateAccount')}
@@ -112,17 +187,37 @@ function ChangeAccountControl({ mode }: { mode: 'deactivate' | 'delete' }) {
   }
 
   function submit() {
+    const alive = attempt.start();
+    if (!alive) return;
     setError(null);
+    const frozenPassword = password;
+    const frozenReason = reason;
+    const retire = () => {
+      setPassword('');
+      setReason('');
+      setOpen(false);
+      setUnconfirmed(true);
+    };
     startTransition(async () => {
-      const result = isDelete
-        ? await deleteAccount(password, reason)
-        : await deactivateAccount(reason);
-
-      if (result.ok) {
-        // Confirmed by the server, and the session is now gone. Sign-in is the only honest destination.
-        router.push('/login');
-      } else {
-        setError(result.error ?? t('accountData.failed'));
+      try {
+        const result = isDelete
+          ? await deleteAccount(userId, binding, frozenPassword, frozenReason)
+          : await deactivateAccount(userId, binding, frozenReason);
+        if (!alive()) return;
+        if (result.ok) {
+          setPassword('');
+          setReason('');
+          router.push('/login');
+        } else if (
+          result.code &&
+          ['INVALID_CREDENTIALS', 'VALIDATION_FAILED'].includes(result.code)
+        ) {
+          setError(result.error ?? t('accountData.failed'));
+          setPassword('');
+          attempt.release();
+        } else retire();
+      } catch {
+        if (alive()) retire();
       }
     });
   }
@@ -147,6 +242,7 @@ function ChangeAccountControl({ mode }: { mode: 'deactivate' | 'delete' }) {
             // offering to save whatever is typed here.
             autoComplete="current-password"
             className="nx-input"
+            disabled={isPending}
           />
         </div>
       ) : null}
@@ -162,6 +258,7 @@ function ChangeAccountControl({ mode }: { mode: 'deactivate' | 'delete' }) {
           value={reason}
           onChange={(event) => setReason(event.target.value)}
           maxLength={500}
+          disabled={isPending}
           className="nx-input"
         />
         <p className="mt-4 text-xs text-text-subtle">{t('accountData.reasonHelp')}</p>
@@ -189,7 +286,7 @@ function ChangeAccountControl({ mode }: { mode: 'deactivate' | 'delete' }) {
         <button
           type="button"
           onClick={submit}
-          disabled={isPending || (isDelete && password === '')}
+          disabled={isPending || attempt.busy || (isDelete && password === '')}
           className={isDelete ? 'nx-btn-danger' : 'nx-btn-secondary'}
         >
           <span aria-live="polite">

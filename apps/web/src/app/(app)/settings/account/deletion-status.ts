@@ -1,11 +1,12 @@
 import { api } from '@/lib/api';
+import { createHash } from 'node:crypto';
 
 type DeletionPhase = 'RECEIVED' | 'VERIFIED' | 'IN_PROGRESS';
 
 export type DeletionStatus =
   | { kind: 'none' }
   | { kind: 'unavailable' }
-  | { kind: 'open'; phase: DeletionPhase; effectiveAt?: string };
+  | { kind: 'open'; phase: DeletionPhase; effectiveAt?: string; marker: string };
 
 const unavailable: DeletionStatus = { kind: 'unavailable' };
 const phases = new Set<DeletionPhase>(['RECEIVED', 'VERIFIED', 'IN_PROGRESS']);
@@ -40,10 +41,15 @@ function decode(value: unknown): DeletionStatus {
   }
 
   // The native exact owner identity is the authenticated endpoint, not a value supplied by the client.
-  // Status never sends the opaque request ID, cancellation eligibility or other fields to the view.
+  // Keep the raw request ID server-side. A domain-separated, noncredential marker lets the
+  // cancel action reject an obsolete view without disclosing the request ID.
   return {
     kind: 'open',
     phase: phase as DeletionPhase,
+    marker: createHash('sha256')
+      .update('nexora.deletion.request.v1\0')
+      .update(requestId)
+      .digest('hex'),
     ...(phase === 'VERIFIED' && typeof effectiveAt === 'string' ? { effectiveAt } : {}),
   };
 }

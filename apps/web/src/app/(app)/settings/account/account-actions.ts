@@ -4,6 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { clearSession } from '@/lib/session';
 import type { ActionResult } from '../../actions';
+import { currentPasskeyBinding } from '../security/passkey-session';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
+import { loadDeletionStatus } from './deletion-status';
 
 const requestUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const downloadFailed = 'We could not prepare your download.';
@@ -195,7 +198,7 @@ function lifecycleFailure(error: unknown): ActionResult {
   ) {
     return failure(error, lifecycleUnconfirmed);
   }
-  return { ok: false, error: lifecycleUnconfirmed };
+  return { ok: false, error: lifecycleUnconfirmed, code: 'LIFECYCLE_UNCONFIRMED' };
 }
 
 /**
@@ -205,33 +208,56 @@ function lifecycleFailure(error: unknown): ActionResult {
  * afterwards. Leaving them would put the browser in a state where it holds tokens the server has already
  * invalidated — every subsequent request 401s and the user cannot tell why.
  */
-export async function deactivateAccount(reason: string): Promise<ActionResult> {
+export async function deactivateAccount(
+  userId: string,
+  binding: string,
+  reason: string,
+): Promise<ActionResult> {
+  const uncertain = {
+    ok: false,
+    error: lifecycleUnconfirmed,
+    code: 'LIFECYCLE_UNCONFIRMED',
+  } as const;
+  if (typeof reason !== 'string' || reason.length > 500)
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  if (
+    !(await verifyCurrentStepUpScope(userId, binding)).ok ||
+    (await loadDeletionStatus()).kind !== 'none'
+  )
+    return { ok: false, code: 'LIFECYCLE_STATE_CHANGED' };
   try {
+    let complete = false;
     const receipt = await api<{ signedOutEverywhere?: unknown; sessionsEnded?: unknown } | null>(
       '/api/v1/users/me/deactivate',
       {
         method: 'POST',
         expectedStatus: 200,
         noRetry: true,
+        rejectRedirect: true,
         body: { ...(reason.trim() !== '' ? { reason: reason.trim() } : {}) },
+        onHeaders: (headers) => {
+          complete =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
       },
     );
     const ended = receipt?.sessionsEnded;
     if (
+      !complete ||
       receipt?.signedOutEverywhere !== true ||
       typeof ended !== 'number' ||
       !Number.isInteger(ended) ||
       ended < 0 ||
-      ended > 2_147_483_647
-    ) {
-      return { ok: false, error: lifecycleUnconfirmed };
-    }
+      ended > 2147483647
+    )
+      return uncertain;
+    if ((await currentPasskeyBinding(userId)) !== binding) return uncertain;
+    await clearSession();
+    return { ok: true };
   } catch (error) {
     return lifecycleFailure(error);
   }
-
-  await clearSession();
-  return { ok: true };
 }
 
 /**
@@ -242,12 +268,28 @@ export async function deactivateAccount(reason: string): Promise<ActionResult> {
  * possible because `cancelDeletion` carries an explicit carve-out for the `DELETION_PENDING` state that
  * would otherwise refuse every write.
  */
-export async function deleteAccount(password: string, reason: string): Promise<ActionResult> {
-  if (password === '') {
+export async function deleteAccount(
+  userId: string,
+  binding: string,
+  password: string,
+  reason: string,
+): Promise<ActionResult> {
+  const uncertain = {
+    ok: false,
+    error: lifecycleUnconfirmed,
+    code: 'LIFECYCLE_UNCONFIRMED',
+  } as const;
+  if (typeof password !== 'string' || password === '')
     return { ok: false, error: 'Enter your password to confirm.' };
-  }
-
+  if (password.length > 200 || typeof reason !== 'string' || reason.length > 500)
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  if (
+    !(await verifyCurrentStepUpScope(userId, binding)).ok ||
+    (await loadDeletionStatus()).kind !== 'none'
+  )
+    return { ok: false, code: 'LIFECYCLE_STATE_CHANGED' };
   try {
+    let complete = false;
     const receipt = await api<{
       requestId?: unknown;
       effectiveAt?: unknown;
@@ -256,22 +298,29 @@ export async function deleteAccount(password: string, reason: string): Promise<A
       method: 'POST',
       expectedStatus: 202,
       noRetry: true,
+      rejectRedirect: true,
       body: { password, ...(reason.trim() !== '' ? { reason: reason.trim() } : {}) },
+      onHeaders: (headers) => {
+        complete =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
     });
     if (
+      !complete ||
       receipt?.deactivatedNow !== true ||
       typeof receipt.requestId !== 'string' ||
       !requestUuid.test(receipt.requestId) ||
-      !isUtcInstant(receipt.effectiveAt)
-    ) {
-      return { ok: false, error: lifecycleUnconfirmed };
-    }
+      !isUtcInstant(receipt.effectiveAt) ||
+      Date.parse(receipt.effectiveAt) <= Date.now()
+    )
+      return uncertain;
+    if ((await currentPasskeyBinding(userId)) !== binding) return uncertain;
+    await clearSession();
+    return { ok: true };
   } catch (error) {
     return lifecycleFailure(error);
   }
-
-  await clearSession();
-  return { ok: true };
 }
 
 type CancelDeletionResult =
@@ -311,14 +360,28 @@ function isNativeCancellationRefusal(error: unknown): error is ApiError {
 }
 
 /** Calls off a scheduled deletion. Takes no password: the worst outcome is that an account survives. */
-export async function cancelDeletion(): Promise<CancelDeletionResult> {
+export async function cancelDeletion(
+  userId: string,
+  binding: string,
+  marker: string,
+): Promise<CancelDeletionResult> {
+  if (!(await verifyCurrentStepUpScope(userId, binding)).ok)
+    return { ok: false, unconfirmed: true };
+  const status = await loadDeletionStatus();
+  if (status.kind !== 'open' || status.phase === 'IN_PROGRESS' || status.marker !== marker)
+    return { ok: false, unconfirmed: true };
   try {
+    let complete = false;
     await api<void>('/api/v1/users/me/deletion', {
       method: 'DELETE',
       expectedStatus: 204,
       noRetry: true,
       rejectRedirect: true,
+      onHeaders: (headers) => {
+        complete = !headers.has('content-range');
+      },
     });
+    if (!complete) return { ok: false, unconfirmed: true };
   } catch (error) {
     if (isNativeCancellationRefusal(error)) {
       return { ok: false, error: error.message, code: error.code };

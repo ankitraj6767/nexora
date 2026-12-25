@@ -108,8 +108,9 @@ App Store/Play review guarantee; signed-build availability and public listing ar
 
 ### Migration preflight for the manual deployment
 
-The exact source through V1084 includes two additive indexes verified on disposable PostgreSQL
+The verified source through V1084 included two additive indexes checked on disposable PostgreSQL
 16; all 77 migrations applied from an empty synthetic database. No real data was migrated.
+The dated follow-up below records V1085 separately.
 
 - V1083 enforces one open deletion request per account. Before the migration, the authorized
   operator should check the duplicate count on a protected staging/target snapshot:
@@ -136,6 +137,26 @@ The exact source through V1084 includes two additive indexes verified on disposa
   the ordinary migration maintenance window; measure lock/scan duration and disk usage on
   representative protected staging data before applying it to the target. Synthetic empty
   database timing is not a production duration estimate.
+
+- **V1085 follow-up, 26 December 2026 (IST).** The migration is present in main at source
+  `0cdc3999bb19840a78a4095d1b4752f3af6d32ee` and verified in snapshot
+  `534af2adc9fb495ee654341fbe3af9a28e340314`; exact migration blob
+  `06c1ceeff94472406b337ad135e54a9e14e31cb1`.
+  It adds nullable `send_fingerprint`, `send_delivered` and `send_request_id` columns and
+  a client-correlation lookup index, plus a partial unique receipt index on
+  `(conversation_id, sender_id, client_id)` where `send_fingerprint IS NOT NULL`.
+  The backend workstream verified all 78 migrations on a fresh disposable PostgreSQL database
+  and a separate upgrade from V1084. Two deliberately duplicated historical correlation rows
+  in the synthetic upgrade fixture both survived with null receipt columns; no old correlation
+  was deduplicated, reconstructed, or backfilled. The targeted backend suite passed 37/37.
+  A new exact keyed send can replay its existing receipt; legacy or cleared receipts and changed,
+  edited, hidden, unsent or rejoined contexts require conflict review rather than inventing
+  a receipt or creating another message. No production migration or deployment was performed.
+  Before manual deployment, review the exact migration on a protected representative staging
+  snapshot, measure disk/index-build duration and locking, plan the maintenance window and
+  rollback/restore evidence with the authorized operator. Both indexes use ordinary
+  `CREATE INDEX` on the partitioned table; synthetic timing is not a production capacity estimate.
+  Do not automatically repair legacy duplicates or infer a receipt from correlation IDs.
 
 ### External dependencies that cannot be closed by coding alone
 

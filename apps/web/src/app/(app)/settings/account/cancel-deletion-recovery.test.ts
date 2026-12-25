@@ -32,6 +32,9 @@ it.each(['native-unconfirmed', 'flight-rejected', 'definite-refusal', 'confirmed
     const element = (type: unknown, props: Record<string, unknown>) => ({ type, props });
     const dependencies: Record<string, unknown> = {
       react: {
+        createContext: () => ({}),
+        useContext: () => ({ acquire: () => true, release: () => {} }),
+        useEffect: () => {},
         useState(initial: unknown) {
           const slot = cursor++;
           if (!(slot in cells)) cells[slot] = initial;
@@ -74,18 +77,35 @@ it.each(['native-unconfirmed', 'flight-rejected', 'definite-refusal', 'confirmed
         },
       },
     ).outputText;
-    const exported = {} as { DangerZone: (input: { mode: 'cancel-deletion' }) => View };
-    const load = compileFunction(code, ['exports', 'require']) as (
+    const exported = {} as {
+      DangerZone: (input: {
+        mode: 'cancel-deletion';
+        userId: string;
+        binding: string;
+        marker: string;
+      }) => View;
+    };
+    const load = compileFunction(code, ['exports', 'require', 'window']) as (
       exports: typeof exported,
       require: (specifier: string) => unknown,
+      window: unknown,
     ) => void;
-    load(exported, (specifier) => {
-      if (!Object.hasOwn(dependencies, specifier)) {
-        throw new Error('Unexpected dependency: ' + specifier);
-      }
-      return dependencies[specifier];
+    load(
+      exported,
+      (specifier) => {
+        if (!Object.hasOwn(dependencies, specifier)) {
+          throw new Error('Unexpected dependency: ' + specifier);
+        }
+        return dependencies[specifier];
+      },
+      { location: { href: 'https://fixture.test/settings/account' } },
+    );
+    const wrapper = exported.DangerZone({
+      mode: 'cancel-deletion',
+      userId: 'fixture-owner',
+      binding: 'fixture-binding',
+      marker: 'fixture-marker',
     });
-    const wrapper = exported.DangerZone({ mode: 'cancel-deletion' });
     const component = wrapper.type as (props: Record<string, unknown>) => unknown;
     function read() {
       cursor = 0;
@@ -123,12 +143,10 @@ it.each(['native-unconfirmed', 'flight-rejected', 'definite-refusal', 'confirmed
     const current = read();
     if (outcome === 'definite-refusal') {
       expect(current.alert?.props.children).toBe('Fixture refusal');
-      expect(current.button?.props.disabled).toBe(false);
-      expect(current.link).toBeUndefined();
-      click(current.button);
-      expect(cancellation).toHaveBeenCalledTimes(2);
-      complete({ ok: true });
-      await pending;
+      expect(current.button?.props.disabled).toBe(true);
+      expect(current.link?.props.href).toBe('/settings/account?deletionStatus=check');
+      click(first.button);
+      expect(cancellation).toHaveBeenCalledOnce();
     } else {
       expect(current.button?.props.disabled).toBe(true);
       expect(current.link?.props.href).toBe('/settings/account?deletionStatus=check');

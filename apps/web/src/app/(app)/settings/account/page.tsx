@@ -5,7 +5,9 @@ import type { Translator } from '@/i18n/translate';
 import { api, ApiError } from '@/lib/api';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { ExportPanel } from './ExportPanel';
-import { DangerZone } from './DangerZone';
+import { DangerZone, LifecycleScopeProvider } from './DangerZone';
+import { getViewer } from '@/lib/viewer';
+import { currentPasskeyBinding } from '../security/passkey-session';
 import { loadDeletionStatus, type DeletionStatus } from './deletion-status';
 import { type HistoryRequest, parseRequestHistory, requestTypeLabels } from './request-history';
 
@@ -16,8 +18,8 @@ export async function generateMetadata(): Promise<Metadata> {
 /**
  * Account and data: export, deactivate, delete.
  *
- * The status panel uses the exact own-status read, not absence from the capped history. It is not a
- * decision about which action the current session can perform afterwards.
+ * The exact own-status read governs action presentation; capped history is informational only.
+ * Native mutation-time authorization and deletion-worker locking remain authoritative.
  */
 export default async function AccountSettingsPage({
   searchParams,
@@ -38,6 +40,7 @@ export default async function AccountSettingsPage({
     );
   }
   const deletion = loadDeletionStatus();
+  const viewerPromise = getViewer().catch(() => null);
   let requests: HistoryRequest[] | null = null;
   let error: string | null = null;
 
@@ -48,116 +51,148 @@ export default async function AccountSettingsPage({
     error = caught instanceof ApiError ? caught.message : t('accountData.loadError');
   }
 
-  // Keep existing action presentation independent of the read-only current status.
-  const canShowExistingCancellation = requests?.some(
-    (request) => request.type === 'DELETION' && request.cancellable,
-  );
-  const currentDeletion = await deletion;
+  const [currentDeletion, viewer] = await Promise.all([deletion, viewerPromise]);
+  const userId = viewer?.kind === 'signed-in' ? viewer.me.userId : undefined;
+  const binding = typeof userId === 'string' ? await currentPasskeyBinding(userId) : null;
+  const scope = userId && binding ? { userId, binding } : null;
+  const canShowCancellation =
+    currentDeletion.kind === 'open' && currentDeletion.phase !== 'IN_PROGRESS';
+  const canChange = currentDeletion.kind === 'none';
   const exports = requests?.filter((request) => request.type === 'EXPORT') ?? null;
 
   return (
-    <div className="space-y-24">
-      <div>
-        <Link
-          href="/settings"
-          className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
-        >
-          <span aria-hidden="true">← </span>
-          {t('settings.back')}
-        </Link>
-        <h1 className="mt-4 text-xl">{t('settings.account')}</h1>
-      </div>
-
-      {error ? (
-        <div role="alert" className="nx-card p-24">
-          <p className="text-sm text-text">{error}</p>
-          <Link href="/settings/account" className="nx-btn-secondary mt-16">
-            {t('common.retry')}
+    <LifecycleScopeProvider
+      key={
+        (binding ?? 'unavailable') +
+        ':' +
+        (currentDeletion.kind === 'open'
+          ? currentDeletion.marker + ':' + currentDeletion.phase
+          : currentDeletion.kind)
+      }
+    >
+      <div className="space-y-24">
+        <div>
+          <Link
+            href="/settings"
+            className="nx-focusable rounded-sm text-sm text-text-muted hover:underline"
+          >
+            <span aria-hidden="true">← </span>
+            {t('settings.back')}
           </Link>
-        </div>
-      ) : null}
-
-      <DeletionStatusPanel currentDeletion={currentDeletion} t={t} />
-
-      {canShowExistingCancellation ? (
-        <section aria-label={t('accountData.keepAccount')} className="nx-card p-16">
-          <DangerZone mode="cancel-deletion" />
-        </section>
-      ) : null}
-
-      <ExportPanel requests={exports} />
-
-      <section aria-labelledby="danger" className="space-y-8">
-        <h2 id="danger" className="text-base font-semibold">
-          {t('accountData.dangerTitle')}
-        </h2>
-
-        <div className="nx-card p-16">
-          <h3 className="text-sm font-semibold text-text">{t('accountData.deactivateTitle')}</h3>
-          <p className="mt-4 text-xs text-text-muted">{t('accountData.deactivateBody')}</p>
-          <DangerZone mode="deactivate" />
+          <h1 className="mt-4 text-xl">{t('settings.account')}</h1>
         </div>
 
-        {!canShowExistingCancellation ? (
-          <div className="nx-card border-danger p-16">
-            <h3 className="text-sm font-semibold text-danger">{t('accountData.deleteTitle')}</h3>
-            <p className="mt-4 text-xs text-text-muted">{t('accountData.deleteBody')}</p>
-            <p className="mt-4 text-xs text-text-subtle">{t('accountData.deleteExportFirst')}</p>
-            <DangerZone mode="delete" />
+        {error ? (
+          <div role="alert" className="nx-card p-24">
+            <p className="text-sm text-text">{error}</p>
+            <Link href="/settings/account" className="nx-btn-secondary mt-16">
+              {t('common.retry')}
+            </Link>
           </div>
         ) : null}
-      </section>
 
-      {/*
+        <DeletionStatusPanel currentDeletion={currentDeletion} t={t} />
+
+        {scope && canShowCancellation && currentDeletion.kind === 'open' ? (
+          <section aria-label={t('accountData.keepAccount')} className="nx-card p-16">
+            <DangerZone
+              mode="cancel-deletion"
+              userId={scope.userId}
+              binding={scope.binding}
+              marker={currentDeletion.marker}
+            />
+          </section>
+        ) : null}
+
+        <ExportPanel requests={exports} />
+
+        <section aria-labelledby="danger" className="space-y-8">
+          <h2 id="danger" className="text-base font-semibold">
+            {t('accountData.dangerTitle')}
+          </h2>
+
+          {scope && canChange ? (
+            <>
+              <div className="nx-card p-16">
+                <h3 className="text-sm font-semibold text-text">
+                  {t('accountData.deactivateTitle')}
+                </h3>
+                <p className="mt-4 text-xs text-text-muted">{t('accountData.deactivateBody')}</p>
+                <DangerZone mode="deactivate" userId={scope.userId} binding={scope.binding} />
+              </div>
+
+              <div className="nx-card border-danger p-16">
+                <h3 className="text-sm font-semibold text-danger">
+                  {t('accountData.deleteTitle')}
+                </h3>
+                <p className="mt-4 text-xs text-text-muted">{t('accountData.deleteBody')}</p>
+                <p className="mt-4 text-xs text-text-subtle">
+                  {t('accountData.deleteExportFirst')}
+                </p>
+                <DangerZone mode="delete" userId={scope.userId} binding={scope.binding} />
+              </div>
+            </>
+          ) : currentDeletion.kind === 'unavailable' || !scope ? (
+            <p role="alert" className="nx-card p-16 text-sm text-text-muted">
+              {t('accountData.deletionStatusUnavailable')}
+            </p>
+          ) : null}
+        </section>
+
+        {/*
         Stated rather than silently absent. These are real, documented gaps rather than things this screen
         chose not to show, and somebody reading a privacy screen deserves to know which is which.
       */}
-      <section aria-labelledby="data-notes" className="space-y-4">
-        <h2 id="data-notes" className="text-base font-semibold">
-          {t('accountData.notesTitle')}
-        </h2>
-        <ul className="nx-card divide-y divide-border text-xs text-text-muted">
-          <li className="p-12">
-            {t('accountData.notesEmailBefore')}{' '}
-            <Link href="/settings/security" className="text-accent-text hover:underline">
-              {t('settings.security')}
-            </Link>
-            {t('accountData.notesEmailAfter')}
-          </li>
-          <li className="p-12">{t('accountData.notesBackups')}</li>
-        </ul>
-      </section>
-
-      {requests && requests.length > 0 ? (
-        <section aria-labelledby="history" className="space-y-8">
-          <h2 id="history" className="text-base font-semibold">
-            {t('accountData.historyTitle')}
+        <section aria-labelledby="data-notes" className="space-y-4">
+          <h2 id="data-notes" className="text-base font-semibold">
+            {t('accountData.notesTitle')}
           </h2>
-          <ul className="nx-card divide-y divide-border">
-            {requests.map((request) => (
-              <li key={request.requestId} className="flex items-center justify-between gap-8 p-12">
-                <span className="min-w-0">
-                  <span className="block text-sm text-text">
-                    {t(requestTypeLabels[request.type])}
-                  </span>
-                  <span className="block text-xs text-text-muted">
-                    {request.status}
-                    {request.failureReason ? ` — ${request.failureReason}` : ''}
-                  </span>
-                </span>
-                <time
-                  dateTime={request.createdAt}
-                  title={absoluteTime(request.createdAt)}
-                  className="shrink-0 text-xs text-text-muted"
-                >
-                  {relativeTime(request.createdAt)}
-                </time>
-              </li>
-            ))}
+          <ul className="nx-card divide-y divide-border text-xs text-text-muted">
+            <li className="p-12">
+              {t('accountData.notesEmailBefore')}{' '}
+              <Link href="/settings/security" className="text-accent-text hover:underline">
+                {t('settings.security')}
+              </Link>
+              {t('accountData.notesEmailAfter')}
+            </li>
+            <li className="p-12">{t('accountData.notesBackups')}</li>
           </ul>
         </section>
-      ) : null}
-    </div>
+
+        {requests && requests.length > 0 ? (
+          <section aria-labelledby="history" className="space-y-8">
+            <h2 id="history" className="text-base font-semibold">
+              {t('accountData.historyTitle')}
+            </h2>
+            <ul className="nx-card divide-y divide-border">
+              {requests.map((request) => (
+                <li
+                  key={request.requestId}
+                  className="flex items-center justify-between gap-8 p-12"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-sm text-text">
+                      {t(requestTypeLabels[request.type])}
+                    </span>
+                    <span className="block text-xs text-text-muted">
+                      {request.status}
+                      {request.failureReason ? ` — ${request.failureReason}` : ''}
+                    </span>
+                  </span>
+                  <time
+                    dateTime={request.createdAt}
+                    title={absoluteTime(request.createdAt)}
+                    className="shrink-0 text-xs text-text-muted"
+                  >
+                    {relativeTime(request.createdAt)}
+                  </time>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+      </div>
+    </LifecycleScopeProvider>
   );
 }
 
