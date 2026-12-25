@@ -61,8 +61,13 @@ COPY backend/workers/pom.xml ./workers/pom.xml
 # `|| true`: go-offline cannot resolve the reactor's own inter-module dependencies before the modules
 # are built, so it always reports a failure for them. The real resolution happens in the package step
 # below, which does fail properly. Without this the layer can never succeed.
-RUN --mount=type=cache,target=/root/.m2/repository \
-    mvn -B --no-transfer-progress -pl api -am dependency:go-offline || true
+# Persist the public Maven repository in this build-only layer: GHA's external layer cache does not
+# restore cache mounts. Remove failed-resolution markers so the real package can retry missing files.
+RUN set -eu; \
+    mvn -B --no-transfer-progress -pl api -am dependency:go-offline || true; \
+    if [ -d /root/.m2/repository ]; then \
+      find /root/.m2/repository -type f -name '*.lastUpdated' -delete; \
+    fi
 
 COPY backend/platform/src ./platform/src
 COPY backend/api/src ./api/src
@@ -71,8 +76,7 @@ COPY backend/api/src ./api/src
 # either need those services inside the build (they are not there) or silently skip the ones that
 # matter. A build that "passes tests" by running only the ones that need nothing is worse than one
 # that does not claim to.
-RUN --mount=type=cache,target=/root/.m2/repository \
-    mvn -B --no-transfer-progress -pl api -am package -DskipTests
+RUN mvn -B --no-transfer-progress -pl api -am package -DskipTests
 
 # Extract the fat jar into layers. Spring Boot's layertools splits dependencies (which change rarely)
 # from application classes (which change every commit), so a normal deploy ships a few hundred KB

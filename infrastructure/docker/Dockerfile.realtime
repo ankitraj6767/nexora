@@ -41,15 +41,19 @@ COPY backend/api/pom.xml ./api/pom.xml
 COPY backend/realtime/pom.xml ./realtime/pom.xml
 COPY backend/workers/pom.xml ./workers/pom.xml
 
-RUN --mount=type=cache,target=/root/.m2/repository \
-    mvn -B --no-transfer-progress -pl realtime -am dependency:go-offline || true
+# Persist the public Maven repository in this build-only layer: GHA's external layer cache does not
+# restore cache mounts. Remove failed-resolution markers so the real package can retry missing files.
+RUN set -eu; \
+    mvn -B --no-transfer-progress -pl realtime -am dependency:go-offline || true; \
+    if [ -d /root/.m2/repository ]; then \
+      find /root/.m2/repository -type f -name '*.lastUpdated' -delete; \
+    fi
 
 COPY backend/platform/src ./platform/src
 COPY backend/api/src ./api/src
 COPY backend/realtime/src ./realtime/src
 
-RUN --mount=type=cache,target=/root/.m2/repository \
-    mvn -B --no-transfer-progress -pl realtime -am package -DskipTests
+RUN mvn -B --no-transfer-progress -pl realtime -am package -DskipTests
 
 WORKDIR /build/realtime/target
 RUN set -eux; \
