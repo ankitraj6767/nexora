@@ -6,6 +6,7 @@ import {
   returningOnboardingDestination,
   signupOnboardingDestination,
 } from '@/lib/onboarding-session';
+import { ownProfileDraft } from './profile-draft';
 import { updateProfile } from '../settings/settings-actions';
 import { finishGuide, recordGuideStep, saveOnboardingProfile } from './onboarding-actions';
 
@@ -31,6 +32,27 @@ const absent: OnboardingView = {
 };
 const started: OnboardingView = { ...absent, state: 'IN_PROGRESS' };
 const finished: OnboardingView = { ...started, state: 'COMPLETED', newlyCompleted: true };
+const owner = {
+  isSelf: true,
+  userId: '0191bedb-95c0-7000-8000-000000000021',
+  handle: 'guide-owner',
+  bio: 'Existing bio',
+  pronouns: 'they/them',
+  locationText: 'Pune',
+  workplace: 'Existing workplace',
+  education: 'Existing education',
+};
+function profileForm(bio = 'New bio') {
+  const data = new FormData();
+  data.set('expectedProfileUserId', owner.userId);
+  data.set('initial-bio', owner.bio);
+  data.set('bio', bio);
+  data.set('initial-pronouns', owner.pronouns);
+  data.set('pronouns', owner.pronouns);
+  data.set('initial-locationText', owner.locationText);
+  data.set('locationText', owner.locationText);
+  return data;
+}
 
 beforeEach(() => vi.resetAllMocks());
 
@@ -85,25 +107,30 @@ it('records an exact skipped step and does not report a malformed or unconfirmed
 });
 
 it('records no progress for a refused profile save', async () => {
+  vi.mocked(api).mockResolvedValueOnce(owner);
   vi.mocked(updateProfile).mockResolvedValueOnce({ ok: false, error: 'Refused' });
-  expect(await saveOnboardingProfile({ ok: false }, new FormData())).toEqual({
+  expect(await saveOnboardingProfile({ ok: false }, profileForm())).toEqual({
     ok: false,
     error: 'Refused',
   });
-  expect(api).not.toHaveBeenCalled();
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/users/me', { expectedStatus: 200 });
 });
 
 it('records the canonical profile steps after the real profile save succeeds', async () => {
   vi.mocked(updateProfile).mockResolvedValueOnce({ ok: true });
   vi.mocked(api)
+    .mockResolvedValueOnce(owner)
     .mockResolvedValueOnce({ ...started, completedSteps: [4] })
     .mockResolvedValueOnce({ ...started, completedSteps: [4, 5] })
     .mockResolvedValueOnce({ ...started, completedSteps: [4, 5, 7] })
     .mockResolvedValueOnce({ ...started, completedSteps: [4, 5, 7, 10] });
-  expect(await saveOnboardingProfile({ ok: false }, new FormData())).toEqual({ ok: true });
-  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(
-    [4, 5, 7, 10].map((step) => `/api/v1/users/me/onboarding/steps/${step}`),
-  );
+  expect(await saveOnboardingProfile({ ok: false }, profileForm())).toEqual({ ok: true });
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+    '/api/v1/users/me',
+    ...[4, 5, 7, 10].map((step) => `/api/v1/users/me/onboarding/steps/${step}`),
+  ]);
+  const patch = vi.mocked(updateProfile).mock.calls[0]?.[1];
+  expect(patch && Object.fromEntries(patch)).toEqual({ handle: owner.handle, bio: 'New bio' });
 });
 
 it('photo continuation requires an extant avatar, never claims an unavailable profile was skipped', async () => {
@@ -142,4 +169,46 @@ it('keeps explicit Finish recoverable on outage or malformed receipt without ana
   for (let i = 0; i < 2; i++)
     expect(await finishGuide({})).toEqual({ error: 'common.genericError' });
   expect(queueAnalyticsEvent).not.toHaveBeenCalled();
+});
+
+it('initializes solely from an actual own-profile receipt, not an unavailable or foreign read', () => {
+  expect(ownProfileDraft(owner)).toEqual({
+    userId: owner.userId,
+    handle: owner.handle,
+    bio: owner.bio,
+    pronouns: owner.pronouns,
+    locationText: owner.locationText,
+  });
+  expect(ownProfileDraft(null)).toBeNull();
+  expect(ownProfileDraft({ ...owner, isSelf: false })).toBeNull();
+  expect(ownProfileDraft({ ...owner, bio: { malformed: true } })).toBeNull();
+});
+
+it('never writes when the own read failed or the active account changed', async () => {
+  vi.mocked(api)
+    .mockRejectedValueOnce(new ApiError(503, undefined, 'Unavailable'))
+    .mockResolvedValueOnce({ ...owner, userId: '0191bedb-95c0-7000-8000-000000000022' });
+  for (let i = 0; i < 2; i++)
+    expect(await saveOnboardingProfile({ ok: false }, profileForm())).toEqual({
+      ok: false,
+      error: 'common.genericError',
+    });
+  expect(updateProfile).not.toHaveBeenCalled();
+});
+
+it('explicitly clearing a visible field writes only that field, and unchanged form does not rewrite remote data', async () => {
+  const progress = [4, 5, 7, 10].map((_step, index, all) => ({
+    ...started,
+    completedSteps: all.slice(0, index + 1),
+  }));
+  vi.mocked(api).mockResolvedValueOnce(owner);
+  progress.forEach((receipt) => vi.mocked(api).mockResolvedValueOnce(receipt));
+  vi.mocked(api).mockResolvedValueOnce({ ...owner, bio: 'Changed elsewhere' });
+  progress.forEach((receipt) => vi.mocked(api).mockResolvedValueOnce(receipt));
+  vi.mocked(updateProfile).mockResolvedValueOnce({ ok: true });
+  expect(await saveOnboardingProfile({ ok: false }, profileForm(''))).toEqual({ ok: true });
+  const patch = vi.mocked(updateProfile).mock.calls[0]?.[1];
+  expect(patch && Object.fromEntries(patch)).toEqual({ handle: owner.handle, bio: '' });
+  expect(await saveOnboardingProfile({ ok: false }, profileForm(owner.bio))).toEqual({ ok: true });
+  expect(updateProfile).toHaveBeenCalledTimes(1);
 });

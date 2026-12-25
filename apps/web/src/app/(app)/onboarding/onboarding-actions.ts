@@ -11,6 +11,7 @@ import {
   validOnboarding,
 } from '@/lib/onboarding';
 import type { ProfileView } from '@/lib/types';
+import { ownProfileDraft, editableGuideProfileFields } from './profile-draft';
 import { updateProfile } from '../settings/settings-actions';
 import type { ActionResult } from '../actions';
 
@@ -96,8 +97,31 @@ export async function saveOnboardingProfile(
 ): Promise<ActionResult> {
   const skipped = data.get('skipGuide') === '1';
   if (!skipped) {
-    const saved = await updateProfile(previous, data);
-    if (!saved.ok) return saved;
+    const t = await getT();
+    // Bind a resumed form to its actual active account before writing any profile field.
+    const current = ownProfileDraft(
+      await api<ProfileView>('/api/v1/users/me', { expectedStatus: 200 }).catch(() => null),
+    );
+    if (!current?.userId || data.get('expectedProfileUserId') !== current.userId)
+      return { ok: false, error: t('common.genericError') };
+    const patch = new FormData();
+    patch.set('handle', current.handle);
+    let changed = false;
+    for (const field of editableGuideProfileFields) {
+      const value = data.get(field);
+      const initial = data.get(`initial-${field}`);
+      if (typeof value !== 'string' || typeof initial !== 'string')
+        return { ok: false, error: t('common.genericError') };
+      // The initial rendered value is only used to omit untouched fields. If another client
+      // changed a field meanwhile, an untouched form must not write the old value back.
+      if (value.trim() === initial.trim()) continue;
+      patch.set(field, value);
+      changed = true;
+    }
+    if (changed) {
+      const saved = await updateProfile(previous, patch);
+      if (!saved.ok) return saved;
+    }
   }
   const recorded = await recordGuideStep('profile', skipped);
   return recorded.ok ? { ok: true } : { ok: false, error: recorded.error };

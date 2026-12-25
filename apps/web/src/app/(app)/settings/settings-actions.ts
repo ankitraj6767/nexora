@@ -20,8 +20,8 @@ function failure(error: unknown, fallback: string): ActionResult {
  *
  * <h2>Three-valued fields</h2>
  * The API's PATCH is deliberately three-valued: a field absent means "leave alone", present with a value
- * means "set", and present-but-empty means "clear". A form always submits every field, so this sends the
- * empty string for a cleared field rather than omitting it — omitting would make clearing a bio
+ * means "set", and present-but-empty means "clear". A form may show only some fields, so only submitted fields go on the wire. For submitted
+ * fields, an empty string for a cleared field is preserved rather than omitting it — omitting would make clearing a bio
  * impossible, which is exactly the case somebody deleting personal information needs.
  *
  * That is also why this does not strip empty values: the empty string is meaningful here.
@@ -145,12 +145,12 @@ export async function updateProfile(
       method: 'PATCH',
       body: {
         ...(displayName === undefined ? {} : { displayName }),
-        bio: field('bio'),
-        pronouns: field('pronouns'),
-        locationText: field('locationText'),
+        ...(data.has('bio') ? { bio: field('bio') } : {}),
+        ...(data.has('pronouns') ? { pronouns: field('pronouns') } : {}),
+        ...(data.has('locationText') ? { locationText: field('locationText') } : {}),
         ...(links ? { links } : data.has('websiteUrl') ? { websiteUrl: field('websiteUrl') } : {}),
-        workplace: field('workplace'),
-        education: field('education'),
+        ...(data.has('workplace') ? { workplace: field('workplace') } : {}),
+        ...(data.has('education') ? { education: field('education') } : {}),
         ...(data.has('showBirthYearShown')
           ? { showBirthYear: data.get('showBirthYear') === 'on' }
           : {}),
@@ -192,6 +192,9 @@ export async function updateProfile(
     profileReceipt.handle.trim() === '' ||
     (expectedName !== undefined &&
       (expectedName === '' || profileReceipt.displayName !== expectedName)) ||
+    (['bio', 'pronouns', 'locationText', 'workplace', 'education'] as const).some(
+      (key) => data.has(key) && (profileReceipt[key] ?? '') !== field(key),
+    ) ||
     (typeof expectedHandle === 'string' &&
       expectedHandle !== '' &&
       profileReceipt.handle !== expectedHandle)

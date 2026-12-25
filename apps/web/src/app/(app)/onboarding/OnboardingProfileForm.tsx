@@ -4,6 +4,7 @@ import { useActionState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { saveOnboardingProfile } from './onboarding-actions';
 import type { ActionResult } from '../actions';
+import type { OwnProfileDraft } from './profile-draft';
 import { useT } from '@/i18n/client';
 
 /**
@@ -14,7 +15,7 @@ import { useT } from '@/i18n/client';
  * step is skippable: none of these fields is required to use the product, and forcing them is how an
  * onboarding funnel loses people.
  */
-export function OnboardingProfileForm({ handle }: { handle?: string }) {
+export function OnboardingProfileForm({ initial }: { initial: OwnProfileDraft }) {
   const t = useT();
   const router = useRouter();
   const [state, action, pending] = useActionState<ActionResult, FormData>(saveOnboardingProfile, {
@@ -29,7 +30,11 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
 
   return (
     <form action={action} className="nx-card space-y-16 p-16" noValidate>
-      {handle ? <input type="hidden" name="handle" value={handle} /> : null}
+      <input type="hidden" name="handle" value={initial.handle} />
+      <input type="hidden" name="expectedProfileUserId" value={initial.userId} />
+      {(['bio', 'pronouns', 'locationText'] as const).map((field) => (
+        <input key={field} type="hidden" name={`initial-${field}`} value={initial[field]} />
+      ))}
 
       {state.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
@@ -44,6 +49,7 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
         <textarea
           id="bio"
           name="bio"
+          defaultValue={initial.bio}
           rows={3}
           className="nx-input resize-y"
           placeholder={t('onboarding.bioPlaceholder')}
@@ -59,6 +65,7 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
           <input
             id="pronouns"
             name="pronouns"
+            defaultValue={initial.pronouns}
             className="nx-input"
             placeholder={t('onboarding.pronounsPlaceholder')}
           />
@@ -71,6 +78,7 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
           <input
             id="locationText"
             name="locationText"
+            defaultValue={initial.locationText}
             className="nx-input"
             placeholder={t('onboarding.locationPlaceholder')}
           />

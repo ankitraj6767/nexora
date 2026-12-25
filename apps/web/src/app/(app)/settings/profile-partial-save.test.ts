@@ -202,3 +202,28 @@ it('does not resubmit the separate privacy setting when it did not change', asyn
   expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path]);
   expect(revalidatePath).not.toHaveBeenCalledWith('/settings/privacy');
 });
+
+it('sends only explicitly submitted profile fields and preserves a deliberate clear', async () => {
+  const data = new FormData();
+  data.set('handle', self.handle);
+  data.set('bio', '');
+  vi.mocked(api).mockResolvedValueOnce({
+    ...self,
+    bio: undefined,
+    workplace: 'Existing workplace',
+    education: 'Existing education',
+  });
+  expect(await updateProfile({ ok: false }, data)).toEqual({ ok: true, saved: true });
+  expect(vi.mocked(api).mock.calls[0]?.[1]?.body).toEqual({ bio: '' });
+});
+
+it('does not confirm a stale profile receipt for an explicitly changed field', async () => {
+  const data = new FormData();
+  data.set('bio', 'New bio');
+  vi.mocked(api).mockResolvedValueOnce({ ...self, bio: 'Previous bio' });
+  expect(await updateProfile({ ok: false }, data)).toEqual({
+    ok: false,
+    error: 'settings.profilePage.saveUnconfirmed',
+  });
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
