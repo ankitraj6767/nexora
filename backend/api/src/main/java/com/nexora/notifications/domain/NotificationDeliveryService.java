@@ -53,11 +53,13 @@ public class NotificationDeliveryService {
     private final boolean emailAvailable;
     private final Clock clock;
     private final SocialGraph socialGraph;
+    private final NotificationUnreadCounter unreadCounter;
 
     public NotificationDeliveryService(DeliveryRepository deliveries, DeviceTokenRepository tokens,
                                        NotificationRepository notifications,
                                        NotificationPreferenceCheck preferences, PushGateway push,
-                                       MailSender mail, NexoraProperties properties, Clock clock, SocialGraph socialGraph) {
+                                       MailSender mail, NexoraProperties properties, Clock clock, SocialGraph socialGraph,
+                                       NotificationUnreadCounter unreadCounter) {
         this.deliveries = deliveries;
         this.tokens = tokens;
         this.notifications = notifications;
@@ -68,6 +70,7 @@ public class NotificationDeliveryService {
         this.emailAvailable = !"log".equalsIgnoreCase(properties.providers().mail());
         this.clock = clock;
         this.socialGraph = socialGraph;
+        this.unreadCounter = unreadCounter;
     }
 
     /**
@@ -174,7 +177,14 @@ public class NotificationDeliveryService {
             data.put("targetType", note.getTargetType());
             data.put("targetId", note.getTargetId().toString());
         }
-        int unread = (int) Math.min(Integer.MAX_VALUE, notifications.countUnread(note.getRecipientId()));
+        Integer unread = null;
+        try {
+            unread = (int) Math.min(Integer.MAX_VALUE, unreadCounter.fresh(note.getRecipientId()));
+        } catch (RuntimeException unavailable) {
+            // No fake zero and no raw fallback. An optional badge must not suppress a valid actorless
+            // security alert; the count transaction is isolated from the provider transaction.
+            log.debug("Push badge unavailable for recipient {}", note.getRecipientId());
+        }
         String collapse = note.getGroupId() != null ? note.getGroupId().toString() : null;
         PushSender.PushMessage message = new PushSender.PushMessage(copy.title(), copy.body(), data, collapse, unread);
 

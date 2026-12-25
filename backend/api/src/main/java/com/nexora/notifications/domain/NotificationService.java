@@ -70,6 +70,7 @@ public class NotificationService {
 
     private static final String PAGE_ENDPOINT = "notifications.page";
     private final SignedCursor cursors;
+    private final NotificationUnreadCounter unreadCounter;
     private final NotificationRepository notifications;
     private final NotificationGroupStore groups;
     private final PairBudgetStore budgets;
@@ -155,7 +156,6 @@ public class NotificationService {
                 mutedKeywords, interactionLimits, textSources, events, cache, new SignedCursor(properties, clock));
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public NotificationService(NotificationRepository notifications,
                               NotificationGroupStore groups,
                               PairBudgetStore budgets,
@@ -170,6 +170,28 @@ public class NotificationService {
                               List<com.nexora.notifications.api.NotificationTextSource> textSources,
                               com.nexora.platform.event.DomainEventPublisher events,
                               com.nexora.platform.cache.CachePort cache, SignedCursor cursors) {
+        this(notifications, groups, budgets, preferenceCheck, socialGraph, bus, properties, clock, deliveries,
+                mutedKeywords, interactionLimits, textSources, events, cache, cursors,
+                new NotificationUnreadCounter(notifications, socialGraph, cache));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NotificationService(NotificationRepository notifications,
+                              NotificationGroupStore groups,
+                              PairBudgetStore budgets,
+                              com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck,
+                              SocialGraph socialGraph,
+                              RealtimeBus bus,
+                              NexoraProperties properties,
+                              Clock clock,
+                              NotificationDeliveryService deliveries,
+                              com.nexora.socialgraph.api.MutedKeywords mutedKeywords,
+                              com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                              List<com.nexora.notifications.api.NotificationTextSource> textSources,
+                              com.nexora.platform.event.DomainEventPublisher events,
+                              com.nexora.platform.cache.CachePort cache, SignedCursor cursors,
+                              NotificationUnreadCounter unreadCounter) {
+        this.unreadCounter = unreadCounter;
         this.cursors = cursors;
         this.cache = cache;
         this.events = events;
@@ -431,8 +453,8 @@ public class NotificationService {
      * value is that it is immediate.
      *
      * <p>The line that must not be crossed is the other direction: nothing may <b>depend</b> on this arriving.
-     * The unread count is recomputed from PostgreSQL on every read, so a dropped notice is invisible by the next
-     * refresh.
+     * The gateway recomputes a current, visible unread count before delivering an authorized receipt; a dropped
+     * notice is invisible by the next REST refresh.
      *
      * <h2>After commit, not before</h2>
      * {@code notify} runs in {@code REQUIRES_NEW}, so this method is inside an uncommitted transaction. Publishing
@@ -443,16 +465,12 @@ public class NotificationService {
      */
     private void announce(NotificationEntity saved) {
         UUID recipientId = saved.getRecipientId();
-        Runnable publish = () -> bus.publish(RealtimeNotice.of(
-                "NOTIFICATION",
-                RealtimeChannel.user(recipientId),
-                saved.getActorId(),
-                java.util.Map.of(
-                        "id", saved.getId().toString(),
-                        "category", saved.getCategory().name(),
-                        // Counted after the commit, so it is the number the client would get from the REST
-                        // endpoint at that moment rather than one this method incremented in its head.
-                        "unreadCount", notifications.countUnread(recipientId))));
+        // The gateway rehydrates this subject through the live block and ownership gates at delivery.
+        // Never put even the subject id, a stale count or a category in data; older gateways forward data
+        // verbatim, and will see only an empty refresh hint during a rolling upgrade.
+        Runnable publish = () -> bus.publish(new RealtimeNotice("NOTIFICATION",
+                RealtimeChannel.user(recipientId).name(), saved.getId(), null,
+                java.util.Map.of()));
 
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             publish.run();
@@ -548,12 +566,9 @@ public class NotificationService {
      * The badge count, through {@code unread:notifications:<viewerId>} (30 s). The most-polled read in the product;
      * every write that moves it evicts it (create, read, read-all, block purge, erasure).
      */
-    @Transactional(readOnly = true)
+    @Transactional
     public long unreadCount(NexoraPrincipal viewer) {
-        UUID recipientId = viewer.userId();
-        return com.nexora.platform.cache.UnreadCounts.count(cache,
-                com.nexora.platform.cache.UnreadCounts.NOTIFICATIONS, recipientId,
-                () -> notifications.countUnread(recipientId));
+        return unreadCounter.cached(viewer.userId());
     }
 
     /** Group detail, on the primary for the same current block guarantee as the tray. */
@@ -603,7 +618,7 @@ public class NotificationService {
     @Transactional
     public int markAllRead(NexoraPrincipal viewer) {
         Instant now = clock.instant();
-        int marked = notifications.markAllRead(viewer.userId(), now);
+        int marked = unreadCounter.markVisibleRead(viewer.userId(), now);
         com.nexora.platform.cache.UnreadCounts.evictQuietly(cache,
                 com.nexora.platform.cache.UnreadCounts.NOTIFICATIONS, List.of(viewer.userId()));
         groups.closeAllOpen(viewer.userId(), now);

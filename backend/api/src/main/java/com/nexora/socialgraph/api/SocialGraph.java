@@ -46,6 +46,22 @@ public interface SocialGraph {
     Set<UUID> blockedAmong(UUID viewerId, Collection<UUID> candidateIds);
 
     /**
+     * Bounded, authoritative bidirectional block snapshot for internal aggregate privacy gates.
+     * Not a user-visible listing: the reverse direction must never reveal who blocked the caller.
+     * Incomplete means an exact aggregate cannot safely be computed from this result.
+     */
+    BlockSnapshot blockSnapshot(UUID ownerId);
+
+    record BlockSnapshot(Set<UUID> accountIds, boolean complete) {
+        public BlockSnapshot {
+            accountIds = Set.copyOf(accountIds);
+            if (!complete && !accountIds.isEmpty()) {
+                throw new IllegalArgumentException("Incomplete block sets cannot be used as filters");
+            }
+        }
+    }
+
+    /**
      * The subset of {@code candidateIds} that {@code blockerId} has blocked — one direction only.
      *
      * <p>For the one surface where the direction is the behaviour rather than a detail: a shared group

@@ -42,6 +42,22 @@ public interface BlockRepository extends JpaRepository<BlockEntity, UUID> {
     List<UUID> findBlockedAmong(@Param("viewerId") UUID viewerId,
                                 @Param("candidateIds") Collection<UUID> candidateIds);
 
+    /**
+     * One statement snapshot, bounded separately on both pair indexes. Both directions are
+     * unique per account, and a caller deduplicates reciprocal blocks after loading.
+     */
+    @Query(value = """
+            SELECT pair_edges.other_id FROM (
+              (SELECT blocked_id AS other_id FROM socialgraph_block
+                WHERE blocker_id = :owner ORDER BY blocked_id LIMIT :edgeLimit)
+              UNION ALL
+              (SELECT blocker_id AS other_id FROM socialgraph_block
+                WHERE blocked_id = :owner ORDER BY blocker_id LIMIT :edgeLimit)
+            ) AS pair_edges
+            """, nativeQuery = true)
+    List<UUID> findBlockSnapshotEdges(@Param("owner") UUID owner,
+                                      @Param("edgeLimit") int edgeLimit);
+
     boolean existsByBlockerIdAndBlockedId(UUID blockerId, UUID blockedId);
 
     /**

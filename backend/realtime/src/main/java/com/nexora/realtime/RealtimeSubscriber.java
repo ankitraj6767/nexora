@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.messaging.api.MessageView;
 import com.nexora.messaging.domain.MessageService;
 import com.nexora.messaging.infrastructure.BlockRealtimeFanout;
+import com.nexora.notifications.api.NotificationRealtimeRead;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.realtime.RealtimeBus;
 import com.nexora.platform.realtime.RealtimeChannel;
@@ -63,6 +64,7 @@ public class RealtimeSubscriber implements MessageListener {
     private final ConnectionRegistry registry;
     private final Frames frames;
     private final MessageService messages;
+    private final NotificationRealtimeRead notifications;
     private final ObjectMapper json;
     private final RealtimeRestrictionFilter restrictions;
     private final Counter received;
@@ -72,12 +74,14 @@ public class RealtimeSubscriber implements MessageListener {
     public RealtimeSubscriber(ConnectionRegistry registry,
                               Frames frames,
                               MessageService messages,
+                              NotificationRealtimeRead notifications,
                               ObjectMapper json,
                               RealtimeRestrictionFilter restrictions,
                               MeterRegistry meters) {
         this.registry = registry;
         this.frames = frames;
         this.messages = messages;
+        this.notifications = notifications;
         this.json = json;
         this.restrictions = restrictions;
         this.received = Counter.builder("nexora.realtime.notice.received").register(meters);
@@ -130,9 +134,10 @@ public class RealtimeSubscriber implements MessageListener {
 
         // One restriction verdict per viewer per notice, shared across that viewer's sockets on this pod.
         Map<UUID, Boolean> restrictionVerdicts = new HashMap<>();
+        Map<UUID, Optional<NotificationRealtimeRead.Receipt>> notificationReceipts = new HashMap<>();
         for (RealtimeConnection connection : subscribers) {
             try {
-                deliver(connection, notice, restrictionVerdicts);
+                deliver(connection, notice, restrictionVerdicts, notificationReceipts);
             } catch (RuntimeException e) {
                 // One failing subscriber must not deny the notice to the rest.
                 log.debug("Delivery to session {} failed: {}", connection.id(), e.toString());
@@ -187,12 +192,17 @@ public class RealtimeSubscriber implements MessageListener {
     }
 
     private void deliver(RealtimeConnection connection, RealtimeNotice notice,
-                         Map<UUID, Boolean> restrictionVerdicts) {
+                         Map<UUID, Boolean> restrictionVerdicts,
+                         Map<UUID, Optional<NotificationRealtimeRead.Receipt>> notificationReceipts) {
         NexoraPrincipal actor = connection.principal();
         if (actor == null || !connection.isOpen()) {
             return;
         }
 
+        if ("NOTIFICATION".equals(notice.type())) {
+            deliverNotification(connection, actor, notice, notificationReceipts);
+            return;
+        }
         if ("MSG".equals(notice.type())) {
             deliverMessage(connection, actor, notice);
             return;
@@ -223,6 +233,38 @@ public class RealtimeSubscriber implements MessageListener {
         }
 
         connection.send(frames.data(notice.type(), notice.channel(), notice.data()));
+        delivered.increment();
+    }
+
+    private void deliverNotification(RealtimeConnection connection, NexoraPrincipal viewer, RealtimeNotice notice,
+                                     Map<UUID, Optional<NotificationRealtimeRead.Receipt>> receipts) {
+        Optional<RealtimeChannel> channel = RealtimeChannel.parse(notice.channel());
+        // Old publishers put the subject in data.id. Accept that id, not the stale count/category.
+        UUID id = notice.subjectId() != null ? notice.subjectId() : parseUuid(notice.data().get("id"));
+        if (id == null || channel.isEmpty() || channel.get().kind() != RealtimeChannel.Kind.USER
+                || !channel.get().id().equals(viewer.userId())
+                || !viewer.hasPermission(Permission.NOTIFICATIONS_READ_OWN)) {
+            suppressed.increment();
+            return;
+        }
+        Optional<NotificationRealtimeRead.Receipt> projected = receipts.computeIfAbsent(viewer.userId(), owner -> {
+            try { return notifications.receipt(owner, id); }
+            catch (RuntimeException unavailable) { return Optional.empty(); }
+        });
+        if (projected.isEmpty()) {
+            suppressed.increment();
+            return;
+        }
+        NotificationRealtimeRead.Receipt receipt = projected.get();
+        if (!id.equals(receipt.id())) {
+            suppressed.increment();
+            return;
+        }
+        Map<String, Object> data = new HashMap<>();
+        data.put("id", receipt.id().toString());
+        data.put("category", receipt.category());
+        if (receipt.unreadCount() != null) data.put("unreadCount", receipt.unreadCount());
+        connection.send(frames.data("NOTIFICATION", notice.channel(), data));
         delivered.increment();
     }
 

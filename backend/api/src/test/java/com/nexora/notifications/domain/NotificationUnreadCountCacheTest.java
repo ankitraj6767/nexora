@@ -19,6 +19,7 @@ import com.nexora.socialgraph.api.MutedKeywords;
 import com.nexora.socialgraph.api.SocialGraph;
 import com.nexora.testing.PropertiesFixture;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -53,12 +54,18 @@ class NotificationUnreadCountCacheTest {
     private final UUID other = Uuid7.generate();
     private final NotificationRepository notifications = Mockito.mock(NotificationRepository.class);
     private final NotificationPreferenceCheck preferences = Mockito.mock(NotificationPreferenceCheck.class);
+    private final SocialGraph graph = Mockito.mock(SocialGraph.class);
+    private final RealtimeBus bus = Mockito.mock(RealtimeBus.class);
+
+    @BeforeEach void noBlocksByDefault() {
+        when(graph.blockSnapshot(recipient)).thenReturn(new SocialGraph.BlockSnapshot(Set.of(), true));
+    }
     private final InMemoryCache store = new InMemoryCache(new ObjectMapper(), CLOCK);
 
     private NotificationService service(CachePort cache) {
         return new NotificationService(notifications, Mockito.mock(NotificationGroupStore.class),
-                Mockito.mock(PairBudgetStore.class), preferences, Mockito.mock(SocialGraph.class),
-                Mockito.mock(RealtimeBus.class), PropertiesFixture.defaults(), CLOCK,
+                Mockito.mock(PairBudgetStore.class), preferences, graph,
+                bus, PropertiesFixture.defaults(), CLOCK,
                 Mockito.mock(NotificationDeliveryService.class), Mockito.mock(MutedKeywords.class),
                 Mockito.mock(InteractionLimits.class), List.of(),
                 Mockito.mock(com.nexora.platform.event.DomainEventPublisher.class), cache);
@@ -81,6 +88,45 @@ class NotificationUnreadCountCacheTest {
     }
 
     @Test
+    void blockAndUnblockChangeAStillWarmBadgeWithoutAwaitingPurge() {
+        when(notifications.countUnread(recipient)).thenReturn(4L);
+        when(notifications.countUnreadExcluding(recipient, Set.of(other))).thenReturn(2L);
+        NotificationService service = service(store);
+        // A pre-upgrade raw numeric cache cannot override the live snapshot.
+        store.put(CacheNamespace.UNREAD_COUNT, key(recipient), 99L);
+        assertThat(service.unreadCount(viewer(recipient))).isEqualTo(4L);
+        when(graph.blockSnapshot(recipient)).thenReturn(new SocialGraph.BlockSnapshot(Set.of(other), true));
+        assertThat(service.unreadCount(viewer(recipient))).isEqualTo(2L);
+        assertThat(service.unreadCount(viewer(recipient))).isEqualTo(2L);
+        when(graph.blockSnapshot(recipient)).thenReturn(new SocialGraph.BlockSnapshot(Set.of(), true));
+        assertThat(service.unreadCount(viewer(recipient))).isEqualTo(4L);
+        verify(notifications, times(2)).countUnread(recipient);
+        verify(notifications, times(1)).countUnreadExcluding(recipient, Set.of(other));
+    }
+
+    @Test
+    void incompleteGraphSnapshotIsUnknownEvenWithWarmCacheAndCannotMarkAll() {
+        store.put(CacheNamespace.UNREAD_COUNT, key(recipient), 12L);
+        when(graph.blockSnapshot(recipient)).thenReturn(new SocialGraph.BlockSnapshot(Set.of(), false));
+        NotificationService service = service(store);
+        assertThatThrownBy(() -> service.unreadCount(viewer(recipient)))
+                .isInstanceOfSatisfying(com.nexora.platform.error.NexoraException.class,
+                        ex -> assertThat(ex.code()).isEqualTo(com.nexora.platform.error.ErrorCode.DEPENDENCY_UNAVAILABLE));
+        assertThatThrownBy(() -> service.markAllRead(viewer(recipient)))
+                .isInstanceOf(com.nexora.platform.error.NexoraException.class);
+        Mockito.verifyNoInteractions(notifications);
+    }
+
+    @Test
+    void markAllUsesSameFilteredSnapshotAndReportsOnlyVisibleRows() {
+        when(graph.blockSnapshot(recipient)).thenReturn(new SocialGraph.BlockSnapshot(Set.of(other), true));
+        when(notifications.markAllReadExcluding(recipient, NOW, Set.of(other))).thenReturn(2);
+        assertThat(service(store).markAllRead(viewer(recipient))).isEqualTo(2);
+        verify(notifications).markAllReadExcluding(recipient, NOW, Set.of(other));
+        verify(notifications, Mockito.never()).markAllRead(any(), any());
+    }
+
+    @Test
     @DisplayName("creating a notification evicts the recipient's badge")
     void createEvicts() {
         store.put(CacheNamespace.UNREAD_COUNT, key(recipient), 0L);
@@ -92,6 +138,21 @@ class NotificationUnreadCountCacheTest {
 
         assertThat(created).isPresent();
         assertThat(store.get(CacheNamespace.UNREAD_COUNT, key(recipient), Long.class)).isEmpty();
+    }
+
+    @Test
+    void publisherCarriesOnlyInternalSubjectHintNotAnOldGatewayVisiblePayload() {
+        when(preferences.allowsInApp(any(UUID.class), any(NotificationCategory.class))).thenReturn(true);
+        when(notifications.save(any(NotificationEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        var created = service(store).notify(NotificationService.Notify.of(recipient,
+                NotificationCategory.SECURITY_ALERT, null, null, null)).orElseThrow();
+        var capture = org.mockito.ArgumentCaptor.forClass(com.nexora.platform.realtime.RealtimeNotice.class);
+        verify(bus).publish(capture.capture());
+        var hint = capture.getValue();
+        assertThat(hint.type()).isEqualTo("NOTIFICATION");
+        assertThat(hint.subjectId()).isEqualTo(created.getId());
+        assertThat(hint.data()).isEmpty();
+        verify(notifications, Mockito.never()).countUnread(any());
     }
 
     @Test

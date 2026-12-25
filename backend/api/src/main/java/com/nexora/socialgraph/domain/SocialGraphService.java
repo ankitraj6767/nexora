@@ -185,6 +185,20 @@ public class SocialGraphService implements SocialGraph {
         return Set.copyOf(blocks.findBlockedAmong(viewerId, Set.copyOf(candidateIds)));
     }
 
+    /** A query cap, not a limit on the safety action of blocking an account. */
+    private static final int BLOCK_SNAPSHOT_CAP = 500;
+
+    @Override
+    @Transactional
+    public BlockSnapshot blockSnapshot(UUID ownerId) {
+        if (ownerId == null) {
+            return new BlockSnapshot(Set.of(), false);
+        }
+        Set<UUID> ids = Set.copyOf(blocks.findBlockSnapshotEdges(ownerId, BLOCK_SNAPSHOT_CAP + 1));
+        return ids.size() > BLOCK_SNAPSHOT_CAP ? new BlockSnapshot(Set.of(), false)
+                : new BlockSnapshot(ids, true);
+    }
+
     @Override
     @Transactional(readOnly = true)
     public Set<UUID> blockedByAmong(UUID blockerId, Collection<UUID> candidateIds) {

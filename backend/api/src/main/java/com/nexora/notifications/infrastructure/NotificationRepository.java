@@ -122,6 +122,15 @@ public interface NotificationRepository
             """)
     long countUnread(@Param("recipientId") UUID recipientId);
 
+    /** An exact visible aggregate for a nonempty, complete block snapshot. Null actors are system notices. */
+    @Query("""
+            SELECT COUNT(n) FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId AND n.readAt IS NULL
+               AND (n.actorId IS NULL OR n.actorId NOT IN :blockedIds)
+            """)
+    long countUnreadExcluding(@Param("recipientId") UUID recipientId,
+                              @Param("blockedIds") Collection<UUID> blockedIds);
+
     /**
      * Loads one notification, scoped to its recipient.
      *
@@ -148,6 +157,16 @@ public interface NotificationRepository
              WHERE n.recipientId = :recipientId AND n.readAt IS NULL
             """)
     int markAllRead(@Param("recipientId") UUID recipientId, @Param("now") Instant now);
+
+    /** Mark the currently visible tray; never report or mutate withheld rows as a user action. */
+    @Modifying
+    @Query("""
+            UPDATE NotificationEntity n SET n.readAt = :now
+             WHERE n.recipientId = :recipientId AND n.readAt IS NULL
+               AND (n.actorId IS NULL OR n.actorId NOT IN :blockedIds)
+            """)
+    int markAllReadExcluding(@Param("recipientId") UUID recipientId, @Param("now") Instant now,
+                             @Param("blockedIds") Collection<UUID> blockedIds);
 
     /**
      * Whether this exact notification already exists.

@@ -31,8 +31,9 @@ class NotificationDeliveryPrivacyTest {
     private final PushGateway push = mock(PushGateway.class);
     private final MailSender mail = mock(MailSender.class);
     private final SocialGraph graph = mock(SocialGraph.class);
+    private final NotificationUnreadCounter counter = mock(NotificationUnreadCounter.class);
     private final NotificationDeliveryService service = new NotificationDeliveryService(deliveries, tokens,
-            notifications, preferences, push, mail, PropertiesFixture.defaults(), Clock.fixed(NOW, ZoneOffset.UTC), graph);
+            notifications, preferences, push, mail, PropertiesFixture.defaults(), Clock.fixed(NOW, ZoneOffset.UTC), graph, counter);
 
     @Test void queuedActorDeliveryAfterBlockIsSuppressedBeforeHydrationOrAnyProvider() {
         when(graph.blockedEitherWay(owner, actor)).thenReturn(true);
@@ -44,7 +45,7 @@ class NotificationDeliveryPrivacyTest {
             assertThat(delivery.getAttempts()).isZero();
         }
         verify(graph, times(2)).blockedEitherWay(owner, actor);
-        verifyNoInteractions(preferences, push, mail, tokens);
+        verifyNoInteractions(preferences, push, mail, tokens, counter);
     }
 
     @Test void graphUnavailableDoesNotSendAnUncheckedActorDelivery() {
@@ -52,7 +53,7 @@ class NotificationDeliveryPrivacyTest {
         when(graph.blockedEitherWay(owner, actor)).thenThrow(new IllegalStateException("synthetic graph failure"));
         assertThatThrownBy(() -> service.process(delivery.getId())).isInstanceOf(IllegalStateException.class);
         assertThat(delivery.getStatus()).isEqualTo("PENDING");
-        verifyNoInteractions(preferences, push, mail, tokens);
+        verifyNoInteractions(preferences, push, mail, tokens, counter);
     }
 
     @Test void unblockedActorContinuesThroughExistingEmailPolicyAndMockProvider() {
@@ -77,12 +78,13 @@ class NotificationDeliveryPrivacyTest {
                 null, null, NOW);
         var sender = mock(PushSender.class);
         when(tokens.findActiveForUser(owner)).thenReturn(List.of(device));
+        when(counter.fresh(owner)).thenThrow(new IllegalStateException("synthetic badge outage"));
         when(push.sender("FCM")).thenReturn(Optional.of(sender));
         when(sender.send(eq(device.getToken()), any(PushSender.PushMessage.class)))
                 .thenReturn(PushSender.Result.sent("synthetic-receipt"));
         service.process(delivery.getId());
         assertThat(delivery.getStatus()).isEqualTo("SENT");
-        verify(sender).send(eq(device.getToken()), any(PushSender.PushMessage.class));
+        verify(sender).send(eq(device.getToken()), argThat(msg -> msg.badge() == null));
         verifyNoInteractions(graph, mail);
     }
 
