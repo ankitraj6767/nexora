@@ -145,13 +145,26 @@ describe('OAuth callback completion', () => {
         });
       });
 
+      if (!writeFails)
+        doubles.exchange.mockImplementationOnce(() => {
+          events.push('read own onboarding');
+          expect(jar.get('nx_at')).toBe('fake-access');
+          expect(jar.get('nx_rt')).toBe('fake-refresh');
+          return Promise.resolve({
+            state: 'NOT_STARTED',
+            currentStep: 1,
+            completedSteps: [],
+            skippedSteps: [],
+            newlyCompleted: false,
+          });
+        });
       const result = await callback({ code: 'synthetic-code', state: attempt.state });
       expect(result.status).toBe(303);
       expect(result.headers.get('location')).toBe(
         origin + (writeFails ? '/login?oauth=SESSION_NOT_PERSISTED' : '/feed'),
       );
       expectAttemptCleared();
-      expect(doubles.exchange).toHaveBeenCalledExactlyOnceWith('/api/v1/auth/oauth/google/code', {
+      expect(doubles.exchange).toHaveBeenNthCalledWith(1, '/api/v1/auth/oauth/google/code', {
         method: 'POST',
         anonymous: true,
         body: {
@@ -162,11 +175,21 @@ describe('OAuth callback completion', () => {
         },
       });
       if (writeFails) {
+        expect(doubles.exchange).toHaveBeenCalledTimes(1);
         expect(events).toEqual(['clear attempt', 'exchange', 'session unavailable']);
         expect(jar.size).toBe(0);
         expect(doubles.analytics).not.toHaveBeenCalled();
       } else {
-        expect(events).toEqual(['clear attempt', 'exchange', 'nx_at', 'nx_rt', 'analytics']);
+        expect(doubles.exchange).toHaveBeenCalledTimes(2);
+        expect(doubles.exchange).toHaveBeenNthCalledWith(2, '/api/v1/users/me/onboarding');
+        expect(events).toEqual([
+          'clear attempt',
+          'exchange',
+          'nx_at',
+          'nx_rt',
+          'read own onboarding',
+          'analytics',
+        ]);
         expect(jar.size).toBe(2);
         expect(doubles.analytics).toHaveBeenCalledExactlyOnceWith('login_completed', {
           method: 'google',
