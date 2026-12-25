@@ -45,10 +45,17 @@ class BirthdayVisibilityMinorLockTest {
                 "en", null);
     }
 
+    private void authorize(UUID id, NexoraPrincipal.AgeBand band) {
+        when(accounts.lockStateForSecurityChange(id)).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
+        when(accounts.findById(id)).thenReturn(Optional.of(new AccountDirectory.Account(id, "fixture", "Fixture",
+                NexoraPrincipal.AccountState.ACTIVE, band, "en", "UTC", "ROW", null, false, false)));
+    }
+
     @Test
     @DisplayName("a minor sending anything but NO_ONE is refused with MINOR_LOCKED and nothing is written")
     void minorRefused() {
         UUID minor = Uuid7.generate();
+        authorize(minor, NexoraPrincipal.AgeBand.MINOR_13_17);
         when(repository.findById(minor)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.update(principal(minor, NexoraPrincipal.AgeBand.MINOR_13_17),
@@ -66,6 +73,7 @@ class BirthdayVisibilityMinorLockTest {
     @DisplayName("a minor may still send NO_ONE, and resolves to it by default")
     void minorNoOneAccepted() {
         UUID minor = Uuid7.generate();
+        authorize(minor, NexoraPrincipal.AgeBand.MINOR_13_17);
         when(repository.findById(minor)).thenReturn(Optional.empty());
         NexoraPrincipal actor = principal(minor, NexoraPrincipal.AgeBand.MINOR_13_17);
 
@@ -79,7 +87,7 @@ class BirthdayVisibilityMinorLockTest {
     void adultAllowed() {
         UUID adult = Uuid7.generate();
         when(repository.findById(adult)).thenReturn(Optional.empty());
-        when(accounts.findById(adult)).thenReturn(Optional.empty());
+        authorize(adult, NexoraPrincipal.AgeBand.ADULT_18_PLUS);
 
         assertThat(service.update(principal(adult, NexoraPrincipal.AgeBand.ADULT_18_PLUS), Map.of(KEY, "FRIENDS"))
                 .level(PrivacySetting.PROFILE_BIRTHDAY_VISIBILITY)).isEqualTo(PrivacyLevel.FRIENDS);

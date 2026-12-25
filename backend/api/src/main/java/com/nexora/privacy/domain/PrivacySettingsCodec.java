@@ -64,6 +64,73 @@ public class PrivacySettingsCodec {
                 explicitKeys == null ? Set.of() : Set.of(explicitKeys), minor);
     }
 
+    /**
+     * Strict current document for a partial write. A read may tolerate a malformed value for availability;
+     * a write must not replace an unreadable or newer-build choice with a default and erase that choice.
+     */
+    public PrivacySettings decodeForWrite(UUID userId, String json, String[] explicitKeys, boolean minor) {
+        try {
+            JsonNode root = objectMapper.readTree(json);
+            if (root == null || !root.isObject()) throw new IllegalStateException("Invalid settings document");
+            Map<PrivacySetting, Object> stored = new EnumMap<>(PrivacySetting.class);
+            collectStored(root, "", stored);
+            Set<String> explicit = new java.util.LinkedHashSet<>();
+            if (explicitKeys == null) throw new IllegalStateException("Missing explicit keys");
+            for (String key : explicitKeys) {
+                PrivacySetting setting = PrivacySetting.byKey(key).orElseThrow(() ->
+                        new IllegalStateException("Unknown explicit setting"));
+                if (!explicit.add(key) || !stored.containsKey(setting)) {
+                    throw new IllegalStateException("Unresolved explicit setting");
+                }
+            }
+            Map<PrivacySetting, Object> resolved = new EnumMap<>(PrivacySetting.class);
+            resolved.putAll(PrivacySettings.defaults(userId, minor).values());
+            resolved.putAll(stored);
+            if (minor) {
+                for (PrivacySetting setting : PrivacySetting.values()) {
+                    Object forced = setting.minorForcedValue();
+                    if (forced != null) resolved.put(setting, forced);
+                }
+            }
+            return new PrivacySettings(userId, resolved, explicit, minor);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException | RuntimeException e) {
+            throw new IllegalStateException("Privacy settings write snapshot is unavailable", e);
+        }
+    }
+
+    private void collectStored(JsonNode node, String path, Map<PrivacySetting, Object> stored) {
+        if (node.isObject()) {
+            if (!path.isEmpty() && java.util.Arrays.stream(PrivacySetting.values())
+                    .noneMatch(setting -> setting.key().startsWith(path + "."))) {
+                throw new IllegalStateException("Unknown settings object");
+            }
+            node.properties().forEach(field -> {
+                if (field.getKey().isBlank() || field.getKey().contains(".")) {
+                    throw new IllegalStateException("Invalid stored settings path");
+                }
+                collectStored(field.getValue(), path.isEmpty() ? field.getKey() : path + "." + field.getKey(), stored);
+            });
+            return;
+        }
+        PrivacySetting setting = PrivacySetting.byKey(path).orElseThrow(() ->
+                new IllegalStateException("Unknown stored setting"));
+        Object value = switch (setting.kind()) {
+            case LEVEL -> {
+                if (!node.isTextual()) throw new IllegalStateException("Invalid stored level");
+                yield PrivacyLevel.parse(node.textValue()).orElseThrow(() -> new IllegalStateException("Invalid stored level"));
+            }
+            case AUDIENCE -> {
+                if (!node.isTextual()) throw new IllegalStateException("Invalid stored audience");
+                yield Audience.parse(node.textValue()).orElseThrow(() -> new IllegalStateException("Invalid stored audience"));
+            }
+            case BOOLEAN -> {
+                if (!node.isBoolean()) throw new IllegalStateException("Invalid stored flag");
+                yield node.booleanValue();
+            }
+        };
+        if (stored.put(setting, value) != null) throw new IllegalStateException("Duplicate stored setting");
+    }
+
     /** Serialises a resolved set back to the nested document shape the table expects. */
     public String encode(PrivacySettings settings) {
         ObjectNode root = objectMapper.createObjectNode();

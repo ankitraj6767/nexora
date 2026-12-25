@@ -45,9 +45,10 @@ public class PrivacyController {
     @GetMapping("/settings")
     @RequiresPermission(Permission.USERS_PRIVACY_READ_OWN)
     public SettingsResponse read() {
-        var actor = CurrentPrincipal.require();
-        PrivacySettings resolved = settings.own(actor);
+        return response(settings.own(CurrentPrincipal.require()));
+    }
 
+    private static SettingsResponse response(PrivacySettings resolved) {
         List<SettingValue> values = java.util.Arrays.stream(PrivacySetting.values())
                 .map(setting -> new SettingValue(
                         setting.key(),
@@ -71,8 +72,7 @@ public class PrivacyController {
     @PatchMapping("/settings")
     @RequiresPermission(value = Permission.USERS_PRIVACY_WRITE_OWN, audited = true)
     public SettingsResponse update(@RequestBody @NotNull UpdateSettingsRequest request) {
-        settings.update(CurrentPrincipal.require(), request.changes());
-        return read();
+        return response(settings.update(CurrentPrincipal.require(), request.changes()));
     }
 
     /**

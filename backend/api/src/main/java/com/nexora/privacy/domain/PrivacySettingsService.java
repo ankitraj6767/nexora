@@ -2,6 +2,7 @@ package com.nexora.privacy.domain;
 
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.error.NexoraException;
+import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.privacy.api.Audience;
@@ -100,8 +101,35 @@ public class PrivacySettingsService {
             return own(actor);
         }
 
-        boolean minor = actor.ageBand().isMinor();
-        PrivacySettings current = own(actor);
+        // The existing account is the stable lock even before this account has a settings row. All own
+        // partial privacy writes therefore read the committed document and append matching history/consent
+        // in one transaction, including the first simultaneous changes from two devices.
+        AccountDirectory.Account account;
+        try {
+            if (accounts.lockStateForSecurityChange(actor.userId())
+                    .filter(NexoraPrincipal.AccountState::canWrite).isEmpty()) {
+                throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+            }
+            account = accounts.findById(actor.userId())
+                    .orElseThrow(() -> new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE));
+            if (account.ageBand() == null) throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        } catch (NexoraException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            log.warn("Privacy settings owner snapshot unavailable ({})", e.getClass().getSimpleName());
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        boolean minor = account.ageBand().isMinor() || actor.ageBand() == null || actor.ageBand().isMinor();
+        PrivacySettingsEntity row;
+        PrivacySettings current;
+        try {
+            row = repository.findById(actor.userId()).orElse(null);
+            current = row == null ? PrivacySettings.defaults(actor.userId(), minor)
+                    : codec.decodeForWrite(actor.userId(), row.getSettings(), row.getExplicitKeys(), minor);
+        } catch (RuntimeException e) {
+            log.warn("Privacy settings write snapshot unavailable ({})", e.getClass().getSimpleName());
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
 
         Map<PrivacySetting, Object> merged =
                 new java.util.EnumMap<>(PrivacySetting.class);
@@ -136,9 +164,9 @@ public class PrivacySettingsService {
             applied.put(setting.key(), String.valueOf(value));
         }
 
+        if (applied.isEmpty()) return current;
         PrivacySettings updated = new PrivacySettings(actor.userId(), merged, explicit, minor);
 
-        PrivacySettingsEntity row = repository.findById(actor.userId()).orElse(null);
         String json = codec.encode(updated);
         String[] explicitKeys = explicit.toArray(new String[0]);
 
@@ -150,7 +178,7 @@ public class PrivacySettingsService {
         }
 
         recordChanges(actor.userId(), applied, current);
-        recordConsentDecisions(actor, applied, merged);
+        recordConsentDecisions(actor, applied, merged, account.region() == null ? "ROW" : account.region());
 
         log.info("Privacy settings updated for {}: {} key(s)", actor.userId(), applied.size());
         return updated;
@@ -178,17 +206,10 @@ public class PrivacySettingsService {
      */
     private void recordConsentDecisions(NexoraPrincipal actor,
                                         Map<String, String> applied,
-                                        Map<PrivacySetting, Object> merged) {
+                                        Map<PrivacySetting, Object> merged, String region) {
         if (applied.isEmpty()) {
             return;
         }
-        String region = accounts.findById(actor.userId())
-                .map(AccountDirectory.Account::region)
-                // The column is NOT NULL, so this only happens if the account vanished mid-request.
-                // ROW is the recorded fallback rather than the strictest profile: this value documents
-                // what happened, and claiming a stricter region than applied would be a false record.
-                .orElse("ROW");
-
         for (ConsentPurpose purpose : ConsentPurpose.values()) {
             PrivacySetting setting = purpose.setting();
             if (setting == null || !applied.containsKey(setting.key())) {
