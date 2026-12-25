@@ -133,7 +133,7 @@ class TwoPersonApprovalTest {
         @DisplayName("is enforced when a second senior reviewer confirms it")
         void isEnforcedOnConfirmation() {
             DecisionEntity decision = pendingBan();
-            when(decisions.findById(decision.getId())).thenReturn(Optional.of(decision));
+            when(decisions.findByIdForUpdate(decision.getId())).thenReturn(Optional.of(decision));
 
             service.confirm(senior(SECOND_REVIEWER), decision.getId());
 
@@ -152,7 +152,7 @@ class TwoPersonApprovalTest {
         @DisplayName("is enforced exactly once across repeated confirmations")
         void isEnforcedExactlyOnce() {
             DecisionEntity decision = pendingBan();
-            when(decisions.findById(decision.getId())).thenReturn(Optional.of(decision));
+            when(decisions.findByIdForUpdate(decision.getId())).thenReturn(Optional.of(decision));
 
             service.confirm(senior(SECOND_REVIEWER), decision.getId());
             service.confirm(senior(SECOND_REVIEWER), decision.getId());
@@ -160,6 +160,31 @@ class TwoPersonApprovalTest {
 
             verify(enforcement, times(1)).apply(any(), any(), any());
         }
+    }
+
+    @Test
+    void reversedDecisionCannotBeConfirmed() {
+        DecisionEntity decision = pendingBan();
+        decision.reverse(Uuid7.generate(), NOW);
+        when(decisions.findByIdForUpdate(decision.getId())).thenReturn(Optional.of(decision));
+
+        assertThatThrownBy(() -> service.confirm(senior(SECOND_REVIEWER), decision.getId()))
+                .isInstanceOf(NexoraException.class);
+        verify(enforcement, never()).apply(any(), any(), any());
+        verify(decisions, never()).save(any());
+    }
+
+    @Test
+    void nonSevereDecisionCannotBeConfirmedAgain() {
+        DecisionEntity decision = new DecisionEntity(Uuid7.generate(), CASE_ID, REVIEWER,
+                DecisionEntity.Action.WARNING, 1, "harassment.targeted-abuse",
+                "Synthetic already-applied warning.", null, 1, SUBJECT, null, NOW);
+        when(decisions.findByIdForUpdate(decision.getId())).thenReturn(Optional.of(decision));
+
+        assertThatThrownBy(() -> service.confirm(senior(SECOND_REVIEWER), decision.getId()))
+                .isInstanceOf(NexoraException.class);
+        verify(enforcement, never()).apply(any(), any(), any());
+        verify(decisions, never()).save(any());
     }
 
     @Nested
@@ -170,7 +195,7 @@ class TwoPersonApprovalTest {
         @Test
         void notTheDecider() {
             DecisionEntity decision = pendingBan();
-            when(decisions.findById(decision.getId())).thenReturn(Optional.of(decision));
+            when(decisions.findByIdForUpdate(decision.getId())).thenReturn(Optional.of(decision));
 
             assertThatThrownBy(() -> service.confirm(senior(REVIEWER), decision.getId()))
                     .isInstanceOf(NexoraException.class);
@@ -186,7 +211,7 @@ class TwoPersonApprovalTest {
         @Test
         void notTheSubject() {
             DecisionEntity decision = pendingBan();
-            when(decisions.findById(decision.getId())).thenReturn(Optional.of(decision));
+            when(decisions.findByIdForUpdate(decision.getId())).thenReturn(Optional.of(decision));
 
             assertThatThrownBy(() -> service.confirm(senior(SUBJECT), decision.getId()))
                     .isInstanceOf(NexoraException.class);
@@ -197,7 +222,7 @@ class TwoPersonApprovalTest {
         @Test
         void notAPlainModerator() {
             DecisionEntity decision = pendingBan();
-            when(decisions.findById(decision.getId())).thenReturn(Optional.of(decision));
+            when(decisions.findByIdForUpdate(decision.getId())).thenReturn(Optional.of(decision));
 
             assertThatThrownBy(() -> service.confirm(moderator(SECOND_REVIEWER), decision.getId()))
                     .isInstanceOf(NexoraException.class);

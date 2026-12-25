@@ -248,18 +248,27 @@ public class AppealService {
         if (!reviewer.hasPermission(Permission.APPEALS_APPEAL_DECIDE)) {
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
-        requireNotOriginalDecider(reviewer, appeal);
+        // Read the original under the shared lock before checking state or reviewer identity. A prior
+        // ordinary read could leave a stale managed entity in the persistence context while confirmation
+        // commits; the first read in this transaction must be the locking read.
+        if (reviewer.userId().equals(appeal.getAppellantId())) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+        DecisionEntity decision = decisions.findByIdForUpdate(appeal.getDecisionId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        requireDifferentDecider(reviewer, appeal, decision);
 
         AppealEntity.Outcome outcome = parseOutcome(outcomeValue);
-
-        DecisionEntity decision = decisions.findById(appeal.getDecisionId())
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
         // Severe originals need the severe appeal permission. Otherwise a reviewer who cannot issue a permanent
         // ban could uphold one, which is the same power exercised from the other direction.
         if (decision.getAction().requiresSeniorApproval()
                 && !reviewer.hasPermission(Permission.APPEALS_APPEAL_DECIDE_SEVERE)) {
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+
+        if (decision.isReversed()) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This decision was already reversed on appeal.");
         }
 
         String explanation = normalise(note);
@@ -326,13 +335,16 @@ public class AppealService {
         if (reviewer.userId().equals(appeal.getAppellantId())) {
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
-        decisions.findById(appeal.getDecisionId()).ifPresent(decision -> {
-            if (reviewer.userId().equals(decision.getDecidedBy())) {
-                log.info("Reviewer {} refused their own decision's appeal {}",
-                        reviewer.userId(), appeal.getId());
-                throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
-            }
-        });
+        decisions.findById(appeal.getDecisionId())
+                .ifPresent(decision -> requireDifferentDecider(reviewer, appeal, decision));
+    }
+
+    private static void requireDifferentDecider(NexoraPrincipal reviewer, AppealEntity appeal,
+                                                DecisionEntity decision) {
+        if (reviewer.userId().equals(decision.getDecidedBy())) {
+            log.info("Reviewer {} refused their own decision's appeal {}", reviewer.userId(), appeal.getId());
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
     }
 
     private static AppealEntity.Outcome parseOutcome(String value) {

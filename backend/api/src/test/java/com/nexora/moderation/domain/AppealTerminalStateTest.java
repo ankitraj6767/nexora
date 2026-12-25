@@ -62,6 +62,7 @@ class AppealTerminalStateTest {
     void fixture() {
         when(appeals.findByIdForUpdate(APPEAL_ID)).thenReturn(Optional.of(appeal));
         when(decisions.findById(DECISION_ID)).thenReturn(Optional.of(original));
+        when(decisions.findByIdForUpdate(DECISION_ID)).thenReturn(Optional.of(original));
     }
 
     @Test

@@ -9,10 +9,8 @@ import { confirmDecision } from './actions';
 /**
  * The second approver's control on one severe decision.
  *
- * The decision has already been applied — severe actions take effect immediately and wait for a second
- * pair of eyes — so confirming makes it final rather than making it happen. The dialogue says that,
- * because a reviewer who believes they are *approving* an action tends to confirm faster than one who
- * knows they are *ratifying* one that already landed on a person.
+ * Severe decisions are recorded first; enforcement waits for independent approval. The dialogue says
+ * exactly what confirming authorizes, without promising a decision is irreversible.
  */
 export function ConfirmDecision({
   decisionId,
@@ -25,8 +23,15 @@ export function ConfirmDecision({
 }) {
   const [result, setResult] = useState<ActionResult | null>(null);
 
-  if (result?.success) {
-    return <Feedback result={result} />;
+  if (result?.success || result?.code === 'CONFLICT') {
+    return (
+      <div className="flex flex-col items-end gap-8">
+        <Feedback result={result} />
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          Refresh confirmation queue
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -43,8 +48,9 @@ export function ConfirmDecision({
         }}
       >
         <p>
-          This decision is already in effect. Confirming makes it final and records you as the
-          second approver. Read the case first — the rule cited was <code>{policyRule}</code>.
+          Enforcement is deferred until a second reviewer confirms. Confirming authorizes
+          enforcement if the decision is still eligible; an appeal may still reverse it. Read the
+          case first. The rule cited was <code>{policyRule}</code>.
         </p>
         <p>You cannot confirm a decision you made, or one about your own account.</p>
       </ConfirmButton>

@@ -1,8 +1,10 @@
 package com.nexora.moderation.infrastructure;
 
 import com.nexora.moderation.domain.DecisionEntity;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -10,10 +12,17 @@ import org.springframework.stereotype.Repository;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> {
+
+    /** The shared serialization point for confirmation and appeal reversal. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT d FROM DecisionEntity d WHERE d.id = :decisionId")
+    Optional<DecisionEntity> findByIdForUpdate(@Param("decisionId") UUID decisionId);
+
 
     /**
      * Minimal original-decision projection used for the appeal queue. Appellant and decider ids are needed

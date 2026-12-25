@@ -274,7 +274,7 @@ public class DecisionService {
      */
     @Transactional
     public void confirm(NexoraPrincipal confirmer, UUID decisionId) {
-        DecisionEntity decision = decisions.findById(decisionId)
+        DecisionEntity decision = decisions.findByIdForUpdate(decisionId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
         if (confirmer.userId().equals(decision.getDecidedBy())) {
@@ -290,6 +290,15 @@ public class DecisionService {
             log.warn("Confirmer {} attempted to approve a decision about their own account (decision {})",
                     confirmer.userId(), decisionId);
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+        // A successful appeal is terminal even if the confirmation queue was already open in a browser.
+        // The lock is shared with appeal reversal, so confirmation cannot re-enforce a reversed decision,
+        // even when two requests arrive before either one commits.
+        if (decision.isReversed()) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This decision was reversed on appeal.");
+        }
+        if (!decision.getAction().requiresSeniorApproval()) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This decision does not require confirmation.");
         }
         if (decision.isConfirmed()) {
             // Idempotent, and now load-bearing: see the class comment. A second call must not apply a second

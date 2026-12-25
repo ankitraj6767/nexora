@@ -30,9 +30,9 @@ const DECISION_ACTIONS = [
  * recently been decided.
  *
  * <h2>Awaiting confirmation is the panel that has a deadline nobody enforces</h2>
- * A severe decision applies immediately and waits for a second approver. Nothing expires it and nothing
- * pages anybody, so without a screen that lists them they sit unconfirmed indefinitely — which is the
- * two-person control quietly becoming a one-person one. Reading the list needs `moderation:case:read`;
+ * Severe decisions wait for a second approver before enforcement. Nothing automatically confirms them,
+ * so the queue is the operational record of actions still awaiting review. Reading the list needs
+ * `moderation:case:read`;
  * confirming needs `moderation:decision:create:severe`, and the server additionally refuses the decider
  * and the subject.
  *
@@ -89,12 +89,12 @@ export default async function EscalationsPage() {
 
       <Panel
         title="Awaiting a second approver"
-        description="Severe decisions are already in effect. Confirming makes them final."
+        description="Severe decisions await independent approval before enforcement. Appeals may still reverse them."
       >
         {pending === null ? (
           <NoAccess permission="moderation:case:read" />
         ) : pending.length === 0 ? (
-          <Empty hint="Suspensions and bans wait here until a senior reviewer who did not make them confirms.">
+          <Empty hint="Permanent bans and law-enforcement referrals wait here until an independent senior reviewer confirms.">
             Nothing is waiting for confirmation.
           </Empty>
         ) : (

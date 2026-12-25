@@ -31,5 +31,8 @@ export async function confirmDecision(decisionId: string): Promise<ActionResult>
    * unmount before anybody could read it. The page is dynamic and uncached, so the next navigation
    * reads the queue fresh anyway.
    */
-  return { success: 'Confirmed. The decision is now final.' };
+  return {
+    success:
+      'Confirmation accepted. The decision was approved for enforcement; an appeal may still reverse it.',
+  };
 }
