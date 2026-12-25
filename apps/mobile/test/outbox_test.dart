@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -195,6 +196,48 @@ void main() {
 
     expect(harness.outbox.pendingCount, 0);
     // Content must not survive a sign-out on a shared device.
+    expect(harness.stored['nx_mutation_queue'], '[]');
+  });
+
+  test('sign-out retires an in-flight drain without sending the old queue under a new session', () async {
+    final firstSent = Completer<void>();
+    final firstResponse = Completer<http.Response>();
+    final nextSent = Completer<void>();
+    final nextResponse = Completer<http.Response>();
+    final harness = build(handler: (_, callCount) async {
+      if (callCount == 1) {
+        firstSent.complete();
+        return firstResponse.future;
+      }
+      if (callCount == 2) {
+        nextSent.complete();
+        return nextResponse.future;
+      }
+      throw StateError('Retired entry unexpectedly dispatched');
+    });
+
+    await harness.outbox.enqueue(body: 'old first', audience: 'PUBLIC');
+    await harness.outbox.enqueue(body: 'old second', audience: 'FRIENDS');
+    final oldDrain = harness.outbox.drain();
+    await firstSent.future;
+
+    await harness.outbox.clear();
+    final next = await harness.outbox.enqueue(body: 'new account', audience: 'PUBLIC');
+    final newDrain = harness.outbox.drain();
+    await nextSent.future;
+    expect(harness.requests.last.headers['Idempotency-Key'], next.key);
+
+    firstResponse.complete(http.Response(jsonEncode(postJson), 201));
+    await oldDrain;
+    expect(harness.outbox.isDraining, isTrue, reason: 'the new drain is still waiting');
+    expect(harness.outbox.entries.single.key, next.key);
+    expect(harness.requests, hasLength(2));
+    expect(harness.outbox.failed, isEmpty);
+
+    nextResponse.complete(http.Response(jsonEncode(postJson), 201));
+    await newDrain;
+    expect(harness.outbox.pendingCount, 0);
+    expect(harness.outbox.isDraining, isFalse);
     expect(harness.stored['nx_mutation_queue'], '[]');
   });
 

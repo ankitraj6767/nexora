@@ -111,6 +111,8 @@ endpoint behind it exists in `packages/contracts/openapi.json`.
 - **The outbox** queues posts, comments and reactions made without a connection:
   - Posts and comments carry an `Idempotency-Key`. The server's `IdempotencyInterceptor` is registered on `/**` for every authenticated mutating route, so a replayed comment cannot post twice.
   - Reactions are a state, not an event (`PUT`/`DELETE /reactions/…`). A newer queued reaction on the same target replaces the older one.
+  - A session replacement or sign-out retires an in-flight drain, so the remaining entries and late message
+    receipts cannot cross accounts. Token rotation within the same session preserves its queue.
 - **Connectivity.** `connectivity_plus` (pinned at 7.3.1) feeds `NetworkStatus` together with the API client's reachability.
   - Losing the interface shows the offline banner straight away, including how many items are waiting.
   - Regaining it probes `GET /meta/status` and drains the outbox.
@@ -139,6 +141,8 @@ flutter test integration_test -d flutter-tester                 # or on a device
   - a fake push platform, which records whether it was allowed to prompt;
   - a controllable connectivity source;
   - a silent realtime socket.
+- API and outbox unit tests exercise delayed replies during session replacement, including a stale 401,
+  accepted and rejected refreshes, profile validation and a pending queue at sign-out.
 - Widget tests cover:
   - the shell and router;
   - post actions, and poll voting (vote, change, withdraw, multiple choice, `410 POLL_CLOSED`);

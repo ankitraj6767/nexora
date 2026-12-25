@@ -196,17 +196,20 @@ class Outbox extends ChangeNotifier {
     CommentService? comments,
     ReactionService? reactions,
     MessageService? messages,
+    int Function()? sessionGeneration,
   })  : _store = store,
         _posts = posts,
         _comments = comments,
         _reactions = reactions,
-        _messages = messages;
+        _messages = messages,
+        _sessionGeneration = sessionGeneration;
 
   final LocalStore _store;
   final PostService _posts;
   final CommentService? _comments;
   final ReactionService? _reactions;
   final MessageService? _messages;
+  final int Function()? _sessionGeneration;
   final _random = Random();
 
   /// Each queued message as the server stored it, the moment it drains — so an open conversation can swap
@@ -217,6 +220,8 @@ class Outbox extends ChangeNotifier {
 
   List<OutboxEntry> _entries = const [];
   bool _draining = false;
+  int _generation = 0;
+  Future<void> _queueWrites = Future.value();
 
   /// Everything waiting to be sent, oldest first.
   List<OutboxEntry> get entries => List.unmodifiable(_entries);
@@ -420,19 +425,28 @@ class Outbox extends ChangeNotifier {
   Future<void> drain() async {
     if (_draining || _entries.isEmpty) return;
     _draining = true;
+    final generation = _generation;
+    final session = _sessionGeneration?.call();
+    bool retired() => generation != _generation || session != _sessionGeneration?.call();
     notifyListeners();
 
     try {
       // Iterated over a snapshot: `_entries` is replaced as sends succeed.
       for (final entry in List<OutboxEntry>.from(_entries)) {
+        if (retired()) return;
+        // The queue may have changed since the snapshot was taken, even when
+        // the account did not. Never dispatch a removed or replaced entry.
+        if (!_entries.any((candidate) => candidate.key == entry.key)) continue;
         try {
-          final sent = await _send(entry);
+          final sent = await _send(entry, retired);
+          if (retired()) return;
           if (!sent) {
             // No service wired for this kind (a unit test's partial outbox). Left queued, not dropped.
             continue;
           }
           await remove(entry.key);
         } on ApiException catch (e) {
+          if (retired() || e.code == 'SESSION_SCOPE_RETIRED') return;
           if (e.isNetwork) {
             // Still offline. Leave the whole queue intact and stop; nothing is lost.
             _bump(entry, error: null);
@@ -455,18 +469,23 @@ class Outbox extends ChangeNotifier {
           _bump(entry, error: e.message);
           await _giveUp(entry.key, e.message);
         } catch (_) {
+          if (retired()) return;
           _bump(entry, error: null);
           break;
         }
       }
     } finally {
-      _draining = false;
-      notifyListeners();
+      // clear() lets the next account start its own drain immediately. The
+      // retired drain must not mark the new account's operation idle.
+      if (generation == _generation) {
+        _draining = false;
+        notifyListeners();
+      }
     }
   }
 
   /// Sends one entry. Returns false when this outbox has no service for its kind.
-  Future<bool> _send(OutboxEntry entry) async {
+  Future<bool> _send(OutboxEntry entry, bool Function() retired) async {
     switch (entry.kind) {
       case OutboxKind.post:
         await _posts.create(
@@ -509,7 +528,7 @@ class Outbox extends ChangeNotifier {
           clientId: entry.key,
           replyToMessageId: entry.replyToMessageId,
         );
-        if (!_sentMessages.isClosed) _sentMessages.add(sent);
+        if (!retired() && !_sentMessages.isClosed) _sentMessages.add(sent);
         return true;
     }
   }
@@ -530,14 +549,20 @@ class Outbox extends ChangeNotifier {
     _persist();
   }
 
-  Future<void> _persist() =>
-      _store.writeQueue(_entries.map((entry) => entry.toJson()).toList(growable: false));
+  Future<void> _persist() {
+    final snapshot = _entries.map((entry) => entry.toJson()).toList(growable: false);
+    final write = _queueWrites.then((_) => _store.writeQueue(snapshot));
+    _queueWrites = write.catchError((Object _) {});
+    return write;
+  }
 
   /// Clears everything, for sign-out.
   Future<void> clear() async {
+    _generation++;
+    _draining = false;
     _entries = const [];
     failed.clear();
-    await _store.writeQueue(const []);
+    await _persist();
     notifyListeners();
   }
 

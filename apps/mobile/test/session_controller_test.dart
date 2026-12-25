@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -140,6 +141,70 @@ void main() {
 
     expect(session.status, AuthStatus.signedIn);
     expect(session.isValidated, isTrue);
+  });
+
+  test('a delayed profile failure cannot discard a newly adopted session', () async {
+    final firstRequest = Completer<void>();
+    final firstResponse = Completer<http.Response>();
+    final harness = build((request) async {
+      if (request.headers['Authorization'] == 'Bearer access') {
+        firstRequest.complete();
+        return firstResponse.future;
+      }
+      expect(request.headers['Authorization'], 'Bearer replacement');
+      return http.Response(
+        jsonEncode({...profileJson, 'userId': 'u2', 'handle': 'second'}),
+        200,
+      );
+    });
+
+    final oldBootstrap = harness.session.bootstrap();
+    await firstRequest.future;
+    await harness.session.adoptSession(
+      const TokenPair(accessToken: 'replacement', refreshToken: 'replacement-refresh'),
+    );
+
+    firstResponse.complete(http.Response('{}', 403));
+    await oldBootstrap;
+    expect(harness.session.status, AuthStatus.signedIn);
+    expect(harness.session.me?.handle, 'second');
+    expect(harness.tokens['nx_access_token'], 'replacement');
+    expect(jsonDecode(harness.local['nx_cached_profile']!)['userId'], 'u2');
+  });
+
+  test('a delayed sign-out hook cannot revoke a replacement session', () async {
+    var logoutCalls = 0;
+    final hookStarted = Completer<void>();
+    final hookFinished = Completer<void>();
+    final harness = build((request) async {
+      if (request.url.path.endsWith('/auth/logout')) {
+        logoutCalls++;
+        return http.Response('', 204);
+      }
+      final replacement = request.headers['Authorization'] == 'Bearer replacement';
+      return http.Response(
+        jsonEncode(replacement ? {...profileJson, 'userId': 'u2', 'handle': 'second'} : profileJson),
+        200,
+      );
+    });
+    await harness.session.bootstrap();
+    harness.session.beforeSignOut = () {
+      hookStarted.complete();
+      return hookFinished.future;
+    };
+
+    final oldLogout = harness.session.signOut();
+    await hookStarted.future;
+    await harness.session.adoptSession(
+      const TokenPair(accessToken: 'replacement', refreshToken: 'replacement-refresh'),
+    );
+    hookFinished.complete();
+    await oldLogout;
+
+    expect(logoutCalls, 0);
+    expect(harness.session.status, AuthStatus.signedIn);
+    expect(harness.session.me?.handle, 'second');
+    expect(harness.tokens['nx_access_token'], 'replacement');
   });
 
   test('no persisted token means signed out without any request', () async {

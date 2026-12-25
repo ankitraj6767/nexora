@@ -169,6 +169,7 @@ class Services {
       comments: comments,
       reactions: reactions,
       messages: messages,
+      sessionGeneration: () => api.sessionGeneration,
     );
     final presence =
         PresenceService(messages: messages, realtime: realtime, heartbeat: presenceHeartbeat);
@@ -197,6 +198,9 @@ class Services {
     session.addListener(() {
       final nextBadgeOwner = session.me?.userId;
       if (badgeOwner != null && nextBadgeOwner != null && badgeOwner != nextBadgeOwner) {
+        // A direct replacement also retires the previous account's queue,
+        // even if the session never went through the signed-out status.
+        outbox.clear();
         badges.reset();
       }
       badgeOwner = nextBadgeOwner;

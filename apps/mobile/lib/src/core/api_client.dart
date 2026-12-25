@@ -39,8 +39,13 @@ class NexoraApiClient {
 
   TokenPair? _tokens;
   int _credentialEpoch = 0;
+  // Unlike credentialEpoch, this advances only when the session itself changes;
+  // refreshing credentials within the same session must not retire its requests.
+  int _sessionGeneration = 0;
+  Future<void> _tokenWrites = Future.value();
   final _credentialEpochChanges = StreamController<void>.broadcast();
   Future<bool>? _refreshInFlight;
+  int? _refreshGeneration;
 
   /// Invoked when a refresh fails and the session is unrecoverable, so the app can drop to sign-in.
   /// Set once by the session controller.
@@ -63,6 +68,7 @@ class NexoraApiClient {
 
   TokenPair? get tokens => _tokens;
   bool get hasSession => _tokens != null;
+  int get sessionGeneration => _sessionGeneration;
 
   /// Opaque in-memory fence: token adoption, refresh or removal retires an optional read.
   int get credentialEpoch => _credentialEpoch;
@@ -83,22 +89,40 @@ class NexoraApiClient {
 
   /// Loads any persisted session into memory. Called once at startup.
   Future<void> restore() async {
-    _tokens = await _tokenStore.read();
+    final generation = ++_sessionGeneration;
+    await _tokenWrites;
+    final tokens = await _tokenStore.read();
+    if (generation != _sessionGeneration) return;
+    _tokens = tokens;
     _advanceCredentialEpoch();
   }
 
   /// Adopts a fresh token pair and persists it.
-  Future<void> setTokens(TokenPair tokens) async {
+  Future<void> setTokens(TokenPair tokens) {
+    _sessionGeneration++;
+    return _replaceTokens(tokens);
+  }
+
+  Future<void> _replaceTokens(TokenPair tokens) {
     _tokens = tokens;
     _advanceCredentialEpoch();
-    await _tokenStore.write(tokens);
+    return _persistTokens(() => _tokenStore.write(tokens));
   }
 
   /// Forgets the session locally.
-  Future<void> clear() async {
+  Future<void> clear() {
+    _sessionGeneration++;
     _tokens = null;
     _advanceCredentialEpoch();
-    await _tokenStore.clear();
+    return _persistTokens(_tokenStore.clear);
+  }
+
+  // The secure store writes a token pair in separate calls. A refresh write,
+  // sign-out and subsequent login must reach it in the same order as memory.
+  Future<void> _persistTokens(Future<void> Function() operation) {
+    final next = _tokenWrites.then((_) => operation());
+    _tokenWrites = next.catchError((Object _) {});
+    return next;
   }
 
   // ------------------------------------------------------------------ verbs
@@ -124,6 +148,7 @@ class NexoraApiClient {
       path,
       expectedStatus: 200,
       retrying: true,
+      exactSession: true,
       onHeaders: onHeaders,
     );
     return hasSession && epoch == _credentialEpoch ? result : null;
@@ -171,6 +196,7 @@ class NexoraApiClient {
       body: body,
       expectedStatus: expectedStatus,
       retrying: true,
+      exactSession: true,
       onHeaders: onHeaders,
       maxResponseBytes: maxResponseBytes,
       onErrorHeaders: onErrorHeaders,
@@ -192,6 +218,7 @@ class NexoraApiClient {
       body: body,
       expectedStatus: 200,
       retrying: true,
+      exactSession: true,
       onHeaders: onHeaders,
     );
     return hasSession && epoch == _credentialEpoch ? result : null;
@@ -201,7 +228,7 @@ class NexoraApiClient {
   Future<bool> deleteExactSessionNoContent(String path) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return false;
-    await _send('DELETE', path, expectedStatus: 204, retrying: true);
+    await _send('DELETE', path, expectedStatus: 204, retrying: true, exactSession: true);
     return hasSession && epoch == _credentialEpoch;
   }
 
@@ -421,6 +448,7 @@ class NexoraApiClient {
     Object? body,
     bool anonymous = false,
     bool retrying = false,
+    bool exactSession = false,
     String? idempotencyKey,
     int? expectedStatus,
     int? maxResponseBytes,
@@ -430,6 +458,9 @@ class NexoraApiClient {
   }) async {
     final uri = Uri.parse('${Environment.apiBaseUrl}$path');
     final observedEpoch = observation == null ? null : _credentialEpoch;
+    final generation = _sessionGeneration;
+    final access = _tokens?.accessToken;
+    bool retired() => !anonymous && generation != _sessionGeneration;
     final headers = <String, String>{..._clientHeaders};
     if (body != null) headers['Content-Type'] = 'application/json';
     if (!anonymous && _tokens != null) {
@@ -451,6 +482,7 @@ class NexoraApiClient {
           ? await http.Response.fromStream(streamed)
           : await _readExactResponse(streamed, maxResponseBytes);
     } on _ExactResponseTooLarge {
+      if (retired()) throw _retiredSessionError();
       _setReachable(true);
       throw ApiException(
         status: 0,
@@ -458,15 +490,24 @@ class NexoraApiClient {
         message: 'Request outcome could not be confirmed.',
       );
     } on TimeoutException {
+      if (retired()) throw _retiredSessionError();
       _setReachable(false);
       throw ApiException.network();
     } catch (_) {
+      if (retired()) throw _retiredSessionError();
       // Any transport-level failure (DNS, connection refused, TLS) is a network error, not a
       // rejected session — cookies/tokens are left alone so a blip does not sign the user out.
       _setReachable(false);
       throw ApiException.network();
     }
 
+    // Never give an ordinary caller private data from, or replay a mutation
+    // belonging to, a retired session. Exact receipt callers use their own
+    // credential-epoch fence and already treat a null response as unconfirmed.
+    if (retired()) {
+      if (exactSession) return null;
+      throw _retiredSessionError();
+    }
     _setReachable(true);
     if (response.statusCode >= 400) onErrorHeaders?.call(response.headers);
 
@@ -483,7 +524,11 @@ class NexoraApiClient {
       // The same idempotency key is carried into the replay deliberately. A refreshed token does not make
       // this a different operation, and sending a fresh key would defeat the dedupe in the one case where
       // the original request may already have been executed.
-      if (await _refresh()) {
+      // A different request might already have rotated this session's token
+      // while this 401 was in flight. Only reuse refreshed credentials within
+      // the original session, never credentials adopted by a different user.
+      final refreshed = access != _tokens?.accessToken || await _refresh(generation);
+      if (refreshed && !retired()) {
         return _send(
           method,
           path,
@@ -500,6 +545,7 @@ class NexoraApiClient {
       }
     }
 
+    if (retired() && hasSession) throw _retiredSessionError();
     if (response.statusCode >= 200 && response.statusCode < 300) {
       if (expectedStatus != null && response.statusCode != expectedStatus) {
         throw ApiException(
@@ -590,16 +636,29 @@ class NexoraApiClient {
     );
   }
 
-  /// Refresh, guarded against concurrency. Every caller shares one in-flight attempt.
-  Future<bool> _refresh() {
-    return _refreshInFlight ??= _doRefresh().whenComplete(
-      () => _refreshInFlight = null,
-    );
+  static ApiException _retiredSessionError() => ApiException(
+    status: 409,
+    code: 'SESSION_SCOPE_RETIRED',
+    message: 'The signed-in session changed. Try again from the current account.',
+  );
+
+  /// Refresh, guarded against concurrency within one session. An abandoned
+  /// refresh must neither block a new account nor clear its in-flight refresh.
+  Future<bool> _refresh(int generation) {
+    if (generation != _sessionGeneration) return Future.value(false);
+    final existing = _refreshInFlight;
+    if (existing != null && _refreshGeneration == generation) return existing;
+    _refreshGeneration = generation;
+    final attempt = _doRefresh(generation);
+    _refreshInFlight = attempt;
+    return attempt.whenComplete(() {
+      if (identical(_refreshInFlight, attempt)) _refreshInFlight = null;
+    });
   }
 
-  Future<bool> _doRefresh() async {
+  Future<bool> _doRefresh(int generation) async {
     final refreshToken = _tokens?.refreshToken;
-    if (refreshToken == null) return false;
+    if (refreshToken == null || generation != _sessionGeneration) return false;
 
     try {
       final uri = Uri.parse('${Environment.apiBaseUrl}/api/v1/auth/refresh');
@@ -611,11 +670,12 @@ class NexoraApiClient {
           )
           .timeout(const Duration(seconds: 20));
 
+      if (generation != _sessionGeneration) return false;
       if (response.statusCode < 200 || response.statusCode >= 300) {
         // The refresh token is spent, expired, or its family was revoked. Dropping the session is the
         // honest response — there is nothing left to authenticate with.
         await clear();
-        onAuthLost?.call();
+        if (_sessionGeneration == generation + 1) onAuthLost?.call();
         return false;
       }
 
@@ -629,8 +689,8 @@ class NexoraApiClient {
           refresh.isEmpty) {
         return false;
       }
-      await setTokens(TokenPair(accessToken: access, refreshToken: refresh));
-      return true;
+      await _replaceTokens(TokenPair(accessToken: access, refreshToken: refresh));
+      return generation == _sessionGeneration;
     } on TimeoutException {
       // A network failure is not a revoked session. Leave the tokens in place.
       return false;
