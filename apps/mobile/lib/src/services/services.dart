@@ -184,6 +184,8 @@ class Services {
       api: api,
       store: store,
       network: network,
+      viewerId: () => session.status == AuthStatus.signedIn && session.isValidated
+          ? session.profileCacheOwner : null,
       locale: () => (settings.locale ?? WidgetsBinding.instance.platformDispatcher.locale).toLanguageTag(),
       timers: analyticsTimers,
     );
@@ -200,11 +202,12 @@ class Services {
     // The socket follows the session rather than being started by whichever screen needs it first.
     // Wired here because this is the only place that can see both, and because a screen-owned socket
     // reconnects on every navigation.
-    var previous = session.status;
     var badgeOwner = session.me?.userId;
     ({String actor, int generation})? pushSession;
+    ({String actor, int generation})? analyticsSession;
     session.addListener(() {
       push.retireIfScopeChanged();
+      analytics.retireIfScopeChanged();
       badges.retireIfScopeChanged();
       final nextBadgeOwner = session.me?.userId;
       if (badgeOwner != null && nextBadgeOwner != null && badgeOwner != nextBadgeOwner) {
@@ -220,8 +223,6 @@ class Services {
       if (nextBadgeOwner != null || session.status == AuthStatus.signedOut) {
         badgeOwner = nextBadgeOwner;
       }
-      final enteredSignedIn = session.status == AuthStatus.signedIn && previous != AuthStatus.signedIn;
-      previous = session.status;
       if (session.status == AuthStatus.signedIn) {
         realtime.start();
         // The HTTP presence heartbeat, which stands in for the socket's ping whenever the socket is down.
@@ -237,16 +238,20 @@ class Services {
             pushSession = currentPushSession;
             push.register(prompt: false);
           }
+          if (analyticsSession != currentPushSession) {
+            analyticsSession = currentPushSession;
+            analytics.onSignedIn();
+          }
         } else {
           pushSession = null;
+          analyticsSession = null;
         }
-        // Reads the account's analytics consent; until it answers, nothing is sent.
-        if (enteredSignedIn) analytics.onSignedIn();
         // Anything composed offline goes out as soon as there is a validated session. Deliberately not
         // awaited: a queued post must not delay the first frame of the feed.
         outbox.drain();
       } else {
         pushSession = null;
+        analyticsSession = null;
         realtime.stop();
         presence.setSignedIn(false);
         // Only on a real sign-out. `unreachable` also lands here in status terms but must keep the queue:

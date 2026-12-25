@@ -33,8 +33,10 @@ enum AnalyticsConsent { granted, denied, unknown }
 /// that happen before an account exists. A `MINOR_13_17` account contributes only the §4.1 subset. The server
 /// re-verifies every one of these rules; not sending is simply the stronger control.
 ///
-/// While a signed-in account's consent is being fetched, strictly-necessary events wait in the queue unsent and
-/// consent-gated ones are dropped; a denial, once known, empties the queue.
+/// While a validated owner's consent is being fetched, necessary events may
+/// wait unsent and gated ones are dropped. A denial empties that owner's
+/// queue. Account-associated queues and consent are never reattributed to
+/// anonymous or replacement credentials; the owner marker is local only.
 ///
 /// <h2>Delivery (§5)</h2>
 /// Up to 50 events or 15 seconds (100 and 60 seconds on mobile data), flushed on backgrounding. Persisted in the
@@ -53,6 +55,7 @@ class AnalyticsService {
     required NexoraApiClient api,
     required LocalStore store,
     required NetworkStatus network,
+    required String? Function() viewerId,
     String Function()? locale,
     bool timers = true,
     DateTime Function()? clock,
@@ -60,14 +63,19 @@ class AnalyticsService {
   })  : _api = api,
         _store = store,
         _network = network,
+        _viewerId = viewerId,
         _locale = locale ?? _platformLocale,
         _timers = timers,
         _clock = clock ?? DateTime.now,
-        _random = random ?? Random.secure();
+        _random = random ?? Random.secure() {
+    _epochChanges = _api.credentialEpochChanges.listen((_) => retireIfScopeChanged());
+  }
 
   final NexoraApiClient _api;
   final LocalStore _store;
   final NetworkStatus _network;
+  final String? Function() _viewerId;
+  late final StreamSubscription<void> _epochChanges;
   final String Function() _locale;
   final bool _timers;
   final DateTime Function() _clock;
@@ -156,8 +164,25 @@ class AnalyticsService {
   Timer? _retryTimer;
   Future<void> _writes = Future<void>.value();
   bool _disposed = false;
+  bool _loaded = false;
+  String? _owner;
+  int? _boundSession;
+  bool _identityPending = false;
+  int _scopeGeneration = 0;
+  Future<void>? _consentRead;
+  int? _consentReadGeneration;
+  int? _consentReadEpoch;
+  int? _consentReadRevision;
+  int _consentRevision = 0;
 
-  AnalyticsConsent get consent => _consent;
+  bool get _activeOwner => _loaded && !_disposed && _signedIn &&
+      _owner != null && _owner == _viewerId() && _api.hasSession &&
+      _boundSession == _api.sessionGeneration;
+  bool get _scopeUsable => _loaded && !_disposed &&
+      (_activeOwner || (!_api.hasSession && !_signedIn && _owner == null && !_identityPending));
+  bool _currentScope(int generation) => _scopeUsable && generation == _scopeGeneration;
+
+  AnalyticsConsent get consent => _scopeUsable ? _consent : AnalyticsConsent.unknown;
 
   /// How many events have been lost to the queue caps or to retries running out — the "the drop is itself
   /// counted" of §5, so a gap in the data can be told apart from a quiet day.
@@ -186,20 +211,27 @@ class AnalyticsService {
   Future<void> load() async {
     final state = await _store.readAnalyticsState();
     final now = _clock();
-    if (state != null) {
+    // Old v1 state had no owner. It cannot establish whose consent/queue
+    // it held, so do not migrate it into a new authenticated session.
+    if (state != null && state['v'] == 2 && state.containsKey('owner') &&
+        (state['owner'] == null || (state['owner'] is String &&
+            (state['owner'] as String).isNotEmpty && (state['owner'] as String).length <= 256))) {
+      _owner = state['owner'] as String?;
       final id = state['anonymousId'];
       if (id is String && RegExp(r'^an_[0-9a-f]{24}$').hasMatch(id)) _anonymousId = id;
-      _consent = AnalyticsConsent.values.firstWhere(
-        (value) => value.name == state['consent'],
-        orElse: () => AnalyticsConsent.unknown,
+      _consent = _owner == null ? AnalyticsConsent.unknown : AnalyticsConsent.values.firstWhere(
+        (value) => value.name == state['consent'], orElse: () => AnalyticsConsent.unknown,
       );
-      _minor = state['minor'] == true;
+      _minor = _owner != null && state['minor'] == true;
       _dropped = state['dropped'] is int ? state['dropped'] as int : 0;
       final saved = state['queue'];
       if (saved is List) {
         for (final entry in saved.whereType<Map<String, dynamic>>()) {
           final queued = _Queued.fromJson(entry);
-          if (queued != null && now.difference(queued.queuedAt) < _maxAge) _queue.add(queued);
+          if (queued != null && now.difference(queued.queuedAt) < _maxAge &&
+              (_owner != null || _requiresConsent[queued.name] == false)) {
+            _queue.add(queued);
+          }
         }
         _dropped += saved.length - _queue.length;
       }
@@ -207,49 +239,164 @@ class AnalyticsService {
     if (_anonymousId.isEmpty) _anonymousId = _newAnonymousId();
     _startSession(now);
     _enforceCaps();
+    _loaded = true;
+    retireIfScopeChanged();
     _persist();
   }
 
-  /// The session is signed in: read its consent. Until the answer arrives nothing is sent.
+  void _cancelDeliveryTimers() {
+    _flushTimer?.cancel();
+    _retryTimer?.cancel();
+    _flushTimer = null;
+    _retryTimer = null;
+  }
+
+  void _retireOperations() {
+    ++_scopeGeneration;
+    _consentRead = null;
+    _consentReadGeneration = null;
+    _consentReadEpoch = null;
+    _consentReadRevision = null;
+    ++_consentRevision;
+    _cancelDeliveryTimers();
+  }
+
+  /// Called on credential and profile changes as well as before collection.
+  /// During identity resolution no old event or consent may become another
+  /// account's. A same-owner queue can wait until that owner is revalidated.
+  void retireIfScopeChanged() {
+    if (!_loaded || _disposed) return;
+    final needsRetirement = (_signedIn && !_activeOwner) ||
+        (!_signedIn && _api.hasSession && !_identityPending);
+    if (!needsRetirement) return;
+    _retireOperations();
+    _signedIn = false;
+    _boundSession = null;
+    _identityPending = true;
+    _consentPending = true;
+    _persist();
+  }
+
+  /// Bind the queue only once the account has been actually identified.
+  /// A previous owner's events are discarded locally, not sent as this one.
   Future<void> onSignedIn() async {
+    if (!_loaded || _disposed || !_api.hasSession) return;
+    final viewer = _viewerId();
+    if (viewer == null) {
+      retireIfScopeChanged();
+      return;
+    }
+    if (_activeOwner) {
+      await refreshConsent();
+      return;
+    }
+    _retireOperations();
+    if (_owner != viewer) {
+      _queue.clear();
+      _dropped = 0;
+      _consent = AnalyticsConsent.unknown;
+      _minor = false;
+      _anonymousId = _newAnonymousId();
+      _startSession(_clock());
+      _failures = 0;
+      _nextAttemptAt = null;
+    }
+    _owner = viewer;
+    _boundSession = _api.sessionGeneration;
     _signedIn = true;
-    // A reading cached from this account's last session is used as the hint meanwhile (the server
-    // re-verifies anyway); only an account with no reading at all waits for the answer.
-    _consentPending = _consent == AnalyticsConsent.unknown;
+    _identityPending = false;
+    _consentPending = true;
+    _persist();
     await refreshConsent();
   }
 
-  /// Signed out: consent-gated events leave with the account, the anonymous id rotates (§1), a new session
-  /// begins, and only strictly-necessary events are collected until somebody signs in again.
+  /// An account's queued events, including its necessary events, cannot
+  /// subsequently be attributed to an anonymous or replacement session.
+  /// Genuine anonymous pre-session events remain eligible while signed out.
   void onSignedOut() {
+    if (!_loaded || _disposed) return;
+    _retireOperations();
+    if (_owner != null || _signedIn || _identityPending) {
+      _queue.clear();
+      _dropped = 0;
+      _anonymousId = _newAnonymousId();
+      _startSession(_clock());
+      _failures = 0;
+      _nextAttemptAt = null;
+    }
+    _owner = null;
+    _boundSession = null;
     _signedIn = false;
+    _identityPending = false;
     _consentPending = false;
     _consent = AnalyticsConsent.unknown;
     _minor = false;
-    _queue.removeWhere((item) => _requiresConsent[item.name] ?? true);
-    _anonymousId = _newAnonymousId();
-    _startSession(_clock());
     _persist();
   }
 
-  /// Fetches `GET /privacy/settings` and applies it. A failure keeps the last reading, or denies when there is
-  /// none — never grants.
-  Future<void> refreshConsent() async {
-    if (!_signedIn) return;
+  /// Coalesce exact own consent reads within one live credential scope.
+  Future<void> refreshConsent() {
+    retireIfScopeChanged();
+    if (!_activeOwner) return Future.value();
+    final generation = _scopeGeneration;
+    final epoch = _api.credentialEpoch;
+    final revision = _consentRevision;
+    if (_consentRead != null && _consentReadGeneration == generation &&
+        _consentReadEpoch == epoch && _consentReadRevision == revision) {
+      return _consentRead!;
+    }
+    _consentReadGeneration = generation;
+    _consentReadEpoch = epoch;
+    _consentReadRevision = revision;
+    _consentRead = _readConsent(generation, epoch, revision).whenComplete(() {
+      if (_consentReadGeneration == generation && _consentReadEpoch == epoch &&
+          _consentReadRevision == revision) {
+        _consentRead = null;
+      }
+    });
+    return _consentRead!;
+  }
+
+  Future<void> _readConsent(int generation, int epoch, int revision) async {
+    bool current() => _activeOwner && _scopeGeneration == generation &&
+        _api.credentialEpoch == epoch && _consentRevision == revision;
     try {
-      final json = await _api.get('/api/v1/privacy/settings');
-      applyPrivacySettings(PrivacySettings.fromJson(json as Map<String, dynamic>));
+      String? type;
+      var hasRange = false;
+      final json = await _api.readExactSession('/api/v1/privacy/settings', onHeaders: (headers) {
+        type = headers['content-type'];
+        hasRange = headers.containsKey('content-range') || headers.containsKey('x-next-cursor');
+      });
+      if (!current()) return;
+      final settings = PrivacySettings.fromExactCatalogue(json, contentType:type, hasContentRange:hasRange);
+      final consent = settings.byKey(_consentSetting);
+      if (consent == null || !consent.canEdit) throw const FormatException('Consent unavailable.');
+      applyPrivacySettings(settings);
     } catch (_) {
-      if (_consent == AnalyticsConsent.unknown) _consent = AnalyticsConsent.denied;
-      _settleConsent();
+      if (!current()) return;
+      // No reading denies. A previously known same-owner reading is retained
+      // as a hint, but if this new session is awaiting consent it cannot send.
+      if (_consent == AnalyticsConsent.unknown) {
+        _consent = AnalyticsConsent.denied;
+        _settleConsent();
+      } else {
+        _persist();
+      }
     }
   }
 
-  /// Applies a privacy catalogue the app already has — the privacy screen's answer after a change — so a
-  /// withdrawal takes effect before the next event rather than at the next launch.
+  /// Apply only the explicitly read setting for the currently bound viewer.
   void applyPrivacySettings(PrivacySettings settings) {
-    final value = settings.byKey(_consentSetting)?.value;
-    _consent = value == 'true' ? AnalyticsConsent.granted : AnalyticsConsent.denied;
+    retireIfScopeChanged();
+    if (!_activeOwner) return;
+    final setting = settings.byKey(_consentSetting);
+    if (setting == null || !setting.canEdit || !setting.isBoolean) return;
+    // A later exact privacy write/read must win over a consent read that
+    // was dispatched before that update.
+    ++_consentRevision;
+    _consentRead = null;
+    _consentReadRevision = null;
+    _consent = setting.value == 'true' ? AnalyticsConsent.granted : AnalyticsConsent.denied;
     _minor = settings.minor;
     _settleConsent();
   }
@@ -273,6 +420,8 @@ class AnalyticsService {
 
   /// Back in the foreground. A long absence starts a new session.
   void onResumed() {
+    retireIfScopeChanged();
+    if (_activeOwner && _consentPending) unawaited(refreshConsent());
     final now = _clock();
     if (now.difference(_lastActivity) >= _sessionIdle) _startSession(now);
     if (_queue.isNotEmpty) unawaited(flush());
@@ -280,6 +429,7 @@ class AnalyticsService {
 
   void dispose() {
     _disposed = true;
+    _epochChanges.cancel();
     _flushTimer?.cancel();
     _retryTimer?.cancel();
     _persist(force: true);
@@ -290,7 +440,8 @@ class AnalyticsService {
   /// Records one event. Never throws, never blocks: an event the gate refuses, or a name the server would
   /// refuse, is simply not recorded. Null property values are omitted.
   void record(String name, {Map<String, Object?>? properties}) {
-    if (_disposed || !_requiresConsent.containsKey(name) || !_mayCollect(name)) return;
+    retireIfScopeChanged();
+    if (!_scopeUsable || !_requiresConsent.containsKey(name) || !_mayCollect(name)) return;
     final now = _clock();
     if (now.difference(_lastActivity) >= _sessionIdle) _startSession(now);
     _lastActivity = now;
@@ -334,10 +485,16 @@ class AnalyticsService {
       _network.isMetered ? const Duration(seconds: 60) : const Duration(seconds: 15);
 
   Map<String, Object?> _context() {
+    String locale;
+    try {
+      locale = _locale();
+    } catch (_) {
+      locale = _platformLocale();
+    }
     final context = <String, Object?>{
       'platform': defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
       'appVersion': Environment.appVersion,
-      'locale': _locale(),
+      'locale': locale,
       'networkType': switch (_network.kind) {
         NetworkKind.wifi => 'wifi',
         NetworkKind.cellular => 'cellular',
@@ -372,21 +529,27 @@ class AnalyticsService {
 
   /// Sends queued events. Respects the backoff unless [force]d (backgrounding); never throws.
   Future<void> flush({bool force = false}) async {
+    retireIfScopeChanged();
     _flushTimer?.cancel();
     _flushTimer = null;
-    if (_flushing || _queue.isEmpty || _consentPending || _disposed) return;
+    final generation = _scopeGeneration;
+    if (_activeOwner && _consentPending) await refreshConsent();
+    if (_flushing || _queue.isEmpty || _consentPending || !_currentScope(generation)) return;
     final now = _clock();
     if (!force && _nextAttemptAt != null && now.isBefore(_nextAttemptAt!)) return;
     _flushing = true;
     try {
-      while (_queue.isNotEmpty && !_consentPending && !_disposed) {
+      while (_queue.isNotEmpty && !_consentPending && _currentScope(generation)) {
         final batch = _nextBatch();
-        final ok = await _send(batch);
+        final ok = await _send(batch, generation);
         if (!ok) break;
       }
     } finally {
       _flushing = false;
       _persist();
+      if (!_currentScope(generation) && _scopeUsable && !_consentPending && _queue.isNotEmpty) {
+        _scheduleFlush();
+      }
     }
   }
 
@@ -403,14 +566,28 @@ class AnalyticsService {
   }
 
   /// True when the batch left the queue (delivered, or refused for good); false to stop and back off.
-  Future<bool> _send(List<_Queued> batch) async {
+  Future<bool> _send(List<_Queued> batch, int generation) async {
+    if (!_currentScope(generation)) return false;
     try {
-      await _api.post(_path, body: {'events': [for (final item in batch) item.event]});
+      final observed = PostResponseObservation();
+      final result = await _api.post(_path, anonymous: !_activeOwner,
+          body: {'events': [for (final item in batch) item.event]}, observation: observed);
+      if (!_currentScope(generation)) return false;
+      final type = observed.contentType;
+      if (observed.status != 202 || type == null || type.contains(',') ||
+          type.split(';').first.trim().toLowerCase() != 'application/json' ||
+          result is! Map<String, dynamic> || result['accepted'] is! int ||
+          (result['accepted'] as int) < 0 || result['duplicates'] is! int ||
+          (result['duplicates'] as int) < 0 || result['dropped'] is! Map ||
+          result['rejected'] is! List) {
+        throw const FormatException('Analytics receipt unconfirmed.');
+      }
       _queue.removeWhere(batch.contains);
       _failures = 0;
       _nextAttemptAt = null;
       return true;
     } on ApiException catch (error) {
+      if (!_currentScope(generation)) return false;
       final transient = error.isNetwork || error.status == 429 || error.status >= 500;
       if (!transient) {
         // A 4xx is a malformed batch, and resending it would only be refused again.
@@ -421,6 +598,7 @@ class AnalyticsService {
     } catch (_) {
       // Anything else is treated like a network failure: kept, and retried later.
     }
+    if (!_currentScope(generation)) return false;
     for (final item in batch) {
       item.attempts += 1;
     }
@@ -463,10 +641,11 @@ class AnalyticsService {
   /// Writes the state, serialised so two writes never interleave. Every tenth event rather than every one:
   /// the secure store is not free, and at most nine events are at risk if the process is killed outright.
   void _persist({bool force = false}) {
-    if (_disposed && !force) return;
+    if (!_loaded || (_disposed && !force)) return;
     _unpersisted = 0;
     final snapshot = <String, dynamic>{
-      'v': 1,
+      'v': 2,
+      'owner': _owner,
       'anonymousId': _anonymousId,
       'consent': _consent.name,
       'minor': _minor,

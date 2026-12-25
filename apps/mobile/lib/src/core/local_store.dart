@@ -114,9 +114,9 @@ class LocalStore {
 
   /// The analytics queue and its identifiers (`AnalyticsService`), as one JSON object.
   ///
-  /// Not in [clearSessionScoped]: the service itself decides what survives a sign-out (strictly-necessary
-  /// events do, consent-gated ones do not, and the anonymous id rotates), and a blanket delete here would
-  /// race it.
+  /// Not in [clearSessionScoped]: analytics serializes its own owner-bound state,
+  /// retires account-associated events at sign-out and retains only genuine
+  /// anonymous pre-session events. A blanket delete here would race it.
   Future<Map<String, dynamic>?> readAnalyticsState() => _readJsonObject(_analyticsKey);
 
   Future<void> writeAnalyticsState(Map<String, dynamic> state) =>

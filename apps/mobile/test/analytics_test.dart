@@ -7,7 +7,6 @@ import 'package:nexora_mobile/src/core/api_client.dart';
 import 'package:nexora_mobile/src/core/connectivity.dart';
 import 'package:nexora_mobile/src/core/local_store.dart';
 import 'package:nexora_mobile/src/core/token_store.dart';
-import 'package:nexora_mobile/src/models/settings.dart';
 import 'package:nexora_mobile/src/services/analytics_service.dart';
 import 'package:nexora_mobile/src/services/data_saver.dart';
 import 'package:nexora_mobile/src/services/settings_controller.dart';
@@ -21,34 +20,45 @@ import 'support/harness.dart';
 void main() {
   final uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
 
-  PrivacySettings privacy({required bool analytics, bool minor = false}) => PrivacySettings.fromJson({
-        'settings': [
-          {
-            'key': 'privacy.data.analytics_telemetry',
-            'kind': 'BOOLEAN',
-            'value': '$analytics',
-            'defaultValue': 'true',
-            'explicit': true,
-          },
-        ],
-        'minor': minor,
-      });
-
-  ({AnalyticsService analytics, FakeBackend backend, Map<String, String> stored, NetworkStatus network})
+  ({AnalyticsService analytics, FakeBackend backend, Map<String, String> stored,
+    NetworkStatus network, Future<void> Function(bool, bool) signIn,
+    Future<void> Function() bind, Future<void> Function() signOut})
       build({Map<String, String>? stored, DateTime Function()? clock}) {
     final data = stored ?? <String, String>{};
     final backend = FakeBackend(signedIn: false)
-      ..on('POST', '/api/v1/analytics/events', (_) => {'accepted': 1, 'duplicates': 0, 'dropped': {}, 'rejected': []});
+      ..on('POST', '/api/v1/analytics/events', (_) => FakeBackend.json(
+        {'accepted': 1, 'duplicates': 0, 'dropped': {}, 'rejected': []}, 202));
     final network = NetworkStatus();
+    final api = NexoraApiClient(tokenStore: TokenStore(inMemorySecureStorage({})), httpClient: backend.client);
+    String? actor;
     final analytics = AnalyticsService(
-      api: NexoraApiClient(tokenStore: TokenStore(inMemorySecureStorage({})), httpClient: backend.client),
+      api: api, viewerId: () => actor,
       store: LocalStore(inMemorySecureStorage(data)),
       network: network,
       locale: () => 'hi-IN',
       timers: false,
       clock: clock,
     );
-    return (analytics: analytics, backend: backend, stored: data, network: network);
+    Future<void> bind() async {
+      await api.setTokens(const TokenPair(accessToken:'synthetic-analytics-access',refreshToken:'synthetic-analytics-refresh'));
+      actor='synthetic-analytics-owner';
+      await analytics.onSignedIn();
+    }
+    Future<void> signIn(bool granted, bool minor) async {
+      backend.on('GET','/api/v1/privacy/settings',(_) => {
+        'settings':[{'key':'privacy.data.analytics_telemetry','kind':'BOOLEAN','value':'$granted',
+          'defaultValue':'true','explicit':true}],
+        'minor':minor,
+      });
+      await bind();
+    }
+    Future<void> signOut() async {
+      await api.clear();
+      actor=null;
+      analytics.onSignedOut();
+    }
+    return (analytics: analytics, backend: backend, stored: data, network: network,
+      signIn:signIn,bind:bind,signOut:signOut);
   }
 
   List<Map<String, dynamic>> sent(FakeBackend backend) => [
@@ -70,7 +80,7 @@ void main() {
     final t = build();
     await t.analytics.load();
     t.analytics.record('app_opened');
-    t.analytics.applyPrivacySettings(privacy(analytics: false));
+    await t.signIn(false, false);
     expect(t.analytics.queued, isEmpty);
     t.analytics.record('login_completed', properties: {'mfaUsed': false});
     t.analytics.record('post_opened', properties: {'postId': 'p1'});
@@ -82,7 +92,7 @@ void main() {
   test('a grant collects consent-gated events, with the documented envelope only', () async {
     final t = build();
     await t.analytics.load();
-    t.analytics.applyPrivacySettings(privacy(analytics: true));
+    await t.signIn(true, false);
     t.analytics.record('post_opened', properties: {'postId': 'p1', 'source': null});
     await t.analytics.flush();
 
@@ -111,7 +121,7 @@ void main() {
   test('names the server would refuse are never queued', () async {
     final t = build();
     await t.analytics.load();
-    t.analytics.applyPrivacySettings(privacy(analytics: true));
+    await t.signIn(true, false);
     t.analytics.record('post_shared_external');
     t.analytics.record('video_progress');
     expect(t.analytics.queued, isEmpty);
@@ -120,7 +130,7 @@ void main() {
   test('a consenting minor contributes only the §4.1 subset', () async {
     final t = build();
     await t.analytics.load();
-    t.analytics.applyPrivacySettings(privacy(analytics: true, minor: true));
+    await t.signIn(true, true);
     t.analytics.record('onboarding_completed');
     t.analytics.record('post_opened', properties: {'postId': 'p1'});
     t.analytics.record('app_opened');
@@ -150,10 +160,10 @@ void main() {
     expect(t.analytics.droppedCount, 1);
   });
 
-  test('the queue survives a restart, and a sign-out keeps only strictly-necessary events', () async {
+  test('same-owner queue survives restart; sign-out does not reattribute previous account events', () async {
     final first = build();
     await first.analytics.load();
-    first.analytics.applyPrivacySettings(privacy(analytics: true));
+    await first.signIn(true, false);
     first.analytics.record('app_opened');
     first.analytics.record('post_opened', properties: {'postId': 'p1'});
     first.analytics.dispose();
@@ -161,22 +171,28 @@ void main() {
 
     final second = build(stored: first.stored);
     await second.analytics.load();
+    // Persisted account events wait for the same owner to be validated.
+    await second.analytics.flush();
+    expect(sent(second.backend), isEmpty);
+    await second.signIn(true,false);
     expect(second.analytics.queued.map((event) => event['name']), ['app_opened', 'post_opened']);
     expect(second.analytics.anonymousId, first.analytics.anonymousId);
     // A cold start is a new session.
     expect(second.analytics.sessionId, isNot(first.analytics.sessionId));
 
     final before = second.analytics.anonymousId;
-    second.analytics.onSignedOut();
-    expect(second.analytics.queued.map((event) => event['name']), ['app_opened']);
+    await second.signOut();
+    expect(second.analytics.queued, isEmpty);
     expect(second.analytics.anonymousId, isNot(before));
+    second.analytics.record('app_opened');
+    expect(second.analytics.queued.map((event) => event['name']), ['app_opened']);
   });
 
   test('a signed-in account with no consent reading waits, and a failed read denies', () async {
     final t = build();
     await t.analytics.load();
     t.backend.on('GET', '/api/v1/privacy/settings', (_) => http.Response('{}', 503));
-    await t.analytics.onSignedIn();
+    await t.bind();
     expect(t.analytics.consent, AnalyticsConsent.denied);
     t.analytics.record('login_completed', properties: {'mfaUsed': false});
     expect(t.analytics.queued, isEmpty);
@@ -205,7 +221,7 @@ void main() {
   testWidgets('feed impressions: half visible for a second, counted once', (tester) async {
     final t = build();
     await t.analytics.load();
-    t.analytics.applyPrivacySettings(privacy(analytics: true));
+    await t.signIn(true, false);
     var clock = Duration.zero;
     final batcher = FeedImpressionBatcher(
       analytics: t.analytics,
