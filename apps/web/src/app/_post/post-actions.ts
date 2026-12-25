@@ -326,8 +326,10 @@ export async function editPost(
   }
   try {
     const post = await api<PostView>(`/api/v1/posts/${postId}`, { method: 'PATCH', body });
-    revalidatePath(`/p/${postId}`);
-    revalidatePath('/feed');
+    // Return the committed edit independently of an action Flight tree. PostOwnerActions
+    // accepts the receipt before its one explicit router.refresh(); embedding another route
+    // patch here races that read. The post/feed use no-store API reads, and the refresh
+    // invalidates the client router cache before subsequent navigation.
     return { ok: true, post };
   } catch (error) {
     return failure(error, (await getT())('post.errors.editFailed'));
