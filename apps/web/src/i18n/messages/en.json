@@ -1189,6 +1189,7 @@
     "unavailableBody": "It may have expired, been deleted, or you may not be able to see it.",
     "reactLabel": "React to this story",
     "reactFailed": "We could not save your reaction. Try again.",
+    "reactionUnconfirmed": "We couldn’t confirm your reaction. Review this story before reacting again.",
     "mentionLabel": "Mentioned @{handle}. Open their profile",
     "errors": {
       "textRequired": "Write something for your story."
@@ -1202,7 +1203,8 @@
       "viewInChat": "View in chat",
       "empty": "Write a reply first.",
       "failed": "We could not send your reply. Try again.",
-      "unconfirmed": "We couldn’t confirm whether your reply was sent. Check the conversation before sending it again."
+      "unconfirmed": "We couldn’t confirm whether your reply was sent. Check the conversation before sending it again.",
+      "reviewChat": "Check Messages (opens in a new tab)"
     },
     "poll": {
       "label": "Poll: {question}",
@@ -2523,7 +2525,9 @@
     "decided": " · Decided {when}",
     "appealButton": "Appeal this decision",
     "sendFailed": "We could not send your appeal.",
-    "sentBy": "Appeal sent. A different reviewer will look at it by {date}.",
+    "sentBy": "Appeal received. Target review date: {date}.",
+    "sendUnconfirmed": "We couldn’t confirm that your appeal was filed. Check Account Standing before trying again.",
+    "reviewStanding": "Check Account Standing",
     "sent": "Appeal sent. A different reviewer will look at it.",
     "statement": "Anything you want the reviewer to know",
     "send": "Send appeal"

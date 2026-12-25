@@ -2,41 +2,20 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
-import { api, ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/api';
+import { getViewer } from '@/lib/viewer';
+import { currentPasskeyBinding } from '../security/passkey-session';
+import {
+  loadOwnStanding,
+  loadOwnAppeals,
+  type AccountStatus,
+  type MyAppeal,
+} from './standing-view';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { AppealForm } from './AppealForm';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.standing') };
-}
-
-interface AccountStatus {
-  activeStrikeWeight: number;
-  activeStrikes: number;
-  nextStrikeExpiry?: string;
-  restrictions: { capability: string; expiresAt?: string }[];
-  notices: {
-    enforcementId: string;
-    action: string;
-    reason?: string;
-    policyRule?: string;
-    expiresAt?: string;
-    appealable: boolean;
-    decisionId?: string;
-    createdAt: string;
-  }[];
-  inGoodStanding: boolean;
-}
-
-interface MyAppeal {
-  appealId: string;
-  decisionId: string;
-  status: string;
-  outcome?: string;
-  outcomeNote?: string;
-  slaDeadline?: string;
-  createdAt: string;
-  decidedAt?: string;
 }
 
 /** Plain words for enforcement actions. Unknown codes fall back to a readable form rather than hiding. */
@@ -88,20 +67,21 @@ const OUTCOME: Record<string, MessageKey> = {
  * the first time at the worst moment. The target of enforcement-notice notifications.
  */
 export default async function StandingPage() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer().catch(() => null)]);
+  const userId =
+    viewer?.kind === 'signed-in' && viewer.me.isSelf === true ? viewer.me.userId : undefined;
+  const binding = typeof userId === 'string' ? await currentPasskeyBinding(userId) : null;
   let status: AccountStatus | null = null;
-  let appeals: MyAppeal[] = [];
+  let appeals: MyAppeal[] | null = null;
   let error: string | null = null;
   try {
-    [status, appeals] = await Promise.all([
-      api<AccountStatus>('/api/v1/account-status'),
-      api<MyAppeal[]>('/api/v1/appeals?limit=50'),
-    ]);
+    if (userId && binding)
+      [status, appeals] = await Promise.all([loadOwnStanding(), loadOwnAppeals()]);
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('standing.loadError');
   }
 
-  const appealedDecisions = new Set(appeals.map((appeal) => appeal.decisionId));
+  const appealedDecisions = new Set(appeals?.map((appeal) => appeal.decisionId));
 
   return (
     <div className="space-y-24">
@@ -116,7 +96,7 @@ export default async function StandingPage() {
         <h1 className="mt-4 text-xl">{t('settings.standing')}</h1>
       </div>
 
-      {error || !status ? (
+      {error || !status || !appeals || !userId || !binding ? (
         <div role="alert" className="nx-card p-24">
           <p className="text-sm text-text">{error ?? t('standing.loadError')}</p>
           <Link href="/settings/standing" className="nx-btn-secondary mt-16">
@@ -182,7 +162,13 @@ export default async function StandingPage() {
                       appealedDecisions.has(notice.decisionId) ? (
                         <p className="mt-8 text-xs text-text-muted">{t('standing.appealed')}</p>
                       ) : (
-                        <AppealForm decisionId={notice.decisionId} />
+                        <AppealForm
+                          key={binding + ':' + notice.enforcementId}
+                          userId={userId}
+                          binding={binding}
+                          enforcementId={notice.enforcementId}
+                          decisionId={notice.decisionId}
+                        />
                       )
                     ) : (
                       <p className="mt-8 text-xs text-text-subtle">{t('standing.notAppealable')}</p>

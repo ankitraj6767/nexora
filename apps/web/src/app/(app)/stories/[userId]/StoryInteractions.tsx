@@ -13,7 +13,12 @@ import {
 import { useLocale } from '@/i18n/client';
 import type { StoryView } from '@/lib/types';
 import { replyToStory, setStoryReaction } from '../../stories-actions';
-import { reactionGlyph, reactionLabel, useReactionTypes } from '../../../_post/reactions';
+import {
+  reactionGlyph,
+  reactionLabel,
+  useReactionTypes,
+  useReactionViewer,
+} from '../../../_post/reactions';
 
 /**
  * Reacting to and replying to somebody else's live story.
@@ -32,47 +37,83 @@ export function StoryInteractions({
   story: StoryView;
   onFocusChange?: (focused: boolean) => void;
 }) {
+  const viewerId = useReactionViewer();
+  if (!viewerId || viewerId === story.authorId) return null;
+  return (
+    <StoryInteractionScope
+      key={`${viewerId}:${story.id}`}
+      viewerId={viewerId}
+      story={story}
+      onFocusChange={onFocusChange}
+    />
+  );
+}
+
+function StoryInteractionScope({
+  story,
+  viewerId,
+  onFocusChange,
+}: {
+  story: StoryView;
+  viewerId: string;
+  onFocusChange?: (focused: boolean) => void;
+}) {
   const { t } = useLocale();
   const types = useReactionTypes();
   const replyId = useId();
   const [reaction, setReaction] = useState<string | null>(story.viewerReaction ?? null);
   const [reply, setReply] = useState('');
   const [sentTo, setSentTo] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [reactionError, setReactionError] = useState<string | null>(null);
+  const [replyError, setReplyError] = useState<string | null>(null);
+  const [reactionUnknown, setReactionUnknown] = useState(false);
+  const [replyUnknown, setReplyUnknown] = useState(false);
   const [reacting, startReacting] = useTransition();
   const [sending, startSending] = useTransition();
-
-  // The viewer reuses this component between frames. Retire each frame visit on navigation or unmount,
-  // so an earlier receipt cannot touch the current draft, even after going back to the same story.
+  const reactionLock = useRef(false);
+  const replyLock = useRef(false);
   const frameGeneration = useRef(0);
   const replyRevision = useRef(0);
+
+  // Keyed by exact viewer and story. A previous frame or owner cannot change this draft.
   useLayoutEffect(
     () => () => {
       frameGeneration.current += 1;
     },
-    [story.id],
+    [],
   );
 
-  // A different frame is a different conversation line and a different reaction.
+  // A genuinely changed server reaction may replace the shown value, but must never clear a reply.
   useEffect(() => {
     setReaction(story.viewerReaction ?? null);
-    setReply('');
-    setSentTo(null);
-    setError(null);
-  }, [story.id, story.viewerReaction]);
+  }, [story.viewerReaction]);
 
   const react = (key: string) => {
+    if (reactionLock.current || reacting || !types.includes(key)) return;
+    reactionLock.current = true;
     const next = reaction === key ? null : key;
-    const previous = reaction;
     const generation = frameGeneration.current;
-    setReaction(next);
-    setError(null);
+    setReactionError(null);
     startReacting(async () => {
-      const result = await setStoryReaction(story.id, next);
-      if (frameGeneration.current !== generation) return;
-      if (!result.ok) {
-        setReaction(previous);
-        setError(result.error ?? t('stories.reactFailed'));
+      try {
+        const result = await setStoryReaction(story.id, next, viewerId);
+        if (frameGeneration.current !== generation) return;
+        if (result.ok && result.state) {
+          setReaction(result.state.ownReaction ?? null);
+          reactionLock.current = false;
+          return;
+        }
+        if (result.code === 'STORY_REACTION_UNCONFIRMED' || result.ok) {
+          setReactionUnknown(true);
+          setReactionError(t('stories.reactionUnconfirmed'));
+          return;
+        }
+        reactionLock.current = false;
+        setReactionError(result.error ?? t('stories.reactFailed'));
+      } catch {
+        if (frameGeneration.current !== generation) return;
+        setReactionUnknown(true);
+        setReactionError(t('stories.reactionUnconfirmed'));
       }
     });
   };
@@ -80,28 +121,34 @@ export function StoryInteractions({
   const send = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = reply.trim();
-    if (!text) return;
+    if (!text || replyLock.current || sending) return;
+    const clientId = crypto.randomUUID();
+    replyLock.current = true;
     const generation = frameGeneration.current;
     const submittedRevision = replyRevision.current;
-    setError(null);
+    setReplyError(null);
     setSentTo(null);
     startSending(async () => {
       try {
-        const result = await replyToStory(story.id, text);
+        const result = await replyToStory(story.id, text, viewerId, clientId);
         if (frameGeneration.current !== generation) return;
-        if (!result.ok) {
-          setError(result.error ?? t('stories.reply.failed'));
+        if (result.ok && result.conversationId && result.messageId) {
+          if (replyRevision.current === submittedRevision) setReply('');
+          setSentTo(result.conversationId);
+          replyLock.current = false;
           return;
         }
-        if (!result.conversationId) {
-          setError(t('stories.reply.unconfirmed'));
+        if (result.code === 'STORY_REPLY_UNCONFIRMED' || result.ok) {
+          setReplyUnknown(true);
+          setReplyError(t('stories.reply.unconfirmed'));
           return;
         }
-        // The receipt only clears the submitted draft, not a subsequent edit with the same text.
-        if (replyRevision.current === submittedRevision) setReply('');
-        setSentTo(result.conversationId);
+        replyLock.current = false;
+        setReplyError(result.error ?? t('stories.reply.failed'));
       } catch {
-        if (frameGeneration.current === generation) setError(t('stories.reply.unconfirmed'));
+        if (frameGeneration.current !== generation) return;
+        setReplyUnknown(true);
+        setReplyError(t('stories.reply.unconfirmed'));
       }
     });
   };
@@ -120,7 +167,7 @@ export function StoryInteractions({
               key={key}
               type="button"
               onClick={() => react(key)}
-              disabled={reacting}
+              disabled={reacting || reactionUnknown}
               aria-pressed={reaction === key}
               aria-label={label}
               title={label}
@@ -134,7 +181,7 @@ export function StoryInteractions({
         })}
       </div>
 
-      <form onSubmit={send} className="flex items-center gap-8">
+      <form onSubmit={send} method="post" className="flex items-center gap-8">
         <label htmlFor={replyId} className="sr-only">
           {t('stories.reply.label', { name: story.authorDisplayName ?? story.authorHandle })}
         </label>
@@ -142,6 +189,7 @@ export function StoryInteractions({
           id={replyId}
           className="nx-input flex-1"
           value={reply}
+          readOnly={replyUnknown}
           maxLength={1000}
           placeholder={t('stories.reply.placeholder')}
           onChange={(event) => {
@@ -154,7 +202,7 @@ export function StoryInteractions({
         <button
           type="submit"
           className="nx-btn-primary"
-          disabled={sending || reply.trim().length === 0}
+          disabled={sending || replyUnknown || reply.trim().length === 0}
         >
           {sending ? t('stories.reply.sending') : t('stories.reply.send')}
         </button>
@@ -172,9 +220,34 @@ export function StoryInteractions({
             </Link>
           </p>
         ) : null}
-        {error ? (
+        {reactionError ? (
           <p role="alert" className="text-danger">
-            {error}
+            {reactionError}{' '}
+            {reactionUnknown ? (
+              <a
+                href={`/stories/${encodeURIComponent(story.authorId)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nx-focusable underline"
+              >
+                {t('stories.checkSharedStory')}
+              </a>
+            ) : null}
+          </p>
+        ) : null}
+        {replyError ? (
+          <p role="alert" className="text-danger">
+            {replyError}{' '}
+            {replyUnknown ? (
+              <a
+                href="/messages"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="nx-focusable underline"
+              >
+                {t('stories.reply.reviewChat')}
+              </a>
+            ) : null}
           </p>
         ) : null}
       </div>

@@ -7,6 +7,7 @@ import type {
   MessageView,
   MediaView,
   ProfileView,
+  ReactionState,
   StoryHighlightDetail,
   StoryHighlightView,
   StoryPollResults,
@@ -372,44 +373,123 @@ export async function voteStoryPoll(
 export async function replyToStory(
   storyId: string,
   body: string,
-): Promise<Result<{ conversationId: string }>> {
+  expectedViewerId: string,
+  clientId: string,
+): Promise<Result<{ conversationId: string; messageId: string }>> {
+  const t = await getT();
+  if (typeof body !== 'string' || !body.trim())
+    return { ok: false, error: t('stories.reply.empty') };
   const text = body.trim();
-  if (!UUID.test(storyId) || !text) {
-    return { ok: false, error: (await getT())('stories.reply.empty') };
-  }
+  if (
+    typeof storyId !== 'string' ||
+    !UUID.test(storyId) ||
+    typeof clientId !== 'string' ||
+    !UUID.test(clientId) ||
+    Array.from(text).length > 1000 ||
+    !(await currentStoryAuthor(expectedViewerId))
+  )
+    return { ok: false, error: t('stories.reply.failed') };
+  const unknown = {
+    ok: false,
+    code: 'STORY_REPLY_UNCONFIRMED',
+    error: t('stories.reply.unconfirmed'),
+  };
   try {
     const result = await api<{ conversationId: string; message: MessageView }>(
       `/api/v1/stories/${storyId}/replies`,
-      { method: 'POST', body: { body: text } },
+      {
+        method: 'POST',
+        body: { body: text, clientId },
+        expectedStatus: 201,
+        rejectRedirect: true,
+        noRetry: true,
+      },
     );
-    return { ok: true, conversationId: result.conversationId };
+    const message = result?.message;
+    if (
+      typeof result?.conversationId !== 'string' ||
+      !UUID.test(result.conversationId) ||
+      typeof message?.id !== 'string' ||
+      !UUID.test(message.id) ||
+      message.conversationId !== result.conversationId ||
+      message.senderId !== expectedViewerId ||
+      message.kind !== 'STORY_REPLY' ||
+      message.storyId !== storyId ||
+      message.clientId !== clientId ||
+      message.body !== text ||
+      message.deletedForEveryone !== false ||
+      message.pendingReview !== false ||
+      message.editedFlag !== false ||
+      !Array.isArray(message.media) ||
+      message.media.length !== 0 ||
+      !Number.isFinite(Date.parse(message.sentAt))
+    )
+      return unknown;
+    // No delivery or request-status information is returned by the server or inferred here.
+    return { ok: true, conversationId: result.conversationId, messageId: message.id };
   } catch (error) {
-    return failure(error, 'stories.reply.failed');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    )
+      return failure(error, 'stories.reply.failed');
+    return unknown;
   }
 }
 
-/** Sets or removes the viewer's reaction on a story — `PUT`/`DELETE /reactions/STORY/{id}`. `null` removes. */
+/** The current account's exact reaction receipt; do not optimistically infer the selected key. */
 export async function setStoryReaction(
   storyId: string,
   reactionType: string | null,
-): Promise<Result<{ state: { total?: number; viewerReaction?: string | null } }>> {
-  if (!UUID.test(storyId) || (reactionType !== null && !REACTION_KEY.test(reactionType))) {
-    return { ok: false, error: (await getT())('stories.reactFailed') };
-  }
+  expectedViewerId: string,
+): Promise<Result<{ state: ReactionState }>> {
+  const t = await getT();
+  if (
+    typeof storyId !== 'string' ||
+    !UUID.test(storyId) ||
+    (reactionType !== null &&
+      (typeof reactionType !== 'string' || !REACTION_KEY.test(reactionType))) ||
+    !(await currentStoryAuthor(expectedViewerId))
+  )
+    return { ok: false, error: t('stories.reactFailed') };
+  const unknown = {
+    ok: false,
+    code: 'STORY_REACTION_UNCONFIRMED',
+    error: t('stories.reactionUnconfirmed'),
+  };
   try {
-    const state =
-      reactionType === null
-        ? await api<{ total?: number; viewerReaction?: string | null }>(
-            `/api/v1/reactions/STORY/${storyId}`,
-            { method: 'DELETE' },
-          )
-        : await api<{ total?: number; viewerReaction?: string | null }>(
-            `/api/v1/reactions/STORY/${storyId}`,
-            { method: 'PUT', body: { reactionType } },
-          );
-    return { ok: true, state: state ?? {} };
+    const state = await api<ReactionState>(`/api/v1/reactions/STORY/${storyId}`, {
+      method: reactionType === null ? 'DELETE' : 'PUT',
+      ...(reactionType === null ? {} : { body: { reactionType } }),
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    if (
+      !state ||
+      !Number.isSafeInteger(state.total) ||
+      state.total < 0 ||
+      !state.breakdown ||
+      typeof state.breakdown !== 'object' ||
+      Array.isArray(state.breakdown) ||
+      Object.values(state.breakdown).some((n) => !Number.isSafeInteger(n) || n <= 0) ||
+      Object.values(state.breakdown).reduce((sum, n) => sum + n, 0) !== state.total ||
+      (state.ownReaction ?? null) !== reactionType ||
+      (reactionType !== null && (state.breakdown[reactionType] ?? 0) < 1)
+    )
+      return unknown;
+    return { ok: true, state };
   } catch (error) {
-    return failure(error, 'stories.reactFailed');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    )
+      return failure(error, 'stories.reactFailed');
+    return unknown;
   }
 }
 
