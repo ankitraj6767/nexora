@@ -6,6 +6,7 @@ import com.nexora.moderation.domain.CaseEntity;
 import com.nexora.moderation.domain.DecisionEntity;
 import com.nexora.moderation.domain.DecisionService;
 import com.nexora.moderation.domain.EnforcementService;
+import com.nexora.moderation.domain.ReportEntity;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -51,7 +52,8 @@ class ModifiedAppealCorrectionDbTest {
         var source = ThrowawayPostgres.dataSource();
         var jdbc = new JdbcTemplate(source);
         var config = new Configuration().addAnnotatedClass(CaseEntity.class)
-                .addAnnotatedClass(DecisionEntity.class).addAnnotatedClass(AppealEntity.class);
+                .addAnnotatedClass(DecisionEntity.class).addAnnotatedClass(AppealEntity.class)
+                .addAnnotatedClass(ReportEntity.class);
         config.getProperties().put("hibernate.connection.datasource", source);
         config.setProperty("hibernate.hbm2ddl.auto", "validate");
 

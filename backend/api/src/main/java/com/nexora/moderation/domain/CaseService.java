@@ -138,7 +138,7 @@ public class CaseService {
         requireQueueAccess(reviewer, queueName);
         Set<String> excluded = excludedReasonsFor(reviewer);
 
-        return cases.peekQueue(queueName, excluded, Limit.of(Math.max(1, Math.min(limit, 50)))).stream()
+        return cases.peekQueue(queueName, reviewer.userId(), excluded, Limit.of(Math.max(1, Math.min(limit, 50)))).stream()
                 .map(this::summarise)
                 .toList();
     }
@@ -166,7 +166,7 @@ public class CaseService {
         }
 
         Set<String> excluded = excludedReasonsFor(reviewer);
-        List<CaseEntity> claimed = cases.claimNext(queueName, excluded, Limit.of(1));
+        List<CaseEntity> claimed = cases.claimNext(queueName, reviewer.userId(), excluded, Limit.of(1));
         if (claimed.isEmpty()) {
             return Optional.empty();
         }
@@ -259,6 +259,7 @@ public class CaseService {
             throw NexoraException.conflict(ErrorCode.CASE_LOCKED);
         }
         String fromQueue = moderationCase.getQueueName();
+        requireQueueAccess(reviewer, fromQueue);
 
         String target = switch (moderationCase.getQueueName()) {
             case "SEV_LOW", "SEV_STANDARD", "COMMUNITY_ESCALATION", "LOW_CREDIBILITY" -> "SEV_HIGH";
@@ -346,6 +347,10 @@ public class CaseService {
      * permission at all.
      */
     void requireQueueAccess(NexoraPrincipal reviewer, String queueName) {
+        requireCurrentQueueAccess(reviewer, queueName);
+    }
+
+    static void requireCurrentQueueAccess(NexoraPrincipal reviewer, String queueName) {
         Set<Role> allowed = allowedRolesFor(queueName);
         boolean permitted = reviewer.roles().stream().anyMatch(allowed::contains);
         if (!permitted) {

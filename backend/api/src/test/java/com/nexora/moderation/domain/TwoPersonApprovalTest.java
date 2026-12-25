@@ -75,6 +75,7 @@ class TwoPersonApprovalTest {
         when(moderationCase.getSubjectUserId()).thenReturn(SUBJECT);
         when(moderationCase.holdsLock(LOCK, REVIEWER, NOW)).thenReturn(true);
         when(moderationCase.getReason()).thenReturn(ReportReason.HARASSMENT_OR_BULLYING);
+        when(moderationCase.getQueueName()).thenReturn("SEV_HIGH");
         when(moderationCase.getSeverity()).thenReturn(4);
         when(moderationCase.getPolicyVersion()).thenReturn(1);
         when(cases.findByIdForUpdate(CASE_ID)).thenReturn(Optional.of(moderationCase));
@@ -160,6 +161,15 @@ class TwoPersonApprovalTest {
 
             verify(enforcement, times(1)).apply(any(), any(), any());
         }
+    }
+
+    @Test
+    void reporterWithAValidClaimCannotDecideTheirOwnReport() {
+        when(cases.hasReporterConflict(CASE_ID, REVIEWER)).thenReturn(true);
+        assertThatThrownBy(() -> service.decide(senior(REVIEWER), CASE_ID, command("WARNING")))
+                .isInstanceOf(NexoraException.class);
+        verify(decisions, never()).save(any());
+        verify(enforcement, never()).apply(any(), any(), any());
     }
 
     @Test

@@ -28,6 +28,7 @@ class ModerationQueueOrderDbTest {
 
     private static final String QUEUE = "SEV_HIGH";
     private static final Instant NOW = Instant.parse("2026-10-01T12:00:00Z");
+    private static final UUID VIEWER = UUID.fromString("00000000-0000-4000-8000-000000000001");
     private static final Set<String> NO_OPT_OUTS = Set.of("__NONE__");
 
     private JdbcTemplate jdbc;
@@ -60,7 +61,7 @@ class ModerationQueueOrderDbTest {
         UUID ordinarySoon = openCase("NONE", 40, Duration.ofMinutes(10));
         UUID ordinaryLate = openCase("NONE", 40, Duration.ofHours(3));
 
-        List<UUID> page = store.queuePage(QUEUE, NO_OPT_OUTS, filter(), 0, 10);
+        List<UUID> page = store.queuePage(QUEUE, VIEWER, NO_OPT_OUTS, filter(), 0, 10);
 
         assertThat(page).containsExactly(immediate, ordinaryTop, ordinarySoon, ordinaryLate);
         assertThat(jdbc.queryForObject("SELECT escalation_rank FROM moderation_case WHERE id = ?", Integer.class,
@@ -77,14 +78,14 @@ class ModerationQueueOrderDbTest {
         openCase("IMMEDIATE", 20, Duration.ofMinutes(30));
         openCase("NONE", 90, Duration.ofMinutes(20));
         openCase("NONE", 5, Duration.ofMinutes(1));
-        List<UUID> offsetOrder = store.queuePage(QUEUE, NO_OPT_OUTS, filter(), 0, 10);
+        List<UUID> offsetOrder = store.queuePage(QUEUE, VIEWER, NO_OPT_OUTS, filter(), 0, 10);
 
         // Other suites' rows in the same queue interleave; relative order is what must agree.
         Set<UUID> mine = Set.copyOf(offsetOrder);
         List<UUID> walked = new ArrayList<>();
         ModerationQueryStore.QueueKeyed after = null;
         for (int guard = 0; guard < 1000; guard++) {
-            List<ModerationQueryStore.QueueKeyed> rows = store.queueCases(QUEUE, NO_OPT_OUTS, null, after, 2);
+            List<ModerationQueryStore.QueueKeyed> rows = store.queueCases(QUEUE, VIEWER, NO_OPT_OUTS, null, after, 2);
             if (rows.isEmpty()) {
                 break;
             }

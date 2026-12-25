@@ -82,7 +82,7 @@ public class QueueBrowseService {
         Optional<Cursor> decoded = cursors.decode(cursor, viewer.userId(), ENDPOINT, filterHash);
         ModerationQueryStore.QueueKeyed after = decoded.map(QueueBrowseService::keyOf).orElse(null);
 
-        List<ModerationQueryStore.QueueKeyed> rows = store.queueCases(queueName,
+        List<ModerationQueryStore.QueueKeyed> rows = store.queueCases(queueName, viewer.userId(),
                 caseService.excludedReasonsFor(viewer),
                 new ModerationQueryStore.QueueCriteria(f.minSeverity(), f.reason(), f.targetType(), f.country(),
                         f.language(), f.overdueOnly(), f.escalatedOnly()),

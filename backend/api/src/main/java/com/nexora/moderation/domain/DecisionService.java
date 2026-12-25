@@ -120,11 +120,15 @@ public class DecisionService {
             throw NexoraException.conflict(ErrorCode.CASE_LOCKED);
         }
 
-        // A reviewer must not decide a case about themselves. The lock check above does not cover it: nothing
-        // stops a moderator claiming a case whose subject is their own account.
-        if (reviewer.userId().equals(moderationCase.getSubjectUserId())) {
-            log.warn("Reviewer {} attempted to decide a case about their own account ({})",
-                    reviewer.userId(), caseId);
+        // A valid claim is not authorization forever: a reviewer's role can change while the claim is open.
+        CaseService.requireCurrentQueueAccess(reviewer, moderationCase.getQueueName());
+
+        // Recheck independence under the case row lock even though the queue excludes these conflicts.
+        // Legacy assignments or a report filed after allocation must not authorize an interested reviewer.
+        // The repository returns only a boolean for this caller, never other reporters' identities.
+        if (reviewer.userId().equals(moderationCase.getSubjectUserId())
+                || cases.hasReporterConflict(caseId, reviewer.userId())) {
+            log.info("Reviewer {} refused case {} because of a conflict of interest", reviewer.userId(), caseId);
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
 

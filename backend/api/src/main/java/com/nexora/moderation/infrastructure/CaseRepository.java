@@ -44,6 +44,7 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
      * the flag is text and {@code 'NONE' > 'IMMEDIATE'}, so sorting it put ordinary cases first. {@link #peekQueue}
      * and {@code ModerationQueryStore}'s queue pages use this exact order, so a peek shows what a claim hands over.
      *
+     * @param reviewerId authenticated reviewer; their own subject/reporter conflicts never enter this queue result
      * @param excludedReasons reasons the reviewer has opted out of. Applied <b>in the predicate</b>, so an
      *                        opted-out reviewer never sees the case at all — not even a redacted title.
      *                        Filtering after the fetch would mean the row was read, logged and possibly
@@ -56,9 +57,13 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
             WHERE c.queueName = :queueName
               AND c.status IN ('OPEN', 'REOPENED')
               AND c.reason NOT IN :excludedReasons
+              AND (c.subjectUserId IS NULL OR c.subjectUserId <> :reviewerId)
+              AND NOT EXISTS (SELECT r.id FROM ReportEntity r
+                              WHERE r.caseId = c.id AND r.reporterId = :reviewerId)
             ORDER BY c.escalationRank ASC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC, c.id ASC
             """)
     List<CaseEntity> claimNext(@Param("queueName") String queueName,
+                              @Param("reviewerId") UUID reviewerId,
                               @Param("excludedReasons") java.util.Collection<String> excludedReasons,
                               Limit limit);
 
@@ -74,9 +79,13 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
             WHERE c.queueName = :queueName
               AND c.status IN ('OPEN', 'REOPENED')
               AND c.reason NOT IN :excludedReasons
+              AND (c.subjectUserId IS NULL OR c.subjectUserId <> :reviewerId)
+              AND NOT EXISTS (SELECT r.id FROM ReportEntity r
+                              WHERE r.caseId = c.id AND r.reporterId = :reviewerId)
             ORDER BY c.escalationRank ASC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC, c.id ASC
             """)
     List<CaseEntity> peekQueue(@Param("queueName") String queueName,
+                              @Param("reviewerId") UUID reviewerId,
                               @Param("excludedReasons") java.util.Collection<String> excludedReasons,
                               Limit limit);
 
@@ -101,6 +110,16 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
     default Optional<CaseEntity> findOpenForTarget(String targetType, UUID targetId) {
         return findOpenForTarget(targetType, targetId, Limit.of(1)).stream().findFirst();
     }
+
+    /**
+     * Only an existence result, using the current reviewer's own id. A withdrawn report still constitutes
+     * involvement; withdrawal does not erase the report or remove a conflict of interest.
+     */
+    @Query("""
+            SELECT CASE WHEN COUNT(r) > 0 THEN true ELSE false END FROM ReportEntity r
+            WHERE r.caseId = :caseId AND r.reporterId = :reviewerId
+            """)
+    boolean hasReporterConflict(@Param("caseId") UUID caseId, @Param("reviewerId") UUID reviewerId);
 
     /** Cases claimed by one reviewer, for their own working list. */
     @Query("SELECT c FROM CaseEntity c WHERE c.assigneeId = :reviewerId AND c.status = 'IN_REVIEW' "

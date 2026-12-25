@@ -76,13 +76,18 @@ public class ModerationQueryStore {
      * as people claim from it, so a keyset cursor would be no more stable than an offset and far harder to read.
      * The offset travels inside a signed cursor, so it cannot be forged into a scan.
      */
-    public List<UUID> queuePage(String queue, Collection<String> excludedReasons, CaseFilter filter, int offset,
+    public List<UUID> queuePage(String queue, UUID reviewerId, Collection<String> excludedReasons, CaseFilter filter, int offset,
                                 int fetch) {
         StringBuilder sql = new StringBuilder("SELECT c.id FROM moderation_case c WHERE c.queue_name = ?"
-                + " AND c.status IN ('OPEN', 'REOPENED') AND NOT (c.reason = ANY (?))");
+                + " AND c.status IN ('OPEN', 'REOPENED') AND NOT (c.reason = ANY (?))"
+                + " AND (c.subject_user_id IS NULL OR c.subject_user_id <> ?)"
+                + " AND NOT EXISTS (SELECT 1 FROM moderation_report r"
+                + " WHERE r.case_id = c.id AND r.reporter_id = ?)");
         List<Object> args = new ArrayList<>();
         args.add(queue);
         args.add(excludedReasons.toArray(String[]::new));
+        args.add(reviewerId);
+        args.add(reviewerId);
         appendFilter(sql, args, filter);
         sql.append(" ORDER BY ").append(CLAIM_ORDER).append(" OFFSET ? LIMIT ?");
         args.add(Math.max(0, offset));
@@ -94,7 +99,8 @@ public class ModerationQueryStore {
      * One queue's claimable cases in claim order, filtered and keyset-paged.
      *
      * <p>The order is exactly {@code CaseRepository.peekQueue}'s and {@code claimNext}'s — {@link #CLAIM_ORDER} — so
-     * what a peek shows first is what a claim would hand over. Mixed directions are paged with one row comparison
+     * what a peek shows first is what a claim would hand over. The same subject/reporter conflict predicate
+     * applies here, before paging, so an ineligible case never consumes a page slot. Mixed directions are paged with one row comparison
      * over ascending equivalents: the generated {@code escalation_rank} ({@code IMMEDIATE} 0, {@code NONE} 1; V1076),
      * the negated score, and the rest as stored. Each row carries its own keys at the database's precision, as
      * {@link #cases} does.
@@ -102,14 +108,19 @@ public class ModerationQueryStore {
      * <p>Unlike {@link #queuePage}, which carries an offset, a keyset page is stable while colleagues claim from the
      * queue: a claimed case disappears without shifting everything behind it by one.
      */
-    public List<QueueKeyed> queueCases(String queue, Collection<String> excludedReasons, QueueCriteria criteria,
+    public List<QueueKeyed> queueCases(String queue, UUID reviewerId, Collection<String> excludedReasons, QueueCriteria criteria,
                                        QueueKeyed after, int fetch) {
         StringBuilder sql = new StringBuilder("SELECT c.id, c.escalation_rank, c.priority_score, c.sla_deadline,"
                 + " c.created_at FROM moderation_case c WHERE c.queue_name = ?"
-                + " AND c.status IN ('OPEN', 'REOPENED') AND NOT (c.reason = ANY (?))");
+                + " AND c.status IN ('OPEN', 'REOPENED') AND NOT (c.reason = ANY (?))"
+                + " AND (c.subject_user_id IS NULL OR c.subject_user_id <> ?)"
+                + " AND NOT EXISTS (SELECT 1 FROM moderation_report r"
+                + " WHERE r.case_id = c.id AND r.reporter_id = ?)");
         List<Object> args = new ArrayList<>();
         args.add(queue);
         args.add(excludedReasons.toArray(String[]::new));
+        args.add(reviewerId);
+        args.add(reviewerId);
         if (criteria != null) {
             appendFilter(sql, args, new CaseFilter(null, criteria.reason(), null, criteria.minSeverity(),
                     criteria.targetType(), null, criteria.overdue() ? Boolean.TRUE : null,
