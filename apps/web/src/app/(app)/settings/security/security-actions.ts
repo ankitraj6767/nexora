@@ -280,12 +280,6 @@ export async function removePasskey(credentialId: string): Promise<ActionResult>
   }
 }
 
-// ------------------------------------------------------------------ phone
-
-/**
- * A field-level message when the server sent one (a wrong password, a number without its country code), and
- * the envelope's message otherwise.
- */
 /** An empty password field is "not supplied", which the server treats differently from a wrong one. */
 function blankToUndefined(value: string | undefined): string | undefined {
   return value === undefined || value === '' ? undefined : value;
@@ -298,84 +292,6 @@ function phoneFailure(error: unknown, fallback: string): ActionResult {
     return { ok: false, error: message, code: error.code };
   }
   return { ok: false, error: fallback };
-}
-
-/**
- * Starts adding or replacing the number. The notice is the same whether or not the number is free, so the
- * caller shows the server's own text. `currentPassword` is only needed for an account with no second factor;
- * with one, the server asks for a step-up instead and this returns `STEP_UP_REQUIRED` for `useStepUp`.
- */
-export async function requestPhone(
-  phone: string,
-  currentPassword: string | undefined,
-): Promise<ActionResult & { changeId?: string | null; notice?: string }> {
-  if (!phone.trim()) {
-    return { ok: false, error: 'Enter the full number with the country code.' };
-  }
-  try {
-    const result = await api<{ changeId: string | null; notice: string }>(
-      '/api/v1/auth/contact/phone',
-      {
-        method: 'POST',
-        body: { phone: phone.trim(), currentPassword: blankToUndefined(currentPassword) },
-      },
-    );
-    return { ok: true, changeId: result.changeId, notice: result.notice };
-  } catch (error) {
-    return phoneFailure(error, 'We could not send a code to that number.');
-  }
-}
-
-export async function confirmPhone(
-  changeId: string | null,
-  phone: string,
-  code: string,
-  currentPassword: string | undefined,
-): Promise<ActionResult & { otherSessionsEnded?: number; maskedNumber?: string }> {
-  try {
-    const result = await api<{ otherSessionsEnded: number }>('/api/v1/auth/contact/phone/confirm', {
-      method: 'POST',
-      body: {
-        changeId: changeId ?? undefined,
-        phone: phone.trim(),
-        code: code.replace(/\s/g, ''),
-        currentPassword: blankToUndefined(currentPassword),
-      },
-    });
-    // Only the server's own authenticated, post-confirmation masked display value may reconcile
-    // a stale security panel. Never return or re-mask data from the submitted form.
-    const status = await api<{ available: boolean; number?: string | null }>(
-      '/api/v1/auth/contact/phone',
-      { cache: 'no-store', noRetry: true, signal: AbortSignal.timeout(2000) },
-    ).catch(() => null);
-    const maskedNumber =
-      status?.available === true &&
-      typeof status.number === 'string' &&
-      /^\+[1-9]\d•{1,9}\d{4}$/u.test(status.number)
-        ? status.number
-        : undefined;
-    revalidatePath(PATH);
-    return {
-      ok: true,
-      otherSessionsEnded: result.otherSessionsEnded,
-      ...(maskedNumber ? { maskedNumber } : {}),
-    };
-  } catch (error) {
-    return phoneFailure(error, 'That code did not work.');
-  }
-}
-
-export async function removePhone(currentPassword: string | undefined): Promise<ActionResult> {
-  try {
-    await api<void>('/api/v1/auth/contact/phone/remove', {
-      method: 'POST',
-      body: { currentPassword: blankToUndefined(currentPassword) },
-    });
-    revalidatePath(PATH);
-    return { ok: true };
-  } catch (error) {
-    return phoneFailure(error, 'We could not remove your number.');
-  }
 }
 
 // ------------------------------------------------------------------ connected accounts

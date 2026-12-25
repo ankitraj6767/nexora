@@ -1,7 +1,21 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { confirmPhone, removePhone, requestPhone } from './security-actions';
+import { useEffect, useRef, useState, useTransition } from 'react';
+import type { ActionResult } from '../../actions';
+import {
+  confirmPhone,
+  removePhone,
+  requestPhone,
+  type PhoneRequestResult,
+  type PhoneConfirmResult,
+} from './phone-actions';
+import { singleEmailAttempt } from './email-receipts';
+import {
+  isPhoneMask,
+  validPhoneChangeId,
+  validPhoneInput,
+  type ExpectedPhone,
+} from './phone-receipts';
 import { useStepUp, type Factors } from './useStepUp';
 import { useT } from '@/i18n/client';
 
@@ -26,14 +40,27 @@ type PhoneNotice = { text: string; removal?: true };
  * that prompt. The notice after the first step is the server's own words and is the same whether or not the
  * number is free.
  */
-export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: Factors }) {
+export function PhonePanel({
+  userId,
+  status,
+  factors,
+}: {
+  userId: string;
+  status: PhoneStatus;
+  factors: Factors;
+}) {
   const t = useT();
   const [mode, setMode] = useState<Mode>('idle');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  const [sent, setSent] = useState(false);
-  const [changeId, setChangeId] = useState<string | null>(null);
+  const [challenge, setChallenge] = useState<{
+    changeId: string | null;
+    target: string;
+    password: string | undefined;
+    expected: ExpectedPhone;
+  } | null>(null);
+  const sent = challenge !== null;
   const [notice, setNotice] = useState<PhoneNotice | null>(null);
   const [removedSnapshot, setRemovedSnapshot] = useState<PhoneStatus | null>(null);
   const [confirmedSnapshot, setConfirmedSnapshot] = useState<{
@@ -43,6 +70,16 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const [locked, setLocked] = useState(false);
+  const dispatched = useRef(false);
+  const mounted = useRef(true);
+  const generation = useRef(0);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const { guard, prompt } = useStepUp(factors);
 
   // A successful removal is authoritative for the snapshot it replaced. Do not wait for the
@@ -62,70 +99,153 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
       : t('security.phone.hintDefault');
 
   const reset = () => {
+    generation.current++;
     setMode('idle');
     setPhone('');
     setPassword('');
     setCode('');
-    setSent(false);
-    setChangeId(null);
+    setChallenge(null);
     setError(null);
   };
 
-  const send = () => {
+  const report = (result: ActionResult, fallback: string) => {
+    switch (result.code) {
+      case 'PHONE_OWNER_STALE':
+        setError(t('security.phone.ownerStale'));
+        setLocked(true);
+        break;
+      case 'PHONE_READ_UNAVAILABLE':
+        setError(t('security.loadError'));
+        break;
+      case 'PHONE_REQUEST_UNCONFIRMED':
+        setError(t('security.phone.requestUnconfirmed'));
+        setLocked(true);
+        break;
+      case 'PHONE_CONFIRM_UNCONFIRMED':
+        setError(t('security.phone.confirmUnconfirmed'));
+        setLocked(true);
+        break;
+      case 'PHONE_REMOVE_UNCONFIRMED':
+        setError(t('security.phone.removeUnconfirmed'));
+        setLocked(true);
+        break;
+      default:
+        setError(result.error ?? fallback);
+    }
+  };
+
+  const begin = <R extends ActionResult>(
+    action: () => Promise<R>,
+    uncertain: string,
+    fallback: string,
+    settle: (result: R, origin: string) => void,
+  ) => {
+    if (dispatched.current || locked) return;
+    dispatched.current = true;
+    const origin = window.location.href;
+    const version = ++generation.current;
+    const current = () =>
+      mounted.current && generation.current === version && window.location.href === origin;
+    const run = singleEmailAttempt(action, current, { ok: false, code: 'PHONE_OWNER_STALE' } as R);
     setError(null);
     startTransition(async () => {
-      const result = await guard(() => requestPhone(phone, needsPassword ? password : undefined));
-      if (!result.ok) {
-        setError(result.error ?? t('security.phone.sendError'));
-        return;
+      try {
+        const result = await guard(run);
+        if (!current()) {
+          if (mounted.current && generation.current === version)
+            report({ ok: false, code: uncertain }, fallback);
+          return;
+        }
+        if (!result.ok) {
+          report(result, fallback);
+          return;
+        }
+        settle(result, origin);
+      } catch {
+        if (mounted.current && generation.current === version)
+          report({ ok: false, code: uncertain }, fallback);
+      } finally {
+        dispatched.current = false;
       }
-      setSent(true);
-      setChangeId(result.changeId ?? null);
-      setNotice({ text: result.notice ?? t('security.phone.sentDefault') });
     });
+  };
+
+  const expected: ExpectedPhone = {
+    number: displayedNumber ?? null,
+    confirmWith: status.confirmWith,
+  };
+  const target = phone.trim();
+  const passwordFor = needsPassword ? password : undefined;
+  const verificationCode = code.replace(/\s/g, '');
+
+  const send = () => {
+    if (sent || !validPhoneInput(target) || (needsPassword && !password)) return;
+    begin<PhoneRequestResult>(
+      () => requestPhone(userId, expected, target, passwordFor),
+      'PHONE_REQUEST_UNCONFIRMED',
+      t('security.phone.sendError'),
+      (result) => {
+        if (!validPhoneChangeId(result.changeId, expected.number !== null) || !result.notice) {
+          report({ ok: false, code: 'PHONE_REQUEST_UNCONFIRMED' }, t('security.phone.sendError'));
+          return;
+        }
+        setChallenge({ changeId: result.changeId, expected, target, password: passwordFor });
+        setNotice({ text: result.notice });
+      },
+    );
   };
 
   const confirm = () => {
-    const origin = window.location.href;
-    setError(null);
-    startTransition(async () => {
-      const result = await guard(() =>
-        confirmPhone(changeId, phone, code, needsPassword ? password : undefined),
-      );
-      if (window.location.href !== origin) return;
-      if (!result.ok) {
-        setConfirmedSnapshot(null);
-        setError(result.error ?? t('security.codeDidNotWork'));
-        return;
-      }
-      const ended = result.otherSessionsEnded ?? 0;
-      setRemovedSnapshot(null);
-      setConfirmedSnapshot(
-        result.maskedNumber
-          ? { source: status, href: origin, maskedNumber: result.maskedNumber }
-          : null,
-      );
-      reset();
-      setNotice({
-        text:
-          ended > 0 ? t('security.phone.savedEnded', { count: ended }) : t('security.phone.saved'),
-      });
-    });
+    if (!challenge || !/^\d{6}$/.test(verificationCode)) return;
+    const frozen = challenge;
+    begin<PhoneConfirmResult>(
+      () =>
+        confirmPhone(
+          userId,
+          frozen.expected,
+          frozen.changeId,
+          frozen.target,
+          verificationCode,
+          frozen.password,
+        ),
+      'PHONE_CONFIRM_UNCONFIRMED',
+      t('security.codeDidNotWork'),
+      (result, origin) => {
+        const ended = result.otherSessionsEnded;
+        if (typeof ended !== 'number' || !Number.isSafeInteger(ended) || ended < 0) {
+          report({ ok: false, code: 'PHONE_CONFIRM_UNCONFIRMED' }, t('security.codeDidNotWork'));
+          return;
+        }
+        setRemovedSnapshot(null);
+        setConfirmedSnapshot(
+          isPhoneMask(result.maskedNumber)
+            ? { source: status, href: origin, maskedNumber: result.maskedNumber }
+            : null,
+        );
+        reset();
+        setNotice({
+          text:
+            ended > 0
+              ? t('security.phone.savedEnded', { count: ended })
+              : t('security.phone.saved'),
+        });
+      },
+    );
   };
 
   const remove = () => {
-    setError(null);
-    startTransition(async () => {
-      const result = await guard(() => removePhone(needsPassword ? password : undefined));
-      if (!result.ok) {
-        setError(result.error ?? t('security.phone.removeError'));
-        return;
-      }
-      setConfirmedSnapshot(null);
-      setRemovedSnapshot(status);
-      reset();
-      setNotice({ text: t('security.phone.removed'), removal: true });
-    });
+    if (expected.number === null || (needsPassword && !password)) return;
+    begin<ActionResult>(
+      () => removePhone(userId, expected, passwordFor),
+      'PHONE_REMOVE_UNCONFIRMED',
+      t('security.phone.removeError'),
+      () => {
+        setConfirmedSnapshot(null);
+        setRemovedSnapshot(status);
+        reset();
+        setNotice({ text: t('security.phone.removed'), removal: true });
+      },
+    );
   };
 
   if (!status.available) {
@@ -148,9 +268,11 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
         id="phone-password"
         type="password"
         autoComplete="current-password"
-        value={password}
-        onChange={(event) => setPassword(event.target.value)}
-        disabled={sent}
+        value={challenge?.password ?? password}
+        onChange={(event) => {
+          if (!dispatched.current && !sent && !locked) setPassword(event.target.value);
+        }}
+        disabled={sent || pending || locked}
         className="nx-input"
       />
     </div>
@@ -221,9 +343,11 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
               autoComplete="tel"
               inputMode="tel"
               placeholder="+91 98765 43210"
-              value={phone}
-              onChange={(event) => setPhone(event.target.value)}
-              disabled={sent}
+              value={challenge?.target ?? phone}
+              onChange={(event) => {
+                if (!dispatched.current && !sent && !locked) setPhone(event.target.value);
+              }}
+              disabled={sent || pending || locked}
               aria-describedby="phone-hint"
               className="nx-input"
             />
@@ -247,7 +371,10 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                 <input
                   id="phone-code"
                   value={code}
-                  onChange={(event) => setCode(event.target.value)}
+                  onChange={(event) => {
+                    if (!dispatched.current && !locked) setCode(event.target.value);
+                  }}
+                  disabled={pending || locked}
                   autoComplete="one-time-code"
                   inputMode="numeric"
                   maxLength={6}
@@ -259,9 +386,21 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
 
           {prompt}
           {errorLine}
+          {locked && (
+            <a href="/settings/security" className="nx-focusable inline-block text-sm underline">
+              {t('security.phone.reload')}
+            </a>
+          )}
 
           <div className="flex gap-8">
-            <button type="button" className="nx-btn-secondary" disabled={pending} onClick={reset}>
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={pending || locked}
+              onClick={() => {
+                if (!dispatched.current && !locked) reset();
+              }}
+            >
               {t('common.cancel')}
             </button>
             {sent ? (
@@ -269,7 +408,7 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                 type="button"
                 className="nx-btn-primary"
                 onClick={confirm}
-                disabled={pending || code.trim().length !== 6}
+                disabled={pending || locked || !/^\d{6}$/.test(verificationCode)}
               >
                 <span aria-live="polite">
                   {pending ? t('security.confirming') : t('security.phone.confirm')}
@@ -280,7 +419,9 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
                 type="button"
                 className="nx-btn-primary"
                 onClick={send}
-                disabled={pending || phone.trim().length < 8 || (needsPassword && !password)}
+                disabled={
+                  pending || locked || !validPhoneInput(target) || (needsPassword && !password)
+                }
               >
                 <span aria-live="polite">
                   {pending ? t('common.sending') : t('security.sendCode')}
@@ -301,15 +442,27 @@ export function PhonePanel({ status, factors }: { status: PhoneStatus; factors: 
           {passwordField}
           {prompt}
           {errorLine}
+          {locked && (
+            <a href="/settings/security" className="nx-focusable inline-block text-sm underline">
+              {t('security.phone.reload')}
+            </a>
+          )}
           <div className="flex gap-8">
-            <button type="button" className="nx-btn-secondary" disabled={pending} onClick={reset}>
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={pending || locked}
+              onClick={() => {
+                if (!dispatched.current && !locked) reset();
+              }}
+            >
               {t('common.cancel')}
             </button>
             <button
               type="button"
               className="nx-btn-danger"
               onClick={remove}
-              disabled={pending || (needsPassword && !password)}
+              disabled={pending || locked || (needsPassword && !password)}
             >
               <span aria-live="polite">
                 {pending ? t('security.phone.removing') : t('security.phone.removeNumber')}

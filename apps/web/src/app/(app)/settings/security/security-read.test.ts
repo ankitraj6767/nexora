@@ -177,3 +177,16 @@ describe('security settings reads', () => {
     });
   });
 });
+
+it('never projects a raw number or inconsistent mask from phone status', async () => {
+  for (const bad of [
+    { ...phone, number: '+919876543210' },
+    { ...phone, number: '+91••••••3210', lastDigits: '99' },
+    { ...phone, available: false, number: '+91••••••3210' },
+  ]) {
+    expect(await readSecuritySettings(fixture({ [PHONE]: bad }))).toMatchObject({
+      kind: 'ready',
+      phone: { kind: 'unavailable' },
+    });
+  }
+});

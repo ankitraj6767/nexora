@@ -3321,6 +3321,11 @@
       "confirm": "Confirm"
     },
     "phone": {
+      "ownerStale": "Your account or phone settings have changed. Reload before continuing.",
+      "requestUnconfirmed": "We could not confirm whether a text was requested. A code may have been sent. Reload before trying again.",
+      "confirmUnconfirmed": "We could not confirm whether your number was saved. Reload and check your phone settings before trying again.",
+      "removeUnconfirmed": "We could not confirm whether your number was removed. Reload and check your phone settings before trying again.",
+      "reload": "Reload security settings",
       "hintPrefixes": "Include the country code ({prefixes}).",
       "hintDefault": "Include the country code, like +91.",
       "rates": "Standard message rates may apply.",

@@ -2,6 +2,7 @@ import type { ConnectedAccountsStatus } from './ConnectedAccountsPanel';
 import type { PasskeyView } from './PasskeysPanel';
 import type { PhoneStatus } from './PhonePanel';
 import type { Factors } from './useStepUp';
+import { readPhoneState } from './phone-receipts';
 
 interface MfaStatus {
   totpEnrolled: boolean;
@@ -89,8 +90,9 @@ function isPhone(value: unknown): value is PhoneStatus {
     typeof value.available === 'boolean' &&
     confirmation(value.confirmWith) &&
     textList(value.allowedPrefixes) &&
-    optionalText(value.number) &&
-    optionalText(value.lastDigits)
+    (value.available
+      ? readPhoneState(value) !== null
+      : value.number == null && value.lastDigits == null)
   );
 }
 

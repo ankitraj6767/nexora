@@ -42,6 +42,8 @@ test.describe('phone', () => {
     await phonePanel.getByLabel('Current password', { exact: true }).fill(account.password);
     await phonePanel.getByRole('button', { name: /send code/i }).click();
     await expect(phonePanel.getByRole('status')).toContainText(/texted it a code/i);
+    await expect(phonePanel.getByLabel('Phone number', { exact: true })).toBeDisabled();
+    await expect(phonePanel.getByLabel('Current password', { exact: true })).toBeDisabled();
 
     const addCode = await readSmsCode(phone, 'auth.phone-verification');
     await phonePanel.getByLabel('Code sent to the number', { exact: true }).fill(addCode);

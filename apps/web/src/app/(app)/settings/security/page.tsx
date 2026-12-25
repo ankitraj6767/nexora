@@ -89,8 +89,15 @@ async function SecurityPanels({
       ) : (
         <Unavailable title={t('security.email.heading')} description={sectionError} retry={retry} />
       )}
-      {phone.kind === 'ready' ? (
-        <PhonePanel status={phone.value} factors={factors} />
+      {phone.kind === 'ready' &&
+      viewer?.kind === 'signed-in' &&
+      typeof viewer.me.userId === 'string' ? (
+        <PhonePanel
+          key={viewer.me.userId}
+          userId={viewer.me.userId}
+          status={phone.value}
+          factors={factors}
+        />
       ) : (
         <Unavailable
           title={t('auth.phoneRegister.number')}

@@ -6,6 +6,8 @@ import ts from 'typescript';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PhoneStatus } from './PhonePanel';
+import { singleEmailAttempt } from './email-receipts';
+import { isPhoneMask, validPhoneChangeId, validPhoneInput } from './phone-receipts';
 
 type Result = {
   ok: boolean;
@@ -13,6 +15,8 @@ type Result = {
   code?: string;
   maskedNumber?: string;
   otherSessionsEnded?: number;
+  changeId?: string | null;
+  notice?: string;
 };
 const href = 'https://fixture.test/settings/security';
 const browser = { location: { href } };
@@ -20,9 +24,9 @@ const inert = {
   slots: [] as unknown[],
   index: 0,
   completion: undefined as Promise<void> | undefined,
-  remove: vi.fn<(password: string | undefined) => Promise<Result>>(),
-  request: vi.fn<() => Promise<Result>>(),
-  confirm: vi.fn<() => Promise<Result>>(),
+  remove: vi.fn<(...args: unknown[]) => Promise<Result>>(),
+  request: vi.fn<(...args: unknown[]) => Promise<Result>>(),
+  confirm: vi.fn<(...args: unknown[]) => Promise<Result>>(),
 };
 
 // Exercise the actual PhonePanel event callbacks and rendered markup. React routing, network and
@@ -46,6 +50,12 @@ const dependencies: Record<string, unknown> = {
         },
       ];
     },
+    useRef: (initial: unknown) => {
+      const slot = inert.index++;
+      if (!(slot in inert.slots)) inert.slots[slot] = { current: initial };
+      return inert.slots[slot];
+    },
+    useEffect: () => {},
     useTransition: () => [
       false,
       (action: () => Promise<void>) => {
@@ -58,11 +68,13 @@ const dependencies: Record<string, unknown> = {
     useT: () => (key: string, values?: { digits?: string }) =>
       values?.digits ? `${key}:${values.digits}` : key,
   },
-  './security-actions': {
+  './phone-actions': {
     confirmPhone: inert.confirm,
     requestPhone: inert.request,
     removePhone: inert.remove,
   },
+  './email-receipts': { singleEmailAttempt },
+  './phone-receipts': { isPhoneMask, validPhoneChangeId, validPhoneInput },
   './useStepUp': {
     useStepUp: () => ({ guard: (action: () => Promise<Result>) => action(), prompt: null }),
   },
@@ -91,20 +103,29 @@ const PhonePanel = component(compiled);
 
 const serverStatus: PhoneStatus = {
   available: true,
-  number: 'Synthetic masked account number',
+  number: '+91••••••0088',
   lastDigits: '88',
   confirmWith: 'password',
   allowedPrefixes: [],
 };
 
-type Clickable = { children?: ReactNode; onClick?: () => void };
+type Clickable = {
+  children?: ReactNode;
+  id?: string;
+  onClick?: () => void;
+  onChange?: (event: { target: { value: string } }) => void;
+};
 function elements(node: ReactNode): ReactElement<Clickable>[] {
   if (!isValidElement<Clickable>(node)) return [];
   return [node, ...Children.toArray(node.props.children).flatMap(elements)];
 }
 function panel(status = serverStatus) {
   inert.index = 0;
-  return PhonePanel({ status, factors: { code: false, passkey: false } });
+  return PhonePanel({
+    userId: '0195cbb9-ec7a-7501-b234-2ed90fd4c210',
+    status,
+    factors: { code: false, passkey: false },
+  });
 }
 function html(status = serverStatus) {
   return renderToStaticMarkup(panel(status));
@@ -116,8 +137,16 @@ function click(label: string, status = serverStatus) {
   expect(button?.props.onClick).toBeTypeOf('function');
   button?.props.onClick?.();
 }
+function fill(id: string, value: string, status = serverStatus) {
+  const input = elements(panel(status)).find(
+    (node) => node.type === 'input' && node.props.id === id,
+  );
+  expect(input?.props.onChange).toBeTypeOf('function');
+  input?.props.onChange?.({ target: { value } });
+}
 function startRemoval(status = serverStatus) {
   click('common.remove', status);
+  fill('phone-password', 'fixture-password', status);
   click('security.phone.removeNumber', status);
 }
 function deferred() {
@@ -152,7 +181,11 @@ describe('phone status after a confirmed removal', () => {
     await inert.completion;
 
     const rendered = html();
-    expect(inert.remove).toHaveBeenCalledExactlyOnceWith('');
+    expect(inert.remove).toHaveBeenCalledExactlyOnceWith(
+      '0195cbb9-ec7a-7501-b234-2ed90fd4c210',
+      { number: serverStatus.number, confirmWith: 'password' },
+      'fixture-password',
+    );
     expect(rendered).toContain('security.phone.removed');
     expect(rendered).toContain('security.phone.add');
     expect(rendered).not.toContain('data-testid="phone-number"');
@@ -210,11 +243,11 @@ describe('phone status after a confirmed removal', () => {
     const operation = deferred();
     inert.remove.mockReturnValue(operation.result);
     startRemoval();
-    const newer = { ...serverStatus, number: 'Synthetic newer server-masked number' };
-    expect(html(newer)).toContain('Synthetic newer server-masked number');
+    const newer = { ...serverStatus, number: '+91••••••0033' };
+    expect(html(newer)).toContain('+91••••••0033');
     operation.resolve({ ok: true });
     await inert.completion;
-    expect(html(newer)).toContain('Synthetic newer server-masked number');
+    expect(html(newer)).toContain('+91••••••0033');
     expect(html(newer)).not.toContain('security.phone.removed');
   });
 });
@@ -224,10 +257,17 @@ describe('phone status after a confirmed save', () => {
   const maskedNumber = '+99••••••0000';
 
   async function confirmFrom(status = unset) {
-    inert.request.mockResolvedValue({ ok: true });
+    inert.request.mockResolvedValue({
+      ok: true,
+      changeId: status.number ? '0195cbb9-ec7a-7501-b234-2ed90fd4c212' : null,
+      notice: 'Synthetic uniform notice.',
+    });
     click(status.number ? 'security.phone.change' : 'security.phone.add', status);
+    fill('phone-number', '+919876543210', status);
+    fill('phone-password', 'fixture-password', status);
     click('security.sendCode', status);
     await inert.completion;
+    fill('phone-code', '123456', status);
     click('security.phone.confirm', status);
   }
 
@@ -250,7 +290,7 @@ describe('phone status after a confirmed save', () => {
   });
 
   it('updates the masked display after replacement and does not resurrect it after removal', async () => {
-    inert.confirm.mockResolvedValue({ ok: true, maskedNumber });
+    inert.confirm.mockResolvedValue({ ok: true, maskedNumber, otherSessionsEnded: 0 });
     await confirmFrom(serverStatus);
     await inert.completion;
     expect(html()).toContain(maskedNumber);
@@ -258,6 +298,7 @@ describe('phone status after a confirmed save', () => {
     inert.remove.mockResolvedValue({ ok: true });
     click('common.remove');
     expect(html()).toContain('security.phone.confirmRemove:00');
+    fill('phone-password', 'fixture-password');
     click('security.phone.removeNumber');
     await inert.completion;
     expect(html()).not.toContain(maskedNumber);
@@ -270,22 +311,71 @@ describe('phone status after a confirmed save', () => {
     inert.confirm.mockReturnValue(operation.result);
     await confirmFrom();
     browser.location.href += '?moved=1';
-    operation.resolve({ ok: true, maskedNumber });
+    operation.resolve({ ok: true, maskedNumber, otherSessionsEnded: 0 });
     await inert.completion;
     expect(html(unset)).not.toContain(maskedNumber);
     expect(html(unset)).not.toContain('security.phone.saved');
 
     browser.location.href = href;
-    inert.confirm.mockResolvedValue({ ok: false, error: 'Fixture refusal.' });
+    expect(html(unset)).toContain('security.phone.confirmUnconfirmed');
     click('security.phone.confirm', unset);
+    expect(inert.confirm).toHaveBeenCalledTimes(1);
+
+    // Re-entering the panel starts a fresh confirmed request rather than replaying an old action.
+    inert.slots.length = 0;
+    inert.confirm.mockResolvedValue({ ok: false, error: 'Fixture refusal.' });
+    await confirmFrom();
     await inert.completion;
     expect(html(unset)).toContain('Fixture refusal.');
     expect(html(unset)).not.toContain('data-testid="phone-number"');
 
-    inert.confirm.mockResolvedValue({ ok: true });
+    inert.confirm.mockResolvedValue({ ok: true, otherSessionsEnded: 0 });
     click('security.phone.confirm', unset);
     await inert.completion;
     expect(html(unset)).toContain('security.phone.saved');
     expect(html(unset)).not.toContain('data-testid="phone-number"');
+  });
+
+  it('freezes the dispatched phone and password and ignores duplicate send clicks', async () => {
+    const operation = deferred();
+    inert.request.mockReturnValue(operation.result);
+    click('security.phone.add', unset);
+    fill('phone-number', '+919876543210', unset);
+    fill('phone-password', 'fixture-password', unset);
+    click('security.sendCode', unset);
+    fill('phone-number', '+919876543211', unset);
+    fill('phone-password', 'other-password', unset);
+    click('security.sendCode', unset);
+    operation.resolve({ ok: true, changeId: null, notice: 'Synthetic uniform notice.' });
+    await inert.completion;
+    expect(inert.request).toHaveBeenCalledExactlyOnceWith(
+      '0195cbb9-ec7a-7501-b234-2ed90fd4c210',
+      { number: null, confirmWith: 'password' },
+      '+919876543210',
+      'fixture-password',
+    );
+    inert.confirm.mockResolvedValue({ ok: true, otherSessionsEnded: 0 });
+    fill('phone-code', '123456', unset);
+    click('security.phone.confirm', unset);
+    click('security.phone.confirm', unset);
+    await inert.completion;
+    expect(inert.confirm).toHaveBeenCalledExactlyOnceWith(
+      '0195cbb9-ec7a-7501-b234-2ed90fd4c210',
+      { number: null, confirmWith: 'password' },
+      null,
+      '+919876543210',
+      '123456',
+      'fixture-password',
+    );
+  });
+
+  it('does not turn a malformed completion into a saved number or retry the write', async () => {
+    inert.confirm.mockResolvedValue({ ok: true, maskedNumber });
+    await confirmFrom();
+    await inert.completion;
+    expect(html(unset)).toContain('security.phone.confirmUnconfirmed');
+    expect(html(unset)).not.toContain(maskedNumber);
+    click('security.phone.confirm', unset);
+    expect(inert.confirm).toHaveBeenCalledTimes(1);
   });
 });
