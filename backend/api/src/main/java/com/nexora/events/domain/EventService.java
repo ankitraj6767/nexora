@@ -20,6 +20,7 @@ import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.CursorKeys;
 import com.nexora.platform.pagination.Page;
 import com.nexora.platform.pagination.PageRequest;
 import com.nexora.platform.pagination.SignedCursor;
@@ -92,6 +93,9 @@ public class EventService implements EventAccess {
     private static final String ENDPOINT_MINE = "events.mine";
     private static final String ENDPOINT_ROSTER = "events.roster";
     private static final String ENDPOINT_INVITES = "events.invites";
+    /** Limit privacy work on a list dominated by withheld candidates. */
+    private static final int VISIBILITY_SCAN_BATCHES = 20;
+    private static final int VISIBILITY_SCAN_MIN_BATCH = 50;
 
     private final EventRepository events;
     private final EventAttendeeRepository attendees;
@@ -321,30 +325,15 @@ public class EventService implements EventAccess {
         String filterHash = SignedCursor.filterHash(ENDPOINT_DISCOVERY);
         Instant now = clock.instant();
 
-        Instant after = null;
-        UUID afterId = null;
         Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_DISCOVERY, filterHash);
-        if (decoded.isPresent()) {
-            after = decoded.get().sortKeyAsInstant();
-            afterId = decoded.get().lastId();
-        }
+        VisiblePage<EventEntity> page = scanVisible(size, boundary(decoded),
+                (after, fetch) -> events.findUpcoming(now,
+                        after == null ? null : after.at(), after == null ? null : after.id(), Limit.of(fetch)),
+                rows -> gate.visible(viewer, rows),
+                EventService::eventBoundary);
 
-        List<EventEntity> rows = events.findUpcoming(now, after, afterId, Limit.of(size + 1));
-        boolean more = rows.size() > size;
-        List<EventEntity> window = more ? rows.subList(0, size) : rows;
-
-        List<EventEntity> allowed = gate.visible(viewer, window);
-        List<EventView> items = projector.projectAll(viewer, allowed);
-
-        if (!more || window.isEmpty()) {
-            return Page.last(items);
-        }
-        // The cursor is built from the last *candidate*, not the last rendered item, so a page whose tail was
-        // entirely withheld still advances. Otherwise a viewer who has blocked a prolific host would ask for the
-        // same window forever.
-        EventEntity last = window.getLast();
-        return Page.of(items, cursors.encode(Cursor.ofInstant(last.getStartsAt(), last.getId(),
-                viewerId, ENDPOINT_DISCOVERY, filterHash, clock.instant())));
+        return Page.of(projector.projectAll(viewer, page.items()),
+                nextCursor(page.next(), viewerId, ENDPOINT_DISCOVERY, filterHash));
     }
 
     /** Events the caller hosts or has answered, most recent first. */
@@ -416,8 +405,8 @@ public class EventService implements EventAccess {
      * first" is the ordering somebody browsing events expects, and a date keyset is stable between pages where a
      * relevance score would not be. {@code upcoming=false} includes past events, newest first.
      *
-     * <p>The cursor comes from the last <em>candidate</em>, as in {@link #discover}, so a page whose tail was
-     * withheld still advances.
+     * <p>The continuation uses only the last visible result. Candidate-boundary keys stay inside the bounded
+     * visibility scan because a signed cursor does not conceal its payload.
      *
      * @throws NexoraException {@code VALIDATION_FAILED} for an over-long query, {@code INVALID_CURSOR} for a cursor
      *         issued to someone else or for a different query or {@code upcoming} value, {@code RATE_LIMITED} when
@@ -443,26 +432,24 @@ public class EventService implements EventAccess {
                 ? RateLimiter.accountKey("anonymous")
                 : RateLimiter.userKey(viewerId));
 
-        boolean first = decoded.isEmpty();
-        Instant afterAt = first ? Instant.EPOCH : decoded.get().sortKeyAsInstant();
-        String afterId = first ? "00000000-0000-0000-0000-000000000000" : decoded.get().lastId().toString();
         String viewerParam = viewerId == null ? null : viewerId.toString();
+        Instant now = clock.instant();
+        VisiblePage<EventEntity> page = scanVisible(size, boundary(decoded), (after, fetch) -> {
+            boolean first = after == null;
+            Instant afterAt = first ? Instant.EPOCH : after.at();
+            String afterId = first ? "00000000-0000-0000-0000-000000000000" : after.id().toString();
+            return parsed.upcoming()
+                    ? events.searchAscending(parsed.text(), parsed.contains(), viewerParam, true, now,
+                            first, afterAt, afterId, fetch)
+                    : events.searchDescending(parsed.text(), parsed.contains(), viewerParam,
+                            first, afterAt, afterId, fetch);
+        }, rows -> gate.visible(viewer, rows),
+                // These repository searches intentionally keyset on starts_at truncated to milliseconds.
+                row -> new ListBoundary(row.getStartsAt().truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
+                        row.getId()));
 
-        List<EventEntity> rows = parsed.upcoming()
-                ? events.searchAscending(parsed.text(), parsed.contains(), viewerParam, true, clock.instant(),
-                        first, afterAt, afterId, size + 1)
-                : events.searchDescending(parsed.text(), parsed.contains(), viewerParam,
-                        first, afterAt, afterId, size + 1);
-        boolean more = rows.size() > size;
-        List<EventEntity> window = more ? rows.subList(0, size) : rows;
-
-        List<EventView> items = projector.projectAll(viewer, gate.visible(viewer, window));
-        if (!more || window.isEmpty()) {
-            return Page.last(items);
-        }
-        EventEntity last = window.getLast();
-        return Page.of(items, cursors.encode(Cursor.ofInstant(last.getStartsAt(), last.getId(),
-                viewerId, EventSearchQuery.ENDPOINT, filterHash, clock.instant())));
+        return Page.of(projector.projectAll(viewer, page.items()),
+                nextCursor(page.next(), viewerId, EventSearchQuery.ENDPOINT, filterHash));
     }
 
     /**
@@ -492,23 +479,90 @@ public class EventService implements EventAccess {
                         RsvpStatus.NOT_GOING.name())
                 : List.of(status.name());
 
-        // Keyset on (updated_at, user_id) descending, one extra row to learn whether there is more. This used to read
-        // one capped page and return no cursor, so a host of an event with more than a hundred answers could never
-        // see the rest of the list.
-        List<EventAttendeeEntity> rows = decoded.isPresent()
-                ? attendees.findRosterAfter(eventId, statuses, decoded.get().sortKeyAsInstant(),
-                        decoded.get().lastId(), Limit.of(size + 1))
-                : attendees.findRoster(eventId, statuses, Limit.of(size + 1));
-        boolean more = rows.size() > size;
-        List<EventAttendeeEntity> window = more ? rows.subList(0, size) : rows;
-        List<EventAttendeeView> items = projector.projectRoster(actor, eventId, window);
-        if (!more || window.isEmpty()) {
-            return Page.last(items);
+        // Profile-gated projection can withhold attendees even for a legitimate manager.
+        VisiblePage<EventAttendeeView> page = scanVisible(size, boundary(decoded),
+                (after, fetch) -> after == null
+                        ? attendees.findRoster(eventId, statuses, Limit.of(fetch))
+                        : attendees.findRosterAfter(eventId, statuses, after.at(), after.id(), Limit.of(fetch)),
+                rows -> projector.projectRoster(actor, eventId, rows),
+                row -> new ListBoundary(row.getUpdatedAt(), row.getUserId()),
+                view -> new ListBoundary(view.respondedAt(), view.userId()));
+
+        return Page.of(page.items(), nextCursor(page.next(), actor.userId(), ENDPOINT_ROSTER, filterHash));
+    }
+
+    // ------------------------------------------------------------------ viewer-safe pagination
+
+    private record ListBoundary(Instant at, UUID id) {
+    }
+
+    private record VisiblePage<T>(List<T> items, ListBoundary next) {
+    }
+
+    private static ListBoundary eventBoundary(EventEntity event) {
+        return new ListBoundary(event.getStartsAt(), event.getId());
+    }
+
+    /** Accept pre-existing millisecond cursors, and retain full precision in newly issued ones. */
+    private static ListBoundary boundary(Optional<Cursor> decoded) {
+        return decoded.map(cursor -> {
+            Instant at;
+            try {
+                at = Instant.ofEpochMilli(Long.parseLong(cursor.sortKey()));
+            } catch (NumberFormatException oldFormatDidNotMatch) {
+                at = CursorKeys.instant(cursor.sortKey());
+            }
+            return new ListBoundary(at, cursor.lastId());
+        }).orElse(null);
+    }
+
+    private String nextCursor(ListBoundary next, UUID viewerId, String endpoint, String filterHash) {
+        return next == null ? null : cursors.encode(new Cursor(next.at().toString(), next.id(),
+                viewerId, endpoint, filterHash, clock.instant()));
+    }
+
+    private static <T> VisiblePage<T> scanVisible(int size, ListBoundary after,
+            java.util.function.BiFunction<ListBoundary, Integer, List<T>> fetch,
+            java.util.function.Function<List<T>, List<T>> visibility,
+            java.util.function.Function<T, ListBoundary> key) {
+        return scanVisible(size, after, fetch, visibility, key, key);
+    }
+
+    /**
+     * Scan candidates privately in bounded batches, preserving repository order. Return only the next
+     * visible boundary (never an inaccessible candidate's UUID or time, even in a signed cursor).
+     * A page may be short at the work bound. If the whole bounded scan is withheld, return terminal empty
+     * rather than reveal a concealed boundary. A continuation on a short nonempty page can safely resume.
+     */
+    private static <S, T> VisiblePage<T> scanVisible(int size, ListBoundary after,
+            java.util.function.BiFunction<ListBoundary, Integer, List<S>> fetch,
+            java.util.function.Function<List<S>, List<T>> visibility,
+            java.util.function.Function<S, ListBoundary> candidateKey,
+            java.util.function.Function<T, ListBoundary> visibleKey) {
+        int fetchSize = Math.max(VISIBILITY_SCAN_MIN_BATCH, size + 1);
+        List<T> visible = new ArrayList<>(size + 1);
+        boolean exhausted = false;
+        for (int batch = 0; batch < VISIBILITY_SCAN_BATCHES; batch++) {
+            List<S> rows = fetch.apply(after, fetchSize);
+            if (rows.isEmpty()) {
+                exhausted = true;
+                break;
+            }
+            for (T item : visibility.apply(rows)) {
+                visible.add(item);
+                if (visible.size() > size) {
+                    List<T> page = List.copyOf(visible.subList(0, size));
+                    return new VisiblePage<>(page, visibleKey.apply(page.getLast()));
+                }
+            }
+            if (rows.size() < fetchSize) {
+                exhausted = true;
+                break;
+            }
+            after = candidateKey.apply(rows.getLast());
         }
-        // From the last candidate, not the last rendered row, so a page whose tail did not resolve still advances.
-        EventAttendeeEntity last = window.getLast();
-        return Page.of(items, cursors.encode(Cursor.ofInstant(last.getUpdatedAt(), last.getUserId(),
-                actor.userId(), ENDPOINT_ROSTER, filterHash, clock.instant())));
+        return new VisiblePage<>(List.copyOf(visible),
+                exhausted || visible.isEmpty() ? null : visibleKey.apply(visible.getLast()));
     }
 
     // ------------------------------------------------------------------ update

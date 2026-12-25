@@ -126,8 +126,8 @@ public class EventGate {
      * Filters a page of events to what this viewer may see, in a fixed number of queries.
      *
      * <p>The batch loads are hoisted per <em>host</em>, so a discovery page of thirty events by twenty hosts costs
-     * twenty relationships rather than thirty. The invite and container checks are batched separately: invites in
-     * one query over the whole page, containers once per distinct community.
+     * twenty relationships rather than thirty. The invite and co-host checks each use one query over the whole page; containers are resolved once per
+     * distinct community.
      *
      * <p>Denied events are dropped rather than throwing. One private event in a list must not fail the page.
      */
@@ -139,9 +139,11 @@ public class EventGate {
         UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
 
         Set<UUID> invited = new HashSet<>();
+        Set<UUID> cohosted = new HashSet<>();
         if (viewerId != null) {
-            invited.addAll(invites.findInvitedAmong(viewerId,
-                    events.stream().map(EventEntity::getId).toList()));
+            List<UUID> eventIds = events.stream().map(EventEntity::getId).toList();
+            invited.addAll(invites.findInvitedAmong(viewerId, eventIds));
+            cohosted.addAll(cohosts.findCohostedAmong(viewerId, eventIds));
         }
 
         // Per community, resolved once. A page of events touches a handful of communities at most.
@@ -161,7 +163,7 @@ public class EventGate {
 
         List<EventEntity> allowed = new ArrayList<>(events.size());
         for (EventEntity event : events) {
-            if (viewerId != null && canManage(viewerId, event)) {
+            if (viewerId != null && (viewerId.equals(event.getHostId()) || cohosted.contains(event.getId()))) {
                 allowed.add(event);
                 continue;
             }

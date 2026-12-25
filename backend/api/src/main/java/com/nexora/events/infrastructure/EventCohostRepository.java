@@ -26,6 +26,11 @@ public interface EventCohostRepository
     @Query("SELECT c FROM EventCohostEntity c WHERE c.eventId IN :eventIds")
     List<EventCohostEntity> findForEvents(@Param("eventIds") Collection<UUID> eventIds);
 
+    /** Which candidates this viewer co-hosts. The reader gate needs membership, not every co-host identity. */
+    @Query("SELECT c.eventId FROM EventCohostEntity c WHERE c.userId = :userId AND c.eventId IN :eventIds")
+    List<UUID> findCohostedAmong(@Param("userId") UUID userId,
+                                @Param("eventIds") Collection<UUID> eventIds);
+
     @Query("SELECT c FROM EventCohostEntity c WHERE c.eventId = :eventId AND c.userId = :userId")
     java.util.Optional<EventCohostEntity> find(@Param("eventId") UUID eventId,
                                                @Param("userId") UUID userId);
