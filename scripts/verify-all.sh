@@ -62,13 +62,14 @@ fi
 
 declare -a names=() results=() counts=()
 overall=0
+unreported_counts=0
 
 run() {
   local name="$1"; shift
   local out="/tmp/nexora-verify-${name}.log"
+  local summary
   printf '%-24s ' "$name"
   if "$@" >"$out" 2>&1; then
-    local summary
     # Schema/route inventory checks report an exit verdict, not assertion counts.
     # Every smoke suite reports exactly one canonical counter line; a clean exit
     # without evidence, a zero-test pass, or nonzero failures is not a pass.
@@ -80,6 +81,7 @@ run() {
         printf '%sFAIL%s  missing or invalid passing assertion summary; see %s\n' "$RED" "$RESET" "$out"
         names+=("$name"); results+=(FAIL); counts+=("see $out")
         overall=1
+        unreported_counts=$((unreported_counts + 1))
         return
       fi
     fi
@@ -89,8 +91,26 @@ run() {
     printf '%sFAIL%s  see %s\n' "$RED" "$RESET" "$out"
     if [[ "${NEXORA_VERIFY_STATUS_ONLY:-0}" != 1 ]]; then
       grep -E '^  FAIL' "$out" | head -8 | sed 's/^/    /'
+    elif [[ "$name" == discovery ]]; then
+      # Only fixed-format numeric source-line identifiers may leave the private log.
+      grep -aE '^NEXORA_ASSERTION_FAILURE: discovery:[1-9][0-9]{0,4}$' "$out" \
+        | head -20 | sed 's/^/    /' || true
     fi
-    names+=("$name"); results+=(FAIL); counts+=("see $out")
+    names+=("$name"); results+=(FAIL)
+    if [[ "$name" == schema || "$name" == routes ]]; then
+      counts+=("see $out")
+    else
+      summary="$(grep -aE '^passed:' "$out" || true)"
+      # Never manufacture failed counts from a nonzero exit. Count only a single
+      # canonical numeric result with actual reported failures; otherwise mark
+      # the aggregate incomplete. The exit verdict stays FAIL in either case.
+      if [[ "$summary" =~ ^passed:\ (0|[1-9][0-9]{0,8})\ +failed:\ [1-9][0-9]{0,8}$ ]]; then
+        counts+=("$summary")
+      else
+        counts+=("see $out")
+        unreported_counts=$((unreported_counts + 1))
+      fi
+    fi
     overall=1
   fi
 }
@@ -275,6 +295,10 @@ done
 echo "----------------------------------------------"
 printf 'suites: %d   assertions passed: %d   failed: %d\n' \
     "${#names[@]}" "$total_pass" "$total_fail"
+
+if [[ "$unreported_counts" -gt 0 ]]; then
+  printf 'suites with unreported assertion counts: %d\n' "$unreported_counts"
+fi
 
 if [[ "$overall" -eq 0 ]]; then
   printf '%sAll suites passed.%s\n' "$GREEN" "$RESET"

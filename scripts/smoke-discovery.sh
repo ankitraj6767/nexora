@@ -41,6 +41,10 @@ pass=0
 fail=0
 failures=()
 
+# Stable source-line marker for CI status-only reporting. Never include fixture values,
+# request bodies, credentials or arbitrary labels in this machine-readable evidence.
+failure_line() { printf 'NEXORA_ASSERTION_FAILURE: discovery:%d\n' "$1"; }
+
 check() {
   local label="$1" expected="$2" actual="$3" body="${4:-}"
   if [[ "$actual" == "$expected" ]]; then
@@ -51,11 +55,17 @@ check() {
     [[ -n "$body" ]] && printf '        body: %s\n' "${body:0:280}"
     fail=$((fail + 1))
     failures+=("$label (expected $expected, got $actual)")
+    failure_line "${BASH_LINENO[0]}"
   fi
 }
 
 ok() { printf '  ok    %s\n' "$1"; pass=$((pass + 1)); }
-bad() { printf '  FAIL  %s\n' "$1"; fail=$((fail + 1)); failures+=("$1"); }
+bad() {
+  printf '  FAIL  %s\n' "$1"
+  fail=$((fail + 1))
+  failures+=("$1")
+  failure_line "${BASH_LINENO[0]}"
+}
 
 json() {
   python3 -c "import json,sys
@@ -161,7 +171,7 @@ printf '  base     %s\n' "$BASE"
 printf '  postgres %s\n' "$(nexora_pg_describe)"
 printf '  redis    %s\n\n' "$(nexora_redis_describe)"
 
-nexora_pg_isready || { echo "postgres unreachable"; exit 1; }
+nexora_pg_isready || { failure_line "$LINENO"; echo "postgres unreachable"; exit 1; }
 
 # ---------------------------------------------------------------- accounts
 
@@ -170,8 +180,8 @@ printf '\033[33mAccounts\033[0m\n'
 AUTHOR_HANDLE="dscaut${SUFFIX}"
 VIEWER_HANDLE="dscvwr${SUFFIX}"
 
-AUTHOR_TOKEN="$(register_account "$AUTHOR_HANDLE" "${AUTHOR_HANDLE}@discovery.test")" || exit 1
-VIEWER_TOKEN="$(register_account "$VIEWER_HANDLE" "${VIEWER_HANDLE}@discovery.test")" || exit 1
+AUTHOR_TOKEN="$(register_account "$AUTHOR_HANDLE" "${AUTHOR_HANDLE}@discovery.test")" || { failure_line "$LINENO"; exit 1; }
+VIEWER_TOKEN="$(register_account "$VIEWER_HANDLE" "${VIEWER_HANDLE}@discovery.test")" || { failure_line "$LINENO"; exit 1; }
 ok "two accounts registered and verified"
 
 for pair in "AUTHOR:$AUTHOR_TOKEN" "VIEWER:$VIEWER_TOKEN"; do
@@ -179,7 +189,7 @@ for pair in "AUTHOR:$AUTHOR_TOKEN" "VIEWER:$VIEWER_TOKEN"; do
   request GET /api/v1/users/me "" "$token" >/dev/null
   declare "${name}_ID=$(json userId <<<"$(body)")"
 done
-[[ -n "$AUTHOR_ID" && -n "$VIEWER_ID" ]] || { echo "could not resolve user ids"; exit 1; }
+[[ -n "$AUTHOR_ID" && -n "$VIEWER_ID" ]] || { failure_line "$LINENO"; echo "could not resolve user ids"; exit 1; }
 ok "user ids resolved"
 
 # ---------------------------------------------------------------- trending
