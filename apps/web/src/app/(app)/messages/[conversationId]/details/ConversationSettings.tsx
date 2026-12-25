@@ -1,8 +1,13 @@
 'use client';
 
-import { useRef, useState, useTransition, type KeyboardEvent } from 'react';
-import { useRouter } from 'next/navigation';
-import { leaveConversation, setMuted, setNotificationLevel } from '../../messaging-actions';
+import { useEffect, useRef, useState, useTransition, type KeyboardEvent } from 'react';
+import {
+  leaveConversation,
+  setMuted,
+  setNotificationLevel,
+  readConversationSettings,
+  type ConversationMuteDuration,
+} from '../../messaging-actions';
 import { absoluteTime } from '@/lib/format';
 import { useT } from '@/i18n/client';
 import { GroupReceiptLink } from './GroupReceiptLink';
@@ -18,6 +23,13 @@ const LEVELS: readonly {
   { value: 'NONE', label: 'messages.levelNone', hint: 'messages.levelNoneHint' },
 ];
 
+const MUTE_DURATIONS: readonly { value: ConversationMuteDuration; label: MessageKey }[] = [
+  { value: 'HOUR', label: 'messages.muteOneHour' },
+  { value: 'DAY', label: 'messages.muteOneDay' },
+  { value: 'WEEK', label: 'messages.muteOneWeek' },
+];
+type MuteState = { muted: boolean; mutedUntil: string | null };
+type Receipt<T> = { source: string; handoffSource: string; value: T };
 /**
  * Per-member settings: mute, notification level, leave.
  *
@@ -37,6 +49,7 @@ const LEVELS: readonly {
  */
 export function ConversationSettings({
   conversationId,
+  viewerId,
   muted,
   mutedUntil,
   notificationLevel,
@@ -45,6 +58,7 @@ export function ConversationSettings({
   otherCount,
 }: {
   conversationId: string;
+  viewerId: string;
   muted: boolean;
   mutedUntil?: string;
   notificationLevel: 'ALL' | 'MENTIONS' | 'NONE';
@@ -57,20 +71,154 @@ export function ConversationSettings({
   const [confirmingLeave, setConfirmingLeave] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
   const levelInFlight = useRef(false);
+  const muteInFlight = useRef(false);
+  const muteVersion = useRef(0);
   const leaveStarted = useRef(false);
   const [leaveDecision, setLeaveDecision] = useState<'confirmed' | 'unknown' | null>(null);
+  const [scopeChanged, setScopeChanged] = useState(false);
+  const [levelReview, setLevelReview] = useState(false);
+  const [muteReview, setMuteReview] = useState(false);
+  const [choosingMute, setChoosingMute] = useState(false);
+  const [levelReceipt, setLevelReceipt] = useState<Receipt<
+    (typeof LEVELS)[number]['value']
+  > | null>(null);
+  const [muteReceipt, setMuteReceipt] = useState<Receipt<MuteState> | null>(null);
   const inboxHref = '/messages';
+  const detailsHref = `/messages/${encodeURIComponent(conversationId)}/details`;
+  const levelKey = (value: (typeof LEVELS)[number]['value']) =>
+    JSON.stringify([viewerId, conversationId, value]);
+  const muteKey = (value: MuteState) =>
+    JSON.stringify([viewerId, conversationId, value.muted, value.mutedUntil]);
+  const levelSource = levelKey(notificationLevel);
+  const serverMute = { muted, mutedUntil: mutedUntil ?? null };
+  const muteSource = muteKey(serverMute);
+  const currentLevelReceipt =
+    levelReceipt &&
+    (levelReceipt.source === levelSource || levelReceipt.handoffSource === levelSource)
+      ? levelReceipt
+      : null;
+  const currentMuteReceipt =
+    muteReceipt && (muteReceipt.source === muteSource || muteReceipt.handoffSource === muteSource)
+      ? muteReceipt
+      : null;
+  if (levelReceipt && !currentLevelReceipt) setLevelReceipt(null);
+  if (muteReceipt && !currentMuteReceipt) setMuteReceipt(null);
+  const shownLevel = currentLevelReceipt?.value ?? notificationLevel;
+  const shownMute = currentMuteReceipt?.value ?? serverMute;
+  const shownMuteKey = muteKey(shownMute);
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>) {
+  // Only a read of the server's current participant projection can confirm expiry. Do not
+  // flip a muted flag from a browser's potentially skewed clock or repeat a PATCH.
+  useEffect(() => {
+    if (
+      !shownMute.muted ||
+      !shownMute.mutedUntil ||
+      isPending ||
+      muteReview ||
+      scopeChanged ||
+      leaveDecision
+    )
+      return;
+    const expiresAt = Date.parse(shownMute.mutedUntil);
+    if (!Number.isFinite(expiresAt)) return;
+    const version = muteVersion.current;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let skewChecks = 0;
+    const stillCurrent = () =>
+      !cancelled && muteVersion.current === version && !muteInFlight.current;
+    function schedule(delay: number) {
+      timer = setTimeout(() => void reconcile(), Math.min(2147483647, Math.max(0, delay)));
+    }
+    async function reconcile() {
+      if (!stillCurrent()) return;
+      try {
+        const result = await readConversationSettings(conversationId, viewerId);
+        if (!stillCurrent()) return;
+        if (result.code === 'DRAFT_SCOPE_CHANGED') {
+          setScopeChanged(true);
+          return;
+        }
+        if (
+          !result.ok ||
+          typeof result.muted !== 'boolean' ||
+          (result.muted && typeof result.mutedUntil !== 'string')
+        ) {
+          setMuteReview(true);
+          return;
+        }
+        const value = { muted: result.muted, mutedUntil: result.mutedUntil ?? null };
+        setMuteReceipt({ source: muteSource, handoffSource: shownMuteKey, value });
+        if (value.muted && value.mutedUntil === shownMute.mutedUntil) {
+          const nextDelay = expiresAt - Date.now();
+          if (nextDelay > 0) schedule(nextDelay + 250);
+          else if (skewChecks++ === 0) schedule(30000);
+          else setMuteReview(true);
+        }
+      } catch {
+        if (stillCurrent()) setMuteReview(true);
+      }
+    }
+    schedule(expiresAt - Date.now() + 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    conversationId,
+    viewerId,
+    muteSource,
+    shownMuteKey,
+    shownMute.muted,
+    shownMute.mutedUntil,
+    isPending,
+    muteReview,
+    scopeChanged,
+    leaveDecision,
+  ]);
+
+  function chooseMute(duration: ConversationMuteDuration | null) {
+    if (isPending || muteInFlight.current || muteReview || scopeChanged) return;
+    muteInFlight.current = true;
+    muteVersion.current += 1;
     setError(null);
     startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        router.refresh();
-      } else {
+      let unknown = false;
+      try {
+        const result = await setMuted(conversationId, duration, viewerId);
+        if (result.code === 'DRAFT_SCOPE_CHANGED') {
+          setScopeChanged(true);
+          return;
+        }
+        if (
+          result.ok &&
+          typeof result.muted === 'boolean' &&
+          (duration === null
+            ? result.muted === false && result.mutedUntil == null
+            : result.muted === true && typeof result.mutedUntil === 'string')
+        ) {
+          setMuteReceipt({
+            source: muteSource,
+            handoffSource: shownMuteKey,
+            value: { muted: result.muted, mutedUntil: result.mutedUntil ?? null },
+          });
+          setChoosingMute(false);
+          return;
+        }
+        if (result.ok || result.code === 'CONVERSATION_SETTING_UNCONFIRMED') {
+          unknown = true;
+          setMuteReview(true);
+          setChoosingMute(false);
+          return;
+        }
         setError(result.error ?? t('messages.actionFailed'));
+      } catch {
+        unknown = true;
+        setMuteReview(true);
+        setChoosingMute(false);
+      } finally {
+        if (!unknown) muteInFlight.current = false;
       }
     });
   }
@@ -99,14 +247,38 @@ export function ConversationSettings({
   }
 
   function chooseLevel(level: (typeof LEVELS)[number]['value']) {
-    if (isPending || levelInFlight.current || level === notificationLevel) return;
-    // Pointer and keyboard handlers can both fire before the pending state renders.
+    if (isPending || levelInFlight.current || levelReview || scopeChanged || level === shownLevel)
+      return;
+    // Pointer and keyboard handlers can both fire before pending renders. Do not replay a doubtful write.
     levelInFlight.current = true;
-    run(async () => {
+    setError(null);
+    startTransition(async () => {
+      let unknown = false;
       try {
-        return await setNotificationLevel(conversationId, level);
+        const result = await setNotificationLevel(conversationId, level, viewerId);
+        if (result.code === 'DRAFT_SCOPE_CHANGED') {
+          setScopeChanged(true);
+          return;
+        }
+        if (result.ok && result.notificationLevel === level) {
+          setLevelReceipt({
+            source: levelSource,
+            handoffSource: levelKey(shownLevel),
+            value: level,
+          });
+          return;
+        }
+        if (result.ok || result.code === 'CONVERSATION_SETTING_UNCONFIRMED') {
+          unknown = true;
+          setLevelReview(true);
+          return;
+        }
+        setError(result.error ?? t('messages.actionFailed'));
+      } catch {
+        unknown = true;
+        setLevelReview(true);
       } finally {
-        levelInFlight.current = false;
+        if (!unknown) levelInFlight.current = false;
       }
     });
   }
@@ -122,7 +294,7 @@ export function ConversationSettings({
     if (delta === 0) return;
 
     event.preventDefault();
-    if (event.repeat || isPending || levelInFlight.current) return;
+    if (event.repeat || isPending || levelInFlight.current || levelReview || scopeChanged) return;
     const next = (index + delta + LEVELS.length) % LEVELS.length;
     const target = event.currentTarget
       .closest('[role="radiogroup"]')
@@ -133,6 +305,22 @@ export function ConversationSettings({
     chooseLevel(option.value);
   }
 
+  if (scopeChanged)
+    return (
+      <section aria-labelledby="settings-heading" className="nx-card space-y-8 p-16">
+        <h2 id="settings-heading" className="text-base font-semibold text-text">
+          {t('messages.yourSettings')}
+        </h2>
+        <p role="alert" className="text-xs text-danger">
+          {t('messages.settingsAccountChanged')}
+        </p>
+        <GroupReceiptLink
+          href={detailsHref}
+          label={t('messages.reloadConversationSettings')}
+          auto={false}
+        />
+      </section>
+    );
   if (leaveDecision)
     return (
       <section aria-labelledby="settings-heading" className="nx-card space-y-8 p-16">
@@ -160,37 +348,70 @@ export function ConversationSettings({
 
       <div className="nx-card divide-y divide-border">
         {/* ----------------------------------------------------------- mute */}
-        <div className="flex items-center gap-12 p-16">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium text-text">{t('messages.mute')}</p>
-            <p className="mt-2 text-xs text-text-muted">
-              {t('messages.muteHint')}
-              {muted && mutedUntil ? (
-                <>
-                  {' '}
-                  {t('messages.mutedUntilPrefix')}{' '}
-                  <time dateTime={mutedUntil} title={absoluteTime(mutedUntil)}>
-                    {absoluteTime(mutedUntil)}
-                  </time>
-                  {t('messages.mutedUntilSuffix')}
-                </>
-              ) : null}
-            </p>
+        <div className="space-y-8 p-16">
+          <div className="flex flex-wrap items-center gap-12">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-text">{t('messages.mute')}</p>
+              <p className="mt-2 text-xs text-text-muted">
+                {t('messages.muteHint')}
+                {shownMute.muted && shownMute.mutedUntil ? (
+                  <>
+                    {' '}
+                    {t('messages.mutedUntilPrefix')}{' '}
+                    <time
+                      dateTime={shownMute.mutedUntil}
+                      title={absoluteTime(shownMute.mutedUntil)}
+                    >
+                      {absoluteTime(shownMute.mutedUntil)}
+                    </time>
+                    {t('messages.mutedUntilSuffix')}
+                  </>
+                ) : null}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-pressed={shownMute.muted}
+              aria-expanded={shownMute.muted ? undefined : choosingMute}
+              onClick={() => (shownMute.muted ? chooseMute(null) : setChoosingMute(!choosingMute))}
+              disabled={isPending || muteReview}
+              className={shownMute.muted ? 'nx-btn-primary shrink-0' : 'nx-btn-secondary shrink-0'}
+            >
+              {shownMute.muted ? t('messages.unmuteConversation') : t('messages.mute')}
+            </button>
           </div>
-          {/*
-            A button with aria-pressed rather than a checkbox. The action is a request that can fail, and a
-            checkbox that visually toggles before the server agrees would misreport the state. aria-pressed
-            gives a screen reader the on/off state without pretending to be a form control.
-          */}
-          <button
-            type="button"
-            aria-pressed={muted}
-            onClick={() => run(() => setMuted(conversationId, !muted))}
-            disabled={isPending}
-            className={muted ? 'nx-btn-primary shrink-0' : 'nx-btn-secondary shrink-0'}
-          >
-            {isPending ? t('common.saving') : muted ? t('messages.muted') : t('messages.mute')}
-          </button>
+          {!shownMute.muted && choosingMute && !muteReview ? (
+            <div
+              role="group"
+              aria-label={t('messages.muteDuration')}
+              className="flex flex-wrap gap-8"
+            >
+              <p className="w-full text-xs text-text-muted">{t('messages.muteDuration')}</p>
+              {MUTE_DURATIONS.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => chooseMute(option.value)}
+                  className="nx-btn-secondary px-12"
+                >
+                  {t(option.label)}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {muteReview ? (
+            <div className="space-y-8">
+              <p role="alert" className="text-xs text-danger">
+                {t('messages.muteUnconfirmed')}
+              </p>
+              <GroupReceiptLink
+                href={detailsHref}
+                label={t('messages.reloadConversationSettings')}
+                auto={false}
+              />
+            </div>
+          ) : null}
         </div>
 
         {/* ----------------------------------------------------------- notification level */}
@@ -212,14 +433,14 @@ export function ConversationSettings({
             className="flex flex-wrap gap-8"
           >
             {LEVELS.map((option, index) => {
-              const isActive = notificationLevel === option.value;
+              const isActive = shownLevel === option.value;
               return (
                 <button
                   key={option.value}
                   type="button"
                   role="radio"
                   aria-checked={isActive}
-                  aria-disabled={isPending}
+                  aria-disabled={isPending || levelReview}
                   tabIndex={isActive ? 0 : -1}
                   onClick={() => chooseLevel(option.value)}
                   onKeyDown={(event) => onLevelKeyDown(event, index)}
@@ -241,8 +462,20 @@ export function ConversationSettings({
             delivery path in this client, and the server's notification pipeline decides what a level means
             — so rather than describe behaviour this UI cannot verify, it says where the authority is.
           */}
-          {notificationLevel === 'MENTIONS' ? (
+          {shownLevel === 'MENTIONS' ? (
             <p className="text-2xs text-text-subtle">{t('messages.mentionsNote')}</p>
+          ) : null}
+          {levelReview ? (
+            <div className="space-y-8">
+              <p role="alert" className="text-xs text-danger">
+                {t('messages.levelUnconfirmed')}
+              </p>
+              <GroupReceiptLink
+                href={detailsHref}
+                label={t('messages.reloadConversationSettings')}
+                auto={false}
+              />
+            </div>
           ) : null}
         </div>
 

@@ -99,6 +99,7 @@ function mount(component: Component, props: Record<string, unknown>) {
       leaveConversation,
       setMuted: vi.fn(),
       setNotificationLevel: vi.fn(),
+      readConversationSettings: vi.fn(),
     },
     './GroupReceiptLink': { GroupReceiptLink: GroupReceiptFixture },
     '../../../Avatar': { Avatar: AvatarFixture },

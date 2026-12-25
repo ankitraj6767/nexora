@@ -281,6 +281,8 @@ export default async function ConversationDetailsPage({
       {/* ------------------------------------------------------------- settings */}
 
       <ConversationSettings
+        key={JSON.stringify([viewerId, conversation.id])}
+        viewerId={viewerId}
         conversationId={conversation.id}
         muted={conversation.muted}
         mutedUntil={conversation.mutedUntil}

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 type Settings = typeof import('./ConversationSettings').ConversationSettings;
 type Level = Parameters<Settings>[0]['notificationLevel'];
-type ActionResult = { ok: boolean; error?: string };
+type ActionResult = { ok: boolean; error?: string; code?: string; notificationLevel?: Level };
 type KeyEvent = {
   key: string;
   currentTarget: {
@@ -58,9 +58,9 @@ function setup() {
   let slotIndex = 0;
   let pending: Promise<void> | undefined;
   const refresh = vi.fn();
-  const setNotificationLevel = vi.fn<(room: string, level: Level) => Promise<ActionResult>>(() =>
-    Promise.resolve({ ok: true }),
-  );
+  const setNotificationLevel = vi.fn<
+    (room: string, level: Level, viewer: string) => Promise<ActionResult>
+  >((_room, level) => Promise.resolve({ ok: true, notificationLevel: level }));
   const setMuted = vi.fn();
   const leaveConversation = vi.fn();
   const targets = Array.from({ length: 3 }, () => ({ focus: vi.fn() }));
@@ -81,6 +81,7 @@ function setup() {
         if (!(index in slots)) slots[index] = { current };
         return slots[index];
       },
+      useEffect: () => undefined,
       useTransition: () => [
         Boolean(pending),
         (action: () => Promise<void>) => {
@@ -95,7 +96,12 @@ function setup() {
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/lib/format': { absoluteTime: () => 'Not used by this fixture' },
     './GroupReceiptLink': { GroupReceiptLink: () => null },
-    '../../messaging-actions': { leaveConversation, setMuted, setNotificationLevel },
+    '../../messaging-actions': {
+      leaveConversation,
+      setMuted,
+      setNotificationLevel,
+      readConversationSettings: vi.fn(),
+    },
   };
   const compiled = {} as { ConversationSettings: Settings };
   load(compiled, (key) => {
@@ -116,6 +122,7 @@ function setup() {
       const nodes = elements(
         compiled.ConversationSettings({
           conversationId: 'fixture-room',
+          viewerId: 'fixture-viewer',
           muted: false,
           notificationLevel,
           isGroup: true,
@@ -160,6 +167,7 @@ describe('conversation notification level keyboard controls', () => {
     expect(fixture.setNotificationLevel).toHaveBeenCalledExactlyOnceWith(
       'fixture-room',
       'MENTIONS',
+      'fixture-viewer',
     );
     expect(fixture.render('ALL').radios.map((radio) => radio['aria-checked'])).toEqual([
       true,
@@ -167,7 +175,12 @@ describe('conversation notification level keyboard controls', () => {
       false,
     ]);
     await fixture.settle();
-    expect(fixture.refresh).toHaveBeenCalledOnce();
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    expect(fixture.render('ALL').radios.map((radio) => radio['aria-checked'])).toEqual([
+      false,
+      true,
+      false,
+    ]);
     expect(fixture.render('MENTIONS').radios.map((radio) => radio['aria-checked'])).toEqual([
       false,
       true,
@@ -196,9 +209,9 @@ describe('conversation notification level keyboard controls', () => {
     await fixture.settle();
     expect(fixture.targets[1]?.focus).toHaveBeenCalledOnce();
     expect(fixture.setNotificationLevel.mock.calls).toEqual([
-      ['fixture-room', 'ALL'],
-      ['fixture-room', 'NONE'],
-      ['fixture-room', 'MENTIONS'],
+      ['fixture-room', 'ALL', 'fixture-viewer'],
+      ['fixture-room', 'NONE', 'fixture-viewer'],
+      ['fixture-room', 'MENTIONS', 'fixture-viewer'],
     ]);
   });
 
@@ -214,7 +227,11 @@ describe('conversation notification level keyboard controls', () => {
     previous.radios[2]?.onClick?.();
     previous.press(0, 'ArrowDown');
     previous.radios[1]?.onClick?.();
-    expect(fixture.setNotificationLevel).toHaveBeenCalledExactlyOnceWith('fixture-room', 'NONE');
+    expect(fixture.setNotificationLevel).toHaveBeenCalledExactlyOnceWith(
+      'fixture-room',
+      'NONE',
+      'fixture-viewer',
+    );
     expect(fixture.render('ALL').radios.map((radio) => radio['aria-disabled'])).toEqual([
       true,
       true,
@@ -228,7 +245,11 @@ describe('conversation notification level keyboard controls', () => {
     expect(fixture.refresh).not.toHaveBeenCalled();
     refused.radios[1]?.onClick?.();
     await fixture.settle();
-    expect(fixture.setNotificationLevel).toHaveBeenLastCalledWith('fixture-room', 'MENTIONS');
+    expect(fixture.setNotificationLevel).toHaveBeenLastCalledWith(
+      'fixture-room',
+      'MENTIONS',
+      'fixture-viewer',
+    );
   });
 
   it('does not write when the existing selected option is intentionally clicked', () => {
@@ -236,4 +257,27 @@ describe('conversation notification level keyboard controls', () => {
     fixture.render('ALL').radios[0]?.onClick?.();
     expect(fixture.setNotificationLevel).not.toHaveBeenCalled();
   });
+});
+
+it('locks an ambiguous notification write without pre-confirming or replay; mute remains independent', async () => {
+  const fixture = setup();
+  fixture.setNotificationLevel.mockResolvedValueOnce({
+    ok: false,
+    code: 'CONVERSATION_SETTING_UNCONFIRMED',
+  });
+  const previous = fixture.render('ALL');
+  previous.radios[2]?.onClick?.();
+  await fixture.settle();
+  const reviewing = fixture.render('ALL');
+  expect(reviewing.radios.map((radio) => radio['aria-checked'])).toEqual([true, false, false]);
+  expect(reviewing.radios.map((radio) => radio['aria-disabled'])).toEqual([true, true, true]);
+  reviewing.radios[2]?.onClick?.();
+  reviewing.press(0, 'ArrowDown');
+  expect(fixture.setNotificationLevel).toHaveBeenCalledExactlyOnceWith(
+    'fixture-room',
+    'NONE',
+    'fixture-viewer',
+  );
+  expect(reviewing.error?.children).toBe('messages.levelUnconfirmed');
+  expect(fixture.setMuted).not.toHaveBeenCalled();
 });

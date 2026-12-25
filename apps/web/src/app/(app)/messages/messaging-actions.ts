@@ -12,6 +12,7 @@ import type {
 } from '@/lib/types';
 import type { ActionResult } from '../actions';
 import { messageDraftScope } from './new/message-draft-scope';
+import { canonicalInboxBefore } from '@/lib/inbox-navigation';
 
 /**
  * Messaging mutations.
@@ -498,51 +499,151 @@ export async function leaveConversation(conversationId: string): Promise<ActionR
 
 // ------------------------------------------------------------------ per-member settings
 
-/**
- * Mutes or unmutes.
- *
- * `until: null` unmutes, which is the server's contract rather than a separate endpoint. This client
- * mutes indefinitely by sending no instant at all; a duration picker would need a menu, and offering
- * "mute for 8 hours" without implementing the expiry would be a control that lies.
- */
-export async function setMuted(conversationId: string, muted: boolean): Promise<ActionResult> {
+export type ConversationMuteDuration = 'HOUR' | 'DAY' | 'WEEK';
+export type ConversationNotificationLevel = 'ALL' | 'MENTIONS' | 'NONE';
+const MUTE_DURATION_MS: Record<ConversationMuteDuration, number> = {
+  HOUR: 3600000,
+  DAY: 86400000,
+  WEEK: 604800000,
+};
+const SETTING_UNCONFIRMED = { ok: false, code: 'CONVERSATION_SETTING_UNCONFIRMED' } as const;
+
+function sameConversation(value: ConversationView | undefined, id: string): boolean {
+  return isMessageUuid(value?.id) && value.id.toLowerCase() === id.toLowerCase();
+}
+function sameInstant(value: unknown, expected: string): boolean {
+  const canonical = canonicalInboxBefore(value);
+  if (!canonical) return false;
+  const exactKey = (instant: string) =>
+    instant.replace(
+      /(?:\.(\d+))?Z$/,
+      (_match, fraction: string | undefined) => '.' + (fraction ?? '').padEnd(9, '0') + 'Z',
+    );
+  return exactKey(canonical) === exactKey(expected);
+}
+function ownMuteProjection(
+  conversation: ConversationView,
+): { muted: boolean; mutedUntil: string | null } | null {
+  if (
+    conversation.muted === false &&
+    (conversation.mutedUntil === undefined || conversation.mutedUntil === null)
+  ) {
+    return { muted: false, mutedUntil: null };
+  }
+  const until = canonicalInboxBefore(conversation.mutedUntil);
+  return conversation.muted === true && until ? { muted: true, mutedUntil: until } : null;
+}
+function isNotificationLevel(value: unknown): value is ConversationNotificationLevel {
+  return value === 'ALL' || value === 'MENTIONS' || value === 'NONE';
+}
+function settingFailure(error: unknown, fallback: string): ActionResult {
+  return error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 409
+    ? failure(error, fallback)
+    : SETTING_UNCONFIRMED;
+}
+
+/** Only the current participant's confirmed finite mute is returned. The server's Clock is
+ * authoritative on whether it is active; the client never calls a hard-coded date indefinite. */
+export async function setMuted(
+  conversationId: string,
+  duration: ConversationMuteDuration | null,
+  expectedViewerId: string,
+): Promise<ActionResult & { muted?: boolean; mutedUntil?: string | null }> {
+  if (
+    !isMessageUuid(conversationId) ||
+    (duration !== null &&
+      (typeof duration !== 'string' || !Object.hasOwn(MUTE_DURATION_MS, duration)))
+  )
+    return { ok: false };
+  const scope = await messageDraftScope(expectedViewerId);
+  if (scope !== 'current')
+    return {
+      ok: false,
+      code: scope === 'changed' ? 'DRAFT_SCOPE_CHANGED' : 'DRAFT_SCOPE_UNAVAILABLE',
+    };
+  const until =
+    duration === null ? null : new Date(Date.now() + MUTE_DURATION_MS[duration]).toISOString();
   try {
-    await api<ConversationView>(`/api/v1/conversations/${conversationId}/mute`, {
+    const result = await api<ConversationView>(`/api/v1/conversations/${conversationId}/mute`, {
       method: 'PATCH',
-      body: { until: muted ? MUTED_INDEFINITELY : null },
+      body: { until },
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    refresh(conversationId);
-    revalidatePath(`/messages/${conversationId}/details`);
-    return { ok: true };
+    if (!sameConversation(result, conversationId)) return SETTING_UNCONFIRMED;
+    const projection = ownMuteProjection(result);
+    if (
+      !projection ||
+      (until === null
+        ? projection.muted
+        : !projection.muted || !sameInstant(projection.mutedUntil, until))
+    ) {
+      return SETTING_UNCONFIRMED;
+    }
+    return { ok: true, ...projection };
   } catch (error) {
-    return failure(error, 'We could not change the mute setting.');
+    return settingFailure(error, 'We could not change the mute setting.');
   }
 }
 
-/**
- * How far ahead "muted indefinitely" reaches.
- *
- * The API models muting as an instant rather than a boolean, so "forever" has to be expressed as a
- * date. A fixed far-future constant is used rather than something computed from now, so the value is
- * inspectable in the database and obviously synthetic to anybody reading a row. Ten years is long
- * enough to be indefinite in practice and short enough to stay inside every date type in the stack.
- */
-const MUTED_INDEFINITELY = '2036-01-01T00:00:00Z';
-
 export async function setNotificationLevel(
   conversationId: string,
-  level: 'ALL' | 'MENTIONS' | 'NONE',
-): Promise<ActionResult> {
+  level: ConversationNotificationLevel,
+  expectedViewerId: string,
+): Promise<ActionResult & { notificationLevel?: ConversationNotificationLevel }> {
+  if (!isMessageUuid(conversationId) || !isNotificationLevel(level)) return { ok: false };
+  const scope = await messageDraftScope(expectedViewerId);
+  if (scope !== 'current')
+    return {
+      ok: false,
+      code: scope === 'changed' ? 'DRAFT_SCOPE_CHANGED' : 'DRAFT_SCOPE_UNAVAILABLE',
+    };
   try {
-    await api<ConversationView>(`/api/v1/conversations/${conversationId}/notification-level`, {
-      method: 'PATCH',
-      body: { level },
-    });
-    refresh(conversationId);
-    revalidatePath(`/messages/${conversationId}/details`);
-    return { ok: true };
+    const result = await api<ConversationView>(
+      `/api/v1/conversations/${conversationId}/notification-level`,
+      {
+        method: 'PATCH',
+        body: { level },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+      },
+    );
+    if (!sameConversation(result, conversationId) || result.notificationLevel !== level)
+      return SETTING_UNCONFIRMED;
+    return { ok: true, notificationLevel: level };
   } catch (error) {
-    return failure(error, 'We could not change the notification setting.');
+    return settingFailure(error, 'We could not change the notification setting.');
+  }
+}
+
+/** Read-only current-clock reconciliation at a finite mute's boundary, never a repeat PATCH. */
+export async function readConversationSettings(
+  conversationId: string,
+  expectedViewerId: string,
+): Promise<ActionResult & { muted?: boolean; mutedUntil?: string | null }> {
+  if (!isMessageUuid(conversationId)) return { ok: false };
+  const scope = await messageDraftScope(expectedViewerId);
+  if (scope !== 'current')
+    return {
+      ok: false,
+      code: scope === 'changed' ? 'DRAFT_SCOPE_CHANGED' : 'DRAFT_SCOPE_UNAVAILABLE',
+    };
+  try {
+    const result = await api<ConversationView>(`/api/v1/conversations/${conversationId}`, {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (!sameConversation(result, conversationId)) return SETTING_UNCONFIRMED;
+    const projection = ownMuteProjection(result);
+    return projection ? { ok: true, ...projection } : SETTING_UNCONFIRMED;
+  } catch (error) {
+    return settingFailure(error, 'We could not read the mute setting.');
   }
 }
 
