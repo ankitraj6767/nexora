@@ -3416,6 +3416,7 @@
     "password": {
       "mismatch": "The two new passwords do not match.",
       "error": "We could not change your password.",
+      "unconfirmed": "We couldn’t confirm your password change. Before trying again, reload settings and check that you can sign in.",
       "changed": "Password changed.",
       "changedEnded": {
         "one": "Password changed. {count} other device was signed out.",

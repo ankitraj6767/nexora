@@ -157,6 +157,24 @@ async function SecurityPanels({
   );
 }
 
+/** This independent owner read does not depend on any second-factor settings response. */
+async function PasswordSettings() {
+  const [t, viewer] = await Promise.all([getT(), getViewer().catch(() => null)]);
+  const binding =
+    viewer?.kind === 'signed-in' && typeof viewer.me.userId === 'string'
+      ? await currentPasskeyBinding(viewer.me.userId)
+      : null;
+  return binding && viewer?.kind === 'signed-in' && typeof viewer.me.userId === 'string' ? (
+    <PasswordPanel key={binding} userId={viewer.me.userId} binding={binding} />
+  ) : (
+    <Unavailable
+      title={t('auth.password')}
+      description={t('security.sectionLoadError')}
+      retry={t('common.retry')}
+    />
+  );
+}
+
 /**
  * A signed-in user responding to a security alert needs the device link and password change even
  * when a different settings service cannot respond. Those two actions have their own server gates.
@@ -195,7 +213,9 @@ export default async function SecuritySettingsPage({
           →
         </span>
       </Link>
-      <PasswordPanel />
+      <Suspense fallback={<p role="status">{t('security.loadingOtherSettings')}</p>}>
+        <PasswordSettings />
+      </Suspense>
       <Suspense fallback={<p role="status">{t('security.loadingOtherSettings')}</p>}>
         <SecurityPanels searchParams={searchParams} />
       </Suspense>

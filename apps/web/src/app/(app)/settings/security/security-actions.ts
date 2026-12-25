@@ -38,12 +38,21 @@ const PATH = '/settings/security';
 // ------------------------------------------------------------------ password
 
 export async function changePassword(
+  userId: string,
+  binding: string,
   currentPassword: string,
   newPassword: string,
 ): Promise<ActionResult & { otherSessionsEnded?: number }> {
-  if (!currentPassword || !newPassword) {
+  if (
+    typeof currentPassword !== 'string' ||
+    typeof newPassword !== 'string' ||
+    !currentPassword ||
+    !newPassword
+  ) {
     return { ok: false, error: 'Enter your current password and a new one.' };
   }
+  const scope = await verifyCurrentStepUpScope(userId, binding);
+  if (!scope.ok) return scope;
   const unconfirmed =
     'Could not confirm your password change. Check that you can sign in before trying again.';
   try {
@@ -71,15 +80,20 @@ export async function changePassword(
       otherSessionsEnded < 0 ||
       otherSessionsEnded > 2_147_483_647
     ) {
-      return { ok: false, error: unconfirmed };
+      return { ok: false, error: unconfirmed, code: 'PASSWORD_CHANGE_UNCONFIRMED' };
     }
     revalidatePath(PATH);
     return { ok: true, otherSessionsEnded };
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
       return failure(error, unconfirmed);
     }
-    return { ok: false, error: unconfirmed };
+    return { ok: false, error: unconfirmed, code: 'PASSWORD_CHANGE_UNCONFIRMED' };
   }
 }
 

@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { changePassword } from './security-actions';
 
+vi.mock('./step-up-actions', () => ({
+  verifyCurrentStepUpScope: vi.fn(() => Promise.resolve({ ok: true })),
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('@/lib/session', () => ({
@@ -15,9 +18,10 @@ vi.mock('@/lib/session', () => ({
 const fetchMock = vi.fn<typeof fetch>();
 const oldPassword = 'only-a-synthetic-old-value';
 const newPassword = 'only-a-synthetic-new-value';
-const submit = () => changePassword(oldPassword, newPassword);
+const submit = () => changePassword('fixture-owner', 'fixture-binding', oldPassword, newPassword);
 const unconfirmed = {
   ok: false,
+  code: 'PASSWORD_CHANGE_UNCONFIRMED',
   error: 'Could not confirm your password change. Check that you can sign in before trying again.',
 };
 
@@ -117,7 +121,9 @@ it('does not use a 401 to refresh and replay this password change', async () => 
 });
 
 it('does not send a write with an empty current password', async () => {
-  expect((await changePassword('', newPassword)).ok).toBe(false);
+  expect((await changePassword('fixture-owner', 'fixture-binding', '', newPassword)).ok).toBe(
+    false,
+  );
   expect(fetchMock).not.toHaveBeenCalled();
   expect(revalidatePath).not.toHaveBeenCalled();
 });

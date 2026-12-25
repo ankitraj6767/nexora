@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { changePassword } from './security-actions';
 import { useT } from '@/i18n/client';
 
@@ -11,7 +11,7 @@ import { useT } from '@/i18n/client';
  * Not optimistic. The server ends every other session on success and reports how many, and the message
  * says so — a user responding to a suspected takeover needs to know the intruder was signed out.
  */
-export function PasswordPanel() {
+export function PasswordPanel({ userId, binding }: { userId: string; binding: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState('');
@@ -20,6 +20,17 @@ export function PasswordPanel() {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const retired = useRef(false);
+  const active = useRef<{ href: string } | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      active.current = null;
+    };
+  }, [userId, binding]);
 
   const reset = () => {
     setCurrent('');
@@ -29,26 +40,68 @@ export function PasswordPanel() {
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (!mounted.current || active.current || retired.current) return;
     setError(null);
     setDone(null);
     if (next !== confirm) {
       setError(t('security.password.mismatch'));
       return;
     }
-    startTransition(async () => {
-      const result = await changePassword(current, next);
-      if (!result.ok) {
-        setError(result.error ?? t('security.password.error'));
-        return;
-      }
+    if (!current || !next) return;
+    const attempt = { href: window.location.href };
+    const oldPassword = current;
+    const newPassword = next;
+    active.current = attempt;
+    const isCurrent = () =>
+      mounted.current && active.current === attempt && window.location.href === attempt.href;
+    const uncertain = () => {
+      retired.current = true;
       reset();
+      setUnconfirmed(true);
       setOpen(false);
-      const ended = result.otherSessionsEnded ?? 0;
-      setDone(
-        ended > 0
-          ? t('security.password.changedEnded', { count: ended })
-          : t('security.password.changed'),
-      );
+    };
+    startTransition(async () => {
+      try {
+        const result = await changePassword(userId, binding, oldPassword, newPassword);
+        if (!isCurrent()) return;
+        if (!result.ok) {
+          if (
+            result.code &&
+            [
+              'INVALID_CREDENTIALS',
+              'VALIDATION_FAILED',
+              'PASSWORD_REUSED',
+              'PASSWORD_BREACHED',
+            ].includes(result.code)
+          ) {
+            setError(result.error ?? t('security.password.error'));
+          } else {
+            uncertain();
+          }
+          return;
+        }
+        const ended = result.otherSessionsEnded;
+        if (
+          typeof ended !== 'number' ||
+          !Number.isInteger(ended) ||
+          ended < 0 ||
+          ended > 2_147_483_647
+        ) {
+          uncertain();
+          return;
+        }
+        reset();
+        setOpen(false);
+        setDone(
+          ended > 0
+            ? t('security.password.changedEnded', { count: ended })
+            : t('security.password.changed'),
+        );
+      } catch {
+        if (isCurrent()) uncertain();
+      } finally {
+        if (active.current === attempt) active.current = null;
+      }
     });
   };
 
@@ -65,7 +118,18 @@ export function PasswordPanel() {
         </p>
       ) : null}
 
-      {!open ? (
+      {unconfirmed ? (
+        <div role="alert" className="mt-12 space-y-8 text-sm text-danger">
+          <p>{t('security.password.unconfirmed')}</p>
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            {t('security.totp.reloadSettings')}
+          </button>
+        </div>
+      ) : !open ? (
         <button type="button" className="nx-btn-secondary mt-12" onClick={() => setOpen(true)}>
           {t('security.password.change')}
         </button>
@@ -82,6 +146,7 @@ export function PasswordPanel() {
               value={current}
               onChange={(event) => setCurrent(event.target.value)}
               className="nx-input"
+              disabled={pending}
               required
             />
           </div>
@@ -98,6 +163,7 @@ export function PasswordPanel() {
               onChange={(event) => setNext(event.target.value)}
               className="nx-input"
               aria-describedby="new-password-hint"
+              disabled={pending}
               required
             />
             <p id="new-password-hint" className="mt-4 text-xs text-text-muted">
@@ -115,6 +181,7 @@ export function PasswordPanel() {
               value={confirm}
               onChange={(event) => setConfirm(event.target.value)}
               className="nx-input"
+              disabled={pending}
               required
             />
           </div>
