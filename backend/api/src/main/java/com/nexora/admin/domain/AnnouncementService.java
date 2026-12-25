@@ -120,7 +120,8 @@ public class AnnouncementService {
 
     @Transactional
     public StaffView update(NexoraPrincipal actor, UUID id, Draft patch) {
-        AnnouncementStore.Row existing = require(id);
+        AnnouncementStore.Row existing = store.findForUpdate(id)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         if (existing.withdrawnAt() != null) {
             throw new NexoraException(ErrorCode.CONFLICT, "A withdrawn announcement can't be edited.");
         }
@@ -135,9 +136,11 @@ public class AnnouncementService {
                 false,
                 patch.dismissible() != null ? patch.dismissible() : existing.dismissible());
         Draft valid = validate(merged, null);
-        store.update(new AnnouncementStore.Row(id, valid.title(), valid.body(), valid.severity(),
+        if (!store.update(new AnnouncementStore.Row(id, valid.title(), valid.body(), valid.severity(),
                 toJson(valid.target()), valid.startsAt(), valid.endsAt(), valid.dismissible(), existing.createdBy(),
-                existing.createdAt(), now, actor.userId(), null));
+                existing.createdAt(), now, actor.userId(), null))) {
+            throw new NexoraException(ErrorCode.CONFLICT, "A withdrawn announcement can't be edited.");
+        }
         audit.record(AuditRecorder.Entry.write(actor, "admin.announcement.updated", "ANNOUNCEMENT", id, null,
                 valid.title(), stateOf(draftOf(existing)), stateOf(valid)));
         return read(id);
@@ -145,11 +148,14 @@ public class AnnouncementService {
 
     @Transactional
     public void withdraw(NexoraPrincipal actor, UUID id, String reason) {
-        AnnouncementStore.Row existing = require(id);
+        AnnouncementStore.Row existing = store.findForUpdate(id)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         if (existing.withdrawnAt() != null) {
             return;
         }
-        store.withdraw(id, actor.userId(), clock.instant());
+        if (!store.withdraw(id, actor.userId(), clock.instant())) {
+            return;
+        }
         audit.record(AuditRecorder.Entry.write(actor, "admin.announcement.withdrawn", "ANNOUNCEMENT", id, null,
                 reason, Map.of("withdrawn", false), Map.of("withdrawn", true)));
     }

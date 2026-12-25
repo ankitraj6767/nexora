@@ -3,6 +3,8 @@ package com.nexora.admin.infrastructure;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -35,19 +37,26 @@ public class AnnouncementStore {
                 Timestamp.from(r.updatedAt()), r.updatedBy());
     }
 
-    public void update(Row r) {
-        jdbc.update("""
+    public boolean update(Row r) {
+        return jdbc.update("""
                 UPDATE admin_announcement
                    SET title = ?, body = ?, severity = ?, target = ?::jsonb, starts_at = ?, ends_at = ?,
                        dismissible = ?, updated_at = ?, updated_by = ?
-                 WHERE id = ?
+                 WHERE id = ? AND withdrawn_at IS NULL
                 """, r.title(), r.body(), r.severity(), r.targetJson(), Timestamp.from(r.startsAt()), ts(r.endsAt()),
-                r.dismissible(), Timestamp.from(r.updatedAt()), r.updatedBy(), r.id());
+                r.dismissible(), Timestamp.from(r.updatedAt()), r.updatedBy(), r.id()) == 1;
     }
 
-    public void withdraw(UUID id, UUID actor, Instant now) {
-        jdbc.update("UPDATE admin_announcement SET withdrawn_at = ?, updated_at = ?, updated_by = ? WHERE id = ?",
-                Timestamp.from(now), Timestamp.from(now), actor, id);
+    public boolean withdraw(UUID id, UUID actor, Instant now) {
+        return jdbc.update("UPDATE admin_announcement SET withdrawn_at = ?, updated_at = ?, updated_by = ?"
+                        + " WHERE id = ? AND withdrawn_at IS NULL",
+                Timestamp.from(now), Timestamp.from(now), actor, id) == 1;
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Row> findForUpdate(UUID id) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM admin_announcement WHERE id = ? FOR UPDATE", mapper(), id)
+                .stream().findFirst();
     }
 
     public Optional<Row> find(UUID id) {
