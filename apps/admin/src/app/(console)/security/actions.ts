@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import {
   APPROVAL_REASON_MIN,
@@ -16,9 +16,17 @@ import type {
   LinkCheckResult,
   LinkReputationEntry,
   LinkVerdict,
-  SecuritySignal,
+  ProfileView,
   TrustLevel,
 } from '@/lib/types';
+import {
+  targetView,
+  exactPreflight,
+  exactTriage,
+  statusFor,
+  type SignalTarget,
+  type TriageOutcome,
+} from './signal-receipt';
 
 /**
  * Security review writes: signal triage, account risk, trust overrides and the link reputation list.
@@ -39,35 +47,81 @@ function noteProblem(note: string, min = NOTE_MIN): ActionResult | null {
 
 // ---------------------------------------------------------------- signals
 
-export async function triageSignal(
-  signalId: string,
-  outcome: 'acknowledge' | 'dismiss',
-  note: string,
-): Promise<ActionResult & { signal?: SecuritySignal }> {
-  if (!isUuid(signalId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  const invalid = noteProblem(note);
-  if (invalid) {
-    return invalid;
-  }
-  let signal: SecuritySignal;
-  try {
-    signal = await api<SecuritySignal>(
-      `/api/v1/admin/security/signals/${encodeURIComponent(signalId)}/${outcome}`,
-      { method: 'POST', body: { note: note.trim() } },
-    );
-  } catch (error) {
-    return describeFailure(error, 'security:alert:triage');
-  }
-  revalidatePath('/security');
+export type TriageActionResult = ActionResult & { signal?: SignalTarget; check?: true };
+const TRIAGE_PERMISSION = 'security:alert:triage';
+const TRIAGE_READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+function unconfirmedTriage(written: boolean): TriageActionResult {
   return {
-    signal,
-    success:
-      outcome === 'acknowledge'
-        ? 'Acknowledged: marked as real and being handled.'
-        : 'Dismissed: kept on the record, and no longer counts towards the account’s score.',
+    check: true,
+    error: written
+      ? 'The triage decision could not be confirmed. Refresh the current signal before another decision.'
+      : 'The current signal or actor could not be confirmed. No triage was attempted. Refresh the signal.',
   };
+}
+function triageRefusal(error: unknown, written: boolean): TriageActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  )
+    return describeFailure(error, TRIAGE_PERMISSION);
+  return unconfirmedTriage(written);
+}
+export async function triageSignal(
+  displayed: SignalTarget,
+  outcome: TriageOutcome,
+  note: string,
+): Promise<TriageActionResult> {
+  const target = targetView(displayed);
+  if (
+    !target ||
+    !['acknowledge', 'dismiss'].includes(outcome) ||
+    target.status === statusFor(outcome)
+  ) {
+    return { error: 'That is not a valid signal or new triage outcome.' };
+  }
+  if (typeof note !== 'string') return { error: 'Write a valid triage note.' };
+  const invalid = noteProblem(note);
+  if (invalid) return invalid;
+  const trimmed = note.trim();
+  const path = `/api/v1/admin/security/signals/${encodeURIComponent(target.id)}`;
+  let actor: string;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', TRIAGE_READ);
+    if (!isUuid(me?.userId)) return unconfirmedTriage(false);
+    actor = me.userId;
+    if (!exactPreflight(await api<unknown>(path, TRIAGE_READ), target, outcome))
+      return unconfirmedTriage(false);
+  } catch (error) {
+    return triageRefusal(error, false);
+  }
+  try {
+    const signal = exactTriage(
+      await api<unknown>(`${path}/${outcome}`, {
+        method: 'POST',
+        expectedStatus: 200,
+        body: { note: trimmed },
+      }),
+      target,
+      outcome,
+      actor,
+      trimmed,
+    );
+    if (signal)
+      return {
+        signal,
+        success:
+          outcome === 'acknowledge'
+            ? 'Acknowledged: marked as real and being handled.'
+            : signal.subjectUserId
+              ? 'Dismissed: kept on the record, and excluded from the next account risk recompute.'
+              : 'Dismissed: kept on the record. No account is linked to this signal.',
+      };
+  } catch (error) {
+    return triageRefusal(error, true);
+  }
+  return unconfirmedTriage(true);
 }
 
 // ---------------------------------------------------------------- account risk
