@@ -5,6 +5,7 @@ import { shortDate } from '@/lib/format';
 import { PageHeader, VerifiedBadge } from '@/components/ui';
 import type { OwnProfileView } from '@/lib/types';
 import { ProfileForm } from './ProfileForm';
+import { profileText } from './profile-text-receipt';
 import { ProfileImageSlot } from './ProfileImageSlot';
 
 export const metadata: Metadata = { title: 'Profile' };
@@ -25,6 +26,7 @@ export default async function ProfilePage() {
   const cover =
     me.cover?.status === 'READY' ? pickRendition(me.cover, ['LARGE', 'MEDIUM', 'SMALL']) : null;
   const professional = me.canSchedulePosts === true;
+  const editable = profileText(me);
 
   return (
     <>
@@ -81,7 +83,11 @@ export default async function ProfilePage() {
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Details
       </h2>
-      <ProfileForm profile={me} />
+      {editable ? (
+        <ProfileForm profile={editable} />
+      ) : (
+        <p role="alert">Your own profile details could not be confirmed. Refresh before editing.</p>
+      )}
     </>
   );
 }

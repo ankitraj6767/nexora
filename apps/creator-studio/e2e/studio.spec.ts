@@ -194,6 +194,16 @@ test.describe('sections', () => {
 
   test('library, profile and monetization render from real data', async ({ page }) => {
     const creator = await createCreator('stlib');
+    const links = [
+      { url: 'https://example.test/first', label: 'First project' },
+      { url: 'https://example.test/second', label: 'Second project' },
+    ];
+    const seededLinks = await call('/api/v1/users/me/profile', {
+      method: 'PATCH',
+      token: creator.accessToken,
+      body: { links },
+    });
+    expect(seededLinks.status).toBe(200);
     await signIn(page, creator);
 
     await page.goto('/library');
@@ -206,8 +216,29 @@ test.describe('sections', () => {
     await page.getByLabel('Bio').fill('Making things in public.');
     await page.getByRole('button', { name: 'Save profile' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Profile saved.' })).toBeVisible();
+    const savedProfile = await call('/api/v1/users/me', { token: creator.accessToken });
+    expect(savedProfile.status).toBe(200);
+    expect(savedProfile.json).toMatchObject({
+      userId: creator.userId,
+      isSelf: true,
+      bio: 'Making things in public.',
+      links,
+    });
     await page.reload();
     await expect(page.getByLabel('Bio')).toHaveValue('Making things in public.');
+    await expect(page.getByLabel('Website')).toHaveValue(links[0]!.url);
+    await page.getByLabel('Website').fill('');
+    await page.getByRole('button', { name: 'Save profile' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Profile saved.' })).toBeVisible();
+    await expect(page.getByLabel('Website')).toHaveValue(links[1]!.url);
+    const promoted = await call('/api/v1/users/me', { token: creator.accessToken });
+    expect(promoted.status).toBe(200);
+    expect(promoted.json).toMatchObject({
+      userId: creator.userId,
+      websiteUrl: links[1]!.url,
+      links: links.slice(1),
+      bio: 'Making things in public.',
+    });
 
     await page.goto('/monetization');
     await expect(

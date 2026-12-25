@@ -2,7 +2,16 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import { formString, formStringRaw } from '@/lib/form';
+import {
+  TEXT_FIELDS,
+  changedText,
+  profileText,
+  validProfileBase,
+  sameLinks,
+  matchesTextMutation,
+  type TextValues,
+  type ProfileText,
+} from './profile-text-receipt';
 import type { MediaView, UploadTicket } from '@/lib/types';
 
 /**
@@ -13,44 +22,74 @@ import type { MediaView, UploadTicket } from '@/lib/types';
 
 export interface ProfileFormState {
   error?: string;
-  /** Per-field sentences from a `400 VALIDATION_FAILED`, keyed by the field name. */
   fieldErrors?: Record<string, string>;
-  saved?: boolean;
+  saved?: ProfileText;
+  check?: true;
 }
-
-/** The text fields the form edits, in the order the API documents them. */
-const TEXT_FIELDS = [
-  'displayName',
-  'bio',
-  'pronouns',
-  'locationText',
-  'websiteUrl',
-  'workplace',
-  'education',
-] as const;
-
-/**
- * Every field is sent: a value sets it and an empty string clears it, which is the API's three-valued PATCH. The
- * display name is the exception — it cannot be cleared, so a blank one is refused here with the server's own
- * reason rather than sent.
- */
-export async function updateProfile(
-  _previous: ProfileFormState,
-  formData: FormData,
-): Promise<ProfileFormState> {
-  const body: Record<string, string> = {};
-  for (const field of TEXT_FIELDS) {
-    // The bio keeps its line breaks; everything else is trimmed.
-    body[field] =
-      field === 'bio' ? formStringRaw(formData, field).trim() : formString(formData, field);
-  }
-  if (!body.displayName) {
-    return { fieldErrors: { displayName: 'Your name can’t be empty.' } };
-  }
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+async function ownText(): Promise<ProfileText | null> {
+  return profileText(await api<unknown>('/api/v1/users/me', READ));
+}
+export async function readProfileText(): Promise<ProfileFormState> {
   try {
-    await api('/api/v1/users/me/profile', { method: 'PATCH', body });
+    const saved = await ownText();
+    if (saved) return { saved };
+  } catch {
+    /* no fallback to blank profile */
+  }
+  return { error: 'Your current profile could not be confirmed.' };
+}
+export async function updateProfile(
+  base: ProfileText,
+  draft: TextValues,
+): Promise<ProfileFormState> {
+  if (
+    !validProfileBase(base) ||
+    !draft ||
+    TEXT_FIELDS.some((field) => typeof draft[field] !== 'string')
+  )
+    return { error: 'Open your own profile again before saving.' };
+  if (!draft.displayName.trim())
+    return { fieldErrors: { displayName: 'Your name can’t be empty.' } };
+  const changes = changedText(base, draft);
+  let latest: ProfileText | null;
+  try {
+    latest = await ownText();
+  } catch {
+    return { error: 'Your profile could not be checked. No change was attempted.' };
+  }
+  if (
+    latest?.userId !== base.userId ||
+    TEXT_FIELDS.some(
+      (field) =>
+        changes[field] !== undefined &&
+        (latest.values[field] !== base.values[field] ||
+          (field === 'websiteUrl' && !sameLinks(latest.links, base.links))),
+    )
+  ) {
+    return {
+      error:
+        'Your profile changed since opening this form. No change was attempted. Check the current profile.',
+      check: true,
+    };
+  }
+  if (Object.keys(changes).length === 0) return { saved: latest };
+  try {
+    const result = profileText(
+      await api<unknown>('/api/v1/users/me/profile', {
+        method: 'PATCH',
+        body: changes,
+        expectedStatus: 200,
+      }),
+    );
+    if (result && matchesTextMutation(latest, changes, result)) return { saved: result };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    ) {
       const fieldErrors = Object.fromEntries(
         error.fieldErrors.map((detail) => [detail.field, detail.message]),
       );
@@ -59,11 +98,12 @@ export async function updateProfile(
         fieldErrors,
       };
     }
-    return { error: 'We could not reach the API. Try again.' };
   }
-  revalidatePath('/profile');
-  revalidatePath('/', 'layout');
-  return { saved: true };
+  return {
+    error:
+      'The profile change could not be confirmed. Check your current profile before trying again.',
+    check: true,
+  };
 }
 
 export interface ActionOutcome {
