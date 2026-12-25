@@ -1344,6 +1344,7 @@
     "empty": "No conversations yet.",
     "emptyPage": "No conversations on this page.",
     "endOfInbox": "You have reached the end of your inbox.",
+    "invalidInboxCursor": "This inbox page link has expired or is not available. Return to your latest conversations.",
     "emptyHint": "Start one from somebody’s profile, or create a group.",
     "backToTop": "Back to the top",
     "newMessage": "New message",

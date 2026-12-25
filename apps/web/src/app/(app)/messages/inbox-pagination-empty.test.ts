@@ -10,6 +10,7 @@ import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
 import { isIncomingRequest } from '@/lib/conversations';
 import * as inboxNavigation from '@/lib/inbox-navigation';
+import { ApiError } from '@/lib/api';
 import type { ConversationView } from '@/lib/types';
 
 type Page = typeof import('./page').default;
@@ -45,23 +46,53 @@ const load = compileFunction(outputText, ['exports', 'require']) as (
   require: (specifier: string) => unknown,
 ) => void;
 
+const inboxSource = ts.transpileModule(
+  readFileSync(new URL('../../../lib/inbox-page.ts', import.meta.url), 'utf8'),
+  {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  },
+);
+const loadInbox = compileFunction(inboxSource.outputText, ['exports', 'require']) as (
+  target: typeof import('@/lib/inbox-page'),
+  require: (specifier: string) => unknown,
+) => void;
+const nextSigned = 'next_signed_inbox';
 async function render(
   rows: ConversationView[],
   cursor?: string,
   locale: 'en' | 'hi' = 'en',
   count: unknown = { pending: 1 },
+  signedCursor?: string,
+  nextCursor: string | null = rows.length === 20 ? nextSigned : null,
+  failure?: ApiError,
 ) {
   const t = createTranslator(locale, locale === 'en' ? en : hi);
   const query = new URLSearchParams({ limit: '20' });
   if (cursor) query.set('before', cursor);
-  const listPath = `/api/v1/conversations?${query}`;
+  if (signedCursor) query.set('cursor', signedCursor);
+  const listPath = cursor
+    ? `/api/v1/conversations?${query}`
+    : `/api/v1/conversations/page?${query}`;
   const read = vi.fn((path: string) => {
-    if (path === listPath) return Promise.resolve(rows);
+    if (path === listPath)
+      return failure
+        ? Promise.reject(failure)
+        : Promise.resolve(cursor ? rows : { items: rows, nextCursor, totalCount: null });
     if (path === '/api/v1/message-requests/count') {
       return count instanceof Error ? Promise.reject(count) : Promise.resolve(count);
     }
     if (path === '/api/v1/users/me') return Promise.resolve({ userId: 'fixture-viewer' });
     throw new Error('Unexpected inbox read');
+  });
+  const inboxModule = {} as typeof import('@/lib/inbox-page');
+  loadInbox(inboxModule, (specifier) => {
+    if (specifier === '@/lib/api') return { api: read, ApiError };
+    if (specifier === './inbox-navigation') return inboxNavigation;
+    throw new Error('Unexpected inbox pager dependency');
   });
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -71,14 +102,24 @@ async function render(
         createElement('a', { ...props, 'data-prefetch': prefetch?.toString() }, children),
     },
     '@/lib/inbox-navigation': inboxNavigation,
-    '@/lib/api': { api: read, ApiError: Error },
+    '@/lib/api': { api: read, ApiError },
+    '@/lib/inbox-page': inboxModule,
     '@/lib/conversations': { isIncomingRequest },
     '@/i18n/server': { getT: () => Promise.resolve(t) },
     './InboxList': {
-      InboxList: (props: { conversations: ConversationView[]; viewerId: string }) =>
+      InboxList: (props: {
+        conversations: ConversationView[];
+        viewerId: string;
+        inboxBefore?: string;
+        inboxCursor?: string;
+      }) =>
         createElement(
           'output',
-          { 'data-fixture-viewer': props.viewerId },
+          {
+            'data-fixture-viewer': props.viewerId,
+            'data-fixture-before': props.inboxBefore,
+            'data-fixture-cursor': props.inboxCursor,
+          },
           props.conversations.map((row) => row.id).join(','),
         ),
     },
@@ -89,7 +130,7 @@ async function render(
     return dependencies[specifier];
   });
   const html = renderToStaticMarkup(
-    await page.default({ searchParams: Promise.resolve({ before: cursor }) }),
+    await page.default({ searchParams: Promise.resolve({ before: cursor, cursor: signedCursor }) }),
   );
   expect(read.mock.calls).toEqual([
     [listPath],
@@ -125,7 +166,7 @@ it('does not claim there are no conversations at all on a filtered first page', 
   const { html, t } = await render(Array.from({ length: 20 }, (_, index) => direct(index, true)));
   expect(html).not.toContain(t('messages.empty'));
   expect(html).toContain('No conversations on this page.');
-  expect(html.split(`href="${olderHref}"`)).toHaveLength(2);
+  expect(html.split(`href="/messages?cursor=${nextSigned}"`)).toHaveLength(2);
 });
 
 it('keeps the existing first and terminal empty states when no next cursor exists', async () => {
@@ -142,7 +183,9 @@ it('keeps outgoing requests as ordinary inbox rows and uses the unfiltered page 
   const rows = Array.from({ length: 20 }, (_, index) => direct(index, index !== 0));
   const { html } = await render(rows, before);
   expect(html).toContain(
-    '<output data-fixture-viewer="fixture-viewer">fixture-conversation-0</output>',
+    '<output data-fixture-viewer="fixture-viewer" data-fixture-before="' +
+      before +
+      '">fixture-conversation-0</output>',
   );
   expect(html).not.toContain('fixture-conversation-19');
   expect(html).not.toContain('No conversations on this page.');
@@ -171,4 +214,53 @@ it('preserves a genuine pending count without prefetching the request queue', as
   expect(html).toContain('99+');
   expect(html).toContain(t('messages.requestCount', { count: 103 }));
   expect(html).toContain('data-prefetch="false"');
+});
+
+it('uses the signed continuation on an empty filtered page and keeps own request controls separate', async () => {
+  const { html, t } = await render(
+    [direct(0, true)],
+    undefined,
+    'en',
+    { pending: 1 },
+    'prior_signed',
+    'next_signed',
+  );
+  expect(html).toContain(t('messages.emptyPage'));
+  expect(html).not.toContain(t('messages.endOfInbox'));
+  expect(html).toContain('href="/messages?cursor=next_signed"');
+  expect(html).toContain('href="/messages/requests"');
+  expect(html).not.toContain('fixture-conversation-');
+});
+it('retains signed origin on ordinary outgoing rows and never exposes the incoming request in the inbox', async () => {
+  const { html } = await render(
+    [direct(0, false), direct(1, true)],
+    undefined,
+    'en',
+    { pending: 1 },
+    'prior_signed',
+    null,
+  );
+  expect(html).toContain('data-fixture-cursor="prior_signed">fixture-conversation-0</output>');
+  expect(html).not.toContain('fixture-conversation-1');
+  expect(html).toContain('href="/messages"');
+});
+it('offers explicit latest-page recovery after an invalid signed cursor without a legacy read', async () => {
+  const error = new ApiError(
+    400,
+    { error: { code: 'INVALID_CURSOR', message: 'Invalid' } },
+    'Invalid',
+  );
+  const { html, t } = await render(
+    [],
+    undefined,
+    'en',
+    { pending: 1 },
+    'expired_signed',
+    null,
+    error,
+  );
+  expect(html).toContain(t('messages.invalidInboxCursor'));
+  expect(html).toContain(t('messages.backToTop'));
+  expect(html).toContain('href="/messages/requests"');
+  expect(html).not.toContain(t('messages.empty'));
 });

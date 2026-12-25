@@ -28,10 +28,12 @@ export function ConversationRow({
   conversation,
   viewerId,
   inboxBefore,
+  inboxCursor,
 }: {
   conversation: ConversationView;
   viewerId: string;
   inboxBefore?: string;
+  inboxCursor?: string;
 }) {
   const { t, formatLocale } = useLocale();
   const previewId = useId();
@@ -64,14 +66,16 @@ export function ConversationRow({
     .filter(Boolean)
     .join(', ');
 
-  return (
-    <Link
-      href={conversationFromInboxHref(conversation.id, inboxBefore)}
-      prefetch={inboxBefore ? false : undefined}
-      aria-label={label}
-      aria-describedby={previewId}
-      className="nx-focusable flex items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover"
-    >
+  const href = conversationFromInboxHref(conversation.id, inboxBefore, undefined, inboxCursor);
+  const linkProps = {
+    href,
+    'aria-label': label,
+    'aria-describedby': previewId,
+    className:
+      'nx-focusable flex items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover',
+  };
+  const content = (
+    <>
       <Avatar displayName={title} size="md" />
 
       <div className="min-w-0 flex-1">
@@ -136,6 +140,15 @@ export function ConversationRow({
           ) : null}
         </div>
       </div>
+    </>
+  );
+  // A signed originating page must survive a simultaneous inbox refresh without a canceled
+  // Flight navigation. The ordinary link also preserves the exact opaque return position.
+  return inboxCursor ? (
+    <a {...linkProps}>{content}</a>
+  ) : (
+    <Link {...linkProps} prefetch={inboxBefore ? false : undefined}>
+      {content}
     </Link>
   );
 }

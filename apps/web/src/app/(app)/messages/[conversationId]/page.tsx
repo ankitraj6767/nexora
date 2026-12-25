@@ -6,6 +6,7 @@ import type { ConversationView, ProfileView, TypingState } from '@/lib/types';
 import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
 import {
   canonicalInboxBefore,
+  canonicalInboxCursor,
   conversationFromInboxHref,
   inboxReturnHref,
 } from '@/lib/inbox-navigation';
@@ -61,11 +62,13 @@ export default async function ConversationPage({
     cursor?: string | string[];
     omitted?: string;
     inboxBefore?: string | string[];
+    inboxCursor?: string | string[];
   }>;
 }) {
   const { conversationId } = await params;
-  const { before, cursor, omitted, inboxBefore } = await searchParams;
-  const originCursor = canonicalInboxBefore(inboxBefore);
+  const { before, cursor, omitted, inboxBefore, inboxCursor } = await searchParams;
+  const originBefore = inboxCursor === undefined ? canonicalInboxBefore(inboxBefore) : undefined;
+  const originCursor = inboxBefore === undefined ? canonicalInboxCursor(inboxCursor) : undefined;
   const t = await getT();
 
   let conversation: ConversationView;
@@ -101,7 +104,7 @@ export default async function ConversationPage({
         <div role="alert" className="nx-card space-y-12 p-24 text-center">
           <p>{t('messages.invalidHistoryCursor')}</p>
           <Link
-            href={conversationFromInboxHref(conversation.id, originCursor)}
+            href={conversationFromInboxHref(conversation.id, originBefore, undefined, originCursor)}
             prefetch={false}
             className="nx-btn-secondary"
           >
@@ -167,14 +170,24 @@ export default async function ConversationPage({
       <LiveConversation conversationId={conversation.id} />
 
       <header className="nx-card flex items-center gap-12 p-12">
-        <Link
-          href={inboxReturnHref(originCursor)}
-          prefetch={originCursor ? false : undefined}
-          aria-label={t('messages.backToInbox')}
-          className="nx-btn-ghost px-8 lg:hidden"
-        >
-          <span aria-hidden="true">←</span>
-        </Link>
+        {originCursor ? (
+          <a
+            href={inboxReturnHref(originBefore, originCursor)}
+            aria-label={t('messages.backToInbox')}
+            className="nx-btn-ghost px-8"
+          >
+            <span aria-hidden="true">←</span>
+          </a>
+        ) : (
+          <Link
+            href={inboxReturnHref(originBefore)}
+            prefetch={originBefore ? false : undefined}
+            aria-label={t('messages.backToInbox')}
+            className={`nx-btn-ghost px-8${originBefore ? '' : ' lg:hidden'}`}
+          >
+            <span aria-hidden="true">←</span>
+          </Link>
+        )}
 
         <Avatar displayName={title} size="md" />
 
@@ -248,7 +261,12 @@ export default async function ConversationPage({
         >
           {olderPage ? (
             <Link
-              href={conversationFromInboxHref(conversation.id, originCursor)}
+              href={conversationFromInboxHref(
+                conversation.id,
+                originBefore,
+                undefined,
+                originCursor,
+              )}
               prefetch={false}
               className="nx-btn-secondary"
             >
@@ -257,7 +275,7 @@ export default async function ConversationPage({
           ) : null}
           {olderPosition ? (
             <Link
-              href={messageHistoryHref(conversation.id, originCursor, olderPosition)}
+              href={messageHistoryHref(conversation.id, originBefore, olderPosition, originCursor)}
               prefetch={false}
               className="nx-btn-secondary"
             >

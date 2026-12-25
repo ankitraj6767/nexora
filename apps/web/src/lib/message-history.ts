@@ -27,11 +27,13 @@ export function messageHistoryHref(
   conversationId: string,
   inboxBefore: unknown,
   next: NextPosition,
+  inboxCursor?: unknown,
 ): string {
   const href = conversationFromInboxHref(
     conversationId,
     inboxBefore,
     next.kind === 'legacy' ? next.value : undefined,
+    inboxCursor,
   );
   if (next.kind === 'legacy') return href;
   return (

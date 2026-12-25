@@ -9,10 +9,17 @@ export function canonicalInboxBefore(value: unknown): string | undefined {
     : undefined;
 }
 
-/** A return position is a timestamp only, never a destination supplied by a caller. */
-export function inboxReturnHref(inboxBefore: unknown): string {
-  const cursor = canonicalInboxBefore(inboxBefore);
-  return cursor ? `/messages?before=${encodeURIComponent(cursor)}` : '/messages';
+export function canonicalInboxCursor(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(value) ? value : undefined;
+}
+
+/** A return position is a validated timestamp or opaque signed inbox cursor, not a caller-supplied path. */
+export function inboxReturnHref(inboxBefore: unknown, inboxCursor?: unknown): string {
+  if (inboxBefore !== undefined && inboxCursor !== undefined) return '/messages';
+  const signed = canonicalInboxCursor(inboxCursor);
+  if (signed) return `/messages?cursor=${encodeURIComponent(signed)}`;
+  const before = canonicalInboxBefore(inboxBefore);
+  return before ? `/messages?before=${encodeURIComponent(before)}` : '/messages';
 }
 
 /** The conversation's own history cursor is independent of its originating inbox cursor. */
@@ -20,10 +27,15 @@ export function conversationFromInboxHref(
   conversationId: string,
   inboxBefore: unknown,
   messageBefore?: string,
+  inboxCursor?: unknown,
 ): string {
   const query = new URLSearchParams();
   if (messageBefore) query.set('before', messageBefore);
-  const cursor = canonicalInboxBefore(inboxBefore);
-  if (cursor) query.set('inboxBefore', cursor);
+  if (inboxBefore === undefined || inboxCursor === undefined) {
+    const before = canonicalInboxBefore(inboxBefore);
+    const signed = canonicalInboxCursor(inboxCursor);
+    if (before) query.set('inboxBefore', before);
+    if (signed) query.set('inboxCursor', signed);
+  }
   return `/messages/${encodeURIComponent(conversationId)}${query.size ? `?${query}` : ''}`;
 }

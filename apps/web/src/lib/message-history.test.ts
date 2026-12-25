@@ -122,3 +122,13 @@ it('keeps history and inbox origins separate, without interpolating a caller-sup
     '/messages/' + chat + '?before=' + encodeURIComponent(anchor),
   );
 });
+
+it('keeps a signed inbox return apart from the independent signed history cursor', () => {
+  const href = new URL(
+    messageHistoryHref(chat, undefined, { kind: 'cursor', value: token }, 'inbox_token'),
+    'https://fixture.invalid',
+  );
+  expect(href.searchParams.get('cursor')).toBe(token);
+  expect(href.searchParams.get('inboxCursor')).toBe('inbox_token');
+  expect(href.searchParams.has('inboxBefore')).toBe(false);
+});

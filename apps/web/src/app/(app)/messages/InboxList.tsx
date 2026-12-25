@@ -26,10 +26,12 @@ export function InboxList({
   conversations,
   viewerId,
   inboxBefore,
+  inboxCursor,
 }: {
   conversations: ConversationView[];
   viewerId: string;
   inboxBefore?: string;
+  inboxCursor?: string;
 }) {
   const t = useT();
   const inputId = useId();
@@ -93,6 +95,7 @@ export function InboxList({
                 conversation={conversation}
                 viewerId={viewerId}
                 inboxBefore={inboxBefore}
+                inboxCursor={inboxCursor}
               />
             </li>
           ))}

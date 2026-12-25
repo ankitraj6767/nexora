@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import {
   canonicalInboxBefore,
+  canonicalInboxCursor,
   conversationFromInboxHref,
   inboxReturnHref,
 } from './inbox-navigation';
@@ -42,4 +43,23 @@ it.each([
   expect(canonicalInboxBefore(value)).toBeUndefined();
   expect(inboxReturnHref(value)).toBe('/messages');
   expect(conversationFromInboxHref(conversation, value)).toBe(`/messages/${conversation}`);
+});
+
+it('keeps an opaque signed inbox return separately from message history, never carrying mixed context', () => {
+  const token = 'inbox_cursor';
+  expect(canonicalInboxCursor(token)).toBe(token);
+  expect(inboxReturnHref(undefined, token)).toBe('/messages?cursor=' + token);
+  const href = new URL(
+    conversationFromInboxHref(conversation, undefined, historyBefore, token),
+    'https://fixture.invalid',
+  );
+  expect([...href.searchParams.entries()]).toEqual([
+    ['before', historyBefore],
+    ['inboxCursor', token],
+  ]);
+  expect(inboxReturnHref(inboxBefore, token)).toBe('/messages');
+  expect(conversationFromInboxHref(conversation, inboxBefore, undefined, token)).toBe(
+    '/messages/' + conversation,
+  );
+  expect(inboxReturnHref(undefined, 'https://elsewhere.invalid')).toBe('/messages');
 });

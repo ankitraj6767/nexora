@@ -71,6 +71,7 @@ const loadHistory = compileFunction(historySource.outputText, ['exports', 'requi
 function fixture({
   before,
   cursor,
+  inboxCursor,
   nextCursor = null,
   expired = false,
   locale = 'en',
@@ -81,6 +82,7 @@ function fixture({
 }: {
   before?: string;
   cursor?: string;
+  inboxCursor?: string;
   nextCursor?: string | null;
   expired?: boolean;
   locale?: 'en' | 'hi';
@@ -162,7 +164,7 @@ function fixture({
     renderToStaticMarkup(
       await page.default({
         params: Promise.resolve({ conversationId: id }),
-        searchParams: Promise.resolve({ before, cursor }),
+        searchParams: Promise.resolve({ before, cursor, inboxCursor }),
       }),
     );
   const expectedReads = [[endpoint], [historyPath], [endpoint + '/typing'], [profile]];
@@ -257,5 +259,21 @@ it('shows authorized expired-cursor recovery without restarting history or enabl
   expect(html).toContain(f.t('messages.invalidHistoryCursor'));
   expect(html).toContain('href="' + canonical + '"');
   expect(html).not.toContain('fixture-composer');
+  expect(f.api.mock.calls).toEqual(f.expectedReads);
+});
+
+it('retains an authenticated signed inbox origin through older and latest message history links', async () => {
+  const f = fixture({
+    cursor: 'current_history',
+    nextCursor: 'next_history',
+    inboxCursor: 'origin_inbox',
+  });
+  const html = await f.render();
+  expect(html).toContain('href="/messages?cursor=origin_inbox"');
+  expect(html).toContain('href="' + canonical + '?inboxCursor=origin_inbox"');
+  expect(html).toContain(
+    'href="' + canonical + '?inboxCursor=origin_inbox&amp;cursor=next_history"',
+  );
+  expect(html).not.toContain('lg:hidden');
   expect(f.api.mock.calls).toEqual(f.expectedReads);
 });

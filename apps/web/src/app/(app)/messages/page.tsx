@@ -1,9 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { ConversationView, PendingRequestCount, ProfileView } from '@/lib/types';
+import type { PendingRequestCount, ProfileView } from '@/lib/types';
 import { isIncomingRequest } from '@/lib/conversations';
-import { canonicalInboxBefore } from '@/lib/inbox-navigation';
+import { inboxReturnHref } from '@/lib/inbox-navigation';
+import { loadInboxPage, inboxNextHref, InvalidInboxCursor } from '@/lib/inbox-page';
 import { getT } from '@/i18n/server';
 import type { Translator } from '@/i18n/translate';
 import { InboxList } from './InboxList';
@@ -28,10 +29,9 @@ export async function generateMetadata(): Promise<Metadata> {
  * rather than passed to a component that might render it.
  *
  * <h2>Pagination</h2>
- * The response is a bare array with no cursor object; the next page's `before` is the last row's
- * `lastMessageAt`. End of list is detected by a short array, never by comparing against the requested
- * limit — the server silently clamps an oversized limit instead of rejecting it, so a full-looking page
- * can still be the last one.
+ * New reads use the backend's viewer-visible signed keyset, including empty conversations and
+ * incoming requests. A timestamp-only before query is retained for existing legacy bookmarks.
+ * The signed server continuation, not the filtered visible rows, controls the next page.
  */
 
 const PAGE_SIZE = 20;
@@ -39,15 +39,10 @@ const PAGE_SIZE = 20;
 export default async function MessagesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ before?: string }>;
+  searchParams: Promise<{ before?: string | string[]; cursor?: string | string[] }>;
 }) {
-  const { before } = await searchParams;
+  const { before, cursor } = await searchParams;
   const t = await getT();
-
-  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
-  if (before) {
-    query.set('before', before);
-  }
 
   // Three independent reads. `Promise.all` rather than sequential awaits because none depends on
   // another, and the inbox is the slowest of the three — waiting for the counts first would add its
@@ -60,8 +55,8 @@ export default async function MessagesPage({
   // `unknown`, which then needs a cast at every use — and a cast is exactly what should not be reached
   // for here, because the whole point is that this value might not be a conversation list.
   const [inboxResult, requestCount, me] = await Promise.all([
-    api<ConversationView[]>(`/api/v1/conversations?${query}`).then(
-      (items) => ({ ok: true as const, items }),
+    loadInboxPage(before, cursor, PAGE_SIZE).then(
+      (page) => ({ ok: true as const, page }),
       (error: unknown) => ({ ok: false as const, error }),
     ),
     api<PendingRequestCount>('/api/v1/message-requests/count').catch(() => null),
@@ -70,42 +65,47 @@ export default async function MessagesPage({
   const pendingRequests = requestCount?.pending ?? null;
 
   if (!inboxResult.ok) {
-    const message =
-      inboxResult.error instanceof ApiError ? inboxResult.error.message : t('messages.loadError');
+    const invalid = inboxResult.error instanceof InvalidInboxCursor;
+    const message = invalid
+      ? t('messages.invalidInboxCursor')
+      : inboxResult.error instanceof ApiError
+        ? inboxResult.error.message
+        : t('messages.loadError');
+    const retryHref = invalid ? '/messages' : inboxReturnHref(before, cursor);
     return (
       <section aria-labelledby="messages-heading" className="space-y-16">
         <Header pending={pendingRequests} t={t} />
-        <div className="nx-card p-24 text-center">
+        <div role="alert" className="nx-card p-24 text-center">
           <p className="text-sm text-text">{message}</p>
-          <p className="mt-4 text-xs text-text-muted">{t('messages.loadErrorHint')}</p>
+          {!invalid ? (
+            <p className="mt-4 text-xs text-text-muted">{t('messages.loadErrorHint')}</p>
+          ) : null}
           {/*
             A link to itself, not a client-side retry button. This is a Server Component, so there is
             no local state to re-run — navigating is what actually refetches, and a button that only
             looked like it retried would be worse than a link that does.
           */}
-          <Link href="/messages" className="nx-btn-secondary mt-16">
-            {t('common.retry')}
-          </Link>
+          <a href={retryHref} className="nx-btn-secondary mt-16">
+            {t(invalid ? 'messages.backToTop' : 'common.retry')}
+          </a>
         </div>
       </section>
     );
   }
 
   const viewerId = me.userId ?? '';
-  const conversations = inboxResult.items;
+  const {
+    items: conversations,
+    next: nextPosition,
+    older: olderPage,
+    before: originBefore,
+    cursor: originCursor,
+  } = inboxResult.page;
   const inbox = conversations.filter((conversation) => !isIncomingRequest(conversation));
 
-  /*
-   * The cursor comes from the *unfiltered* page, not from `inbox`.
-   *
-   * Those differ whenever the last row of a page is an incoming request, and taking the cursor from the
-   * filtered list would then skip every conversation between the last visible row and the request —
-   * silently, with no short page to hint at it. The page-full test is against the server's array for the
-   * same reason.
-   */
-  const nextCursor =
-    conversations.length === PAGE_SIZE ? conversations.at(-1)?.lastMessageAt : undefined;
-
+  // Incoming requests are deliberately omitted from the visible inbox, never from the
+  // backend's already-authorized opaque continuation.
+  const latestHref = '/messages';
   return (
     <section aria-labelledby="messages-heading" className="space-y-16">
       <Header pending={pendingRequests} t={t} />
@@ -113,19 +113,19 @@ export default async function MessagesPage({
       {inbox.length === 0 ? (
         <div className="nx-card p-24 text-center">
           <p className="text-sm font-medium text-text">
-            {nextCursor
+            {nextPosition
               ? t('messages.emptyPage')
-              : t(before ? 'messages.noOlder' : 'messages.empty')}
+              : t(olderPage ? 'messages.noOlder' : 'messages.empty')}
           </p>
-          {!nextCursor ? (
+          {!nextPosition ? (
             <>
               <p className="mt-4 text-xs text-text-muted">
-                {before ? t('messages.endOfInbox') : t('messages.emptyHint')}
+                {olderPage ? t('messages.endOfInbox') : t('messages.emptyHint')}
               </p>
-              {before ? (
-                <Link href="/messages" className="nx-btn-secondary mt-16">
+              {olderPage ? (
+                <a href={latestHref} className="nx-btn-secondary mt-16">
                   {t('messages.backToTop')}
-                </Link>
+                </a>
               ) : (
                 <Link href="/messages/new" className="nx-btn-primary mt-16">
                   {t('messages.newMessage')}
@@ -139,18 +139,23 @@ export default async function MessagesPage({
         <InboxList
           conversations={inbox}
           viewerId={viewerId}
-          inboxBefore={canonicalInboxBefore(before)}
+          inboxBefore={originBefore}
+          inboxCursor={originCursor}
         />
       )}
 
-      {nextCursor ? (
-        <nav aria-label={t('messages.pagination')} className="flex justify-center">
-          <Link
-            href={`/messages?before=${encodeURIComponent(nextCursor)}`}
-            className="nx-btn-secondary"
-          >
-            {t('messages.olderConversations')}
-          </Link>
+      {nextPosition || (olderPage && inbox.length > 0) ? (
+        <nav aria-label={t('messages.pagination')} className="flex flex-wrap justify-center gap-8">
+          {olderPage ? (
+            <a href={latestHref} className="nx-btn-secondary">
+              {t('messages.backToTop')}
+            </a>
+          ) : null}
+          {nextPosition ? (
+            <a href={inboxNextHref(nextPosition)} className="nx-btn-secondary">
+              {t('messages.olderConversations')}
+            </a>
+          ) : null}
         </nav>
       ) : null}
     </section>
