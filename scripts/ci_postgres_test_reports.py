@@ -44,6 +44,7 @@ REQUIRED = {
     "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.security.domain.AuditArchiveDbTest": 10,
     "com.nexora.socialgraph.domain.OutgoingFollowReceiptDbTest": 1,
+    "com.nexora.socialgraph.domain.OutgoingFriendRequestReceiptDbTest": 1,
     "com.nexora.socialgraph.infrastructure.GraphAccountExportDbTest": 1,
     "com.nexora.socialgraph.infrastructure.SocialGraphCountersDbTest": 8,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,

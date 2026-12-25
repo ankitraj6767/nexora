@@ -3,6 +3,7 @@ package com.nexora.socialgraph.api;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -43,6 +44,13 @@ public interface SocialGraph {
     OutgoingFollowState outgoingFollowState(UUID viewerId, UUID targetId);
 
     enum OutgoingFollowState { NONE, PENDING, ACTIVE, BLOCKED }
+
+    /**
+     * The viewer's own currently pending outgoing friend-request ID for cancel. Never returns an
+     * incoming or terminal request. A blocked pair has the same not-found outcome as the profile gate.
+     */
+    Optional<UUID> outgoingPendingFriendRequest(UUID viewerId, UUID targetId);
+
 
     /** True when either account has blocked the other. The cheapest possible gate. */
     boolean blockedEitherWay(UUID a, UUID b);

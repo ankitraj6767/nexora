@@ -54,6 +54,33 @@ class OutgoingFollowReceiptTest {
         assertThat(controller.relationship(target).following()).isFalse();
     }
 
+    @Test void friendReceiptHasExactOwnIdAndExplicitNullOtherwise() throws Exception {
+        UUID ownRequest = UUID.randomUUID();
+        when(graph.outgoingFollowState(owner, target)).thenReturn(SocialGraph.OutgoingFollowState.NONE);
+        when(graph.outgoingPendingFriendRequest(owner, target)).thenReturn(java.util.Optional.of(ownRequest));
+        var pending = controller.relationship(target);
+        assertThat(pending.friendRequestPending()).isTrue();
+        assertThat(pending.outgoingFriendRequestId()).isEqualTo(ownRequest);
+        var json = new com.fasterxml.jackson.databind.ObjectMapper()
+                .setSerializationInclusion(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL);
+        var pendingJson = json.valueToTree(pending);
+        assertThat(pendingJson.get("friendRequestPending").asBoolean()).isTrue();
+        assertThat(pendingJson.get("outgoingFriendRequestId").asText()).isEqualTo(ownRequest.toString());
+        assertThat(pendingJson.has("incomingFriendRequestId")).isFalse();
+
+        when(graph.outgoingPendingFriendRequest(owner, target)).thenReturn(java.util.Optional.empty());
+        var absent = controller.relationship(target);
+        assertThat(absent.friendRequestPending()).isFalse();
+        assertThat(absent.outgoingFriendRequestId()).isNull();
+        var absentJson = json.valueToTree(absent);
+        assertThat(absentJson.has("outgoingFriendRequestId")).isTrue();
+        assertThat(absentJson.get("outgoingFriendRequestId").isNull()).isTrue();
+
+        when(graph.outgoingPendingFriendRequest(owner, target)).thenThrow(NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        assertThatThrownBy(() -> controller.relationship(target)).isInstanceOfSatisfying(NexoraException.class,
+                e -> assertThat(e.code()).isEqualTo(ErrorCode.USER_NOT_FOUND));
+    }
+
     @Test void hiddenProfileDoesNotLookupAnOutgoingEdgeAndLiveBlockIsNotFound() {
         when(privacy.canViewProfile(viewer, target)).thenReturn(PrivacyDecision.denyNotFound(
                 ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.BLOCK, "fixture"));

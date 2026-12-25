@@ -365,13 +365,15 @@ public class GraphController {
             throw com.nexora.platform.error.NexoraException.notFound(
                     com.nexora.platform.error.ErrorCode.USER_NOT_FOUND);
         }
+        UUID outgoingFriendRequestId = socialGraph.outgoingPendingFriendRequest(viewer.userId(), targetId).orElse(null);
         return new RelationshipResponse(
                 ownFollow == SocialGraph.OutgoingFollowState.ACTIVE,
                 relationship.targetFollowsViewer(),
                 relationship.friends(),
                 relationship.targetListsViewerAsCloseFriend(),
                 relationship.viewerMutedTarget(),
-                ownFollow == SocialGraph.OutgoingFollowState.PENDING);
+                ownFollow == SocialGraph.OutgoingFollowState.PENDING,
+                outgoingFriendRequestId != null, outgoingFriendRequestId);
         // Two fields are deliberately absent.
         //
         // targetRestrictsViewer, because restriction is invisible by design and an API that reports it
@@ -514,6 +516,7 @@ public class GraphController {
      * <p>There is no {@code blocked} field. Reaching this response at all means the pair is not blocked; a
      * blocked pair gets 404 from the gate. See {@link #relationship}.
      * {@code followPending} is only the caller's unapproved outgoing edge, never an incoming request.
+     * The friend-request pair is also outgoing only; the ID is the caller's cancel receipt, null otherwise.
      */
     public record RelationshipResponse(
             boolean following,
@@ -521,7 +524,11 @@ public class GraphController {
             boolean friends,
             boolean closeFriend,
             boolean muted,
-            boolean followPending
+            boolean followPending,
+            boolean friendRequestPending,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+            @io.swagger.v3.oas.annotations.media.Schema(nullable = true)
+            UUID outgoingFriendRequestId
     ) {
     }
 

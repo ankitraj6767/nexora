@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -181,6 +182,18 @@ public class SocialGraphService implements SocialGraph {
                         : FollowEntity.State.PENDING.name().equals(edge.getState())
                             ? OutgoingFollowState.PENDING : OutgoingFollowState.NONE)
                 .orElse(OutgoingFollowState.NONE);
+    }
+
+    @Override
+    @Transactional
+    public Optional<UUID> outgoingPendingFriendRequest(UUID viewerId, UUID targetId) {
+        if (viewerId == null || targetId == null || viewerId.equals(targetId)) {
+            return Optional.empty();
+        }
+        if (blocks.existsEitherDirection(viewerId, targetId)) {
+            throw com.nexora.platform.error.NexoraException.notFound(com.nexora.platform.error.ErrorCode.USER_NOT_FOUND);
+        }
+        return requests.findPending(viewerId, targetId).map(FriendRequestEntity::getId);
     }
 
     @Override
