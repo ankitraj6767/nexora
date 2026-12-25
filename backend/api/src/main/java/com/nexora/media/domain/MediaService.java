@@ -29,6 +29,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.Set;
 
 /**
  * Media: issuing upload tickets, confirming uploads, rendering assets, and attaching them to content.
@@ -407,11 +408,9 @@ public class MediaService implements MediaAccess {
         Map<UUID, MediaAssetEntity> found = assets.findAllLiveByIdIn(ordered).stream()
                 .collect(java.util.stream.Collectors.toMap(MediaAssetEntity::getId, a -> a));
 
-        List<UUID> attached = new ArrayList<>(ordered.size());
-        MediaAssetEntity.AttachmentType attachmentType =
-                MediaAssetEntity.AttachmentType.valueOf(target.name());
-
-        for (UUID id : ordered) {
+        // Claim in a consistent order while returning the author's gallery order.
+        Set<UUID> attached = new java.util.HashSet<>();
+        for (UUID id : ordered.stream().sorted().toList()) {
             MediaAssetEntity asset = found.get(id);
             if (asset == null) {
                 log.debug("Asset {} requested for {} {} is absent or deleted; omitted", id, target, targetId);
@@ -438,18 +437,14 @@ public class MediaService implements MediaAccess {
                 log.debug("Asset {} is {} and cannot be attached to {}; omitted", id, asset.getKind(), target);
                 continue;
             }
-            if (asset.isAttached() && !targetId.equals(asset.getAttachedToId())) {
-                log.debug("Asset {} is already attached to {} {}; omitted",
-                        id, asset.getAttachedToType(), asset.getAttachedToId());
-                continue;
+            if (assets.claimAttachment(id, ownerId, target.name(), targetId) == 1) {
+                attached.add(id);
+            } else {
+                log.debug("Asset {} is not confirmed, is rejected, or belongs to another target; omitted", id);
             }
-
-            asset.attachTo(attachmentType, targetId);
-            assets.save(asset);
-            attached.add(id);
         }
 
-        return List.copyOf(attached);
+        return ordered.stream().filter(attached::contains).toList();
     }
 
     @Override

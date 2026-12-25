@@ -135,6 +135,9 @@ class PostKeywordLimitAndEventsTest {
         private final DomainEventPublisher events = Mockito.mock(DomainEventPublisher.class);
         private final PostEntityExtractor extractor = Mockito.mock(PostEntityExtractor.class);
         private final LinkGuard linkGuard = Mockito.mock(LinkGuard.class);
+        private final com.nexora.media.api.MediaAccess media = Mockito.mock(com.nexora.media.api.MediaAccess.class);
+        private final com.nexora.posts.infrastructure.PostMediaRepository postMedia =
+                Mockito.mock(com.nexora.posts.infrastructure.PostMediaRepository.class);
         private final com.nexora.platform.config.EffectiveLimits limits =
                 Mockito.mock(com.nexora.platform.config.EffectiveLimits.class);
         private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
@@ -164,11 +167,11 @@ class PostKeywordLimitAndEventsTest {
             service = new PostService(posts,
                     Mockito.mock(com.nexora.posts.infrastructure.PostEntityRefRepository.class),
                     Mockito.mock(com.nexora.posts.infrastructure.CustomAudienceMemberRepository.class),
-                    Mockito.mock(com.nexora.posts.infrastructure.PostMediaRepository.class),
+                    postMedia,
                     extractor, privacy, new VisibilityEvaluator(), visibility,
                     Mockito.mock(AccountDirectory.class),
                     Mockito.mock(com.nexora.reactions.api.ViewerReactions.class),
-                    Mockito.mock(com.nexora.media.api.MediaAccess.class),
+                    media,
                     Mockito.mock(com.nexora.moderation.api.RestrictionCheck.class),
                     Mockito.mock(com.nexora.posts.infrastructure.BookmarkRepository.class),
                     Mockito.mock(PollService.class),
@@ -184,6 +187,43 @@ class PostKeywordLimitAndEventsTest {
                     Mockito.mock(org.springframework.beans.factory.ObjectProvider.class),
                     Mockito.mock(com.nexora.posts.infrastructure.LinkPreviewStore.class),
                     Mockito.mock(LinkPreviewEnqueuer.class));
+        }
+
+        @Test
+        void staleMediaOnlySubmissionDoesNotPublishAnEmptyPost() {
+            UUID asset = UUID.randomUUID();
+            when(media.attach(eq(AUTHOR), eq(com.nexora.media.api.MediaAccess.AttachmentTarget.POST), any(), eq(List.of(asset))))
+                    .thenReturn(List.of());
+            var command = new PostService.CreatePostCommand(null, Audience.PUBLIC, PostEntity.ReplySettings.EVERYONE,
+                    true, "en", List.of(), List.of(asset), null, null, null, null);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.create(principal(AUTHOR), command))
+                    .isInstanceOfSatisfying(com.nexora.platform.error.NexoraException.class, failure -> {
+                        assertThat(failure.code()).isEqualTo(com.nexora.platform.error.ErrorCode.VALIDATION_FAILED);
+                        assertThat(failure.details()).isNotEmpty();
+                    });
+            verify(posts, never()).save(any());
+            verify(events, never()).publish(any());
+        }
+
+        @Test
+        void omittedMediaKeepsWrittenCaptionAndConfirmedMediaAllowsPhotoOnly() {
+            UUID asset = UUID.randomUUID();
+            when(media.attach(eq(AUTHOR), eq(com.nexora.media.api.MediaAccess.AttachmentTarget.POST), any(), eq(List.of(asset))))
+                    .thenReturn(List.of());
+            var caption = new PostService.CreatePostCommand("My caption", Audience.PUBLIC, PostEntity.ReplySettings.EVERYONE,
+                    true, "en", List.of(), List.of(asset), null, null, null, null);
+            var written = service.create(principal(AUTHOR), caption);
+            assertThat(written.body()).isEqualTo("My caption");
+            assertThat(written.kind()).isEqualTo("TEXT");
+            verify(postMedia, never()).save(any());
+
+            when(media.attach(eq(AUTHOR), eq(com.nexora.media.api.MediaAccess.AttachmentTarget.POST), any(), eq(List.of(asset))))
+                    .thenReturn(List.of(asset));
+            when(media.kindsOf(List.of(asset))).thenReturn(Map.of(asset,"IMAGE"));
+            var photo = new PostService.CreatePostCommand(null, Audience.PUBLIC, PostEntity.ReplySettings.EVERYONE,
+                    true, "en", List.of(), List.of(asset), null, null, null, null);
+            assertThat(service.create(principal(AUTHOR),photo).kind()).isEqualTo("IMAGE");
+            verify(postMedia).save(any());
         }
 
         private PostEntity post(Audience audience) {

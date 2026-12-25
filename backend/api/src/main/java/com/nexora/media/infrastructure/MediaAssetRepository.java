@@ -33,6 +33,19 @@ public interface MediaAssetRepository extends JpaRepository<MediaAssetEntity, UU
     @Query("SELECT a FROM MediaAssetEntity a WHERE a.id IN :ids AND a.deletedAt IS NULL")
     List<MediaAssetEntity> findAllLiveByIdIn(@Param("ids") Collection<UUID> ids);
 
+    /** Claim a confirmed own asset once; an exact target retry is allowed. */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE MediaAssetEntity a
+               SET a.attachedToType = :targetType, a.attachedToId = :targetId
+             WHERE a.id = :id AND a.ownerId = :ownerId AND a.deletedAt IS NULL
+               AND a.status IN ('UPLOADED', 'PROCESSING', 'READY', 'FAILED')
+               AND (a.attachedToId IS NULL
+                    OR (a.attachedToId = :targetId AND a.attachedToType = :targetType))
+            """)
+    int claimAttachment(@Param("id") UUID id, @Param("ownerId") UUID ownerId,
+                        @Param("targetType") String targetType, @Param("targetId") UUID targetId);
+
     /**
      * The processing queue.
      *

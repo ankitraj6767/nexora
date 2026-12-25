@@ -24,8 +24,8 @@ public interface MediaAccess {
     /**
      * Claims assets for a piece of content.
      *
-     * <p>Verifies, per asset, that it exists, is owned by {@code ownerId}, is not deleted, and is not already
-     * attached to something else. Anything failing those checks is <b>omitted</b> rather than throwing,
+     * <p>Verifies, per asset, that it exists, is owned by {@code ownerId}, is not deleted, has a confirmed upload (processing or retryable worker failure is allowed),
+     * is not rejected, and is not attached to another target. An exact target type/id retry is allowed. Anything failing those checks is <b>omitted</b> rather than throwing,
      * because the common cause is a client retrying a publish with a stale asset id and failing the whole
      * post over one bad id would lose the text the user wrote.
      *

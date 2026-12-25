@@ -484,6 +484,11 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                         postId, command.mediaAssetIds())
                 : List.of();
 
+        // A stale upload may be omitted, but never turn a media-only submission into an empty post.
+        if ((body == null || body.isBlank()) && attachedMedia.isEmpty() && !hasPoll) {
+            throw NexoraException.validation("body", "REQUIRED", "Write something or add a photo first.");
+        }
+
         /*
          * A poll overrides the media-derived kind. Media alongside a poll was already refused above, so this is
          * not hiding a conflict.
