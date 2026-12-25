@@ -45,8 +45,8 @@ import java.util.UUID;
  *
  * <h2>Replay within a time step is refused</h2>
  * A TOTP code is valid for its whole 30-second window, so a code read over someone's shoulder would
- * otherwise work for the rest of that window. {@code lastUsedAt} is compared at time-step granularity and
- * a repeat of the same step is rejected.
+ * otherwise work for the rest of that window. The actual accepted time step is claimed atomically, and
+ * an equal or earlier step is rejected even across the clock-drift window.
  */
 @Service
 public class MfaService {
@@ -131,14 +131,16 @@ public class MfaService {
             throw new NexoraException(ErrorCode.SESSION_REVOKED);
         }
 
-        rateLimiter.consumeOrThrow(RateLimitPolicy.MFA_VERIFY,
-                RateLimiter.userKey(challenge.getUserId()));
+        UUID userId = challenge.getUserId();
+        rateLimiter.consumeOrThrow(RateLimitPolicy.MFA_VERIFY, RateLimiter.userKey(userId));
+        var lockedState = accounts.lockStateForSecurityChange(userId)
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        now = clock.instant();
 
         // Charged before the answer is known, and in its own transaction: the rejection below rolls
         // this transaction back, and a charge that rolls back is not a charge.
         int attempts = attemptLedger.chargeMfaAttempt(challenge.getId());
 
-        UUID userId = challenge.getUserId();
         FactorResult factor = verifySecondFactor(userId, code, now);
 
         if (!factor.accepted()) {
@@ -150,16 +152,16 @@ public class MfaService {
             throw new NexoraException(ErrorCode.OTP_INVALID);
         }
 
-        attemptLedger.burnMfaChallenge(challenge.getId());
+        attemptLedger.consumeMfaChallenge(challenge.getId());
 
         AccountDirectory.Account account = loginService.accountById(userId)
                 .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
 
-        if (!account.state().canAuthenticate()) {
+        if (!lockedState.canAuthenticate()) {
             throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
         }
 
-        return loginService.completeLogin(account, LoginService.factors(challenge.getFirstFactor(), "otp"), client);
+        return loginService.completeLogin(LoginService.withLockedState(account, lockedState), LoginService.factors(challenge.getFirstFactor(), "otp"), client);
     }
 
     // ------------------------------------------------------------------ enrolment
@@ -217,13 +219,17 @@ public class MfaService {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
 
-        byte[] secret = secretBox.decrypt(enrolment.getSecretEncrypted());
-        if (Totp.verify(secret, code, now, enrolment.getDigits(), enrolment.getPeriodSeconds()) < 0) {
+        byte[] encrypted = enrolment.getSecretEncrypted();
+        byte[] secret = secretBox.decrypt(encrypted);
+        long step = Totp.verify(secret, code, now, enrolment.getDigits(), enrolment.getPeriodSeconds());
+        if (step < 0) {
             throw new NexoraException(ErrorCode.OTP_INVALID);
         }
-
-        enrolment.confirm(now);
-        totpStore.save(enrolment);
+        // A second confirmation or a concurrent replacement must not issue a second code set.
+        if (totpStore.claimConfirmation(actor.userId(), encrypted, now,
+                acceptedStep(step, enrolment.getPeriodSeconds())) != 1) {
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
 
         recordStepUp(actor, now);
 
@@ -334,33 +340,27 @@ public class MfaService {
         boolean totpReplay = false;
         if (maybeTotp.isPresent()) {
             TotpEntity enrolment = maybeTotp.get();
-            if (enrolment.isReplayOfCurrentStep(now)) {
-                // A code already accepted in this window. Refusing it means an observed code is
-                // useless for the remainder of its validity.
-                //
-                // Recorded rather than returned. Returning here refused *recovery codes* too for the rest
-                // of the window, because they are checked below — so somebody who had just used their
-                // authenticator and then reached for a recovery code was told it was wrong. A replayed TOTP
-                // is still refused: it is six digits and can never match a recovery code, which are 12+.
-                totpReplay = true;
-            } else {
-                long step = Totp.verify(secret(enrolment), code, now,
-                        enrolment.getDigits(), enrolment.getPeriodSeconds());
-                if (step >= 0) {
-                    enrolment.recordUse(now);
-                    totpStore.save(enrolment);
+            byte[] encrypted = enrolment.getSecretEncrypted();
+            long step = Totp.verify(secretBox.decrypt(encrypted), code, now,
+                    enrolment.getDigits(), enrolment.getPeriodSeconds());
+            if (step >= 0) {
+                // Persist the matched step, not the current wall-clock step. The same candidate may
+                // be valid on either side of the drift window; the conditional write is the replay
+                // gate and prevents simultaneous sessions from both accepting that factor.
+                if (totpStore.claimStep(userId, enrolment.getConfirmedAt(), encrypted,
+                        acceptedStep(step, enrolment.getPeriodSeconds())) == 1) {
                     return new FactorResult(true, null);
                 }
+                totpReplay = true;
             }
         }
 
+        // Do not block valid recovery codes just because a TOTP step was used.
         String normalised = Hashing.normaliseRecoveryCode(code);
         if (normalised != null && normalised.length() >= 12) {
             Optional<com.nexora.auth.domain.RecoveryCodeEntity> match =
                     recoveryCodes.findUnused(userId, Hashing.sha256(normalised));
-            if (match.isPresent()) {
-                match.get().consume(now);
-                recoveryCodes.save(match.get());
+            if (match.isPresent() && recoveryCodes.claimUnused(match.get().getId(), userId, now) == 1) {
                 long remaining = recoveryCodes.countUnused(userId);
                 log.info("Recovery code consumed for {}; {} remaining", userId, remaining);
                 return new FactorResult(true, null);
@@ -370,8 +370,8 @@ public class MfaService {
         return new FactorResult(false, totpReplay ? "TOTP_REPLAY" : "BAD_CODE");
     }
 
-    private byte[] secret(TotpEntity enrolment) {
-        return secretBox.decrypt(enrolment.getSecretEncrypted());
+    private static Instant acceptedStep(long step, int periodSeconds) {
+        return Instant.ofEpochSecond(Math.multiplyExact(step, (long) periodSeconds));
     }
 
     private void recordStepUp(NexoraPrincipal actor, Instant now) {

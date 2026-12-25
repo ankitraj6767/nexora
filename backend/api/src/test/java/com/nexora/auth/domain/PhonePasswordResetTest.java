@@ -52,6 +52,7 @@ class PhonePasswordResetTest {
 
     private final CredentialRepository credentials = Mockito.mock(CredentialRepository.class);
     private final PasswordResetRepository resets = Mockito.mock(PasswordResetRepository.class);
+    private final com.nexora.auth.infrastructure.MfaChallengeRepository mfaChallenges = Mockito.mock(com.nexora.auth.infrastructure.MfaChallengeRepository.class);
     private final PasswordHasher hasher = Mockito.mock(PasswordHasher.class);
     private final PasswordPolicy policy = Mockito.mock(PasswordPolicy.class);
     private final AccountDirectory accounts = Mockito.mock(AccountDirectory.class);
@@ -65,7 +66,7 @@ class PhonePasswordResetTest {
     private final SmsGate gate = new SmsGate(texts, new SmsProperties(List.of("+91"), null, null), rateLimiter);
 
     private final PasswordService passwords = new PasswordService(credentials, resets, hasher, policy, accounts,
-            tokenIssuer, rateLimiter, mailer, events, breach, Clock.fixed(NOW, ZoneOffset.UTC), otp, gate, texts);
+            tokenIssuer, rateLimiter, mailer, events, breach, Clock.fixed(NOW, ZoneOffset.UTC), otp, gate, texts, mfaChallenges);
 
     PhonePasswordResetTest() {
         when(texts.available()).thenReturn(true);
@@ -128,6 +129,7 @@ class PhonePasswordResetTest {
         assertThat(saved.getValue().getUserId()).isEqualTo(USER);
         verify(resets).invalidateOutstanding(USER, NOW);
         verify(otp).invalidateAccountRecovery(USER, NOW);
+        verify(mfaChallenges).supersedeForUser(USER, NOW);
         verify(tokenIssuer).revokeAllSessions(USER, null, "PASSWORD_RESET");
         verify(events).publish(any(SecurityEvents.AccountSecurityChanged.class));
     }

@@ -54,6 +54,7 @@ class ContactChangeServiceTest {
 
     private final OtpService otp = Mockito.mock(OtpService.class);
     private final com.nexora.auth.infrastructure.PasswordResetRepository resets = Mockito.mock(com.nexora.auth.infrastructure.PasswordResetRepository.class);
+    private final com.nexora.auth.infrastructure.MfaChallengeRepository mfaChallenges = Mockito.mock(com.nexora.auth.infrastructure.MfaChallengeRepository.class);
     private final AccountDirectory accounts = Mockito.mock(AccountDirectory.class);
     private final AuthMailer mailer = Mockito.mock(AuthMailer.class);
     private final SessionService sessions = Mockito.mock(SessionService.class);
@@ -71,7 +72,7 @@ class ContactChangeServiceTest {
 
     private final ContactChangeService service = new ContactChangeService(
             otp, accounts, mailer, sessions, rateLimiter, events,
-            Clock.fixed(NOW, ZoneOffset.UTC), resets);
+            Clock.fixed(NOW, ZoneOffset.UTC), resets, mfaChallenges);
 
     private static ClientContext client() {
         return new ClientContext("web", "1.0.0", "device-1", "203.0.113.4", "ua", null);
@@ -288,6 +289,7 @@ class ContactChangeServiceTest {
             verify(accounts).completePrimaryEmailChange(USER, changeId, NEW, NOW);
             verify(resets).invalidateOutstanding(USER, NOW);
             verify(otp).invalidateAccountRecovery(USER, NOW);
+            verify(mfaChallenges).supersedeForUser(USER, NOW);
             assertThat(done.otherSessionsEnded()).isEqualTo(3);
         }
 

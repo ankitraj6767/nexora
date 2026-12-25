@@ -70,6 +70,7 @@ class EmailRecoveryDeletionPrerequisiteTest {
 
     private final CredentialRepository credentials = mock(CredentialRepository.class);
     private final PasswordResetRepository resets = mock(PasswordResetRepository.class);
+    private final MfaChallengeRepository mfaChallenges = mock(MfaChallengeRepository.class);
     private final PasswordHasher hasher = mock(PasswordHasher.class);
     private final PasswordPolicy policy = mock(PasswordPolicy.class);
     private final AccountDirectory accounts = mock(AccountDirectory.class);
@@ -84,10 +85,10 @@ class EmailRecoveryDeletionPrerequisiteTest {
     private final DeviceChallengeIssuer devices = mock(DeviceChallengeIssuer.class);
     private final PasswordService recovery = new PasswordService(credentials, resets, hasher,
             policy, accounts, tokens, limits, mailer, events, breach, CLOCK, mock(OtpService.class),
-            new SmsGate(texts, new SmsProperties(List.of("+91"), null, null), limits), texts);
+            new SmsGate(texts, new SmsProperties(List.of("+91"), null, null), limits), texts, mfaChallenges);
     private final LoginService login = new LoginService(accounts, credentials, hasher,
             mock(TotpRepository.class), mock(RecoveryCodeRepository.class),
-            mock(WebauthnCredentialRepository.class), mock(MfaChallengeRepository.class),
+            mock(WebauthnCredentialRepository.class), mfaChallenges,
             tokens, limits, loginEvents, mailer, events, CLOCK, devices);
     private final AccountLifecycleService lifecycle = new AccountLifecycleService(
             requests, accounts, new AccountSecurityAdapter(credentials, hasher, tokens),
@@ -136,6 +137,7 @@ class EmailRecoveryDeletionPrerequisiteTest {
         assertThat(reset.getUsedAt()).isEqualTo(NOW);
         assertCode(ErrorCode.TOKEN_INVALID, () -> recovery.confirmReset(transientToken, NEW_PASSWORD));
         verify(policy).validate(NEW_PASSWORD, "verified.oauth", EMAIL);
+        verify(mfaChallenges).supersedeForUser(OWNER, NOW);
         var saved = ArgumentCaptor.forClass(CredentialEntity.class);
         verify(credentials).save(saved.capture());
         assertThat(saved.getValue().getUserId()).isEqualTo(OWNER);

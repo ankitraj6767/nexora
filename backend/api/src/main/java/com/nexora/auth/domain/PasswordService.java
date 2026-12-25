@@ -51,6 +51,7 @@ public class PasswordService {
 
     private final CredentialRepository credentials;
     private final PasswordResetRepository resets;
+    private final com.nexora.auth.infrastructure.MfaChallengeRepository mfaChallenges;
     private final PasswordHasher passwordHasher;
     private final PasswordPolicy passwordPolicy;
     private final AccountDirectory accounts;
@@ -84,13 +85,15 @@ public class PasswordService {
                            Clock clock,
                            OtpService otp,
                            SmsGate smsGate,
-                           AuthTexts texts) {
+                           AuthTexts texts,
+                           com.nexora.auth.infrastructure.MfaChallengeRepository mfaChallenges) {
         this.otp = otp;
         this.smsGate = smsGate;
         this.texts = texts;
         this.breachCheck = breachCheck;
         this.credentials = credentials;
         this.resets = resets;
+        this.mfaChallenges = mfaChallenges;
         this.passwordHasher = passwordHasher;
         this.passwordPolicy = passwordPolicy;
         this.accounts = accounts;
@@ -369,6 +372,7 @@ public class PasswordService {
     private void invalidateRecoveryProofs(UUID userId, Instant now) {
         resets.invalidateOutstanding(userId, now);
         otp.invalidateAccountRecovery(userId, now);
+        mfaChallenges.supersedeForUser(userId, now);
     }
 
     /**

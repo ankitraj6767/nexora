@@ -55,6 +55,7 @@ class RecoveryProofLifecycleDbTest {
             var selected = f.seedLink();
             var other = f.seedLink();
             UUID sms = f.seedRecoveryCode();
+            UUID mfa = f.seedMfaTicket();
             CountDownLatch go = new CountDownLatch(1);
             var first = pool.submit(() -> resetAfter(go, f, selected.token()));
             var second = pool.submit(() -> resetAfter(go, f, selected.token()));
@@ -64,6 +65,7 @@ class RecoveryProofLifecycleDbTest {
             assertThat(f.link(selected.id()).getUsedAt()).isEqualTo(NOW);
             assertThat(f.link(other.id()).getUsedAt()).isEqualTo(NOW);
             assertThat(f.code(sms).getConsumedAt()).isEqualTo(NOW);
+            assertThat(f.ticket(mfa).getConsumedAt()).isEqualTo(NOW);
             assertThat(f.tx.execute(s -> f.credentials.findById(f.owner)).orElseThrow().getPasswordHash())
                     .isEqualTo("fixture-new-hash");
             verify(f.tokens, times(1)).revokeAllSessions(f.owner, null, "PASSWORD_RESET");
@@ -76,18 +78,21 @@ class RecoveryProofLifecycleDbTest {
             var selected = f.seedLink();
             var other = f.seedLink();
             UUID sms = f.seedRecoveryCode();
+            UUID mfa = f.seedMfaTicket();
             doThrow(new NexoraException(ErrorCode.VALIDATION_FAILED)).when(f.policy)
                     .validate(eq(NEW_PASSWORD), anyString(), any());
             assertCode(ErrorCode.VALIDATION_FAILED, () -> f.confirm(selected.token()));
             assertThat(f.link(selected.id()).getUsedAt()).isNull();
             assertThat(f.link(other.id()).getUsedAt()).isNull();
             assertThat(f.code(sms).getConsumedAt()).isNull();
+            assertThat(f.ticket(mfa).getConsumedAt()).isNull();
             verifyNoInteractions(f.tokens);
             doNothing().when(f.policy).validate(eq(NEW_PASSWORD), anyString(), any());
             f.confirm(selected.token());
             assertThat(f.link(selected.id()).getUsedAt()).isNotNull();
             assertThat(f.link(other.id()).getUsedAt()).isNotNull();
             assertThat(f.code(sms).getConsumedAt()).isNotNull();
+            assertThat(f.ticket(mfa).getConsumedAt()).isNotNull();
         }
     }
 
@@ -95,6 +100,7 @@ class RecoveryProofLifecycleDbTest {
         try (var f = new Fixture()) {
             var link = f.seedLink();
             UUID sms = f.seedRecoveryCode();
+            UUID mfa = f.seedMfaTicket();
             f.tx.executeWithoutResult(s -> f.em.persist(new CredentialEntity(f.owner,
                     "fixture-old-hash", "{\"m\":19456,\"t\":2,\"p\":1}", NOW.minusSeconds(30))));
             when(f.hasher.matches("synthetic old passphrase", "fixture-old-hash")).thenReturn(true);
@@ -102,6 +108,7 @@ class RecoveryProofLifecycleDbTest {
             f.tx.executeWithoutResult(s -> f.passwords.changePassword(actor, "synthetic old passphrase", NEW_PASSWORD));
             assertThat(f.link(link.id()).getUsedAt()).isEqualTo(NOW);
             assertThat(f.code(sms).getConsumedAt()).isEqualTo(NOW);
+            assertThat(f.ticket(mfa).getConsumedAt()).isEqualTo(NOW);
             verify(f.tokens).revokeAllSessions(f.owner, actor.sessionId(), "PASSWORD_CHANGED");
             assertCode(ErrorCode.TOKEN_INVALID, () -> f.confirm(link.token()));
         }
@@ -111,6 +118,7 @@ class RecoveryProofLifecycleDbTest {
         try (var f = new Fixture(); var pool = Executors.newFixedThreadPool(2)) {
             var link = f.seedLink();
             UUID sms = f.seedRecoveryCode();
+            UUID mfa = f.seedMfaTicket();
             var challenge = mock(OtpChallengeEntity.class);
             when(challenge.getUserId()).thenReturn(f.owner);
             doReturn(challenge).when(f.otp).verify(eq(OtpChallengeEntity.Purpose.CONTACT_CHANGE), eq(NEW_EMAIL), anyString());
@@ -132,7 +140,7 @@ class RecoveryProofLifecycleDbTest {
                 return OLD_EMAIL;
             });
             var contact = new ContactChangeService(f.otp, f.accounts, f.mailer, mock(SessionService.class),
-                    f.limits, f.events, CLOCK, f.resets);
+                    f.limits, f.events, CLOCK, f.resets, f.mfaChallenges);
             var swapping = pool.submit(() -> f.tx.execute(s ->
                     contact.confirmEmailChange(f.principal(), change, NEW_EMAIL, "fixture", CLIENT)));
             assertThat(insideSwap.await(10, TimeUnit.SECONDS)).isTrue();
@@ -142,6 +150,7 @@ class RecoveryProofLifecycleDbTest {
             oldRequest.get(10, TimeUnit.SECONDS);
             assertThat(f.link(link.id()).getUsedAt()).isEqualTo(NOW);
             assertThat(f.code(sms).getConsumedAt()).isEqualTo(NOW);
+            assertThat(f.ticket(mfa).getConsumedAt()).isEqualTo(NOW);
             verify(f.mailer, never()).sendPasswordResetLink(anyString(), anyString(), any(), anyString());
             assertCode(ErrorCode.TOKEN_INVALID, () -> f.confirm(link.token()));
         }
@@ -193,6 +202,7 @@ class RecoveryProofLifecycleDbTest {
         final PasswordResetRepository resets;
         final OtpChallengeRepository challenges;
         final CredentialRepository credentials;
+        final MfaChallengeRepository mfaChallenges;
         final AccountDirectory accounts = mock(AccountDirectory.class);
         final TokenIssuer tokens = mock(TokenIssuer.class);
         final AuthMailer mailer = mock(AuthMailer.class);
@@ -209,7 +219,7 @@ class RecoveryProofLifecycleDbTest {
             var cfg = new Configuration().addAnnotatedClass(UserEntity.class)
                     .addAnnotatedClass(com.nexora.identity.domain.UserRoleEntity.class)
                     .addAnnotatedClass(PasswordResetEntity.class).addAnnotatedClass(OtpChallengeEntity.class)
-                    .addAnnotatedClass(CredentialEntity.class);
+                    .addAnnotatedClass(CredentialEntity.class).addAnnotatedClass(MfaChallengeEntity.class);
             cfg.getProperties().put("hibernate.connection.datasource", ds);
             cfg.setProperty("hibernate.hbm2ddl.auto", "validate");
             emf = cfg.buildSessionFactory();
@@ -222,6 +232,7 @@ class RecoveryProofLifecycleDbTest {
             resets = factory.getRepository(PasswordResetRepository.class);
             challenges = factory.getRepository(OtpChallengeRepository.class);
             credentials = factory.getRepository(CredentialRepository.class);
+            mfaChallenges = factory.getRepository(MfaChallengeRepository.class);
             tx.executeWithoutResult(s -> {
                 var user = UserEntity.register(owner, handle, "Synthetic fixture", LocalDate.of(1990, 1, 1),
                         "ROW", null, "en", "UTC", NOW.minusSeconds(60));
@@ -239,7 +250,7 @@ class RecoveryProofLifecycleDbTest {
             when(breach.check(NEW_PASSWORD)).thenReturn(BreachedPasswordCheck.Result.CHECKED);
             otp = spy(new OtpService(challenges, mock(AttemptLedger.class), CLOCK, PropertiesFixture.defaults()));
             passwords = new PasswordService(credentials, resets, hasher, policy, accounts, tokens, limits, mailer,
-                    events, breach, CLOCK, otp, new SmsGate(texts, new SmsProperties(List.of("+91"), null, null), limits), texts);
+                    events, breach, CLOCK, otp, new SmsGate(texts, new SmsProperties(List.of("+91"), null, null), limits), texts, mfaChallenges);
         }
 
         Link seedLink() {
@@ -259,6 +270,14 @@ class RecoveryProofLifecycleDbTest {
             return id;
         }
 
+        UUID seedMfaTicket() {
+            UUID id = UUID.randomUUID();
+            tx.executeWithoutResult(s -> em.persist(new MfaChallengeEntity(id, owner,
+                    Hashing.sha256("fixture-mfa-" + id), CLIENT, NOW.minusSeconds(10), NOW.plusSeconds(60))));
+            return id;
+        }
+        MfaChallengeEntity ticket(UUID id) { return tx.execute(s -> mfaChallenges.findById(id).orElseThrow()); }
+
         void confirm(String token) { tx.executeWithoutResult(s -> passwords.confirmReset(token, NEW_PASSWORD)); }
 
         PasswordResetEntity link(UUID id) { return tx.execute(s -> resets.findById(id).orElseThrow()); }
@@ -274,6 +293,7 @@ class RecoveryProofLifecycleDbTest {
             try { emf.close(); }
             finally {
                 var jdbc = ThrowawayPostgres.jdbc();
+                jdbc.update("DELETE FROM auth_mfa_challenge WHERE user_id=?", owner);
                 jdbc.update("DELETE FROM auth_otp_challenge WHERE user_id=?", owner);
                 jdbc.update("DELETE FROM auth_password_reset WHERE user_id=?", owner);
                 jdbc.update("DELETE FROM auth_credential WHERE user_id=?", owner);

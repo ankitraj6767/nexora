@@ -113,10 +113,20 @@ public class AttemptLedger {
     /** Charges one guess against a pending MFA login. */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public int chargeMfaAttempt(UUID challengeId) {
-        mfaChallenges.incrementAttempts(challengeId);
+        if (mfaChallenges.incrementAttempts(challengeId, clock.instant()) != 1) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
         return mfaChallenges.findById(challengeId)
                 .map(MfaChallengeEntity::getAttempts)
-                .orElse(0);
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+    }
+
+    /** A verified second factor opens a session only if this single-use ticket claim wins. */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void consumeMfaChallenge(UUID challengeId) {
+        if (mfaChallenges.claimConsumed(challengeId, clock.instant()) != 1) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
     }
 
     /**

@@ -2,11 +2,13 @@ package com.nexora.auth.infrastructure;
 
 import com.nexora.auth.domain.RecoveryCodeEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.Optional;
+import java.time.Instant;
 import java.util.UUID;
 
 @Repository
@@ -26,6 +28,14 @@ public interface RecoveryCodeRepository extends JpaRepository<RecoveryCodeEntity
             """)
     Optional<RecoveryCodeEntity> findUnused(@Param("userId") UUID userId,
                                            @Param("codeHash") byte[] codeHash);
+
+    /** Single-use claim scoped to the owner, in the factor's session/step-up transaction. */
+    @Modifying
+    @Query("""
+            UPDATE RecoveryCodeEntity c SET c.usedAt = :now
+             WHERE c.id = :id AND c.userId = :userId AND c.usedAt IS NULL
+            """)
+    int claimUnused(@Param("id") UUID id, @Param("userId") UUID userId, @Param("now") Instant now);
 
     @Query("SELECT COUNT(c) FROM RecoveryCodeEntity c WHERE c.userId = :userId AND c.usedAt IS NULL")
     long countUnused(@Param("userId") UUID userId);

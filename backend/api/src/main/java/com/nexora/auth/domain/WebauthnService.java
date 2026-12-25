@@ -419,13 +419,17 @@ public class WebauthnService {
             throw new NexoraException(ErrorCode.SESSION_REVOKED);
         }
 
+        UUID userId = ticket.getUserId();
+        rateLimiter.consumeOrThrow(RateLimitPolicy.MFA_VERIFY, RateLimiter.userKey(userId));
+        var lockedState = accounts.lockStateForSecurityChange(userId)
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        Instant verifiedNow = clock.instant();
         // Charged before the answer is known, in its own transaction, so a rejection cannot refund it.
         attemptLedger.chargeMfaAttempt(ticket.getId());
 
-        UUID userId = ticket.getUserId();
         Verified verified;
         try {
-            verified = verifyAssertion(responseJson, userId, ticket.getId(), now);
+            verified = verifyAssertion(responseJson, userId, ticket.getId(), verifiedNow);
         } catch (NexoraException e) {
             loginEvents.record(LoginEventRecorder.Attempt.failure(
                     userId, LoginEventEntity.Outcome.FAILED_MFA, "WEBAUTHN_REJECTED", "webauthn",
@@ -433,18 +437,19 @@ public class WebauthnService {
             throw e;
         }
 
-        attemptLedger.burnMfaChallenge(ticket.getId());
+        attemptLedger.consumeMfaChallenge(ticket.getId());
 
         AccountDirectory.Account account = loginService.accountById(userId)
                 .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
-        if (!account.state().canAuthenticate()) {
+        if (!lockedState.canAuthenticate()) {
             throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
         }
 
         log.info("WebAuthn factor satisfied for {} with credential {}",
                 userId, verified.credentialId());
 
-        return loginService.completeLogin(account, LoginService.factors(ticket.getFirstFactor(), "webauthn"), client);
+        return loginService.completeLogin(LoginService.withLockedState(account, lockedState),
+                LoginService.factors(ticket.getFirstFactor(), "webauthn"), client);
     }
 
     // ------------------------------------------------------------------ assertion: passwordless sign-in

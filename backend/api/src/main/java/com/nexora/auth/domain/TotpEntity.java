@@ -22,8 +22,8 @@ import java.util.UUID;
  * seed is sealed with AES-256-GCM by {@code SecretBox}, which means a database read alone does not yield
  * a working second factor — the attacker also needs the data-encryption key.
  *
- * <p>{@code lastUsedAt} is stored so a replay of the same 30-second window can be refused. Without it,
- * a code observed over someone's shoulder stays valid for the rest of its window.
+ * <p>{@code lastUsedAt} stores the start of the last actually accepted time step (older rows may hold
+ * an instant within that step). Factor confirmation/use is claimed conditionally by the repository.
  */
 @Entity
 @Table(name = "auth_mfa_totp")
@@ -65,37 +65,12 @@ public class TotpEntity {
         return confirmedAt != null;
     }
 
-    public void confirm(Instant now) {
-        this.confirmedAt = now;
-        this.lastUsedAt = now;
-    }
-
     /** Replaces the seed. Used when a user re-enrols after losing their authenticator. */
     public void replaceSecret(byte[] newSecretEncrypted, Instant now) {
         this.secretEncrypted = newSecretEncrypted;
         this.confirmedAt = null;
         this.lastUsedAt = null;
         this.createdAt = now;
-    }
-
-    public void recordUse(Instant now) {
-        this.lastUsedAt = now;
-    }
-
-    /**
-     * Whether a code from the given time-step has already been accepted.
-     *
-     * <p>Compares at time-step granularity rather than by exact instant, because the same code is valid
-     * for the whole step and the replay we are refusing is "the same code again", not "the same
-     * millisecond again".
-     */
-    public boolean isReplayOfCurrentStep(Instant now) {
-        if (lastUsedAt == null) {
-            return false;
-        }
-        long previousStep = lastUsedAt.getEpochSecond() / periodSeconds;
-        long currentStep = now.getEpochSecond() / periodSeconds;
-        return previousStep == currentStep;
     }
 
     public UUID getUserId() {

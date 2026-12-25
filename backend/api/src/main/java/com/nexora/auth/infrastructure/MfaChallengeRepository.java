@@ -33,9 +33,29 @@ public interface MfaChallengeRepository extends JpaRepository<MfaChallengeEntity
      * transaction so the charge survives the rejection that follows it.
      */
     @Modifying
-    @Query(value = "UPDATE auth_mfa_challenge SET attempts = attempts + 1 WHERE id = :id",
-            nativeQuery = true)
-    int incrementAttempts(@Param("id") UUID id);
+    @Query(value = """
+            UPDATE auth_mfa_challenge AS c SET attempts = c.attempts + 1
+             WHERE c.id = :id AND c.consumed_at IS NULL AND c.expires_at > :now
+               AND c.attempts < c.max_attempts
+               AND NOT EXISTS (
+                   SELECT 1 FROM auth_mfa_challenge AS newer WHERE newer.user_id = c.user_id
+                      AND (newer.created_at, newer.id) > (c.created_at, c.id)
+               )
+            """, nativeQuery = true)
+    int incrementAttempts(@Param("id") UUID id, @Param("now") Instant now);
+
+    /** Successful factor redemption may use the final charged attempt, but not a superseded ticket. */
+    @Modifying
+    @Query(value = """
+            UPDATE auth_mfa_challenge AS c SET consumed_at = :now
+             WHERE c.id = :id AND c.consumed_at IS NULL AND c.expires_at > :now
+               AND c.attempts > 0 AND c.attempts <= c.max_attempts
+               AND NOT EXISTS (
+                   SELECT 1 FROM auth_mfa_challenge AS newer WHERE newer.user_id = c.user_id
+                      AND (newer.created_at, newer.id) > (c.created_at, c.id)
+               )
+            """, nativeQuery = true)
+    int claimConsumed(@Param("id") UUID id, @Param("now") Instant now);
 
     @Modifying
     @Query(value = "UPDATE auth_mfa_challenge SET consumed_at = :now WHERE id = :id "

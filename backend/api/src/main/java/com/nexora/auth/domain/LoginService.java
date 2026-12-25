@@ -147,7 +147,22 @@ public class LoginService {
             throw new NexoraException(ErrorCode.INVALID_CREDENTIALS);
         }
 
-        AccountDirectory.Account account = maybeAccount.get();
+        UUID owner = maybeAccount.get().userId();
+        // Serialize password verification and session/ticket issuance with password/reset/contact
+        // changes, then re-resolve the identifier: an old address or old credential cannot start
+        // a new session after the corresponding change commits.
+        var lockedState = accounts.lockStateForSecurityChange(owner);
+        Optional<AccountDirectory.Account> current = resolve(normalisedIdentifier)
+                .filter(found -> found.userId().equals(owner));
+        if (lockedState.isEmpty() || current.isEmpty()) {
+            passwordHasher.burnComparableTime();
+            loginEvents.record(LoginEventRecorder.Attempt.failure(
+                    null, LoginEventEntity.Outcome.FAILED_UNKNOWN_ACCOUNT, "NO_SUCH_ACCOUNT", "pwd",
+                    client.ipAddress(), client.deviceIdHash(), client.platform(), client.appVersion()));
+            throw new NexoraException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        AccountDirectory.Account account = withLockedState(current.get(), lockedState.get());
+        now = clock.instant();
 
         if (loginEvents.consecutiveFailures(account.userId()) >= LOCKOUT_THRESHOLD) {
             loginEvents.record(LoginEventRecorder.Attempt.failure(
@@ -428,6 +443,14 @@ public class LoginService {
     /** Exposed for the MFA completion path, which needs the account after redeeming a ticket. */
     Optional<AccountDirectory.Account> accountById(UUID userId) {
         return accounts.findById(userId);
+    }
+
+    /** The row lock's scalar state is authoritative even if an earlier lookup loaded an old entity. */
+    static AccountDirectory.Account withLockedState(AccountDirectory.Account account, NexoraPrincipal.AccountState state) {
+        if (account.state() == state) return account;
+        return new AccountDirectory.Account(account.userId(), account.handle(), account.displayName(), state,
+                account.ageBand(), account.locale(), account.timezone(), account.region(), account.countryCode(),
+                account.restrictedProcessing(), account.staff());
     }
 
     /** True when the account state permits authentication right now. */

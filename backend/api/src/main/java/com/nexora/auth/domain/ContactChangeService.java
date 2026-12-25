@@ -84,6 +84,7 @@ public class ContactChangeService {
 
     private final OtpService otp;
     private final PasswordResetRepository resets;
+    private final com.nexora.auth.infrastructure.MfaChallengeRepository mfaChallenges;
     private final AccountDirectory accounts;
     private final AuthMailer mailer;
     private final SessionService sessions;
@@ -97,9 +98,11 @@ public class ContactChangeService {
                                 SessionService sessions,
                                 RateLimiter rateLimiter,
                                 com.nexora.platform.event.DomainEventPublisher events,
-                                Clock clock, PasswordResetRepository resets) {
+                                Clock clock, PasswordResetRepository resets,
+                                com.nexora.auth.infrastructure.MfaChallengeRepository mfaChallenges) {
         this.otp = otp;
         this.resets = resets;
+        this.mfaChallenges = mfaChallenges;
         this.accounts = accounts;
         this.mailer = mailer;
         this.sessions = sessions;
@@ -216,6 +219,7 @@ public class ContactChangeService {
         // revocations commit with the address swap, and issuance/redemption takes the same owner lock.
         resets.invalidateOutstanding(userId, now);
         otp.invalidateAccountRecovery(userId, now);
+        mfaChallenges.supersedeForUser(userId, now);
 
         // Same reasoning as a password change: if this was an attacker, the owner keeps a session; if it was
         // the owner, the attacker loses one. `revokeAllOthers` keeps the caller's own session, which is what
