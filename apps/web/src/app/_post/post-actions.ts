@@ -181,15 +181,19 @@ export interface ShareTarget {
  * Conversations the viewer can send a post into: the newest twenty, minus incoming requests (replying into a
  * stranger's request would accept it implicitly, which is a decision the requests screen exists to make).
  */
-export async function shareTargets(): Promise<ActionResult & { targets?: ShareTarget[] }> {
+export async function shareTargets(): Promise<
+  ActionResult & { targets?: ShareTarget[]; viewerId?: string }
+> {
   try {
     const [conversations, me] = await Promise.all([
       api<ConversationView[]>('/api/v1/conversations?limit=20'),
       api<ProfileView>('/api/v1/users/me'),
     ]);
     const viewerId = me.userId ?? '';
+    if (!UUID.test(viewerId)) return { ok: false, code: 'DRAFT_SCOPE_UNAVAILABLE' };
     return {
       ok: true,
+      viewerId,
       targets: conversations
         .filter((conversation) => !isIncomingRequest(conversation))
         .map((conversation) => ({
@@ -212,6 +216,8 @@ export async function shareTargets(): Promise<ActionResult & { targets?: ShareTa
 export async function sendPostToConversation(
   postId: string,
   conversationId: string,
+  expectedViewerId: string,
+  clientId: string,
   note?: string,
 ): Promise<ActionResult> {
   if (!UUID.test(postId) || !UUID.test(conversationId)) {
@@ -220,7 +226,8 @@ export async function sendPostToConversation(
   const link = absoluteUrl(`/p/${postId}`);
   const text = note?.trim() ? `${note.trim()}\n${link}` : link;
   const result = await sendMessage(conversationId, text, {
-    clientId: crypto.randomUUID(),
+    clientId,
+    expectedViewerId,
   });
   return result.ok ? { ok: true } : { ok: false, error: result.error, code: result.code };
 }

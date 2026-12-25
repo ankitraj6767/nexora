@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useT } from '@/i18n/client';
 import { putToStorage } from '@/lib/upload-client';
 import { completeUpload, discardMedia, requestUploadTicket } from '../../media-actions';
-import { sendMessage } from '../messaging-actions';
+import { checkSentMessage, sendMessage, type MessageSendOptions } from '../messaging-actions';
 import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
 
 /**
@@ -25,7 +25,7 @@ import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
  * A failed upload or send keeps the recording, with a retry. Recording stops by itself at the server's
  * `maxAudioSeconds`. The microphone is released as soon as recording stops, and on unmount.
  */
-type Phase = 'idle' | 'starting' | 'recording' | 'recorded' | 'sending';
+type Phase = 'idle' | 'starting' | 'recording' | 'recorded' | 'sending' | 'unconfirmed';
 
 const CANDIDATES = [
   'audio/webm;codecs=opus',
@@ -51,6 +51,7 @@ function pickType(allowed: string[]): { recorder: string; base: string } | null 
 }
 
 export function VoiceNoteRecorder({
+  viewerId,
   conversationId,
   allowedTypes,
   maxSeconds,
@@ -58,6 +59,7 @@ export function VoiceNoteRecorder({
   disabled,
   onSent,
 }: {
+  viewerId: string;
   conversationId: string;
   allowedTypes: string[];
   maxSeconds: number;
@@ -201,66 +203,122 @@ export function VoiceNoteRecorder({
     }, 250);
   }
 
+  const uploadRef = useRef<{ id: string; complete: boolean } | null>(null);
+  const attempted = useRef<{ options: MessageSendOptions; startedAt: number } | null>(null);
+  const busy = useRef(false);
+
   function discard() {
+    if (busy.current || attempted.current) return;
+    const asset = uploadRef.current;
+    uploadRef.current = null;
+    if (asset) void discardMedia(asset.id);
     setRecording(null);
     setError(null);
     setPhase('idle');
   }
 
+  function confirmed(startedAt: number, measured = true) {
+    if (measured)
+      track('message_sent', {
+        conversationId,
+        kind: 'VOICE',
+        bodyLength: 0,
+        hasAttachment: true,
+        viaWebsocket: false,
+        queuedOffline: false,
+        sendMs: Math.round(performance.now() - startedAt),
+      });
+    attempted.current = null;
+    uploadRef.current = null;
+    setRecording(null);
+    setPhase('idle');
+    setError(null);
+    onSent();
+  }
+
   async function send() {
-    if (!recording || !type) {
-      return;
-    }
+    if (!recording || !type || busy.current || attempted.current || disabledRef.current) return;
     if (recording.blob.size > maxBytes) {
       setError(t('messages.voiceTooLarge'));
       return;
     }
+    busy.current = true;
     setError(null);
     setPhase('sending');
-    const issued = await requestUploadTicket(type.base, recording.blob.size);
-    if (!issued.ok || !issued.ticket) {
-      setError(issued.error ?? t('messages.voiceSendFailed'));
-      setPhase('recorded');
-      return;
-    }
-    const { ticket } = issued;
     try {
-      await putToStorage(ticket.url, ticket.method, ticket.headers, recording.blob, () => {})
-        .promise;
-    } catch (caught) {
-      void discardMedia(ticket.assetId);
-      setError(caught instanceof Error ? caught.message : t('messages.voiceSendFailed'));
-      setPhase('recorded');
-      return;
+      if (!uploadRef.current) {
+        const issued = await requestUploadTicket(type.base, recording.blob.size);
+        if (!issued.ok || !issued.ticket) {
+          setError(issued.error ?? t('messages.voiceSendFailed'));
+          setPhase('recorded');
+          return;
+        }
+        const { ticket } = issued;
+        try {
+          await putToStorage(ticket.url, ticket.method, ticket.headers, recording.blob, () => {})
+            .promise;
+        } catch (caught) {
+          void discardMedia(ticket.assetId);
+          setError(caught instanceof Error ? caught.message : t('messages.voiceSendFailed'));
+          setPhase('recorded');
+          return;
+        }
+        uploadRef.current = { id: ticket.assetId, complete: false };
+      }
+      const uploaded = uploadRef.current;
+      if (!uploaded.complete) {
+        const completed = await completeUpload(uploaded.id);
+        if (!completed.ok || completed.media?.id !== uploaded.id) {
+          setError(completed.error ?? t('messages.voiceSendFailed'));
+          setPhase('recorded');
+          return;
+        }
+        uploaded.complete = true;
+      }
+      const attempt = {
+        options: {
+          expectedViewerId: viewerId,
+          mediaAssetId: uploaded.id,
+          clientId: crypto.randomUUID(),
+        },
+        startedAt: performance.now(),
+      };
+      attempted.current = attempt;
+      const sent = await sendMessage(conversationId, '', attempt.options);
+      if (sent.ok) {
+        confirmed(attempt.startedAt);
+        return;
+      }
+      if (sent.code === 'MESSAGE_WRITE_UNCONFIRMED' || sent.code === 'DRAFT_SCOPE_CHANGED') {
+        setPhase('unconfirmed');
+      } else {
+        attempted.current = null;
+        setError(sent.error ?? t('messages.voiceSendFailed'));
+        setPhase('recorded');
+      }
+    } catch {
+      if (attempted.current) setPhase('unconfirmed');
+      else {
+        setError(t('messages.voiceSendFailed'));
+        setPhase('recorded');
+      }
+    } finally {
+      busy.current = false;
     }
-    const completed = await completeUpload(ticket.assetId);
-    if (!completed.ok) {
-      setError(completed.error ?? t('messages.voiceSendFailed'));
-      setPhase('recorded');
-      return;
+  }
+
+  async function check() {
+    const attempt = attempted.current;
+    if (!attempt || busy.current) return;
+    busy.current = true;
+    try {
+      const result = await checkSentMessage(conversationId, '', attempt.options);
+      if (result.ok && attempted.current === attempt) confirmed(attempt.startedAt, false);
+    } catch {
+      // No replay. Keep the recording and uploaded asset until a read proves the send.
+    } finally {
+      busy.current = false;
     }
-    const startedAt = performance.now();
-    const sent = await sendMessage(conversationId, '', {
-      mediaAssetId: ticket.assetId,
-      clientId: crypto.randomUUID(),
-    });
-    if (!sent.ok) {
-      setError(sent.error ?? t('messages.voiceSendFailed'));
-      setPhase('recorded');
-      return;
-    }
-    track('message_sent', {
-      conversationId,
-      kind: 'VOICE',
-      bodyLength: 0,
-      hasAttachment: true,
-      viaWebsocket: false,
-      queuedOffline: false,
-      sendMs: Math.round(performance.now() - startedAt),
-    });
-    setRecording(null);
-    setPhase('idle');
-    onSent();
   }
 
   if (!type) {
@@ -296,7 +354,7 @@ export function VoiceNoteRecorder({
         </>
       ) : null}
 
-      {(phase === 'recorded' || phase === 'sending') && recording ? (
+      {(phase === 'recorded' || phase === 'sending' || phase === 'unconfirmed') && recording ? (
         <>
           {/* A preview of the user's own recording; there is nothing to caption. */}
           {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
@@ -309,7 +367,7 @@ export function VoiceNoteRecorder({
           <button
             type="button"
             onClick={() => void send()}
-            disabled={phase === 'sending'}
+            disabled={phase !== 'recorded' || disabled}
             className="nx-btn-primary px-12 text-xs"
           >
             <span aria-live="polite">
@@ -319,7 +377,7 @@ export function VoiceNoteRecorder({
           <button
             type="button"
             onClick={discard}
-            disabled={phase === 'sending'}
+            disabled={phase !== 'recorded'}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('messages.voiceDiscard')}
@@ -327,6 +385,14 @@ export function VoiceNoteRecorder({
         </>
       ) : null}
 
+      {phase === 'unconfirmed' ? (
+        <div role="alert" className="w-full space-y-4 text-xs text-text">
+          <p>{t('messages.messageWriteUnconfirmed')}</p>
+          <button type="button" className="nx-btn-secondary" onClick={() => void check()}>
+            {t('messages.checkSentMessage')}
+          </button>
+        </div>
+      ) : null}
       {error ? (
         <p role="alert" className="w-full text-xs text-danger">
           {error}

@@ -357,6 +357,8 @@ export default async function ConversationPage({
         />
       ) : (
         <MessageComposer
+          key={viewerId + ':' + conversation.id}
+          viewerId={viewerId}
           conversationId={conversation.id}
           maxAttachments={meta?.attachments?.maxPerMessage}
           gifSearch={meta?.capabilities?.gifSearch ?? false}

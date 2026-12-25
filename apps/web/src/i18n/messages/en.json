@@ -1448,6 +1448,7 @@
     "hideForMe": "Hide for me",
     "messageWriteUnconfirmed": "We could not confirm this change. Review the conversation before trying again.",
     "reviewConversation": "Review conversation",
+    "checkSentMessage": "Check whether sent",
     "hideConfirm": "Hide this message from your conversation permanently? Other participants will still see their copy.",
     "unsent": "This message was unsent",
     "fromBlockedAccount": "Message from an account you blocked",

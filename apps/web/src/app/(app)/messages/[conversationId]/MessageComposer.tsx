@@ -3,7 +3,12 @@
 import { useLayoutEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
-import { sendMessage, startTyping } from '../messaging-actions';
+import {
+  checkSentMessage,
+  sendMessage,
+  startTyping,
+  type MessageSendOptions,
+} from '../messaging-actions';
 import { AttachmentTray } from '../../AttachmentTray';
 import { useAttachments } from '../../useAttachments';
 import { setMediaAltText } from '../../media-actions';
@@ -47,12 +52,14 @@ import { useConnectivity } from '../../../_connectivity/ConnectivityProvider';
 const TYPING_THROTTLE_MS = 3000;
 
 export function MessageComposer({
+  viewerId,
   conversationId,
   voice,
   maxAttachments,
   gifSearch = false,
   gifProvider = null,
 }: {
+  viewerId: string;
   conversationId: string;
   /** `MetaConfig.attachments` for voice notes. Absent hides recording. */
   voice?: { allowedTypes: string[]; maxSeconds: number; maxBytes: number };
@@ -75,7 +82,7 @@ export function MessageComposer({
     () => () => {
       visit.current += 1;
     },
-    [conversationId],
+    [conversationId, viewerId],
   );
   const lastTypingSentAt = useRef(0);
   const router = useRouter();
@@ -95,58 +102,113 @@ export function MessageComposer({
   // Offline: Send is disabled with the reason beside it, and the typed text stays in the box.
   const { online } = useConnectivity();
 
+  type Submitted = {
+    body: string;
+    revision: number;
+    visit: number;
+    startedAt: number;
+    assets: typeof ready;
+    options: MessageSendOptions;
+  };
+  const sending = useRef(false);
+  const pendingReceipt = useRef<Submitted | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+
+  function confirmed(submitted: Submitted, measured = true) {
+    if (visit.current !== submitted.visit) return;
+    const { assets, body: sentBody, revision, startedAt } = submitted;
+    if (measured)
+      track('message_sent', {
+        conversationId,
+        kind:
+          assets.length === 0 ? 'TEXT' : assets.length === 1 && assets[0]?.gif ? 'GIF' : 'IMAGE',
+        bodyLength: Array.from(sentBody).length,
+        hasAttachment: assets.length > 0,
+        viaWebsocket: false,
+        queuedOffline: false,
+        sendMs: Math.round(performance.now() - startedAt),
+      });
+    setDraft((current) => (current.revision === revision ? { ...current, body: '' } : current));
+    photo.forgetSent(assets);
+    pendingReceipt.current = null;
+    setUnconfirmed(false);
+    setError(null);
+    router.refresh();
+    inputRef.current?.focus();
+  }
+
   function submit() {
     const trimmed = body.trim();
-    if ((trimmed === '' && !attached) || isPending || uploading || photo.failed || !online) {
+    if (
+      (trimmed === '' && !attached) ||
+      sending.current ||
+      pendingReceipt.current ||
+      isPending ||
+      uploading ||
+      photo.failed ||
+      !online
+    )
       return;
-    }
-
-    const submittedRevision = draft.revision;
-    const submittedVisit = visit.current;
+    sending.current = true;
+    const submitted: Submitted = {
+      body: trimmed,
+      revision: draft.revision,
+      visit: visit.current,
+      startedAt: performance.now(),
+      assets: ready,
+      options: {
+        expectedViewerId: viewerId,
+        clientId: crypto.randomUUID(),
+        ...(ready.length > 0 ? { mediaAssetIds: ready.map((item) => item.assetId) } : {}),
+      },
+    };
     setError(null);
     startTransition(async () => {
-      /*
-       * A fresh token per send, used by the server to echo the message back on the realtime frame so a
-       * client that *is* reconciling optimistically can match it. `crypto.randomUUID` is available in
-       * every browser this app supports and needs no dependency.
-       */
-      const clientId = crypto.randomUUID();
-      // Before the send, so the recipient's first render already has it. A failure is not fatal.
-      await Promise.all(
-        ready
-          .filter((item) => item.alt.trim() !== '')
-          .map((item) => setMediaAltText(item.assetId, item.alt)),
-      );
-      const startedAt = performance.now();
-      const result = await sendMessage(conversationId, trimmed, {
-        clientId,
-        ...(ready.length > 0 ? { mediaAssetIds: ready.map((item) => item.assetId) } : {}),
-      });
-
-      if (visit.current !== submittedVisit) return;
-      if (result.ok) {
-        // The kind and the length, never the message.
-        track('message_sent', {
-          conversationId,
-          kind: ready.length === 0 ? 'TEXT' : ready.length === 1 && ready[0]?.gif ? 'GIF' : 'IMAGE',
-          bodyLength: Array.from(trimmed).length,
-          hasAttachment: ready.length > 0,
-          viaWebsocket: false,
-          queuedOffline: false,
-          sendMs: Math.round(performance.now() - startedAt),
-        });
-        // A successful receipt acknowledges the submitted draft, not later edits or attachments.
-        setDraft((current) =>
-          current.revision === submittedRevision ? { ...current, body: '' } : current,
+      let attemptedWrite = false;
+      try {
+        await Promise.all(
+          submitted.assets
+            .filter((item) => item.alt.trim() !== '')
+            .map((item) => setMediaAltText(item.assetId, item.alt)),
         );
-        photo.forgetSent(ready);
-        // The action revalidated server-side; this pulls the new render in without a navigation, so the
-        // message appears without the page jumping or losing scroll position.
-        router.refresh();
-      } else {
-        setError(result.error ?? t('messages.sendFailed'));
+        attemptedWrite = true;
+        const result = await sendMessage(conversationId, submitted.body, submitted.options);
+        if (visit.current !== submitted.visit) return;
+        if (result.ok) confirmed(submitted);
+        else if (
+          result.code === 'MESSAGE_WRITE_UNCONFIRMED' ||
+          result.code === 'DRAFT_SCOPE_CHANGED'
+        ) {
+          pendingReceipt.current = submitted;
+          setUnconfirmed(true);
+        } else setError(result.error ?? t('messages.sendFailed'));
+      } catch {
+        if (visit.current === submitted.visit) {
+          if (attemptedWrite) {
+            pendingReceipt.current = submitted;
+            setUnconfirmed(true);
+          } else setError(t('messages.sendFailed'));
+        }
+      } finally {
+        sending.current = false;
       }
-      inputRef.current?.focus();
+      if (visit.current === submitted.visit) inputRef.current?.focus();
+    });
+  }
+
+  function check() {
+    const submitted = pendingReceipt.current;
+    if (!submitted || sending.current || !online) return;
+    sending.current = true;
+    startTransition(async () => {
+      try {
+        const result = await checkSentMessage(conversationId, submitted.body, submitted.options);
+        if (result.ok && pendingReceipt.current === submitted) confirmed(submitted, false);
+      } catch {
+        // Still unknown; leave the draft and attachments intact.
+      } finally {
+        sending.current = false;
+      }
     });
   }
 
@@ -219,13 +281,23 @@ export function MessageComposer({
         className="nx-input resize-none"
       />
 
-      <AttachmentTray
-        items={photo.items}
-        onRemove={photo.remove}
-        onRetry={photo.retry}
-        onMove={photo.move}
-        onAlt={photo.setAlt}
-      />
+      <fieldset disabled={isPending || unconfirmed} className="min-w-0">
+        <AttachmentTray
+          items={photo.items}
+          onRemove={(id) => {
+            if (!sending.current && !pendingReceipt.current) photo.remove(id);
+          }}
+          onRetry={(id) => {
+            if (!sending.current && !pendingReceipt.current) photo.retry(id);
+          }}
+          onMove={(id, delta) => {
+            if (!sending.current && !pendingReceipt.current) photo.move(id, delta);
+          }}
+          onAlt={(id, alt) => {
+            if (!sending.current && !pendingReceipt.current) photo.setAlt(id, alt);
+          }}
+        />
+      </fieldset>
 
       <div className="flex items-center gap-8">
         <input
@@ -236,7 +308,7 @@ export function MessageComposer({
           className="sr-only"
           aria-label={t('messages.attachPhoto')}
           onChange={(event) => {
-            if (event.target.files) {
+            if (!sending.current && !pendingReceipt.current && event.target.files) {
               const problems = photo.add(event.target.files);
               setError(problems.length > 0 ? problems.join(' ') : null);
             }
@@ -247,7 +319,7 @@ export function MessageComposer({
           type="button"
           className="nx-btn-ghost px-8 text-xs"
           onClick={() => fileRef.current?.click()}
-          disabled={full}
+          disabled={full || isPending || unconfirmed}
         >
           {t('onboarding.photo')}
         </button>
@@ -260,7 +332,7 @@ export function MessageComposer({
           tabIndex={-1}
           aria-hidden="true"
           onChange={(event) => {
-            if (event.target.files) {
+            if (!sending.current && !pendingReceipt.current && event.target.files) {
               const problems = photo.add(event.target.files);
               setError(problems.length > 0 ? problems.join(' ') : null);
             }
@@ -271,18 +343,19 @@ export function MessageComposer({
           type="button"
           className="nx-btn-ghost px-8 text-xs"
           onClick={() => setGifOpen(true)}
-          disabled={full}
+          disabled={full || isPending || unconfirmed}
         >
           {t('composer.addGif')}
         </button>
         {/* A voice note travels alone, so recording is unavailable while a photo is attached. */}
         {voice && voice.allowedTypes.length > 0 ? (
           <VoiceNoteRecorder
+            viewerId={viewerId}
             conversationId={conversationId}
             allowedTypes={voice.allowedTypes}
             maxSeconds={voice.maxSeconds}
             maxBytes={voice.maxBytes}
-            disabled={photo.items.length > 0 || isPending}
+            disabled={photo.items.length > 0 || isPending || unconfirmed}
             onSent={() => {
               router.refresh();
               inputRef.current?.focus();
@@ -312,7 +385,12 @@ export function MessageComposer({
         <button
           type="submit"
           disabled={
-            isPending || uploading || photo.failed || !online || (body.trim() === '' && !attached)
+            isPending ||
+            unconfirmed ||
+            uploading ||
+            photo.failed ||
+            !online ||
+            (body.trim() === '' && !attached)
           }
           aria-describedby={online ? undefined : 'message-offline'}
           className={`nx-btn-primary px-16 ${online ? 'ms-auto' : ''}`}
@@ -321,6 +399,19 @@ export function MessageComposer({
         </button>
       </div>
 
+      {unconfirmed ? (
+        <div role="alert" className="space-y-4 text-xs text-text">
+          <p>{t('messages.messageWriteUnconfirmed')}</p>
+          <button
+            type="button"
+            onClick={check}
+            disabled={isPending || !online}
+            className="nx-btn-secondary"
+          >
+            {t('messages.checkSentMessage')}
+          </button>
+        </div>
+      ) : null}
       {error ? (
         <p id="message-error" role="alert" className="text-xs text-danger">
           {error} {t('messages.sendFailedHint')}
@@ -338,6 +429,7 @@ export function MessageComposer({
         onChooseFile={() => gifFileRef.current?.click()}
         onPick={(gif) => {
           // Same room rule as a file: refused with the reason when the message is already full.
+          if (sending.current || pendingReceipt.current) return;
           const problem = photo.addProviderGif(gif);
           setError(problem);
         }}

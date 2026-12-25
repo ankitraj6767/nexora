@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { PostView } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
@@ -47,6 +47,9 @@ export function ShareDialog({
   const [canNativeShare, setCanNativeShare] = useState(false);
   const [targets, setTargets] = useState<ShareTarget[] | null | 'error'>(null);
   const [pending, startTransition] = useTransition();
+  const [targetViewer, setTargetViewer] = useState<string | null>(null);
+  const [unconfirmedTargets, setUnconfirmedTargets] = useState<string[]>([]);
+  const sending = useRef(false);
 
   useEffect(() => {
     setCanNativeShare(typeof navigator !== 'undefined' && typeof navigator.share === 'function');
@@ -57,6 +60,8 @@ export function ShareDialog({
       setMode('menu');
       setStatus(null);
       setQuote('');
+      setTargets(null);
+      setTargetViewer(null);
     }
   }, [open]);
 
@@ -64,9 +69,20 @@ export function ShareDialog({
     if (mode !== 'send' || targets !== null) {
       return;
     }
-    void shareTargets().then((result) =>
-      setTargets(result.ok && result.targets ? result.targets : 'error'),
+    let cancelled = false;
+    void shareTargets().then(
+      (result) => {
+        if (cancelled) return;
+        setTargets(result.ok && result.targets && result.viewerId ? result.targets : 'error');
+        setTargetViewer(result.ok && result.viewerId ? result.viewerId : null);
+      },
+      () => {
+        if (!cancelled) setTargets('error');
+      },
     );
+    return () => {
+      cancelled = true;
+    };
   }, [mode, targets]);
 
   // The server's own flag. A PRIVATE original cannot be reshared either, but the server decides that too and
@@ -91,6 +107,38 @@ export function ShareDialog({
       }
     });
   };
+
+  function sendTarget(target: ShareTarget) {
+    if (!targetViewer || sending.current || unconfirmedTargets.includes(target.id)) return;
+    sending.current = true;
+    setStatus(null);
+    startTransition(async () => {
+      try {
+        const result = await sendPostToConversation(
+          post.id,
+          target.id,
+          targetViewer,
+          crypto.randomUUID(),
+        );
+        if (result.ok) {
+          track('share_created', { postId: post.id, channel: 'dm' });
+          setStatus({ tone: 'ok', text: t('post.sent', { name: target.title }) });
+          setMode('menu');
+        } else if (
+          result.code === 'MESSAGE_WRITE_UNCONFIRMED' ||
+          result.code === 'DRAFT_SCOPE_CHANGED'
+        ) {
+          setUnconfirmedTargets((current) => [...current, target.id]);
+          setStatus({ tone: 'error', text: t('messages.messageWriteUnconfirmed') });
+        } else setStatus({ tone: 'error', text: result.error ?? t('common.genericError') });
+      } catch {
+        setUnconfirmedTargets((current) => [...current, target.id]);
+        setStatus({ tone: 'error', text: t('messages.messageWriteUnconfirmed') });
+      } finally {
+        sending.current = false;
+      }
+    });
+  }
 
   const copy = async () => {
     setStatus(null);
@@ -245,17 +293,16 @@ export function ShareDialog({
                 {targets.map((target) => (
                   <li key={target.id} className="flex items-center justify-between gap-8 py-8">
                     <span className="min-w-0 truncate text-sm text-text">{target.title}</span>
+                    {unconfirmedTargets.includes(target.id) ? (
+                      <a href={`/messages/${target.id}`} className="nx-btn-ghost text-xs">
+                        {t('messages.reviewConversation')}
+                      </a>
+                    ) : null}
                     <button
                       type="button"
                       className="nx-btn-secondary min-h-0 shrink-0 px-12 py-4 text-xs"
-                      disabled={pending}
-                      onClick={() =>
-                        run(
-                          () => sendPostToConversation(post.id, target.id),
-                          t('post.sent', { name: target.title }),
-                          'dm',
-                        )
-                      }
+                      disabled={pending || !targetViewer || unconfirmedTargets.includes(target.id)}
+                      onClick={() => sendTarget(target)}
                     >
                       {t('common.send')}
                     </button>
