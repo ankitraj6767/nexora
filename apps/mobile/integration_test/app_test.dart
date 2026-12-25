@@ -7,6 +7,8 @@ import 'package:nexora_mobile/src/features/auth/welcome_screen.dart';
 import 'package:nexora_mobile/src/features/home/composer_screen.dart';
 import 'package:nexora_mobile/src/features/home/home_shell.dart';
 import 'package:nexora_mobile/src/features/home/post_card.dart';
+import 'package:nexora_mobile/src/features/messages/conversation_screen.dart';
+import 'package:nexora_mobile/src/features/messages/message_requests_screen.dart';
 
 import '../test/support/harness.dart';
 
@@ -249,6 +251,154 @@ void main() {
     expect(harness.backend.calls('POST', '/api/v1/reports'), hasLength(1));
     expect(find.text(blockText), findsNothing);
   });
+
+  testWidgets(
+    'messages: incoming request is separate and exact acceptance opens its conversation',
+    (tester) async {
+      const requestId = '00000000-0000-4000-8000-000000000091';
+      const conversationId = '00000000-0000-4000-8000-000000000092';
+      const senderId = '00000000-0000-4000-8000-000000000093';
+      const held = 'Synthetic held message backlog';
+      final message = {
+        'id': '00000000-0000-4000-8000-000000000094',
+        'conversationId': conversationId,
+        'senderId': senderId,
+        'senderHandle': 'fixture-sender',
+        'senderDisplayName': 'Fixture sender',
+        'body': held,
+        'kind': 'TEXT',
+        'deletedForEveryone': false,
+        'editedFlag': false,
+        'pendingReview': false,
+        'fromBlockedAccount': false,
+        'media': <Object>[],
+        'attachments': <Object>[],
+        'readBy': <Object>[],
+        'reactionCount': 0,
+        'forwarded': false,
+        'sentAt': '2026-12-01T00:00:00Z',
+      };
+      Map<String, Object?> conversation(String state) => {
+        'id': conversationId,
+        'type': 'DIRECT',
+        'participants': [
+          {'userId': 'u-me', 'handle': 'viewer', 'left': false},
+          {
+            'userId': senderId,
+            'handle': 'fixture-sender',
+            'displayName': 'Fixture sender',
+            'left': false,
+          },
+        ],
+        'request': {'requestId': requestId, 'state': state, 'incoming': true},
+        'lastMessage': message,
+        'unreadCount': 1,
+        'unreadCapped': false,
+        'createdAt': '2026-12-01T00:00:00Z',
+        'lastMessageAt': '2026-12-01T00:00:00Z',
+        'readOnly': false,
+      };
+      var accepted = false;
+      var historyBeforeAccept = false;
+      final h = TestHarness();
+      h.backend
+        ..on(
+          'GET',
+          '/api/v1/feed',
+          (_) => {'items': <Object>[], 'nextCursor': null},
+        )
+        ..on(
+          'GET',
+          '/api/v1/conversations',
+          (_) => [conversation(accepted ? 'ACCEPTED' : 'PENDING')],
+        )
+        ..on(
+          'GET',
+          '/api/v1/message-requests/count',
+          (_) => {'pending': accepted ? 0 : 1},
+        )
+        ..on(
+          'GET',
+          '/api/v1/message-requests',
+          (_) => accepted ? <Object>[] : [conversation('PENDING')],
+        )
+        ..on('POST', '/api/v1/message-requests/$requestId/accept', (request) {
+          expect(request.headers['Authorization'], 'Bearer access');
+          accepted = true;
+          return conversation('ACCEPTED');
+        })
+        ..on(
+          'GET',
+          '/api/v1/conversations/$conversationId',
+          (_) => conversation(accepted ? 'ACCEPTED' : 'PENDING'),
+        )
+        ..on('GET', '/api/v1/conversations/$conversationId/messages', (_) {
+          historyBeforeAccept |= !accepted;
+          return [message];
+        })
+        ..on(
+          'POST',
+          '/api/v1/conversations/$conversationId/read',
+          (_) => FakeBackend.json(null, 204),
+        );
+      await bootApp(tester, h);
+      final words = await english();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text(words.navMessages),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(held), findsNothing);
+      expect(find.text(words.messagesRequestsWaiting(1)), findsOneWidget);
+      expect(
+        h.backend.calls(
+          'GET',
+          '/api/v1/conversations/$conversationId/messages',
+        ),
+        isEmpty,
+      );
+
+      await tester.tap(find.byKey(const Key('message-requests-row')));
+      await tester.pumpAndSettle();
+      expect(find.byType(MessageRequestsScreen), findsOneWidget);
+      expect(find.text(held), findsOneWidget);
+      expect(
+        h.backend.calls(
+          'GET',
+          '/api/v1/conversations/$conversationId/messages',
+        ),
+        isEmpty,
+      );
+      await tester.tap(find.widgetWithText(FilledButton, words.requestsAccept));
+      await tester.pumpAndSettle();
+      expect(find.byType(ConversationScreen), findsOneWidget);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(historyBeforeAccept, isFalse);
+      expect(find.text(held), findsOneWidget);
+      expect(
+        h.backend.calls('POST', '/api/v1/message-requests/$requestId/accept'),
+        hasLength(1),
+      );
+      expect(
+        h.backend.calls(
+          'POST',
+          '/api/v1/message-requests/$conversationId/accept',
+        ),
+        isEmpty,
+      );
+      expect(
+        h.backend.calls(
+          'GET',
+          '/api/v1/conversations/$conversationId/messages',
+        ),
+        hasLength(1),
+      );
+    },
+  );
 
   testWidgets('compose: Create → mention autocomplete → Post sends the completed text', (tester) async {
     final harness = TestHarness();
