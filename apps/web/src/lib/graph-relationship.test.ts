@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest';
-import { isGraphRelationship, relationshipActionKey } from './graph-relationship';
+import {
+  friendRequestProjection,
+  isGraphRelationship,
+  relationshipActionKey,
+} from './graph-relationship';
 const confirmed = {
   following: false,
   followedBy: true,
@@ -28,4 +32,80 @@ it('scopes action state to both owner and target, so swapping either remounts lo
   expect(relationshipActionKey('viewer-a', 'target-a')).not.toBe(
     relationshipActionKey('viewer-a', 'target-b'),
   );
+});
+
+const outgoing = '0191bedb-95c0-7000-8000-000000000007';
+const incoming = '0191bedb-95c0-7000-8000-000000000008';
+it('only accepts the additive own pending pair as boolean plus exact UUID or explicit null', () => {
+  expect(
+    isGraphRelationship({
+      ...confirmed,
+      friendRequestPending: true,
+      outgoingFriendRequestId: outgoing,
+    }),
+  ).toBe(true);
+  expect(
+    isGraphRelationship({
+      ...confirmed,
+      friendRequestPending: false,
+      outgoingFriendRequestId: null,
+    }),
+  ).toBe(true);
+  for (const pair of [
+    { friendRequestPending: true },
+    { outgoingFriendRequestId: outgoing },
+    { friendRequestPending: true, outgoingFriendRequestId: null },
+    { friendRequestPending: false, outgoingFriendRequestId: outgoing },
+    { friendRequestPending: false, outgoingFriendRequestId: undefined },
+    { friendRequestPending: 'true', outgoingFriendRequestId: outgoing },
+    { friendRequestPending: true, outgoingFriendRequestId: 'not-uuid' },
+    { friendRequestPending: true, outgoingFriendRequestId: outgoing, friends: true },
+  ]) {
+    expect(isGraphRelationship({ ...confirmed, ...pair })).toBe(false);
+    expect(
+      friendRequestProjection({ ...confirmed, ...pair }, { outgoingFriendRequestId: outgoing }),
+    ).toBeNull();
+  }
+});
+it('authoritative own outgoing pair supersedes stale profile IDs, never inventing an inbound request', () => {
+  expect(
+    friendRequestProjection(
+      { ...confirmed, friendRequestPending: true, outgoingFriendRequestId: outgoing },
+      { outgoingFriendRequestId: incoming, incomingFriendRequestId: incoming },
+    ),
+  ).toEqual({ outgoingRequestId: outgoing });
+  expect(
+    friendRequestProjection(
+      { ...confirmed, friendRequestPending: false, outgoingFriendRequestId: null },
+      { outgoingFriendRequestId: outgoing },
+    ),
+  ).toEqual({});
+  expect(
+    friendRequestProjection(
+      { ...confirmed, friendRequestPending: false, outgoingFriendRequestId: null },
+      { outgoingFriendRequestId: outgoing, incomingFriendRequestId: incoming },
+    ),
+  ).toEqual({ incomingRequestId: incoming });
+  expect(
+    friendRequestProjection(
+      { ...confirmed, friends: true, friendRequestPending: false, outgoingFriendRequestId: null },
+      { outgoingFriendRequestId: outgoing, incomingFriendRequestId: incoming },
+    ),
+  ).toEqual({});
+});
+it('older server fallback requires both fields absent and exact viewer-owned profile IDs', () => {
+  expect(friendRequestProjection(confirmed, { outgoingFriendRequestId: outgoing })).toEqual({
+    outgoingRequestId: outgoing,
+  });
+  expect(friendRequestProjection(confirmed, { incomingFriendRequestId: incoming })).toEqual({
+    incomingRequestId: incoming,
+  });
+  expect(
+    friendRequestProjection(confirmed, {
+      outgoingFriendRequestId: outgoing,
+      incomingFriendRequestId: incoming,
+    }),
+  ).toBeNull();
+  expect(friendRequestProjection(confirmed, { outgoingFriendRequestId: 'bad' })).toBeNull();
+  expect(friendRequestProjection(null, { outgoingFriendRequestId: outgoing })).toBeNull();
 });

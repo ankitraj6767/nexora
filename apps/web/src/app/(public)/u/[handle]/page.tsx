@@ -19,7 +19,11 @@ import type { MessageKey } from '@/i18n/translate';
 import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
-import { isGraphRelationship, relationshipActionKey } from '@/lib/graph-relationship';
+import {
+  friendRequestProjection,
+  isGraphRelationship,
+  relationshipActionKey,
+} from '@/lib/graph-relationship';
 import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { ProfileActions } from './ProfileActions';
 import { ProfileCommunities } from './ProfileCommunities';
@@ -201,22 +205,10 @@ export default async function ProfilePage({
       : api<StoryHighlightView[]>(`/api/v1/stories/users/${userId}/highlights`).catch(() => null),
   ]);
 
-  /*
-   * Both ids come off the profile itself now, and this page used to fetch two more lists to get them.
-   *
-   * The reason it had to is worth keeping, because it explains the shape of the fix. `relationshipLabel`
-   * declared a `REQUESTED` value that the server never returned — there was no branch for a pending
-   * request — so a profile the viewer had already friend-requested reported `NONE`, rendered "Add friend",
-   * and the press failed as a duplicate. A fixed label alone would still not have been enough: cancelling
-   * needs the request's own id and accepting an incoming one needs that row's id, and neither was on
-   * `ProfileView`. So the server fix was both halves at once, and this page dropped from three calls to one.
-   *
-   * It also removed a real ceiling. The workaround read one page of each list (`limit=100`), so somebody
-   * holding more than a hundred simultaneous pending requests could have this one fall off the end and see
-   * "Add friend" again. A field on the profile has no such horizon.
-   */
-  const outgoingRequestId = profile.outgoingFriendRequestId ?? undefined;
-  const incomingRequestId = profile.incomingFriendRequestId ?? undefined;
+  // The current relationship read explicitly projects the viewer's own outgoing request.
+  // Keep the old profile ID fallback only when both additive fields are absent; an incoming
+  // request still requires its own profile receipt and cannot be inferred from outgoing state.
+  const friendRequests = friendRequestProjection(relationship, profile);
 
   /*
    * The author timeline returns a bare array with no `nextCursor`, unlike the feed. So "there may be
@@ -335,7 +327,8 @@ export default async function ProfilePage({
                 relationshipAvailable={
                   viewer.kind === 'signed-in' &&
                   typeof viewer.me.userId === 'string' &&
-                  isGraphRelationship(relationship)
+                  isGraphRelationship(relationship) &&
+                  friendRequests !== null
                 }
                 handle={handle}
                 displayName={displayName}
@@ -345,8 +338,8 @@ export default async function ProfilePage({
                 friends={relationship?.friends ?? false}
                 closeFriend={relationship?.closeFriend ?? false}
                 muted={relationship?.muted ?? false}
-                outgoingRequestId={outgoingRequestId}
-                incomingRequestId={incomingRequestId}
+                outgoingRequestId={friendRequests?.outgoingRequestId}
+                incomingRequestId={friendRequests?.incomingRequestId}
                 /*
                  * `profile.canMessage` is deliberately not passed. It reports whether the target's
                  * WHO_CAN_MESSAGE admits the viewer, and a message it does not admit is queued as a

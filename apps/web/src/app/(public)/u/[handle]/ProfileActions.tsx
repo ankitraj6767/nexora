@@ -132,12 +132,27 @@ export function ProfileActions({
     (_state, next: boolean) => next,
   );
 
-  // Friendship state is not optimistic, so it is plain state updated only after the server agrees.
-  const [friendState, setFriendState] = useState<{
-    friends: boolean;
-    outgoingRequestId?: string;
-    incomingRequestId?: string;
-  }>({ friends, outgoingRequestId, incomingRequestId });
+  // Keep an exact confirmed mutation only over its unchanged server source. A new authorized
+  // server projection (including acceptance/cancellation in another tab or a new request ID)
+  // supersedes it permanently. The parent keys this component by both viewer and target.
+  type FriendState = { friends: boolean; outgoingRequestId?: string; incomingRequestId?: string };
+  const serverFriendState: FriendState = { friends, outgoingRequestId, incomingRequestId };
+  const friendSource = JSON.stringify([
+    targetId,
+    friends,
+    outgoingRequestId ?? null,
+    incomingRequestId ?? null,
+  ]);
+  const [friendReceipt, setFriendReceipt] = useState<{ source: string; state: FriendState } | null>(
+    null,
+  );
+  const currentFriendReceipt =
+    relationshipAvailable && friendReceipt?.source === friendSource ? friendReceipt : null;
+  if (friendReceipt && !currentFriendReceipt) setFriendReceipt(null);
+  const friendState = currentFriendReceipt?.state ?? serverFriendState;
+  function setFriendState(state: FriendState) {
+    setFriendReceipt({ source: friendSource, state });
+  }
 
   const [closeFriendState, setCloseFriendState] = useState(closeFriend);
   const [mutedState, setMutedState] = useState(muted);

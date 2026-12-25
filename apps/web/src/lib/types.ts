@@ -581,6 +581,9 @@ export interface RelationshipResponse {
   following: boolean;
   /** The viewer's own outgoing PENDING follow only; absent on older servers. */
   followPending?: boolean;
+  /** Explicit own outgoing PENDING friend request; both fields absent on an older server. */
+  friendRequestPending?: boolean;
+  outgoingFriendRequestId?: string | null;
   followedBy: boolean;
   friends: boolean;
   closeFriend: boolean;

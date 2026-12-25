@@ -296,3 +296,40 @@ it('renders an authoritative own outgoing pending follow after reload and cancel
   // A later actual server-confirmed pending state is not hidden by the previous cancellation receipt.
   expect(view.render({ followPending: true }).label).toBe(key('requested'));
 });
+
+it('uses the current authoritative outgoing request ID after refreshed props and never reuses an old cancel receipt', async () => {
+  const view = mount();
+  await view.render({ outgoingRequestId: 'first-request' }).clickFriend(key('requested'));
+  expect(view.cancelFriendRequest).toHaveBeenCalledExactlyOnceWith(
+    'first-request',
+    'fixture-handle',
+  );
+  expect(view.render({ outgoingRequestId: 'first-request' }).hasButton(key('addFriend'))).toBe(
+    true,
+  );
+  expect(view.render({ outgoingRequestId: 'next-request' }).hasButton(key('requested'))).toBe(true);
+  await view.render({ outgoingRequestId: 'next-request' }).clickFriend(key('requested'));
+  expect(view.cancelFriendRequest).toHaveBeenNthCalledWith(2, 'next-request', 'fixture-handle');
+});
+it('confirmed pending friend receipt retires on authoritative acknowledgment and acceptance, never resurrects later', async () => {
+  const view = mount();
+  await view.render().clickFriend(key('addFriend'));
+  expect(view.render().hasButton(key('requested'))).toBe(true);
+  expect(view.render({ outgoingRequestId: 'fixture-request' }).hasButton(key('requested'))).toBe(
+    true,
+  );
+  expect(view.render({ friends: true }).hasButton(key('friends'))).toBe(true);
+  expect(view.render({ friends: true }).hasButton(key('requested'))).toBe(false);
+  expect(view.render().hasButton(key('addFriend'))).toBe(true);
+  expect(view.render().hasButton(key('requested'))).toBe(false);
+  expect(view.sendFriendRequest).toHaveBeenCalledTimes(1);
+});
+it('an unavailable relationship retires a confirmed local friend request instead of reviving it under changed data', async () => {
+  const view = mount();
+  await view.render().clickFriend(key('addFriend'));
+  expect(view.render().hasButton(key('requested'))).toBe(true);
+  expect(view.render({ relationshipAvailable: false }).hasButton(key('requested'))).toBe(false);
+  expect(view.render().hasButton(key('requested'))).toBe(false);
+  expect(view.render().hasButton(key('addFriend'))).toBe(true);
+  expect(view.sendFriendRequest).toHaveBeenCalledTimes(1);
+});
