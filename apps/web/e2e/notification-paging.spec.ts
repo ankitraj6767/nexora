@@ -84,9 +84,14 @@ test('notification pages traverse exact timestamp ties without mixing categories
   const actualIds = () =>
     rows.evaluateAll((elements) => elements.map((el) => el.getAttribute('data-track-id')));
   await expect.poll(actualIds).toEqual(first.items.map(({ id }) => id));
-  await expect(older).toHaveAttribute(
-    'href',
-    `/notifications?tab=security&cursor=${first.nextCursor}`,
+  // Signed cursors contain their issuance time; independent reads of the same page
+  // need not mint identical bytes. The UI's own opaque cursor must resume the same exact rows.
+  const href = await older.getAttribute('href');
+  expect(href).toMatch(/^\/notifications\?tab=security&cursor=[A-Za-z0-9_-]+$/);
+  const actualCursor = new URL(href!, page.url()).searchParams.get('cursor');
+  expect(actualCursor).toBeTruthy();
+  expect((await getPage(actualCursor!)).items.map(({ id }) => id)).toEqual(
+    second.items.map(({ id }) => id),
   );
   await older.click();
   await expect.poll(actualIds).toEqual(second.items.map(({ id }) => id));
@@ -94,13 +99,11 @@ test('notification pages traverse exact timestamp ties without mixing categories
   await row.getByRole('button', { name: 'Mark as read', exact: true }).click();
   await expect(page).toHaveURL(
     new RegExp(
-      `/notifications\\?tab=security&cursor=${first.nextCursor}#notification-description-${ids[20]}$`,
+      `/notifications\\?tab=security&cursor=${actualCursor}#notification-description-${ids[20]}$`,
     ),
   );
   await expect(row.getByRole('button', { name: 'Mark as read', exact: true })).toHaveCount(0);
-  expect((await getPage(first.nextCursor!)).items.find(({ id }) => id === ids[20])?.read).toBe(
-    true,
-  );
+  expect((await getPage(actualCursor!)).items.find(({ id }) => id === ids[20])?.read).toBe(true);
   await latest.click();
   await expect.poll(actualIds).toEqual(first.items.map(({ id }) => id));
   await older.click();
