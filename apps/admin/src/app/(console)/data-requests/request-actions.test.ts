@@ -157,3 +157,36 @@ it('does not retry a transport failure', async () => {
   expect((await rerunDataRequest(stalled, note)).check).toBe(true);
   expect(api).toHaveBeenCalledTimes(2);
 });
+
+it('deletion rerun preserves original start time and never claims restored cancellation', async () => {
+  const before = { ...stalled, type: 'DELETION' as const, graceEndsAt: '2026-12-01T00:00:00Z' };
+  const after = { ...before, status: 'VERIFIED', canRerun: false, failureReason: null };
+  vi.mocked(api).mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+  expect((await rerunDataRequest(before, note)).request).toEqual(after);
+  vi.mocked(api)
+    .mockResolvedValueOnce(before)
+    .mockResolvedValueOnce({ ...after, startedAt: null });
+  expect((await rerunDataRequest(before, note)).check).toBe(true);
+  vi.mocked(api)
+    .mockResolvedValueOnce(before)
+    .mockResolvedValueOnce({ ...after, canCancel: true });
+  expect((await rerunDataRequest(before, note)).check).toBe(true);
+});
+it('failed deletion that never started can rerun without inventing a start time', async () => {
+  const before = {
+    ...deletion,
+    status: 'REJECTED' as const,
+    canExpedite: false,
+    canRerun: true,
+    failureReason: 'Synthetic failure',
+  };
+  const after = {
+    ...before,
+    status: 'VERIFIED',
+    canRerun: false,
+    canExpedite: true,
+    failureReason: null,
+  };
+  vi.mocked(api).mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+  expect((await rerunDataRequest(before, note)).request).toEqual(after);
+});

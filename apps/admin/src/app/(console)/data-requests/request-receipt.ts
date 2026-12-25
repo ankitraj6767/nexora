@@ -119,8 +119,12 @@ export function exactReceipt(
       ? after
       : null;
   }
+  // A deletion's original start survives rerun so a partially erased account cannot be
+  // reactivated. Only nondestructive requests clear their start time.
+  const expectedStart = before.type === 'DELETION' ? (before.startedAt ?? null) : null;
   return after.status === 'VERIFIED' &&
-    after.startedAt == null &&
+    (after.startedAt ?? null) === expectedStart &&
+    (before.type !== 'DELETION' || !after.canCancel) &&
     after.failureReason == null &&
     !after.canRerun &&
     (after.graceEndsAt ?? null) === (before.graceEndsAt ?? null)
