@@ -52,7 +52,7 @@ class NotificationPreferenceReadFailureTest {
         var preferences = new NotificationPreferenceService(new NotificationSettingStore(jdbc, new ObjectMapper()),
                 clock, accounts, push, props);
         var worker = new NotificationDeliveryService(deliveries, tokens, notifications, preferences, push,
-                mail, props, clock);
+                mail, props, clock, mock(com.nexora.socialgraph.api.SocialGraph.class));
         var note = new NotificationEntity(UUID.randomUUID(), USER, CATEGORY, null, null, null, "{}", NOW);
         when(notifications.findOwned(note.getId(), USER)).thenReturn(Optional.of(note));
 

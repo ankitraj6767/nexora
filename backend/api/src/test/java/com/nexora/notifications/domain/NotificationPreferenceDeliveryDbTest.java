@@ -59,7 +59,7 @@ class NotificationPreferenceDeliveryDbTest {
             var devices=mock(DeviceTokenRepository.class); var notes=mock(NotificationRepository.class);
             var push=mock(PushGateway.class); var mail=mock(MailSender.class); var props=PropertiesFixture.defaults(); var time=new Time();
             var prefs=new NotificationPreferenceService(new NotificationSettingStore(preferenceJdbc,new ObjectMapper()),time,mock(AccountDirectory.class),push,props);
-            var target=new NotificationDeliveryService(deliveries,devices,notes,prefs,push,mail,props,time);
+            var target=new NotificationDeliveryService(deliveries,devices,notes,prefs,push,mail,props,time,mock(com.nexora.socialgraph.api.SocialGraph.class));
             var proxy=new org.springframework.transaction.interceptor.TransactionProxyFactoryBean();
             proxy.setTransactionManager(manager);
             proxy.setTarget(target); proxy.setProxyTargetClass(true);

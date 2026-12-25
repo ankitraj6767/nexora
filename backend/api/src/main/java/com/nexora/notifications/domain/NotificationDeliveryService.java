@@ -9,6 +9,7 @@ import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.outbound.MailSender;
 import com.nexora.platform.outbound.PushGateway;
 import com.nexora.platform.outbound.PushSender;
+import com.nexora.socialgraph.api.SocialGraph;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -51,11 +52,12 @@ public class NotificationDeliveryService {
     private final NexoraProperties.Branding branding;
     private final boolean emailAvailable;
     private final Clock clock;
+    private final SocialGraph socialGraph;
 
     public NotificationDeliveryService(DeliveryRepository deliveries, DeviceTokenRepository tokens,
                                        NotificationRepository notifications,
                                        NotificationPreferenceCheck preferences, PushGateway push,
-                                       MailSender mail, NexoraProperties properties, Clock clock) {
+                                       MailSender mail, NexoraProperties properties, Clock clock, SocialGraph socialGraph) {
         this.deliveries = deliveries;
         this.tokens = tokens;
         this.notifications = notifications;
@@ -65,6 +67,7 @@ public class NotificationDeliveryService {
         this.branding = properties.branding();
         this.emailAvailable = !"log".equalsIgnoreCase(properties.providers().mail());
         this.clock = clock;
+        this.socialGraph = socialGraph;
     }
 
     /**
@@ -117,6 +120,14 @@ public class NotificationDeliveryService {
             return;
         }
         NotificationEntity note = notification.get();
+        // The block purge is asynchronous. Recheck on the primary before resolving the actor's name,
+        // device tokens, or any provider operation. A graph failure aborts this transaction; the worker
+        // retries after its lease, never sending an unchecked notification. Genuine system notices have
+        // no actor and do not rely on the graph.
+        if (note.getActorId() != null && socialGraph.blockedEitherWay(note.getRecipientId(), note.getActorId())) {
+            delivery.suppressed("BLOCKED");
+            return;
+        }
         if (note.isRead() && !note.getCategory().isCritical()) {
             delivery.suppressed("ALREADY_READ");
             return;
