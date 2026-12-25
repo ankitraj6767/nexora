@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -45,28 +47,77 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// True while showing the cached copy because the list could not be fetched.
   bool _offlineCopy = false;
 
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeViewer;
+  StreamSubscription<void>? _scopeChanges;
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeSession = _services.api.sessionGeneration;
+    _scopeViewer = _services.session.profileCacheOwner;
+    _services.session.addListener(_onScopeChanged);
+    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _onScopeChanged());
     _load();
   }
 
+  @override
+  void dispose() {
+    _scopeChanges?.cancel();
+    _services.session.removeListener(_onScopeChanged);
+    super.dispose();
+  }
+
+  bool get _ownsScope => _scopeViewer != null &&
+      _scopeViewer == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  void _onScopeChanged() {
+    if (!mounted) return;
+    final session = _services.api.sessionGeneration;
+    final viewer = _services.session.profileCacheOwner;
+    if (_scopeSession == session && _scopeViewer == viewer) return;
+    _scopeSession = session;
+    _scopeViewer = viewer;
+    _loadGeneration++;
+    setState(() {
+      _items = const [];
+      _actors = const {};
+      _discussions = EventDiscussionLabels.empty;
+      _tab = 'ALL';
+      _offlineCopy = false;
+      _error = null;
+      _loading = true;
+    });
+    if (viewer != null) _load();
+  }
+
   Future<void> _load() async {
+    if (!mounted || !_ownsScope) return;
+    final generation = ++_loadGeneration;
+    final tab = _tab;
+    bool current() => mounted && _ownsScope && generation == _loadGeneration && tab == _tab;
     setState(() {
       _loading = true;
       _error = null;
     });
-    final services = NexoraScope.of(context);
+    final services = _services;
     try {
-      final items = await services.notifications.list(limit: 40, tab: _tab);
+      final page = await services.notifications.readPage(limit: 40, tab: tab);
+      if (!current()) return;
+      final items = page.items;
       final actorIds = items.map((n) => n.actorId).whereType<String>();
       final (actors, discussions) = await (
         services.profiles.summaries(actorIds),
         EventDiscussionLabels.load(items, services),
       ).wait;
-      // The ALL tab's first page is kept, names included, for opening Activity offline.
-      if (_tab == 'ALL') services.notifications.remember(actors).ignore();
-      if (!mounted) return;
+      if (!current()) return;
+      // Cache the exact ALL page with its own actors, never whichever response
+      // happened to finish last while this hydration was in flight.
+      if (tab == 'ALL') services.notifications.remember(page, actors).ignore();
       setState(() {
         _items = items;
         _actors = actors;
@@ -75,15 +126,15 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         _offlineCopy = false;
       });
     } catch (error) {
-      if (!mounted) return;
-      // Offline on the ALL tab: the last copy fetched online, labelled as such, rather than an error.
-      if (error is ApiException && error.isNetwork && _tab == 'ALL') {
+      if (!current()) return;
+      if (error is ApiException && error.isNetwork && tab == 'ALL') {
         final cached = await services.notifications.cached();
-        if (!mounted) return;
+        if (!current()) return;
         if (cached != null && cached.items.isNotEmpty) {
           setState(() {
             _items = cached.items;
             _actors = cached.actors;
+            _discussions = EventDiscussionLabels.empty;
             _offlineCopy = true;
             _loading = false;
           });
@@ -98,9 +149,13 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _markAllRead() async {
+    if (!_ownsScope) return;
+    final session = _scopeSession;
+    final viewer = _scopeViewer;
     try {
-      final services = NexoraScope.of(context);
+      final services = _services;
       await services.notifications.markAllRead();
+      if (!mounted || !_ownsScope || session != _scopeSession || viewer != _scopeViewer) return;
       // Home's bell shows the same count; clear it now rather than on the next two-minute poll.
       services.badges.clearActivity();
       await _load();
@@ -110,7 +165,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _open(AppNotification notification) async {
-    final services = NexoraScope.of(context);
+    if (!_ownsScope) return;
+    final services = _services;
     // Marked read on open rather than on render: a notification the user scrolled past has not been
     // dealt with, and clearing it would lose the only pointer to whatever it was about.
     if (!notification.read) {
@@ -199,7 +255,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final unread = _items.any((item) => !item.read);
+    final unread = _ownsScope && _items.any((item) => !item.read);
 
     return Scaffold(
       appBar: AppBar(
@@ -232,7 +288,14 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         label: Text(tab.$2, style: const TextStyle(fontSize: 12)),
                         selected: _tab == tab.$1,
                         onSelected: (_) {
-                          setState(() => _tab = tab.$1);
+                          if (_tab == tab.$1) return;
+                          setState(() {
+                            _tab = tab.$1;
+                            _items = const [];
+                            _actors = const {};
+                            _discussions = EventDiscussionLabels.empty;
+                            _offlineCopy = false;
+                          });
                           _load();
                         },
                         side: BorderSide(color: colors.border),
@@ -245,7 +308,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           ),
         ),
       ),
-      body: _loading
+      body: !_ownsScope || _loading
           ? const SkeletonFeed(rows: 6)
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)

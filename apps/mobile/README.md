@@ -85,6 +85,11 @@ endpoint behind it exists in `packages/contracts/openapi.json`.
   - Photo and video attachments upload inside the bubble, with progress and cancel.
   - Retry picks up where it failed: a failed upload re-uploads, a failed send re-sends the same asset with the same `clientId`.
   - Inbox search filters what is loaded client-side and pages further back on request.
+  - Incoming pending requests live in a separate, always reachable queue; the native count reads `pending`,
+    and accept/decline use the nested request UUID, never the conversation UUID. Acceptance opens the exact
+    confirmed conversation. Outgoing first-contact state is not rendered as a recipient decision.
+  - Inbox and Activity offline snapshots are viewer-owned and retired at session replacement. Activity caches
+    a specific ALL page only with actors hydrated for that page; stale requests cannot display under a new tab.
   - Forward a message to up to five conversations; each refusal is reported per conversation.
   - Voice notes: tap the mic to record hands-free, or hold and release to send. Recorded as AAC in MP4
     (`audio/mp4`), streamed to storage, played from the `ORIGINAL` rendition. Offered only when

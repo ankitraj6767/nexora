@@ -195,6 +195,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _timeRevision.value++;
     try {
       final conversation = await services.messages.byId(widget.conversationId);
+      if (conversation.isIncomingRequest) {
+        if (!mounted) return;
+        setState(() {
+          _conversation = conversation;
+          _messages = const [];
+          _loading = false;
+        });
+        // First-contact previews belong in Requests; don't fetch history or
+        // mark it read before its recipient accepts the conversation.
+        return;
+      }
       final history = await services.messages.history(widget.conversationId);
       if (!mounted) return;
       setState(() {
@@ -1200,7 +1211,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ),
         ),
         actions: [
-          if (conversation != null)
+          if (conversation != null && !conversation.isIncomingRequest)
             IconButton(
               onPressed: () => context.push('/messages/${widget.conversationId}/details'),
               icon: const Icon(Icons.info_outline),
@@ -1212,14 +1223,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ? const LoadingState()
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
+              : conversation?.isIncomingRequest == true
+                  ? EmptyStateView(
+                      title: l10n.messagesRequests,
+                      message: l10n.messagesRequestExplainer,
+                      icon: Icons.mark_email_unread_outlined,
+                      action: FilledButton(
+                        onPressed: () => context.push('/messages/requests'),
+                        child: Text(l10n.messagesRequests),
+                      ),
+                    )
               : Column(
                   children: [
-                    if (conversation?.isRequest == true)
-                      NoticeBanner(
-                        message: l10n.messagesRequestExplainer,
-                        icon: Icons.mark_email_unread_outlined,
-                        tone: NoticeTone.warning,
-                      ),
                     Expanded(
                       child: _messages.isEmpty
                           ? EmptyStateView(

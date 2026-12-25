@@ -60,10 +60,10 @@ class _ForwardSheetState extends State<_ForwardSheet> {
       final inbox = await NexoraScope.of(context).messages.inbox(limit: 50);
       if (!mounted) return;
       setState(() {
-        // Not the conversation it came from, and not a pending request: forwarding into a thread the
-        // viewer has not accepted would be a way round the request.
+        // Not the source, and not an unaccepted incoming request. Outgoing
+        // first contacts look exactly like the sender's ordinary conversations.
         _conversations =
-            inbox.where((c) => c.id != widget.conversationId && !c.isRequest).toList(growable: false);
+            inbox.where((c) => c.id != widget.conversationId && !c.isIncomingRequest).toList(growable: false);
       });
     } catch (error) {
       if (mounted) setState(() => _error = error);

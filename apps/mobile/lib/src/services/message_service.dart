@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../core/local_store.dart';
 import '../models/conversation.dart';
 import '../models/cursor_page.dart';
@@ -12,9 +13,11 @@ import '../models/presence.dart';
 /// frame, and a message sent as a frame is readable over HTTP. So history, membership and receipts are
 /// always read here, and the socket only pushes what changed.
 class MessageService {
-  MessageService(this._api, [this._store]);
+  MessageService(this._api, [this._store, this._viewerId]);
 
   final NexoraApiClient _api;
+  final String? Function()? _viewerId;
+  int _inboxSequence = 0;
 
   /// Where the inbox's first page is kept for offline display. Optional so a unit test can build the
   /// service with only an API client.
@@ -24,26 +27,51 @@ class MessageService {
 
   /// The inbox. A bare array, so pagination is by passing the oldest row's timestamp as `before`.
   ///
-  /// The first page is also written to [LocalStore] as it arrived, so [cachedInbox] can show it offline.
+  /// The first page's visible rows are cached for the current viewer, so [cachedInbox] can show them offline.
+  /// The original unfiltered rows are returned for cursor paging.
   Future<List<Conversation>> inbox({DateTime? before, int limit = 30}) async {
+    final viewer = _viewerId?.call();
+    final session = _api.sessionGeneration;
+    final store = _store;
+    final generation = store?.privatePageGeneration;
+    final sequence = before == null ? ++_inboxSequence : _inboxSequence;
     final json = await _api.get('/api/v1/conversations', query: {
       'limit': limit,
       if (before != null) 'before': before.toUtc().toIso8601String(),
     });
     final rows = _array(json).toList(growable: false);
-    if (before == null) _store?.writeCachedInbox(rows).ignore();
-    return rows.map(Conversation.fromJson).toList(growable: false);
+    final conversations = rows.map(Conversation.fromJson).toList(growable: false);
+    if (before == null && store != null && generation != null && viewer != null &&
+        viewer == _viewerId?.call() && session == _api.sessionGeneration &&
+        sequence == _inboxSequence && generation == store.privatePageGeneration) {
+      // Pagination uses the original server page, but pending incoming
+      // requests are not part of the durable ordinary inbox.
+      store.writeCachedInbox([
+        for (var i = 0; i < rows.length; i++)
+          if (!conversations[i].isIncomingRequest) rows[i],
+      ], viewerId: viewer, generation: generation).ignore();
+    }
+    return conversations;
   }
 
   /// The last inbox page fetched online, or null when there is none. A row that no longer parses is
   /// skipped rather than failing the whole list.
   Future<List<Conversation>?> cachedInbox() async {
-    final raw = await _store?.readCachedInbox();
-    if (raw == null) return null;
+    final store = _store;
+    final viewer = _viewerId?.call();
+    final session = _api.sessionGeneration;
+    final generation = store?.privatePageGeneration;
+    if (store == null || viewer == null) return null;
+    final raw = await store.readCachedInbox(viewerId: viewer);
+    if (raw == null || viewer != _viewerId?.call() ||
+        session != _api.sessionGeneration || generation != store.privatePageGeneration) {
+      return null;
+    }
     final result = <Conversation>[];
     for (final row in raw.whereType<Map<String, dynamic>>()) {
       try {
-        result.add(Conversation.fromJson(row));
+        final conversation = Conversation.fromJson(row);
+        if (!conversation.isIncomingRequest) result.add(conversation);
       } catch (_) {
         // Yesterday's shape meeting today's parser; the rest of the list is still worth showing.
       }
@@ -264,29 +292,95 @@ class MessageService {
   ///
   /// Produces **no notification** by design, so this list is the only place they surface — which is why
   /// the inbox must link to it visibly rather than hiding it behind a filter.
-  Future<List<MessageRequest>> requests({int limit = 30}) async {
-    final json = await _api.get('/api/v1/message-requests', query: {'limit': limit});
-    return _array(json).map(MessageRequest.fromJson).toList(growable: false);
-  }
-
-  Future<int> requestCount() async {
-    try {
-      final json = await _api.get('/api/v1/message-requests/count');
-      if (json is Map<String, dynamic>) return (json['count'] as num?)?.toInt() ?? 0;
-    } catch (_) {
-      // Non-fatal.
+  Future<List<MessageRequest>> requests() async {
+    final viewer = _viewerId?.call();
+    if (viewer == null) {
+      throw _requestUnconfirmed();
     }
-    return 0;
+    final session = _api.sessionGeneration;
+    final json = await _api.get('/api/v1/message-requests');
+    if (viewer != _viewerId?.call() || session != _api.sessionGeneration) {
+      throw _requestUnconfirmed();
+    }
+    if (json is! List) throw const FormatException('Invalid message requests list.');
+    final rows = <MessageRequest>[];
+    final ids = <String>{};
+    for (final row in json) {
+      if (row is! Map<String, dynamic>) throw const FormatException('Invalid message request.');
+      final request = MessageRequest.fromJson(row, viewerId: viewer);
+      if (!ids.add(request.requestId)) throw const FormatException('Duplicate message request.');
+      rows.add(request);
+    }
+    return rows;
   }
 
-  /// Accepting releases the held backlog with one notification.
-  Future<void> acceptRequest(String requestId) =>
-      _api.post('/api/v1/message-requests/${Uri.encodeComponent(requestId)}/accept');
+  /// Null means the exact count is unavailable, not that there are no requests.
+  Future<int?> requestCount() async {
+    try {
+      var complete = false;
+      final json = await _api.readExactSession(
+        '/api/v1/message-requests/count',
+        onHeaders: (headers) {
+          final type = headers['content-type'];
+          complete = type != null && !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() == 'application/json' &&
+              !headers.containsKey('content-range');
+        },
+      );
+      if (!complete || json is! Map<String, dynamic>) return null;
+      final pending = json['pending'];
+      return pending is int && pending >= 0 && pending <= 9007199254740991 ? pending : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
-  /// Declining is silent **and permanent**. The sender cannot distinguish it from unread, which is the
-  /// safety property — so the UI must confirm, because there is no undo.
-  Future<void> declineRequest(String requestId) =>
-      _api.post('/api/v1/message-requests/${Uri.encodeComponent(requestId)}/decline');
+  static ApiException _requestUnconfirmed() => ApiException(
+    status: 409,
+    code: 'REQUEST_OUTCOME_UNCONFIRMED',
+    message: 'The message request could not be confirmed. Refresh the request list before retrying.',
+  );
+
+  /// Accepting releases the held backlog with one notification. Confirm the
+  /// receipt names exactly the incoming request and conversation we presented.
+  Future<String> acceptRequest(MessageRequest request) async {
+    if (!_api.hasSession || _viewerId?.call() != request.viewerId) {
+      throw _requestUnconfirmed();
+    }
+    final epoch = _api.credentialEpoch;
+    final json = await _api.postExactSession(
+      '/api/v1/message-requests/${Uri.encodeComponent(request.requestId)}/accept',
+      expectedStatus: 200,
+    );
+    if (epoch != _api.credentialEpoch || _viewerId?.call() != request.viewerId ||
+        json is! Map<String, dynamic> || json['id'] != request.conversationId ||
+        json['type'] != 'DIRECT') {
+      throw _requestUnconfirmed();
+    }
+    final receipt = json['request'];
+    if (receipt is! Map<String, dynamic> || receipt['requestId'] != request.requestId ||
+        receipt['state'] != 'ACCEPTED' || receipt['incoming'] != true) {
+      throw _requestUnconfirmed();
+    }
+    return request.conversationId;
+  }
+
+  /// Declining is silent and permanent. An exact 204 in the same credential
+  /// scope is the receipt; a stale response or redirect cannot imply success.
+  Future<void> declineRequest(MessageRequest request) async {
+    if (!_api.hasSession || _viewerId?.call() != request.viewerId) {
+      throw _requestUnconfirmed();
+    }
+    final epoch = _api.credentialEpoch;
+    await _api.postExactSession(
+      '/api/v1/message-requests/${Uri.encodeComponent(request.requestId)}/decline',
+      expectedStatus: 204,
+    );
+    if (!_api.hasSession || epoch != _api.credentialEpoch ||
+        _viewerId?.call() != request.viewerId) {
+      throw _requestUnconfirmed();
+    }
+  }
 
   // ---------------------------------------------------------------- presence
 

@@ -22,6 +22,7 @@ class Conversation {
     this.notificationLevel,
     this.ownRole,
     required this.isRequest,
+    this.isIncomingRequest = false,
     this.readOnly = false,
     this.readOnlyKnown = false,
   });
@@ -52,6 +53,10 @@ class Conversation {
 
   /// True while this is still a pending message request rather than an accepted conversation.
   final bool isRequest;
+
+  /// Only a received, unresolved request belongs in the separate queue.
+  /// Outgoing requests render as ordinary conversations, without revealing a decline.
+  final bool isIncomingRequest;
 
   /// A direct conversation with a block between the two people, in either direction. History stays readable;
   /// nothing can be sent, so the composer is replaced by a notice. Says nothing about who blocked whom.
@@ -92,6 +97,9 @@ class Conversation {
 
   factory Conversation.fromJson(Map<String, dynamic> json) {
     final lastMessage = json['lastMessage'];
+    final rawRequest = json['request'];
+    final request = rawRequest is Map<String, dynamic> ? rawRequest : null;
+    final isRequest = rawRequest != null && request?['state'] != 'ACCEPTED';
     return Conversation(
       id: json['id'] as String,
       type: json['type'] as String? ?? 'DIRECT',
@@ -111,7 +119,8 @@ class Conversation {
       mutedUntil: _date(json['mutedUntil']),
       notificationLevel: json['notificationLevel'] as String?,
       ownRole: json['ownRole'] as String?,
-      isRequest: json['request'] != null,
+      isRequest: isRequest,
+      isIncomingRequest: isRequest && request?['incoming'] != false,
       readOnly: json['readOnly'] as bool? ?? false,
       readOnlyKnown: json['readOnly'] is bool,
     );

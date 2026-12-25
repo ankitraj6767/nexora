@@ -30,7 +30,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
   List<Conversation> _conversations = const [];
   Object? _error;
   bool _loading = true;
-  int _requestCount = 0;
+  int? _requestCount;
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeViewer;
+  StreamSubscription<void>? _scopeChanges;
+  int _loadGeneration = 0;
   StreamSubscription<RealtimeFrame>? _frames;
 
   /// Inbox pages are keyed by the oldest conversation's last-message time. A short page is the end.
@@ -50,10 +55,14 @@ class _MessagesScreenState extends State<MessagesScreen> {
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeSession = _services.api.sessionGeneration;
+    _scopeViewer = _services.session.profileCacheOwner;
+    _services.session.addListener(_onScopeChanged);
+    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _onScopeChanged());
     _load();
-    // A message arriving anywhere reorders the inbox, so the list follows the socket rather than waiting
-    // for the user to pull to refresh.
-    _frames = NexoraScope.of(context).realtime.frames.listen((frame) {
+    // A message arriving anywhere reorders the inbox, so the list follows the socket.
+    _frames = _services.realtime.frames.listen((frame) {
       if (frame.type == 'MSG') _load(quiet: true);
     });
   }
@@ -61,25 +70,60 @@ class _MessagesScreenState extends State<MessagesScreen> {
   @override
   void dispose() {
     _frames?.cancel();
+    _scopeChanges?.cancel();
+    _services.session.removeListener(_onScopeChanged);
     _search.dispose();
     super.dispose();
   }
 
+  bool get _ownsScope => _scopeViewer != null &&
+      _scopeViewer == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  void _onScopeChanged() {
+    if (!mounted) return;
+    final session = _services.api.sessionGeneration;
+    final viewer = _services.session.profileCacheOwner;
+    if (_scopeSession == session && _scopeViewer == viewer) return;
+    _scopeSession = session;
+    _scopeViewer = viewer;
+    _loadGeneration++;
+    setState(() {
+      _conversations = const [];
+      _presence = const {};
+      _requestCount = null;
+      _search.clear();
+      _query = '';
+      _offlineCopy = false;
+      _hasMore = false;
+      _loadingMore = false;
+      _error = null;
+      _loading = true;
+    });
+    if (viewer != null) _load();
+  }
+
   Future<void> _load({bool quiet = false}) async {
-    if (!quiet) {
-      setState(() {
+    if (!mounted || !_ownsScope || (quiet && _loading)) return;
+    final generation = ++_loadGeneration;
+    bool current() => mounted && _ownsScope && generation == _loadGeneration;
+    setState(() {
+      _loadingMore = false;
+      if (!quiet) {
         _loading = true;
         _error = null;
-      });
-    }
-    final services = NexoraScope.of(context);
+      }
+    });
+    final services = _services;
     try {
       final conversations = await services.messages.inbox(limit: _pageSize);
+      if (!mounted || !current()) return;
       final requests = await services.messages.requestCount();
-      if (!mounted) return;
+      if (!mounted || !current()) return;
       setState(() {
-        // A quiet refresh (a socket frame) replaces only the first page; older pages already loaded stay,
-        // so a message arriving does not collapse a list the person has scrolled or searched back through.
+        // A quiet refresh replaces the first page; keep older loaded rows.
+        // The original, unfiltered server rows drive paging even when incoming
+        // requests are hidden from ordinary conversation rendering.
         final freshIds = conversations.map((c) => c.id).toSet();
         final older = quiet && _conversations.length > _pageSize
             ? _conversations.where((c) => !freshIds.contains(c.id))
@@ -91,19 +135,22 @@ class _MessagesScreenState extends State<MessagesScreen> {
         _error = null;
         _offlineCopy = false;
       });
-      _loadPresence(conversations);
+      _loadPresence(conversations, generation);
     } catch (error) {
-      if (!mounted) return;
-      // A quiet refresh that fails leaves the existing list alone rather than replacing readable content
-      // with an error.
-      if (quiet) return;
-      // Offline: the last list fetched online, marked as such, beats an error screen.
+      if (!mounted || !current()) return;
+      // A quiet refresh that fails leaves current readable content alone.
+      if (quiet) {
+        setState(() => _requestCount = null);
+        return;
+      }
       if (error is ApiException && error.isNetwork) {
         final cached = await services.messages.cachedInbox();
-        if (!mounted) return;
+        if (!mounted || !current()) return;
         if (cached != null && cached.isNotEmpty) {
           setState(() {
             _conversations = cached;
+            _requestCount = null;
+            _presence = const {};
             _hasMore = false;
             _offlineCopy = true;
             _loading = false;
@@ -113,32 +160,39 @@ class _MessagesScreenState extends State<MessagesScreen> {
         }
       }
       setState(() {
+        _requestCount = null;
         _error = error;
         _loading = false;
       });
     }
   }
 
-  /// Presence for the other person in each direct conversation, as their own settings allow. One batched
-  /// query per load; the dot is simply absent for anyone who does not share it.
-  Future<void> _loadPresence(List<Conversation> conversations) async {
-    final services = NexoraScope.of(context);
-    final viewerId = services.session.me?.userId ?? '';
+  /// Presence for the other person in each direct conversation. Incoming
+  /// requests need no presence enrichment in the ordinary inbox.
+  Future<void> _loadPresence(List<Conversation> conversations, int generation) async {
+    final viewerId = _scopeViewer;
+    if (viewerId == null) return;
     final ids = [
       for (final conversation in conversations)
-        if (!conversation.isGroup) conversation.counterpart(viewerId: viewerId)?.userId,
+        if (!conversation.isGroup && !conversation.isIncomingRequest)
+          conversation.counterpart(viewerId: viewerId)?.userId,
     ].whereType<String>();
     try {
-      final presence = await services.presence.query(ids);
-      if (mounted) setState(() => _presence = presence);
+      final presence = await _services.presence.query(ids);
+      if (mounted && _ownsScope && generation == _loadGeneration) {
+        setState(() => _presence = presence);
+      }
     } catch (_) {
       // Presence is decoration on the inbox; a failure leaves the dots off.
     }
   }
 
-  /// The next page of the inbox, older than anything loaded.
+  /// The next page of the inbox, older than anything loaded. Cursor is from
+  /// the unfiltered list so a full page of held requests cannot hide later rows.
   Future<void> _loadMore() async {
-    if (_loadingMore || !_hasMore || _conversations.isEmpty) return;
+    if (!_ownsScope || _loadingMore || !_hasMore || _conversations.isEmpty) return;
+    final generation = _loadGeneration;
+    bool current() => mounted && _ownsScope && generation == _loadGeneration;
     final before = _conversations
         .map((c) => c.lastMessageAt ?? c.createdAt)
         .whereType<DateTime>()
@@ -149,8 +203,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
     }
     setState(() => _loadingMore = true);
     try {
-      final page = await NexoraScope.of(context).messages.inbox(before: before, limit: _pageSize);
-      if (!mounted) return;
+      final page = await _services.messages.inbox(before: before, limit: _pageSize);
+      if (!mounted || !current()) return;
       setState(() {
         final known = _conversations.map((c) => c.id).toSet();
         _conversations = [..._conversations, ...page.where((c) => !known.contains(c.id))];
@@ -158,9 +212,19 @@ class _MessagesScreenState extends State<MessagesScreen> {
         _loadingMore = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !current()) return;
       setState(() => _loadingMore = false);
       showMessage(context, describeError(error), isError: true);
+    }
+  }
+
+  Future<void> _openRequests() async {
+    if (!_ownsScope) return;
+    final session = _scopeSession;
+    final viewer = _scopeViewer;
+    await context.push('/messages/requests');
+    if (mounted && _ownsScope && session == _scopeSession && viewer == _scopeViewer) {
+      await _load();
     }
   }
 
@@ -175,6 +239,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
       appBar: AppBar(
         title: Text(l10n.navMessages),
         actions: [
+          IconButton(
+            key: const Key('message-requests-open'),
+            onPressed: _ownsScope ? _openRequests : null,
+            icon: const Icon(Icons.mark_email_unread_outlined),
+            tooltip: l10n.messagesRequests,
+          ),
           IconButton(
             key: const Key('message-search-open'),
             onPressed: () => context.push('/messages/search'),
@@ -215,7 +285,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
           ),
         ),
       ),
-      body: _loading
+      body: !_ownsScope || _loading
           ? const SkeletonFeed(rows: 5)
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
@@ -234,7 +304,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           onAction: _load,
                           actionLabel: l10n.actionRetry,
                         ),
-                      if (_requestCount > 0 && !searching) _requestsRow(context, l10n),
+                      if (!searching) _requestsRow(context, l10n),
                       if (searching && visible.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: Space.x32),
@@ -246,7 +316,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                             icon: Icons.search_off,
                           ),
                         )
-                      else if (_conversations.isEmpty)
+                      else if (visible.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: Space.x48),
                           child: EmptyStateView(
@@ -297,7 +367,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
   Widget _requestsRow(BuildContext context, L10n l10n) {
     final colors = context.colors;
     return ListTile(
-      onTap: () => context.push('/messages/requests'),
+      key: const Key('message-requests-row'),
+      onTap: _openRequests,
       leading: Container(
         width: 40,
         height: 40,
@@ -306,10 +377,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
         child: Icon(Icons.mark_email_unread_outlined, size: 18, color: colors.accent),
       ),
       title: Text(l10n.messagesRequests, style: const TextStyle(fontWeight: FontWeight.w600)),
-      subtitle: Text(
-        l10n.messagesRequestsWaiting(_requestCount),
-        style: TextStyle(color: colors.textMuted, fontSize: 12),
-      ),
+      subtitle: _requestCount != null && _requestCount! > 0
+          ? Text(
+              l10n.messagesRequestsWaiting(_requestCount!),
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+            )
+          : null,
       trailing: const Icon(Icons.chevron_right),
     );
   }
@@ -445,11 +518,12 @@ class _ConversationRow extends StatelessWidget {
 /// message's text. Case-insensitive, and client-side over what is loaded — there is no inbox search
 /// endpoint, so the screen pages further back when asked rather than pretending to search the server.
 List<Conversation> filterInbox(List<Conversation> conversations, String query, {String? viewerId}) {
+  final inbox = conversations.where((conversation) => !conversation.isIncomingRequest);
   final needle = query.trim().toLowerCase();
-  if (needle.isEmpty) return conversations;
+  if (needle.isEmpty) return inbox.toList(growable: false);
   final bare = needle.startsWith('@') ? needle.substring(1) : needle;
   bool matches(String? value) => value != null && value.toLowerCase().contains(bare);
-  return conversations.where((conversation) {
+  return inbox.where((conversation) {
     if (matches(conversation.displayTitle(viewerId: viewerId)) || matches(conversation.title)) return true;
     for (final participant in conversation.participants) {
       if (participant.userId == viewerId) continue;

@@ -256,7 +256,7 @@ class Participant {
       );
 }
 
-/// A stranger's first message, held in a silent queue — the API's `MessageRequestView`.
+/// A stranger's first message, held in a silent queue — derived from the API's native `ConversationView`.
 ///
 /// "Silent" is the operative word and it is a product decision worth preserving in the client: a
 /// pending request produces **no notification**, so this list is the only place it surfaces. Declining
@@ -267,6 +267,7 @@ class MessageRequest {
     required this.requestId,
     required this.conversationId,
     required this.senderId,
+    required this.viewerId,
     this.senderHandle,
     this.senderDisplayName,
     this.preview,
@@ -277,6 +278,7 @@ class MessageRequest {
   final String requestId;
   final String conversationId;
   final String senderId;
+  final String viewerId;
   final String? senderHandle;
   final String? senderDisplayName;
   final String? preview;
@@ -287,19 +289,53 @@ class MessageRequest {
       ? senderDisplayName!
       : (senderHandle != null && senderHandle!.isNotEmpty ? '@$senderHandle' : 'Someone');
 
-  factory MessageRequest.fromJson(Map<String, dynamic> json) => MessageRequest(
-        requestId: (json['requestId'] ?? json['id'] ?? '') as String,
-        conversationId: json['conversationId'] as String? ?? '',
-        senderId: (json['senderId'] ?? json['requesterId'] ?? '') as String,
-        senderHandle: json['senderHandle'] as String?,
-        senderDisplayName: json['senderDisplayName'] as String?,
-        preview: json['preview'] as String? ??
-            (json['lastMessage'] is Map<String, dynamic>
-                ? (json['lastMessage'] as Map<String, dynamic>)['body'] as String?
-                : null),
-        createdAt: _date(json['createdAt']),
-        messageCount: (json['messageCount'] as num?)?.toInt() ?? 1,
-      );
+  static final _uuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
+
+  factory MessageRequest.fromJson(Map<String, dynamic> json, {required String viewerId}) {
+    final conversationId = json['id'];
+    final request = json['request'];
+    if (json['type'] != 'DIRECT' ||
+        conversationId is! String || !_uuid.hasMatch(conversationId) ||
+        request is! Map<String, dynamic> ||
+        request['state'] != 'PENDING' || request['incoming'] != true) {
+      throw const FormatException('Invalid incoming message request.');
+    }
+    final requestId = request['requestId'];
+    if (requestId is! String || !_uuid.hasMatch(requestId)) {
+      throw const FormatException('Missing native message request identifier.');
+    }
+    final rawParticipants = json['participants'];
+    if (rawParticipants is! List) throw const FormatException('Missing request participants.');
+    final members = rawParticipants.whereType<Map<String, dynamic>>()
+        .map(Participant.fromJson).where((participant) => !participant.left).toList(growable: false);
+    final counterpart = members.where((participant) => participant.userId != viewerId).toList();
+    if (members.length != 2 || counterpart.length != 1 ||
+        !members.any((participant) => participant.userId == viewerId) ||
+        !_uuid.hasMatch(counterpart.single.userId)) {
+      throw const FormatException('Request participants do not identify this viewer.');
+    }
+    final sender = counterpart.single;
+    final lastMessage = json['lastMessage'];
+    final preview = lastMessage is Map<String, dynamic> &&
+        lastMessage['conversationId'] == conversationId &&
+        lastMessage['senderId'] == sender.userId &&
+        lastMessage['deletedForEveryone'] != true &&
+        lastMessage['body'] is String ? lastMessage['body'] as String : null;
+    final unread = json['unreadCount'];
+    return MessageRequest(
+      requestId: requestId,
+      conversationId: conversationId,
+      senderId: sender.userId,
+      viewerId: viewerId,
+      senderHandle: sender.handle,
+      senderDisplayName: sender.displayName,
+      preview: preview,
+      createdAt: _date(json['lastMessageAt']) ?? _date(json['createdAt']),
+      // Pending rows normally count held unread messages. A capped value is
+      // not an exact count, and no count is preferable to invented precision.
+      messageCount: unread is int && unread >= 0 && json['unreadCapped'] == false ? unread : 0,
+    );
+  }
 }
 
 DateTime? _date(Object? value) =>

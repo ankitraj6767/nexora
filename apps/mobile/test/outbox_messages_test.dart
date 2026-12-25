@@ -175,8 +175,7 @@ void main() {
   test('the inbox first page is cached and read back offline', () async {
     var offline = false;
     final store = LocalStore(inMemorySecureStorage(<String, String>{}));
-    final messages = MessageService(
-      NexoraApiClient(
+    final api = NexoraApiClient(
         tokenStore: TokenStore(inMemorySecureStorage({'nx_access_token': 'a', 'nx_refresh_token': 'r'})),
         httpClient: MockClient((request) async {
           if (offline) throw http.ClientException('offline');
@@ -197,9 +196,9 @@ void main() {
             headers: {'content-type': 'application/json'},
           );
         }),
-      ),
-      store,
     );
+    await api.restore();
+    final messages = MessageService(api, store, () => 'u-me');
     expect(await messages.cachedInbox(), isNull, reason: 'nothing cached yet');
 
     await messages.inbox();

@@ -159,18 +159,72 @@ class LocalStore {
 
   // ------------------------------------------------ inbox and notifications
 
-  /// The first page of the inbox, as the API sent it, so Messages opens offline to the last-known list
-  /// rather than an error. Other people's names and message previews, hence this store.
-  Future<List<dynamic>?> readCachedInbox() => _readJsonList(_inboxKey);
+  /// Private inbox/activity projections are owner-tagged, never global.
+  /// The generation is an in-memory barrier against late writes at sign-out.
+  int _privatePageGeneration = 0;
+  int get privatePageGeneration => _privatePageGeneration;
+  Future<void> _privatePageQueue = Future.value();
+  bool _privatePagesReadable = true;
 
-  Future<void> writeCachedInbox(List<dynamic> conversations) =>
-      _storage.write(key: _inboxKey, value: jsonEncode(conversations));
+  Future<List<dynamic>?> readCachedInbox({required String viewerId}) async {
+    final data = await _readPrivatePage(_inboxKey, viewerId);
+    return data is List ? data : null;
+  }
 
-  /// The first page of Activity (`items`, raw) and the summaries of the accounts named in it (`actors`).
-  Future<Map<String, dynamic>?> readCachedNotifications() => _readJsonObject(_notificationsKey);
+  Future<void> writeCachedInbox(List<dynamic> conversations, {
+    required String viewerId,
+    required int generation,
+  }) => _writePrivatePage(_inboxKey, viewerId, conversations, generation);
 
-  Future<void> writeCachedNotifications(Map<String, dynamic> snapshot) =>
-      _storage.write(key: _notificationsKey, value: jsonEncode(snapshot));
+  Future<Map<String, dynamic>?> readCachedNotifications({required String viewerId}) async {
+    final data = await _readPrivatePage(_notificationsKey, viewerId);
+    return data is Map<String, dynamic> ? data : null;
+  }
+
+  Future<void> writeCachedNotifications(Map<String, dynamic> snapshot, {
+    required String viewerId,
+    required int generation,
+  }) => _writePrivatePage(_notificationsKey, viewerId, snapshot, generation);
+
+  Future<Object?> _readPrivatePage(String key, String viewerId) async {
+    final generation = _privatePageGeneration;
+    await _privatePageQueue;
+    if (!_privatePagesReadable || generation != _privatePageGeneration) return null;
+    final envelope = await _readJsonObject(key);
+    if (!_privatePagesReadable || generation != _privatePageGeneration ||
+        envelope?['viewerId'] != viewerId) {
+      return null;
+    }
+    return envelope?['data'];
+  }
+
+  Future<void> _writePrivatePage(String key, String viewerId, Object data, int generation) =>
+      _serialPrivatePages(() async {
+        if (generation != _privatePageGeneration || viewerId.isEmpty) return;
+        await _storage.write(key: key, value: jsonEncode({'viewerId': viewerId, 'data': data}));
+      });
+
+  Future<void> _serialPrivatePages(Future<void> Function() operation) {
+    final next = _privatePageQueue.then((_) => operation());
+    _privatePageQueue = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> clearCachedPrivatePages() {
+    _privatePageGeneration++;
+    return _serialPrivatePages(() async {
+      _privatePagesReadable = false;
+      var cleared = true;
+      for (final key in [_inboxKey, _notificationsKey]) {
+        try {
+          await _storage.delete(key: key);
+        } catch (_) {
+          cleared = false;
+        }
+      }
+      _privatePagesReadable = cleared;
+    });
+  }
 
   // ------------------------------------------------------------------ emoji
 
@@ -328,13 +382,11 @@ class LocalStore {
   /// search history — is content and goes.
   Future<void> clearSessionScoped() async {
     unawaited(removeLegacyFeedSnapshots());
-    await clearCachedProfiles();
+    await Future.wait([clearCachedProfiles(), clearCachedPrivatePages()]);
     await _storage.delete(key: _profileKey);
     await _storage.delete(key: _queueKey);
     await _storage.delete(key: _draftKey);
     await _storage.delete(key: _recentSearchKey);
-    await _storage.delete(key: _inboxKey);
-    await _storage.delete(key: _notificationsKey);
   }
 
   Future<String?> _read(String key) async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -30,26 +32,68 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
   bool _loading = true;
   final _busy = <String>{};
 
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeViewer;
+  StreamSubscription<void>? _scopeChanges;
+  int _loadGeneration = 0;
+
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeSession = _services.api.sessionGeneration;
+    _scopeViewer = _services.session.profileCacheOwner;
+    _services.session.addListener(_onScopeChanged);
+    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _onScopeChanged());
     _load();
   }
 
+  @override
+  void dispose() {
+    _scopeChanges?.cancel();
+    _services.session.removeListener(_onScopeChanged);
+    super.dispose();
+  }
+
+  bool get _ownsScope => _scopeViewer != null &&
+      _scopeViewer == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  void _onScopeChanged() {
+    if (!mounted) return;
+    final session = _services.api.sessionGeneration;
+    final viewer = _services.session.profileCacheOwner;
+    if (_scopeSession == session && _scopeViewer == viewer) return;
+    _scopeSession = session;
+    _scopeViewer = viewer;
+    _loadGeneration++;
+    setState(() {
+      _requests = const [];
+      _busy.clear();
+      _error = null;
+      _loading = true;
+    });
+    if (viewer != null) _load();
+  }
+
   Future<void> _load() async {
+    if (!mounted || !_ownsScope) return;
+    final generation = ++_loadGeneration;
+    bool current() => mounted && _ownsScope && generation == _loadGeneration;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final requests = await NexoraScope.of(context).messages.requests();
-      if (!mounted) return;
+      final requests = await _services.messages.requests();
+      if (!mounted || !current()) return;
       setState(() {
         _requests = requests;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !current()) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -58,23 +102,33 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
   }
 
   Future<void> _accept(MessageRequest request) async {
+    if (!_ownsScope || request.viewerId != _scopeViewer || _busy.contains(request.requestId)) return;
+    final session = _scopeSession;
+    bool current() => mounted && _ownsScope && session == _scopeSession &&
+        request.viewerId == _scopeViewer;
     setState(() => _busy.add(request.requestId));
-    final services = NexoraScope.of(context);
     try {
-      await services.messages.acceptRequest(request.requestId);
-      if (!mounted) return;
-      setState(() => _requests = _requests.where((r) => r.requestId != request.requestId).toList());
-      // Accepting releases the held backlog, so going straight to the conversation is what the user
-      // wanted when they accepted.
-      context.push('/messages/${request.conversationId}');
+      final conversationId = await _services.messages.acceptRequest(request);
+      if (!mounted || !current()) return;
+      _loadGeneration++;
+      setState(() {
+        _requests = _requests.where((r) => r.requestId != request.requestId).toList();
+        _loading = false;
+      });
+      // Follow only the exact receipt's conversation after acceptance.
+      context.push('/messages/${Uri.encodeComponent(conversationId)}');
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _busy.remove(request.requestId));
+      if (current()) setState(() => _busy.remove(request.requestId));
     }
   }
 
   Future<void> _decline(MessageRequest request) async {
+    if (!_ownsScope || request.viewerId != _scopeViewer || _busy.contains(request.requestId)) return;
+    final session = _scopeSession;
+    bool current() => mounted && _ownsScope && session == _scopeSession &&
+        request.viewerId == _scopeViewer;
     final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
@@ -83,17 +137,21 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
       confirmLabel: l10n.requestsDecline,
       cancelLabel: l10n.actionCancel,
     );
-    if (!ok || !mounted) return;
+    if (!ok || !current() || _busy.contains(request.requestId)) return;
 
     setState(() => _busy.add(request.requestId));
     try {
-      await NexoraScope.of(context).messages.declineRequest(request.requestId);
-      if (!mounted) return;
-      setState(() => _requests = _requests.where((r) => r.requestId != request.requestId).toList());
+      await _services.messages.declineRequest(request);
+      if (!mounted || !current()) return;
+      _loadGeneration++;
+      setState(() {
+        _requests = _requests.where((r) => r.requestId != request.requestId).toList();
+        _loading = false;
+      });
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _busy.remove(request.requestId));
+      if (current()) setState(() => _busy.remove(request.requestId));
     }
   }
 
@@ -104,7 +162,7 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.messagesRequests)),
-      body: _loading
+      body: !_ownsScope || _loading
           ? const LoadingState()
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)

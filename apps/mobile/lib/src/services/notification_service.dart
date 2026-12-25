@@ -1,26 +1,51 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../core/local_store.dart';
 import '../models/notification.dart';
 import '../models/user_summary.dart';
 
+/// A single list request and its raw first-page snapshot. Actor hydration is
+/// attached to this exact page rather than an app-global "last page" variable.
+class NotificationPage {
+  NotificationPage._(
+    this.items, this._rows, this._viewer, this._session, this._cacheGeneration, this._sequence, this._cacheable,
+  );
+
+  final List<AppNotification> items;
+  final List<dynamic> _rows;
+  final String? _viewer;
+  final int _session;
+  final int? _cacheGeneration;
+  final int _sequence;
+  final bool _cacheable;
+}
+
 /// Notifications. The list endpoint returns a bare array, newest first.
 class NotificationService {
-  NotificationService(this._api, [this._store]);
+  NotificationService(this._api, [this._store, this._viewerId]);
 
   final NexoraApiClient _api;
-
-  /// Where the first page of the ALL tab is kept for offline display. Optional for unit tests.
   final LocalStore? _store;
+  final String? Function()? _viewerId;
+  int _allSequence = 0;
 
-  List<dynamic>? _lastFirstPage;
-
-  /// The first page of the ALL tab as last fetched, with the accounts it names, or null when nothing was
-  /// cached. Read only when the list cannot be fetched.
+  /// The first page of the ALL tab as last fetched by this viewer, or null
+  /// when nothing verified for this viewer was cached.
   Future<({List<AppNotification> items, Map<String, UserSummary> actors})?> cached() async {
-    final snapshot = await _store?.readCachedNotifications();
-    if (snapshot == null) return null;
+    final store = _store;
+    final viewer = _viewerId?.call();
+    final session = _api.sessionGeneration;
+    final generation = store?.privatePageGeneration;
+    if (store == null || viewer == null) return null;
+    final snapshot = await store.readCachedNotifications(viewerId: viewer);
+    if (snapshot == null || viewer != _viewerId?.call() ||
+        session != _api.sessionGeneration || generation != store.privatePageGeneration) {
+      return null;
+    }
+    final rawItems = snapshot['items'];
+    if (rawItems is! List) return null;
     final items = <AppNotification>[];
-    for (final row in (snapshot['items'] as List<dynamic>? ?? const []).whereType<Map<String, dynamic>>()) {
+    for (final row in rawItems.whereType<Map<String, dynamic>>()) {
       try {
         items.add(AppNotification.fromJson(row));
       } catch (_) {
@@ -29,57 +54,66 @@ class NotificationService {
     }
     Map<String, UserSummary> actors;
     try {
-      actors = UserSummary.indexById(snapshot['actors']);
+      final ids = items.map((item) => item.actorId).whereType<String>().toSet();
+      actors = Map.of(UserSummary.indexById(snapshot['actors']))
+        ..removeWhere((id, _) => !ids.contains(id));
     } catch (_) {
       actors = const {};
     }
     return (items: items, actors: actors);
   }
 
-  /// Stores the ALL tab's first page (from the last [list]) together with its hydrated [actors], so the
-  /// offline copy shows names rather than "Someone".
-  Future<void> remember(Map<String, UserSummary> actors) async {
-    final page = _lastFirstPage;
+  /// Persist precisely the ALL page whose actors were hydrated together.
+  Future<void> remember(NotificationPage page, Map<String, UserSummary> actors) async {
     final store = _store;
-    if (page == null || store == null) return;
+    final viewer = page._viewer;
+    final generation = page._cacheGeneration;
+    if (store == null || viewer == null || generation == null || !page._cacheable ||
+        viewer != _viewerId?.call() || page._session != _api.sessionGeneration ||
+        page._sequence != _allSequence || generation != store.privatePageGeneration) {
+      return;
+    }
+    final ids = page.items.map((item) => item.actorId).whereType<String>().toSet();
     await store.writeCachedNotifications({
-      'items': page,
+      'items': page._rows,
       'actors': [
         for (final actor in actors.values)
-          {
-            'userId': actor.userId,
-            'handle': ?actor.handle,
-            'displayName': ?actor.displayName,
-            'avatarMediaId': ?actor.avatarMediaId,
-            'verified': actor.verified,
-          },
+          if (ids.contains(actor.userId))
+            {
+              'userId': actor.userId,
+              'handle': ?actor.handle,
+              'displayName': ?actor.displayName,
+              'avatarMediaId': ?actor.avatarMediaId,
+              'verified': actor.verified,
+            },
       ],
-    });
+    }, viewerId: viewer, generation: generation);
   }
 
-  /// [tab] filters server-side: `ALL`, `MENTIONS`, `REQUESTS`, `SECURITY`.
-  ///
-  /// Filtered on the server rather than in the client, because a client-side filter over one page would
-  /// show three mentions out of forty rows and call it "all your mentions".
-  Future<List<AppNotification>> list({DateTime? before, int limit = 30, String? tab}) async {
+  /// [tab] filters server-side: ALL, MENTIONS, REQUESTS, SECURITY.
+  /// Keep the original first-page payload and scope bound to this request.
+  Future<NotificationPage> readPage({DateTime? before, int limit = 30, String? tab}) async {
+    final viewer = _viewerId?.call();
+    final session = _api.sessionGeneration;
+    final generation = _store?.privatePageGeneration;
+    final cacheable = before == null && (tab == null || tab == 'ALL');
+    final sequence = cacheable ? ++_allSequence : _allSequence;
     final query = <String>['limit=$limit'];
-    if (tab != null && tab != 'ALL') {
-      query.add('tab=${Uri.encodeQueryComponent(tab)}');
-    }
-    if (before != null) {
-      query.add('before=${Uri.encodeQueryComponent(before.toUtc().toIso8601String())}');
-    }
+    if (tab != null && tab != 'ALL') query.add('tab=${Uri.encodeQueryComponent(tab)}');
+    if (before != null) query.add('before=${Uri.encodeQueryComponent(before.toUtc().toIso8601String())}');
     final json = await _api.get('/api/v1/notifications?${query.join('&')}');
-    // Tolerate either a bare array or a paged envelope, since notification list shapes have been a
-    // source of confusion in this repo before.
-    final items = json is List
-        ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    if (before == null && (tab == null || tab == 'ALL')) _lastFirstPage = items;
-    return items
-        .whereType<Map<String, dynamic>>()
-        .map(AppNotification.fromJson)
-        .toList(growable: false);
+    if (viewer != _viewerId?.call() || session != _api.sessionGeneration) {
+      throw ApiException(
+        status: 409, code: 'SESSION_SCOPE_RETIRED',
+        message: 'The signed-in session changed. Open Activity again.',
+      );
+    }
+    final raw = json is List ? json : (json is Map<String, dynamic> ? json['items'] : null);
+    if (raw is! List || raw.any((row) => row is! Map<String, dynamic>)) {
+      throw const FormatException('Invalid Activity page.');
+    }
+    final parsed = raw.cast<Map<String, dynamic>>().map(AppNotification.fromJson).toList(growable: false);
+    return NotificationPage._(parsed, raw, viewer, session, generation, sequence, cacheable);
   }
 
   /// The exact current owner's unread count; null leaves the existing badge untouched.

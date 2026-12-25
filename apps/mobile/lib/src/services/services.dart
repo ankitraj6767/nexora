@@ -161,8 +161,8 @@ class Services {
     final comments = CommentService(api);
     final reactions = ReactionService(api);
     // Both take the store so the inbox and Activity have something to show offline.
-    final messages = MessageService(api, store);
-    final notifications = NotificationService(api, store);
+    final messages = MessageService(api, store, () => session.profileCacheOwner);
+    final notifications = NotificationService(api, store, () => session.profileCacheOwner);
     final outbox = Outbox(
       store: store,
       posts: posts,
@@ -202,6 +202,7 @@ class Services {
         // even if the session never went through the signed-out status.
         outbox.clear();
         unawaited(store.clearCachedProfiles());
+        unawaited(store.clearCachedPrivatePages());
         badges.reset();
       }
       // Preserve the known queue owner across transient unreachable status;
