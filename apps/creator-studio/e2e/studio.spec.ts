@@ -164,10 +164,19 @@ test.describe('sections', () => {
     });
     expect(authorAfterHide.status).toBe(200);
     expect(
-      (authorAfterHide.json as { id: string; body: string }[]).find(
-        (row) => row.id === (comment.json as { id: string }).id,
-      ),
-    ).toMatchObject({ body: 'Held for the creator to decide' });
+      (
+        authorAfterHide.json as {
+          id: string;
+          body: string;
+          state: string;
+          pendingReview: boolean;
+        }[]
+      ).find((row) => row.id === (comment.json as { id: string }).id),
+    ).toMatchObject({
+      body: 'Held for the creator to decide',
+      state: 'PUBLISHED',
+      pendingReview: false,
+    });
   });
 
   test('comment settings save and come back normalised', async ({ page }) => {
