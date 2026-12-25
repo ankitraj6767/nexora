@@ -117,36 +117,20 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - name: Compile backend
-        # -Werror is not set globally in the POM, so the build is checked for
-        # warnings by asserting the log is clean below rather than by failing javac.
-        env:
-          CI_MAVEN_RESTORED_CACHE_HIT: ${{ steps.static-java.outputs.cache-hit }}
-        run: |
-          set -o pipefail
-          # Keep all attempts in the compiler-warning log. The restored-cache miss retry is static-only.
-          bash scripts/ci-build-staff-console-backend.sh 2>&1 | tee /tmp/build.log
-
-      - name: JUnit suite
-        # Runs here rather than in `verify` because none of these tests touch a
-        # database or a Spring context — they exercise the decision logic directly,
-        # which is the whole reason they can say something the end-to-end suites
-        # cannot. A suite that needs no services belongs in the job that has none.
-        #
-        # platform is listed explicitly as well as api: `-pl api -am` above installed
-        # it with -DskipTests, so its own tests have not run yet.
+      - name: Compile backend and run the full JUnit reactor
+        # A full reactor test compiles both production and test sources for platform and api,
+        # and resolves platform from this checkout. No local-repository install is needed:
+        # verify/browser/k6/container jobs separately exercise executable artifact packaging.
         run: |
           set -o pipefail
           cd backend
-          mvn -B --no-transfer-progress -pl platform,api test \
+          mvn -B --no-transfer-progress -Dstyle.color=never -pl platform,api -am test 2>&1 \
             | tee /tmp/test.log
 
       - name: Fail on compiler warnings
-        # Covers the test sources too, which is why it runs after the suite rather
-        # than straight after the compile: test code that compiles with warnings is
-        # still code in the repository.
+        # Covers the production and test compiler output from this same reactor.
         run: |
-          if grep -E '^\[WARNING\].*\.java' /tmp/build.log /tmp/test.log; then
+          if grep -E '^\[WARNING\].*\.java' /tmp/test.log; then
             echo "::error::the backend compiled with warnings; fix them or justify them in the POM"
             exit 1
           fi
@@ -169,6 +153,22 @@ jobs:
             echo "::error::expected at least 300 tests, surefire reported $total"
             exit 1
           fi
+          # Nested JUnit cases are undercounted by the legacy text report floor above.
+          # Require both full module result summaries too; current baseline is 556 platform
+          # and 2,175 API cases (37 skipped in the no-service API job).
+          mapfile -t summaries < <(sed -n -E 's/^\[INFO\] Tests run: ([0-9]+), Failures: ([0-9]+), Errors: ([0-9]+), Skipped: ([0-9]+)$/\1 \2 \3 \4/p' /tmp/test.log)
+          if [[ "${#summaries[@]}" != 2 ]]; then
+            echo "::error::expected the full platform and API JUnit summaries"
+            exit 1
+          fi
+          read -r platform_total platform_fail platform_errors platform_skip <<<"${summaries[0]}"
+          read -r api_total api_fail api_errors api_skip <<<"${summaries[1]}"
+          if (( platform_total - platform_skip < 500 || api_total - api_skip < 2100 ||
+                platform_fail != 0 || platform_errors != 0 || api_fail != 0 || api_errors != 0 )); then
+            echo "::error::the full platform/API reactor test floor or clean-result gate was not met"
+            exit 1
+          fi
+          echo "platform: $((platform_total - platform_skip)) executed; API: $((api_total - api_skip)) executed"
 
       - name: Upload surefire reports
         if: always()
