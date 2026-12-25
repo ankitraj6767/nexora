@@ -279,8 +279,19 @@ public class AccountLifecycleService {
      */
     @Transactional
     public ExportScheduled requestExport(NexoraPrincipal actor) {
-        Optional<DataRequestEntity> queued = requests.findExports(actor.userId(), Limit.of(1)).stream()
-                .filter(request -> !request.getStatus().isTerminal())
+        // The owner's account row is the serialization point for first/repeated owner requests.
+        // Check live eligibility and then look up open work, not a capped page of mixed history.
+        var state = accounts.lockStateForSecurityChange(actor.userId())
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        if (!state.canAuthenticate()) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
+        if (state != NexoraPrincipal.AccountState.ACTIVE
+                && state != NexoraPrincipal.AccountState.DELETION_PENDING
+                && state != NexoraPrincipal.AccountState.SUSPENDED) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+        Optional<DataRequestEntity> queued = requests.findOpenExports(actor.userId(), Limit.of(1)).stream()
                 .findFirst();
         if (queued.isPresent()) {
             return new ExportScheduled(queued.get().getId(), queued.get().getStatus().name(), false);

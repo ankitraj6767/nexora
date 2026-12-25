@@ -75,9 +75,10 @@ public interface DataRequestRepository extends JpaRepository<DataRequestEntity, 
     @Query("""
             SELECT r FROM DataRequestEntity r
             WHERE r.userId = :userId AND r.requestType = 'EXPORT'
-            ORDER BY r.createdAt DESC
+              AND r.status IN ('RECEIVED', 'VERIFIED', 'IN_PROGRESS')
+            ORDER BY r.createdAt DESC, r.id DESC
             """)
-    List<DataRequestEntity> findExports(@Param("userId") UUID userId, Limit limit);
+    List<DataRequestEntity> findOpenExports(@Param("userId") UUID userId, Limit limit);
 
     @Query("SELECT r FROM DataRequestEntity r WHERE r.userId = :userId ORDER BY r.createdAt DESC")
     List<DataRequestEntity> findAllForUser(@Param("userId") UUID userId, Limit limit);
