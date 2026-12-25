@@ -8172,11 +8172,21 @@
           "following": {
             "type": "boolean"
           },
+          "friendRequestPending": {
+            "type": "boolean"
+          },
           "friends": {
             "type": "boolean"
           },
           "muted": {
             "type": "boolean"
+          },
+          "outgoingFriendRequestId": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "type": "object"

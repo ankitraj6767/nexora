@@ -9455,8 +9455,11 @@ export interface components {
             readonly followPending?: boolean;
             readonly followedBy?: boolean;
             readonly following?: boolean;
+            readonly friendRequestPending?: boolean;
             readonly friends?: boolean;
             readonly muted?: boolean;
+            /** Format: uuid */
+            readonly outgoingFriendRequestId?: string | null;
         };
         readonly RemovalRequest: {
             readonly note?: string;
