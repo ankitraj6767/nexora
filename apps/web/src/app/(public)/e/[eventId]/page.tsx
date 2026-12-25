@@ -20,6 +20,7 @@ import { InvitePanel, type InviteCandidate } from './InvitePanel';
 import { CohostButton, CohostCount, CohostRosterProvider } from './CohostButton';
 import { hydratePeople } from '@/lib/people';
 import { getViewer } from '@/lib/viewer';
+import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
 import { JsonLd } from '@/app/JsonLd';
@@ -57,16 +58,17 @@ export async function generateMetadata({
   const { eventId } = await params;
   const t = await getT();
   /*
-   * An anonymous read, so metadata can only describe what a stranger may see; a FRIENDS event opened by a friend
-   * gets a neutral, noindex title. Only a PUBLIC event is described at all, and only a scheduled one is indexable
-   * (a cancelled or finished event still renders, but is not something to send new people to).
+   * A host-blocked signed-in visitor must not receive otherwise-public event copy in metadata.
+   * Reapply that viewer's gate first, then describe only the same event's PUBLIC anonymous
+   * projection. Private, denied, or uncertain reads get a neutral noindex title.
    *
-   * `onlineUrl` is deliberately never in metadata even when the server sent it. A joining link in an OpenGraph
-   * description is a joining link in every link preview, chat unfurl and crawler cache that ever sees the URL.
+   * `onlineUrl` is deliberately never in metadata even when the server sent it. A joining link
+   * in a description is a joining link in every unfurl and crawler cache.
    */
-  const event = await api<EventView>(`/api/v1/events/${eventId}`, {
-    anonymous: true,
-  }).catch(() => null);
+  const { publicRecord: event } = await readViewerMetadata(
+    (anonymous) => api<EventView>(`/api/v1/events/${eventId}`, { anonymous }),
+    (record) => record.id,
+  );
   if (event?.visibility !== 'PUBLIC') {
     return { title: t('search.eventLabel'), robots: NOINDEX };
   }

@@ -6,6 +6,7 @@ import { api, ApiError } from '@/lib/api';
 import { absoluteTime } from '@/lib/format';
 import type { PageView, PostView } from '@/lib/types';
 import { getViewer } from '@/lib/viewer';
+import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
 import { JsonLd } from '@/app/JsonLd';
@@ -38,8 +39,12 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { pageId } = await params;
   const t = await getT();
-  // An anonymous read, as on every public route: metadata may only describe what a stranger may see.
-  const page = await api<PageView>(pagePath(pageId), { anonymous: true }).catch(() => null);
+  // An authenticated denial is not an anonymous crawler. Require the same visible page
+  // identity before using its public anonymous projection for title/description/canonical.
+  const { publicRecord: page } = await readViewerMetadata(
+    (anonymous) => api<PageView>(pagePath(pageId), { anonymous }),
+    (record) => record.id,
+  );
   if (page?.state !== 'PUBLISHED') {
     return { title: t('post.page'), robots: NOINDEX };
   }

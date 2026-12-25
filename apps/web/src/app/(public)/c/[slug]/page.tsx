@@ -15,6 +15,7 @@ import type {
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { brand } from '@nexora/design-tokens';
 import { getViewer } from '@/lib/viewer';
+import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
 import { JsonLd } from '@/app/JsonLd';
@@ -44,17 +45,13 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const t = await getT();
-  /*
-   * An anonymous read — the gate applied deliberately, as the old note here asked for once this route moved out
-   * of the authenticated shell. A PRIVATE community 404s to a stranger and gets a neutral, noindex title; a
-   * RESTRICTED one answers but is still not described, because "members only" is not "public". Only a PUBLIC,
-   * non-quarantined community is indexable: a community under moderation review has been removed from discovery,
-   * and a search engine is discovery.
-   */
-  const community = await api<CommunityView>(
-    `/api/v1/communities/by-slug/${encodeURIComponent(slug)}`,
-    { anonymous: true },
-  ).catch(() => null);
+  // A signed-in denial must never expose anonymous copy in a not-found document. Only
+  // the authorized same community's PUBLIC anonymous projection is eligible for SEO.
+  const { publicRecord: community } = await readViewerMetadata(
+    (anonymous) =>
+      api<CommunityView>(`/api/v1/communities/by-slug/${encodeURIComponent(slug)}`, { anonymous }),
+    (record) => record.id,
+  );
   if (community?.visibility !== 'PUBLIC') {
     return { title: `@${slug}`, robots: NOINDEX };
   }

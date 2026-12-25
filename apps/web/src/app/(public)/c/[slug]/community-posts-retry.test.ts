@@ -11,6 +11,7 @@ import { createTranslator } from '@/i18n/translate';
 import * as communityRules from '@/lib/communities';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { ApiError } from '@/lib/api';
+import { readViewerMetadata } from '@/lib/viewer-metadata';
 import type { CommunityView } from '@/lib/types';
 
 type Page = typeof import('./page').default;
@@ -140,6 +141,7 @@ function fixture({
             : { kind: 'guest' },
         ),
     },
+    '@/lib/viewer-metadata': { readViewerMetadata },
     '@/lib/seo': { absoluteUrl: (p: string) => 'https://fixture.invalid' + p },
     '@/i18n/server': { getT: () => Promise.resolve(t) },
     '@/app/JsonLd': { JsonLd: inert },
