@@ -1,7 +1,7 @@
-import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
+import { SettingsSearch } from './SettingsSearch';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.title') };
@@ -81,28 +81,13 @@ export default async function SettingsPage() {
     <div className="space-y-24">
       <h1 className="text-xl">{t('settings.title')}</h1>
 
-      <ul className="nx-card divide-y divide-border">
-        {SECTIONS.map((section) => (
-          <li key={section.href}>
-            <Link
-              href={section.href}
-              className="nx-focusable flex items-center justify-between gap-16 p-16 hover:bg-surface-hover"
-            >
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-text">{t(section.label)}</span>
-                <span className="mt-2 block text-xs text-text-muted">{t(section.description)}</span>
-              </span>
-              {/* Points "forward", which is leftwards in a right-to-left layout. */}
-              <span
-                aria-hidden="true"
-                className="inline-block shrink-0 text-text-subtle rtl:-scale-x-100"
-              >
-                →
-              </span>
-            </Link>
-          </li>
-        ))}
-      </ul>
+      <SettingsSearch
+        sections={SECTIONS.map((section) => ({
+          href: section.href,
+          label: t(section.label),
+          description: t(section.description),
+        }))}
+      />
     </div>
   );
 }

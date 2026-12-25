@@ -596,6 +596,11 @@
     }
   },
   "settings": {
+    "searchLabel": "Search settings",
+    "searchPlaceholder": "Try password, privacy or notifications",
+    "searchClear": "Clear search",
+    "searchResults": { "one": "{count} setting found", "other": "{count} settings found" },
+    "searchEmpty": "No settings match your search. Try a different word.",
     "title": "Settings",
     "profile": "Profile",
     "profileDesc": "Your bio, pronouns, location, links, work and education.",
