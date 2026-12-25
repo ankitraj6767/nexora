@@ -168,6 +168,7 @@ public class ApprovalService {
             throw new NexoraException(ErrorCode.FORBIDDEN, "You can't accept your own invitation.");
         }
         String scope = "ROLE_GRANT:" + role.name();
+        store.lockPendingTarget(invitee.userId(), scope);
         if (store.pendingExists(invitee.userId(), scope, now)) {
             throw new NexoraException(ErrorCode.CONFLICT, "There is already a pending request for this.");
         }
@@ -190,6 +191,7 @@ public class ApprovalService {
 
     private View create(NexoraPrincipal requester, Action action, String scope, UUID targetUserId,
                         Map<String, String> payload, String justification, Instant now) {
+        store.lockPendingTarget(targetUserId, scope);
         if (store.pendingExists(targetUserId, scope, now)) {
             throw new NexoraException(ErrorCode.CONFLICT, "There is already a pending request for this.");
         }

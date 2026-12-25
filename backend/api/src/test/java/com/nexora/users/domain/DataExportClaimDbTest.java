@@ -127,6 +127,9 @@ class DataExportClaimDbTest {
     private static void awaitBlocked() {
         long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (System.nanoTime() < until) {
+            // pg_stat_activity is cached in the observing transaction. Refresh each observation
+            // so a worker that starts waiting after the first poll can be detected.
+            ThrowawayPostgres.jdbc().execute("SELECT pg_stat_clear_snapshot()");
             Long count = ThrowawayPostgres.jdbc().queryForObject("""
                     SELECT count(*) FROM pg_stat_activity
                     WHERE pid <> pg_backend_pid() AND wait_event_type='Lock'

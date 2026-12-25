@@ -163,6 +163,38 @@ public class PrivacyDecisionServiceImpl implements PrivacyDecisionService {
 
     @Override
     @Transactional(readOnly = true)
+    public Map<UUID, PrivacyDecision> canCompleteMutualActionBatch(NexoraPrincipal viewer,
+                                                                 Collection<UUID> targetUserIds) {
+        if (targetUserIds == null || targetUserIds.isEmpty()) return Map.of();
+        Set<UUID> ids = new LinkedHashSet<>(targetUserIds);
+        ids.remove(null);
+        if (ids.isEmpty()) return Map.of();
+        UUID viewerId = viewerId(viewer);
+        Map<UUID, Relationship> relationships = socialGraph.relationships(viewerId, ids);
+        Map<UUID, AccountDirectory.Account> targets = accounts.findAllById(ids).stream()
+                .collect(java.util.stream.Collectors.toMap(AccountDirectory.Account::userId, account -> account));
+        Map<UUID, PrivacyDecision> result = new HashMap<>(ids.size());
+        for (UUID id : ids) {
+            AccountDirectory.Account target = targets.get(id);
+            if (target == null) {
+                result.put(id, evaluator.denyUnresolved(id, ErrorCode.USER_NOT_FOUND));
+                continue;
+            }
+            Relationship relationship = relationships == null ? null : relationships.get(id);
+            if (relationship == null || !id.equals(relationship.targetId())
+                    || !java.util.Objects.equals(viewerId, relationship.viewerId())) {
+                // Unlike an ordinary NONE relationship, an incomplete dependency snapshot proves nothing.
+                result.put(id, PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.NONE, "RELATIONSHIP_UNRESOLVED"));
+                continue;
+            }
+            result.put(id, evaluator.evaluateReachability(viewer, target, relationship));
+        }
+        return Map.copyOf(result);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public PrivacyDecision canViewProfileField(NexoraPrincipal viewer, UUID targetUserId,
                                                PrivacySetting field) {
         // The profile gate first. A field can never be visible on a profile the viewer cannot see at all,

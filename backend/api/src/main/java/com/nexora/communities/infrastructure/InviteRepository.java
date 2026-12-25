@@ -42,9 +42,8 @@ public interface InviteRepository extends JpaRepository<InviteEntity, UUID> {
     Optional<InviteEntity> lockOwn(@Param("id") UUID id, @Param("inviteeId") UUID inviteeId);
 
     // ------------------------------------------------------------------ the invitee's list
-    //
-    // Pending only, newest first, matching communities_invite_invitee_idx
-    // (invitee_id, created_at DESC) WHERE state = 'PENDING'.
+    // First bound raw owner rows by keyset, then filter the bounded IDs in one same-module eligibility query.
+    // Filtering before LIMIT would let a tray composed entirely of closed communities scan without a work cap.
 
     @Query("""
             SELECT i FROM InviteEntity i
@@ -66,16 +65,20 @@ public interface InviteRepository extends JpaRepository<InviteEntity, UUID> {
 
     default List<InviteEntity> findPendingForInvitee(UUID inviteeId, Instant before, UUID beforeId,
                                                      Limit limit) {
-        return before == null || beforeId == null
-                ? findPendingForInviteeFirstPage(inviteeId, limit)
+        return before == null || beforeId == null ? findPendingForInviteeFirstPage(inviteeId, limit)
                 : findPendingForInviteeAfter(inviteeId, before, beforeId, limit);
     }
 
     @Query("""
-            SELECT COUNT(i) FROM InviteEntity i
-             WHERE i.inviteeId = :inviteeId AND i.state = 'PENDING'
+            SELECT i.id FROM InviteEntity i
+             WHERE i.inviteeId = :inviteeId AND i.state = 'PENDING' AND i.id IN :ids
+               AND EXISTS (SELECT c.id FROM CommunityEntity c WHERE c.id = i.communityId
+                       AND c.deletedAt IS NULL AND c.quarantinedAt IS NULL)
+               AND NOT EXISTS (SELECT b.communityId FROM BanEntity b WHERE b.communityId = i.communityId
+                       AND b.userId = :inviteeId AND (b.expiresAt IS NULL OR b.expiresAt > :now))
             """)
-    long countPendingForInvitee(@Param("inviteeId") UUID inviteeId);
+    List<UUID> eligibleAmong(@Param("inviteeId") UUID inviteeId, @Param("now") Instant now,
+                             @Param("ids") java.util.Collection<UUID> ids);
 
     /**
      * Pending invitations one member has issued for one community.

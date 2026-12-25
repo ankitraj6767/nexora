@@ -91,6 +91,10 @@ public interface PrivacyDecisionService {
      */
     PrivacyDecision canCompleteMutualAction(NexoraPrincipal viewer, UUID targetUserId);
 
+    /** Batch reachability for viewer-owned pending interaction trays. Same mutual-action semantics, with a
+     *  decision for every requested identity and no discretionary profile visibility or per-target queries. */
+    Map<UUID, PrivacyDecision> canCompleteMutualActionBatch(NexoraPrincipal viewer, Collection<UUID> targetUserIds);
+
     /**
      * May the viewer see a specific field of a profile?
      *

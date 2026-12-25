@@ -63,10 +63,19 @@ class InviteDecisionDbTest {
                     new PlatformConfiguration().nexoraObjectMapper(),clock);
             var authority=new CommunityAuthority(communities,memberships,bans,clock);var privacy=mock(PrivacyDecisionService.class);
             when(privacy.canCompleteMutualAction(any(),any())).thenReturn(PrivacyDecision.allow());
+            when(privacy.canCompleteMutualActionBatch(any(),any())).thenAnswer(call -> {
+                Collection<UUID> ids=call.getArgument(1);Map<UUID,PrivacyDecision> result=new HashMap<>();
+                ids.forEach(id->result.put(id,PrivacyDecision.allow()));return result;
+            });
             when(privacy.canViewProfile(any(),any())).thenReturn(PrivacyDecision.allow());
             when(privacy.canInteract(any(),any(),any(),any())).thenReturn(PrivacyDecision.allow());
             var accounts=mock(AccountDirectory.class);when(accounts.findById(any())).thenReturn(Optional.of(mock(AccountDirectory.Account.class)));
-            var projector=mock(CommunityProjector.class);var cursor=new SignedCursor(props,clock);
+            when(accounts.findAllById(any())).thenAnswer(call -> {
+                Collection<UUID> ids=call.getArgument(0);return ids.stream().distinct().map(id->new AccountDirectory.Account(
+                        id,"fixture","Fixture",NexoraPrincipal.AccountState.ACTIVE,NexoraPrincipal.AgeBand.ADULT_18_PLUS,
+                        "en","UTC","ROW",null,false,false)).toList();
+            });
+            var projector=new CommunityProjector(memberships,joins,bans,accounts,clock);var cursor=new SignedCursor(props,clock);
             var memberService=new MembershipService(communities,memberships,joins,invites,bans,authority,projector,moderation,events,cursor,props,privacy,clock);
             var service=new InviteService(invites,communities,memberships,authority,projector,memberService,privacy,accounts,events,clock);
             tx.executeWithoutResult(s -> {

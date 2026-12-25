@@ -264,10 +264,12 @@ public class CommunityProjector {
         List<CommunityInviteView> views = new ArrayList<>(rows.size());
         for (InviteEntity row : rows) {
             CommunityEntity community = communitiesById.get(row.getCommunityId());
-            if (community == null) {
+            if (community == null || community.isQuarantined()) {
                 continue;
             }
             AccountDirectory.Account inviter = byId.get(row.getInviterId());
+            // A stale projection must never emit the bare id of an unavailable inviter.
+            if (!CommunityReaderPage.renderAccount(inviter, false)) continue;
             views.add(new CommunityInviteView(
                     row.getId(),
                     community.getId(),
@@ -276,7 +278,7 @@ public class CommunityProjector {
                     community.getVisibility(),
                     community.getMemberCount(),
                     row.getInviterId(),
-                    inviter == null ? null : inviter.handle(),
+                    inviter.handle(),
                     row.getState().name(),
                     row.getCreatedAt()));
         }

@@ -12,6 +12,7 @@ import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacySetting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -85,6 +87,9 @@ public class InviteService {
 
     /** Invitations the caller may have waiting, across every community. */
     private static final int INBOX_PAGE_MAX = 50;
+    private static final int INBOX_BATCH = 100;
+    /** A work ceiling, not a product invitation limit. Never silently return an estimated count. */
+    private static final int INBOX_SCAN_MAX = 1000;
 
     private final InviteRepository invites;
     private final CommunityRepository communities;
@@ -219,27 +224,67 @@ public class InviteService {
 
     // ------------------------------------------------------------------ the invitee's side
 
-    /** The caller's pending invitations, newest first. */
+    /** The caller's currently reachable pending invitations, newest first. */
     @Transactional(readOnly = true)
     public List<CommunityInviteView> inbox(NexoraPrincipal actor, Integer limit) {
         int size = Math.min(limit == null || limit <= 0 ? 20 : limit, INBOX_PAGE_MAX);
-        List<InviteEntity> rows =
-                invites.findPendingForInvitee(actor.userId(), null, null, Limit.of(size));
-        if (rows.isEmpty()) {
-            return List.of();
-        }
-
-        Map<UUID, CommunityEntity> byId = new HashMap<>();
-        for (CommunityEntity community : communities.findAllActiveByIdIn(
-                rows.stream().map(InviteEntity::getCommunityId).toList())) {
-            byId.put(community.getId(), community);
-        }
-        return projector.projectInvites(rows, byId);
+        return visibleInvites(actor, size);
     }
 
     @Transactional(readOnly = true)
     public long pendingCount(NexoraPrincipal actor) {
-        return invites.countPendingForInvitee(actor.userId());
+        // Count precisely the same authorized projections as the tray, not raw outstanding IDs.
+        // A count whose bounded scan cannot finish is unavailable, never an estimate or a fabricated zero.
+        return visibleInvites(actor, Integer.MAX_VALUE).size();
+    }
+
+    private List<CommunityInviteView> visibleInvites(NexoraPrincipal actor, int size) {
+        List<CommunityInviteView> result = new ArrayList<>();
+        Instant now = clock.instant();
+        Instant before = null;
+        UUID beforeId = null;
+        int scanned = 0;
+        while (scanned < INBOX_SCAN_MAX) {
+            int take = Math.min(INBOX_BATCH, INBOX_SCAN_MAX - scanned);
+            List<InviteEntity> fetched = invites.findPendingForInvitee(actor.userId(), before, beforeId,
+                    Limit.of(take + 1));
+            boolean more = fetched.size() > take;
+            List<InviteEntity> candidates = more ? fetched.subList(0, take) : fetched;
+            if (candidates.isEmpty()) return List.copyOf(result);
+            if (candidates.stream().anyMatch(row -> !actor.userId().equals(row.getInviteeId()))) {
+                throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            var eligibleIds = java.util.Set.copyOf(invites.eligibleAmong(actor.userId(), now,
+                    candidates.stream().map(InviteEntity::getId).toList()));
+            List<InviteEntity> eligible = candidates.stream().filter(row -> eligibleIds.contains(row.getId())).toList();
+            Map<UUID, PrivacyDecision> decisions = eligible.isEmpty() ? Map.of()
+                    : privacy.canCompleteMutualActionBatch(actor, eligible.stream().map(InviteEntity::getInviterId).distinct().toList());
+            if (decisions == null || eligible.stream().anyMatch(row -> {
+                PrivacyDecision decision = decisions.get(row.getInviterId());
+                return decision == null || (!decision.isAllowed() && decision.rule() == PrivacyDecision.Rule.NONE);
+            })) {
+                throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            List<InviteEntity> visible = eligible.stream()
+                    .filter(row -> decisions.get(row.getInviterId()).isAllowed()).toList();
+            if (!visible.isEmpty()) {
+                Map<UUID, CommunityEntity> byId = new HashMap<>();
+                for (CommunityEntity community : communities.findAllActiveByIdIn(
+                        visible.stream().map(InviteEntity::getCommunityId).toList())) {
+                    byId.put(community.getId(), community);
+                }
+                for (CommunityInviteView item : projector.projectInvites(visible, byId)) {
+                    result.add(item);
+                    if (result.size() == size) return List.copyOf(result);
+                }
+            }
+            if (!more) return List.copyOf(result);
+            scanned += candidates.size();
+            InviteEntity last = candidates.getLast();
+            before = last.getCreatedAt();
+            beforeId = last.getId();
+        }
+        throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
     }
 
     /**

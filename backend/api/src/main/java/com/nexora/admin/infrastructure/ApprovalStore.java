@@ -2,7 +2,10 @@ package com.nexora.admin.infrastructure;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -21,6 +24,9 @@ import java.util.UUID;
  */
 @Component
 public class ApprovalStore {
+
+    /** Separate advisory lock class ('NXAP') for creation of an approval. */
+    private static final int REQUEST_LOCK_CLASS = 0x4E584150;
 
     private static final String COLUMNS = "id, request_id, scope, action, target_user_id, payload::text AS payload, "
             + "requester_id, approver_id, justification, status, created_at, expires_at, decided_at, decision_note, "
@@ -51,6 +57,17 @@ public class ApprovalStore {
     public Optional<Row> find(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM security_approval WHERE id = ?", mapper(), id)
                 .stream().findFirst();
+    }
+
+    /**
+     * Serializes check-and-create for precisely the canonical target and action scope. Hash collisions only
+     * serialize unrelated requests: the following existence query still compares the full UUID and scope.
+     * A transaction is mandatory, since a transaction-scoped lock outside one is released immediately.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockPendingTarget(UUID targetUserId, String scope) {
+        jdbc.query("SELECT pg_advisory_xact_lock(?, hashtext(?))",
+                (ResultSetExtractor<Void>) rs -> null, REQUEST_LOCK_CLASS, targetUserId.toString() + ":" + scope);
     }
 
     public boolean pendingExists(UUID targetUserId, String scope, Instant now) {

@@ -12,8 +12,8 @@ import java.util.UUID;
  * always to decline.
  *
  * <p>The inviter is named. An invitation from somebody you know is a different proposition from one from a
- * stranger, and a person needs that to judge it. The block gate is applied before an invitation is ever
- * created, so an invite from a blocked account cannot appear here.
+ * stranger, and a person needs that to judge it. The block gate is applied before creation and again at read time;
+ * an unavailable inviter or community is omitted rather than exposing a bare identifier.
  */
 public record CommunityInviteView(
         UUID id,
