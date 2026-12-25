@@ -5,6 +5,8 @@ import com.nexora.auth.infrastructure.OtpChallengeRepository;
 import com.nexora.auth.infrastructure.RefreshTokenRepository;
 import com.nexora.auth.infrastructure.SessionRepository;
 import com.nexora.platform.security.SessionRevocationCheck;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -89,17 +91,23 @@ public class AttemptLedger {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public int chargeOtpAttempt(UUID challengeId) {
-        otpChallenges.incrementAttempts(challengeId);
+        // Enforce the remaining budget at the database update, not just on the entity the caller
+        // read before concurrent attempts or resends. A refusal is the same generic OTP failure.
+        if (otpChallenges.incrementAttempts(challengeId, clock.instant()) != 1) {
+            throw new NexoraException(ErrorCode.OTP_INVALID);
+        }
         return otpChallenges.findById(challengeId)
                 .map(OtpChallengeEntity::getAttempts)
                 .map(Short::intValue)
-                .orElse(0);
+                .orElseThrow(() -> new NexoraException(ErrorCode.OTP_INVALID));
     }
 
     /** Marks an OTP challenge used. Only ever called on the success path. */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void consumeOtpChallenge(UUID challengeId) {
-        otpChallenges.markConsumed(challengeId, clock.instant());
+        if (otpChallenges.markConsumed(challengeId, clock.instant()) != 1) {
+            throw new NexoraException(ErrorCode.OTP_INVALID);
+        }
     }
 
     /** Charges one guess against a pending MFA login. */

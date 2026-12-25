@@ -125,6 +125,9 @@ public class OtpService {
         // challenge.recordFailedAttempt() + save() would be rolled back by the throw below, leaving
         // the counter permanently at zero and the attempt cap permanently inert.
         int attempts = attemptLedger.chargeOtpAttempt(challenge.getId());
+        if (attempts < 1 || attempts > challenge.getMaxAttempts()) {
+            throw new NexoraException(ErrorCode.OTP_INVALID);
+        }
 
         if (!Hashing.constantTimeEquals(challenge.getCodeHash(), Hashing.sha256(code))) {
             log.debug("Incorrect code for challenge {} ({} of {} attempts used)",
@@ -141,7 +144,7 @@ public class OtpService {
     }
 
     /** Whether an open challenge exists, so a resend can be reported honestly. */
-    @Transactional(readOnly = true)
+    @Transactional
     public boolean hasOpenChallenge(OtpChallengeEntity.Purpose purpose, String destination) {
         return challenges
                 .findNewestOpen(hashDestination(destination), purpose.name(), clock.instant())

@@ -17,29 +17,23 @@ import java.util.UUID;
 public interface OtpChallengeRepository extends JpaRepository<OtpChallengeEntity, UUID> {
 
     /**
-     * The newest open challenge for a destination and purpose.
-     *
-     * <p>Newest wins. Requesting a fresh code must invalidate the previous one — otherwise every resend
-     * widens the guess budget instead of replacing it, and "send me another" becomes an attack.
+     * Read the newest challenge, then decide whether it is open. Never fall back to an older
+     * row when the newest has been consumed, expired or exhausted (including overlapping resends).
      */
     @Query("""
             SELECT c FROM OtpChallengeEntity c
              WHERE c.destinationHash = :destinationHash
                AND c.purpose = :purpose
-               AND c.consumedAt IS NULL
-               AND c.expiresAt > :now
-             ORDER BY c.createdAt DESC
+             ORDER BY c.createdAt DESC, c.id DESC
             """)
-    List<OtpChallengeEntity> findOpenNewestFirst(@Param("destinationHash") byte[] destinationHash,
-                                                @Param("purpose") String purpose,
-                                                @Param("now") Instant now,
-                                                Limit limit);
+    List<OtpChallengeEntity> findNewestFirst(@Param("destinationHash") byte[] destinationHash,
+                                            @Param("purpose") String purpose,
+                                            Limit limit);
 
-    /** The newest open challenge, or empty. */
-    default Optional<OtpChallengeEntity> findNewestOpen(byte[] destinationHash,
-                                                        String purpose,
-                                                        Instant now) {
-        return findOpenNewestFirst(destinationHash, purpose, now, Limit.of(1)).stream().findFirst();
+    /** The newest challenge, only if it is still open. */
+    default Optional<OtpChallengeEntity> findNewestOpen(byte[] destinationHash, String purpose, Instant now) {
+        return findNewestFirst(destinationHash, purpose, Limit.of(1)).stream().findFirst()
+                .filter(challenge -> challenge.isOpen(now));
     }
 
     /** Invalidates earlier challenges when a new code is issued. */
@@ -64,13 +58,35 @@ public interface OtpChallengeRepository extends JpaRepository<OtpChallengeEntity
      * a {@code short} widens in ways that differ between providers.
      */
     @Modifying
-    @Query(value = "UPDATE auth_otp_challenge SET attempts = attempts + 1 WHERE id = :id",
-            nativeQuery = true)
-    int incrementAttempts(@Param("id") UUID id);
+    @Query(value = """
+            UPDATE auth_otp_challenge AS c
+               SET attempts = c.attempts + 1
+             WHERE c.id = :id AND c.consumed_at IS NULL
+               AND c.expires_at > :now AND c.attempts < c.max_attempts
+               AND NOT EXISTS (
+                   SELECT 1 FROM auth_otp_challenge AS newer
+                    WHERE newer.destination_hash = c.destination_hash AND newer.purpose = c.purpose
+                      AND (newer.created_at, newer.id) > (c.created_at, c.id)
+               )
+            """, nativeQuery = true)
+    int incrementAttempts(@Param("id") UUID id, @Param("now") Instant now);
 
+    /**
+     * Conditional single-use claim after a charged, correct attempt. The last allowed attempt may
+     * succeed; a superseded, expired or already-consumed challenge cannot.
+     */
     @Modifying
-    @Query(value = "UPDATE auth_otp_challenge SET consumed_at = :now WHERE id = :id "
-            + "AND consumed_at IS NULL", nativeQuery = true)
+    @Query(value = """
+            UPDATE auth_otp_challenge AS c
+               SET consumed_at = :now
+             WHERE c.id = :id AND c.consumed_at IS NULL
+               AND c.expires_at > :now AND c.attempts > 0 AND c.attempts <= c.max_attempts
+               AND NOT EXISTS (
+                   SELECT 1 FROM auth_otp_challenge AS newer
+                    WHERE newer.destination_hash = c.destination_hash AND newer.purpose = c.purpose
+                      AND (newer.created_at, newer.id) > (c.created_at, c.id)
+               )
+            """, nativeQuery = true)
     int markConsumed(@Param("id") UUID id, @Param("now") Instant now);
 
     @Modifying
