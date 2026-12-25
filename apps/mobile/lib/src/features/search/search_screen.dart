@@ -91,29 +91,86 @@ class _SearchScreenState extends State<SearchScreen> {
   Timer? _debounce;
   List<SearchResult> _suggestions = const [];
   int _suggestSequence = 0;
+  int _discoverySequence = 0;
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeOwner;
+  StreamSubscription<void>? _credentialChanges;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  void _syncScope() {
+    final session = _services.api.sessionGeneration;
+    final owner = _services.session.profileCacheOwner;
+    if (!mounted || (_scopeSession == session && _scopeOwner == owner)) return;
+    _scopeSession = session;
+    _scopeOwner = owner;
+    _debounce?.cancel();
+    _sequence++;
+    _suggestSequence++;
+    _discoverySequence++;
+    _query.clear();
+    setState(() {
+      _recent = const [];
+      _trending = const [];
+      _suggestions = const [];
+      _submitted = null;
+      _tab = SearchTab.all;
+      _postFilters = SearchPostFilters.none;
+      _includePastEvents = false;
+      _items = const [];
+      _cursor = null;
+      _hasMore = false;
+      _degraded = false;
+      _searching = false;
+      _loadingMore = false;
+      _error = null;
+      _loadMoreFailed = false;
+    });
+    if (owner != null) _loadSuggestions();
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeSession = _services.api.sessionGeneration;
+    _scopeOwner = _services.session.profileCacheOwner;
+    _services.session.addListener(_syncScope);
+    _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _loadSuggestions();
     final initial = (widget.initialQuery ?? '').trim();
     if (initial.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _submit(initial));
+      final initialOwner = _scopeOwner;
+      final initialSession = _scopeSession;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _ownsScope &&
+            initialOwner == _scopeOwner && initialSession == _scopeSession) {
+          _submit(initial);
+        }
+      });
     }
   }
 
   @override
   void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentialChanges?.cancel();
     _debounce?.cancel();
     _query.dispose();
     super.dispose();
   }
 
   Future<void> _loadSuggestions() async {
-    final services = NexoraScope.of(context);
-    final recent = await services.discovery.recentSearches().catchError((_) => <String>[]);
-    final trending = await services.discovery.trending(limit: 10).catchError((_) => <TrendingTerm>[]);
-    if (!mounted) return;
+    if (!_ownsScope) return;
+    final sequence = ++_discoverySequence;
+    bool current() => mounted && _ownsScope && sequence == _discoverySequence;
+    final recent = await _services.discovery.recentSearches().catchError((_) => <String>[]);
+    if (!current()) return;
+    final trending = await _services.discovery.trending(limit: 10).catchError((_) => <TrendingTerm>[]);
+    if (!current()) return;
     setState(() {
       _recent = recent;
       _trending = trending;
@@ -127,6 +184,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _onChanged(String value) {
+    if (!_ownsScope) return;
     _debounce?.cancel();
     // An edit can retire a dispatched request even when it won't start a new one.
     final current = ++_suggestSequence;
@@ -134,8 +192,12 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() {
       _suggestions = const [];
       if (text.isEmpty) {
+        _sequence++;
         _submitted = null;
         _items = const [];
+        _cursor = null;
+        _searching = false;
+        _loadingMore = false;
         _error = null;
       }
     });
@@ -143,18 +205,22 @@ class _SearchScreenState extends State<SearchScreen> {
     final prefix = text.replaceFirst(RegExp(r'^[@#]'), '');
     if (text.startsWith('#') || prefix.runes.length < 2) return;
     _debounce = Timer(_suggestDelay, () async {
+      if (!mounted || !_ownsScope || current != _suggestSequence) return;
       try {
         final people = await NexoraScope.of(context).discovery.suggestUsers(prefix, limit: 6);
-        if (!mounted || current != _suggestSequence) return;
+        if (!mounted || !_ownsScope || current != _suggestSequence) return;
         setState(() => _suggestions = people);
       } catch (_) {
         // Suggestions are an aid, not the search: a failure leaves the "Search for…" row, which still works.
-        if (mounted && current == _suggestSequence) setState(() => _suggestions = const []);
+        if (mounted && _ownsScope && current == _suggestSequence) {
+          setState(() => _suggestions = const []);
+        }
       }
     });
   }
 
   void _submit(String value) {
+    if (!_ownsScope) return;
     final text = value.trim();
     _debounce?.cancel();
     _suggestSequence++;
@@ -187,7 +253,7 @@ class _SearchScreenState extends State<SearchScreen> {
   /// Runs the current tab's search from the first page, or the next page when [more].
   Future<void> _run({bool more = false}) async {
     final query = _submitted;
-    if (query == null) return;
+    if (query == null || !_ownsScope) return;
     final sequence = ++_sequence;
     final tab = _tab;
     setState(() {
@@ -207,7 +273,7 @@ class _SearchScreenState extends State<SearchScreen> {
     final clock = Stopwatch()..start();
     try {
       final page = await _fetch(services, tab, query, more ? _cursor : null);
-      if (!mounted || sequence != _sequence) return;
+      if (!mounted || !_ownsScope || sequence != _sequence) return;
       setState(() {
         _items = more ? [..._items, ...page.items] : page.items;
         _cursor = page.cursor;
@@ -228,7 +294,7 @@ class _SearchScreenState extends State<SearchScreen> {
         _loadSuggestions();
       }
     } catch (error) {
-      if (!mounted || sequence != _sequence) return;
+      if (!mounted || !_ownsScope || sequence != _sequence) return;
       setState(() {
         _searching = false;
         _loadingMore = false;
@@ -672,8 +738,12 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
                 TextButton(
                   onPressed: () async {
-                    await NexoraScope.of(context).discovery.clearRecentSearches();
-                    if (mounted) setState(() => _recent = const []);
+                    if (!_ownsScope) return;
+                    final sequence = ++_discoverySequence;
+                    await _services.discovery.clearRecentSearches();
+                    if (mounted && _ownsScope && sequence == _discoverySequence) {
+                      setState(() => _recent = const []);
+                    }
                   },
                   child: Text(l10n.eventCreateClear),
                 ),
