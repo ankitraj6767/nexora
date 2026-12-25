@@ -7,6 +7,7 @@ import { PageHeader, PageStatePill, VerifiedBadge } from '@/components/ui';
 import { EditPageForm } from './EditPageForm';
 import { PageStateControl } from './PageStateControl';
 import { VerificationForm } from './VerificationForm';
+import { managedPage } from '../page-receipt';
 import type { PageMemberView, PageView, VerificationRequestView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Manage page' };
@@ -43,7 +44,7 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
     `/api/v1/pages/${encodeURIComponent(pageId)}/verification`,
   );
 
-  const canManage = page.viewerRole === 'OWNER' || page.viewerRole === 'ADMIN';
+  const editable = managedPage(page);
 
   return (
     <>
@@ -65,27 +66,27 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
       {/* State + headline numbers */}
       <section className="nx-card mb-24 flex flex-wrap items-center gap-16 p-16">
         <div className="flex items-center gap-8">
-          <PageStatePill state={page.state} />
+          {!editable ? <PageStatePill state={page.state} /> : null}
           {page.verified ? <VerifiedBadge /> : null}
         </div>
         <div className="text-sm text-text-muted">
           <span className="nx-num font-semibold text-text">{compactCount(page.followerCount)}</span>{' '}
           followers
         </div>
-        {canManage ? (
+        {editable ? (
           <div className="ml-auto">
-            <PageStateControl pageId={page.id} state={page.state} />
+            <PageStateControl page={editable} />
           </div>
         ) : null}
       </section>
 
-      {canManage ? (
+      {editable ? (
         <>
           <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
             Details
           </h2>
           <div className="mb-24">
-            <EditPageForm page={page} />
+            <EditPageForm page={editable} />
           </div>
         </>
       ) : (
@@ -163,7 +164,12 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
             </div>
           ) : null}
 
-          {!page.verified ? <VerificationForm pageId={page.id} /> : null}
+          {editable &&
+          page.state === 'PUBLISHED' &&
+          !page.verified &&
+          !verification.some((request) => request.state === 'PENDING') ? (
+            <VerificationForm pageId={page.id} />
+          ) : null}
         </section>
       ) : null}
     </>

@@ -1,168 +1,226 @@
 'use server';
-
-import { redirect } from 'next/navigation';
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import { formString } from '@/lib/form';
-import type { PageState, PageView } from '@/lib/types';
-
-/**
- * Page management actions.
- *
- * Each maps to one endpoint on `PageController`. The write bodies are the narrowest the endpoint
- * accepts, and `null` in an update means "leave it alone" while an empty string clears the field —
- * matching the server's `UpdatePageRequest` contract exactly, so the studio never clears a field the
- * user did not touch.
- */
-
+import { isUuid, ownAuthorId } from '../content/post-receipt';
+import type { PageState } from '@/lib/types';
+import {
+  createdPage,
+  managedPage,
+  normalizeCreation,
+  pageChanges,
+  matchesPageEdit,
+  samePage,
+  validBase,
+  verificationReceipt,
+  PAGE_FIELDS,
+  type CreateInput,
+  type ManagedPage,
+  type PageFields,
+} from './page-receipt';
 export interface PageFormState {
   error?: string;
   fieldErrors?: Record<string, string>;
+  saved?: ManagedPage;
+  check?: true;
 }
-
-export async function createPage(
-  _previous: PageFormState,
-  formData: FormData,
-): Promise<PageFormState> {
-  const slug = formString(formData, 'slug');
-  const name = formString(formData, 'name');
-  const category = formString(formData, 'category');
-  const description = formString(formData, 'description');
-
-  const fieldErrors: Record<string, string> = {};
-  if (slug.length < 3) {
-    fieldErrors.slug = 'A slug needs at least 3 characters.';
-  }
-  if (!name) {
-    fieldErrors.name = 'Give the page a name.';
-  }
-  if (!category) {
-    fieldErrors.category = 'Choose a category.';
-  }
-  if (Object.keys(fieldErrors).length > 0) {
-    return { fieldErrors };
-  }
-
-  let created: PageView;
-  try {
-    created = await api<PageView>('/api/v1/pages', {
-      method: 'POST',
-      body: {
-        slug,
-        name,
-        category,
-        ...(description ? { description } : {}),
-      },
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not reach the API. Try again.' };
-  }
-
-  redirect(`/pages/${created.id}`);
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+async function ownId() {
+  return ownAuthorId(await api<unknown>('/api/v1/users/me', READ));
 }
-
-export async function updatePage(
-  _previous: PageFormState,
-  formData: FormData,
-): Promise<PageFormState> {
-  const pageId = formString(formData, 'pageId');
-  if (!pageId) {
-    return { error: 'Missing page reference.' };
-  }
-
-  // Only send fields the form carries. An absent field is left alone; a present-but-empty one clears.
-  const body = {
-    name: formString(formData, 'name') || undefined,
-    description: formString(formData, 'description'),
-    category: formString(formData, 'category') || undefined,
-    contactEmail: formString(formData, 'contactEmail'),
-    contactPhone: formString(formData, 'contactPhone'),
-    websiteUrl: formString(formData, 'websiteUrl'),
+function definite(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  );
+}
+function describe(error: ApiError): PageFormState {
+  return {
+    error: error.readable,
+    fieldErrors: Object.fromEntries(
+      error.fieldErrors.map((detail) => [detail.field, detail.message]),
+    ),
   };
-
-  try {
-    await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}`, {
-      method: 'PATCH',
-      body,
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not reach the API. Try again.' };
-  }
-
-  revalidatePath(`/pages/${pageId}`);
-  return {};
 }
-
-export interface StateActionState {
-  error?: string;
-}
-
-export async function setPageState(
-  _previous: StateActionState,
-  formData: FormData,
-): Promise<StateActionState> {
-  const pageId = formString(formData, 'pageId');
-  const state = formString(formData, 'state') as PageState;
-  if (!pageId || !state) {
-    return { error: 'Missing page or state.' };
-  }
-
+const unknownCreate: PageFormState = {
+  error: 'The new page could not be confirmed. Check its unique address before trying again.',
+  check: true,
+};
+export async function createPage(input: CreateInput): Promise<PageFormState> {
+  const requested = normalizeCreation(input);
+  if (!requested) return { error: 'Enter a valid page address, name and category.' };
+  let userId: string | null;
   try {
-    await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}/state`, {
+    userId = await ownId();
+  } catch {
+    return { error: 'Your account could not be confirmed. No creation was attempted.' };
+  }
+  if (!userId) return { error: 'Your account could not be confirmed. No creation was attempted.' };
+  try {
+    const raw = await api<unknown>('/api/v1/pages', {
       method: 'POST',
-      body: { state },
+      body: requested,
+      expectedStatus: 201,
     });
+    const page = createdPage(raw, userId, requested);
+    return page ? { saved: page } : unknownCreate;
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not reach the API. Try again.' };
+    if (definite(error) || (error instanceof ApiError && error.status === 409))
+      return describe(error);
+    return unknownCreate;
   }
-
-  revalidatePath(`/pages/${pageId}`);
-  return {};
 }
-
+export async function checkCreatedPage(input: CreateInput): Promise<PageFormState> {
+  const requested = normalizeCreation(input);
+  if (!requested) return { error: 'The page address is invalid.' };
+  try {
+    const userId = await ownId();
+    if (!userId) return unknownCreate;
+    const raw = await api<unknown>(
+      `/api/v1/pages/by-slug/${encodeURIComponent(requested.slug)}`,
+      READ,
+    );
+    const page = createdPage(raw, userId, requested);
+    return page
+      ? { saved: page }
+      : {
+          error:
+            'A page at this address does not match the requested draft. Do not create it again without reviewing your pages.',
+          check: true,
+        };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404)
+      return {
+        error:
+          'No matching page is visible at this address. Check all your pages before explicitly retrying.',
+        check: true,
+      };
+    return unknownCreate;
+  }
+}
+export async function readManagedPage(pageId: string): Promise<PageFormState> {
+  if (!isUuid(pageId)) return { error: 'Invalid page reference.' };
+  try {
+    const page = managedPage(await api<unknown>(`/api/v1/pages/${pageId}`, READ));
+    if (page?.id === pageId) return { saved: page };
+  } catch {
+    /* no default */
+  }
+  return { error: 'This page could not be confirmed under your management role.' };
+}
+export async function updatePage(base: ManagedPage, draft: PageFields): Promise<PageFormState> {
+  if (!validBase(base) || !draft || PAGE_FIELDS.some((field) => typeof draft[field] !== 'string'))
+    return { error: 'Open the managed page again before editing.' };
+  if (!draft.name.trim() || !draft.category.trim())
+    return { error: 'Name and category cannot be empty.' };
+  const changes = pageChanges(base, draft);
+  const current = await readManagedPage(base.id);
+  if (
+    !current.saved ||
+    !samePage(base, current.saved) ||
+    current.saved.state !== base.state ||
+    PAGE_FIELDS.some(
+      (field) =>
+        changes[field] !== undefined && current.saved?.values[field] !== base.values[field],
+    )
+  ) {
+    return {
+      error:
+        'This page or its management role changed. No edit was attempted. Check current details.',
+      check: true,
+    };
+  }
+  if (Object.keys(changes).length === 0) return { saved: current.saved };
+  try {
+    const result = managedPage(
+      await api<unknown>(`/api/v1/pages/${base.id}`, {
+        method: 'PATCH',
+        body: changes,
+        expectedStatus: 200,
+      }),
+    );
+    if (result && matchesPageEdit(current.saved, changes, result)) return { saved: result };
+  } catch (error) {
+    if (definite(error)) return describe(error);
+  }
+  return {
+    error: 'The page edit could not be confirmed. Check current details before trying again.',
+    check: true,
+  };
+}
+export async function setPageState(base: ManagedPage, target: PageState): Promise<PageFormState> {
+  if (
+    !validBase(base) ||
+    !(
+      (base.state === 'PUBLISHED' && target === 'UNPUBLISHED') ||
+      (base.state !== 'PUBLISHED' && target === 'PUBLISHED')
+    )
+  )
+    return { error: 'Invalid page state change.' };
+  const current = await readManagedPage(base.id);
+  if (!current.saved || !samePage(base, current.saved) || current.saved.state !== base.state)
+    return {
+      error: 'The page or management role changed. No publication change was attempted.',
+      check: true,
+    };
+  try {
+    const result = managedPage(
+      await api<unknown>(`/api/v1/pages/${base.id}/state`, {
+        method: 'POST',
+        body: { state: target },
+        expectedStatus: 200,
+      }),
+    );
+    if (result && samePage(base, result) && result.state === target) return { saved: result };
+  } catch (error) {
+    if (definite(error)) return describe(error);
+  }
+  return {
+    error: 'The page state change could not be confirmed. Check the current state before retrying.',
+    check: true,
+  };
+}
 export interface VerificationState {
   error?: string;
-  submitted?: boolean;
+  requestId?: string;
+  check?: true;
 }
-
 export async function requestVerification(
-  _previous: VerificationState,
-  formData: FormData,
+  pageId: string,
+  evidenceRaw: string,
 ): Promise<VerificationState> {
-  const pageId = formString(formData, 'pageId');
-  const evidenceRaw = formString(formData, 'evidence');
-  if (!pageId) {
-    return { error: 'Missing page reference.' };
-  }
-
-  // One reference per line, capped at 10 to match the server.
+  if (!isUuid(pageId) || typeof evidenceRaw !== 'string')
+    return { error: 'Invalid page or evidence.' };
   const evidence = evidenceRaw
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line.length > 0)
-    .slice(0, 10);
-
+    .filter(Boolean);
+  if (evidence.length > 10 || evidence.some((line) => line.length > 500))
+    return { error: 'Use at most 10 references, each up to 500 characters. No request was sent.' };
+  let actor: string | null;
   try {
-    await api(`/api/v1/pages/${encodeURIComponent(pageId)}/verification`, {
+    actor = await ownId();
+  } catch {
+    return { error: 'Your account could not be confirmed. No request was sent.' };
+  }
+  const current = await readManagedPage(pageId);
+  if (!actor || current.saved?.state !== 'PUBLISHED')
+    return { error: 'Only a confirmed published page you manage can request verification.' };
+  try {
+    const result = await api<unknown>(`/api/v1/pages/${pageId}/verification`, {
       method: 'POST',
       body: { evidence },
+      expectedStatus: 201,
     });
+    const id = verificationReceipt(result, pageId, actor);
+    if (id) return { requestId: id };
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not reach the API. Try again.' };
+    if (definite(error) || (error instanceof ApiError && error.status === 409))
+      return { error: error.readable };
   }
-
-  revalidatePath(`/pages/${pageId}`);
-  return { submitted: true };
+  return {
+    error:
+      'The verification request could not be confirmed. Review the request history before retrying.',
+    check: true,
+  };
 }

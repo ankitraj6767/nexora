@@ -1,35 +1,131 @@
 'use client';
-
-import { useActionState } from 'react';
-import { setPageState, type StateActionState } from '../actions';
+import { useRef, useState } from 'react';
+import { PageStatePill } from '@/components/ui';
+import { setPageState, readManagedPage, type PageFormState } from '../actions';
+import { samePage, type ManagedPage } from '../page-receipt';
 import type { PageState } from '@/lib/types';
-
-/**
- * Publish / unpublish control.
- *
- * A page's state decides whether it exists for everyone else, so it is its own control rather than a
- * field in the edit form — the server keeps it separate for the same reason, so it cannot be changed
- * by accident inside a larger save. The button offered depends on the current state: a draft or
- * unpublished page can be published, a published one can be taken down.
- */
-export function PageStateControl({ pageId, state }: { pageId: string; state: PageState }) {
-  const [result, action, pending] = useActionState<StateActionState, FormData>(setPageState, {});
-
-  const target: PageState = state === 'PUBLISHED' ? 'UNPUBLISHED' : 'PUBLISHED';
-  const label = state === 'PUBLISHED' ? 'Unpublish' : 'Publish';
-
+export function PageStateControl({ page }: { page: ManagedPage }) {
+  const [current, setCurrent] = useState(page);
+  const [confirming, setConfirming] = useState(false);
+  const [result, setResult] = useState<PageFormState>({});
+  const [pending, setPending] = useState(false);
+  const gate = useRef(false);
+  const [attempt, setAttempt] = useState<PageState | null>(null);
+  const target = current.state === 'PUBLISHED' ? 'UNPUBLISHED' : 'PUBLISHED';
+  const label = target === 'PUBLISHED' ? 'Publish' : 'Unpublish';
+  const [notice, setNotice] = useState<string | null>(null);
+  function accepted(saved: ManagedPage) {
+    setCurrent(saved);
+    setNotice(saved.state === 'PUBLISHED' ? 'Page published.' : 'Page unpublished.');
+    setResult({});
+    setAttempt(null);
+    setConfirming(false);
+  }
+  async function run() {
+    if (gate.current || !confirming || result.check) return;
+    gate.current = true;
+    setPending(true);
+    setNotice(null);
+    setAttempt(target);
+    try {
+      const outcome = await setPageState(current, target);
+      if (outcome.saved) accepted(outcome.saved);
+      else setResult(outcome);
+    } catch {
+      setResult({
+        error:
+          'The publication change could not be confirmed. Check the current state before trying again.',
+        check: true,
+      });
+    } finally {
+      gate.current = false;
+      setPending(false);
+    }
+  }
+  async function check() {
+    if (gate.current || !result.check) return;
+    gate.current = true;
+    setPending(true);
+    try {
+      const outcome = await readManagedPage(current.id);
+      if (outcome.saved && samePage(current, outcome.saved)) {
+        if (outcome.saved.state === attempt) accepted(outcome.saved);
+        else {
+          setCurrent(outcome.saved);
+          setAttempt(null);
+          setConfirming(false);
+          setResult({
+            error: 'The page’s current state differs. Review it before making another change.',
+          });
+        }
+      } else setResult({ error: 'The current page state could not be confirmed.', check: true });
+    } catch {
+      setResult({ error: 'The current page state could not be confirmed.', check: true });
+    } finally {
+      gate.current = false;
+      setPending(false);
+    }
+  }
   return (
-    <form action={action} className="flex items-center gap-12">
-      <input type="hidden" name="pageId" value={pageId} />
-      <input type="hidden" name="state" value={target} />
-      <button
-        type="submit"
-        className={target === 'PUBLISHED' ? 'nx-btn-primary' : 'nx-btn-secondary'}
-        disabled={pending}
-      >
-        {pending ? 'Working…' : label}
-      </button>
-      {result.error ? <span className="text-xs text-danger">{result.error}</span> : null}
-    </form>
+    <div className="flex flex-wrap items-center gap-8">
+      <PageStatePill state={current.state} />
+      {notice && (
+        <p role="status" className="text-xs text-success">
+          {notice}
+        </p>
+      )}
+      {result.error && (
+        <p role="alert" className="text-xs text-danger">
+          {result.error}
+        </p>
+      )}
+      {result.check ? (
+        <button type="button" className="nx-btn-secondary" disabled={pending} onClick={check}>
+          Check page state
+        </button>
+      ) : confirming ? (
+        <div role="group" aria-label="Confirm page state" className="flex flex-wrap gap-8">
+          <span className="text-xs">
+            {target === 'PUBLISHED'
+              ? 'Make this page visible to the public?'
+              : 'Take this page down from public view?'}
+          </span>
+          <button type="button" className="nx-btn-primary" disabled={pending} onClick={run}>
+            {pending ? 'Working…' : `Confirm ${label.toLowerCase()}`}
+          </button>
+          <button
+            type="button"
+            className="nx-btn-ghost"
+            disabled={pending}
+            onClick={() => setConfirming(false)}
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={pending}
+          className="nx-btn-secondary"
+          onClick={() => {
+            setConfirming(true);
+            setNotice(null);
+            setResult({});
+          }}
+        >
+          {label}
+        </button>
+      )}
+      {(notice ?? result.check) && (
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={pending}
+          onClick={() => window.location.reload()}
+        >
+          Refresh page
+        </button>
+      )}
+    </div>
   );
 }

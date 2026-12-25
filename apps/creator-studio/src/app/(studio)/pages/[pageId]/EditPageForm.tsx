@@ -1,100 +1,158 @@
 'use client';
-
-import { useActionState } from 'react';
-import { updatePage, type PageFormState } from '../actions';
-import type { PageView } from '@/lib/types';
-
-/**
- * Edit a page's details.
- *
- * Pre-filled from the current values. The slug is deliberately not editable — the server refuses to
- * change it, because it is the address people have already linked to. Contact fields left blank are
- * sent as empty strings, which the server treats as "clear this", matching the field-level semantics
- * of `PATCH /pages/{id}`.
- */
-export function EditPageForm({ page }: { page: PageView }) {
-  const [state, action, pending] = useActionState<PageFormState, FormData>(updatePage, {});
-
+import { useRef, useState, type ChangeEvent } from 'react';
+import Link from 'next/link';
+import { updatePage, readManagedPage, type PageFormState } from '../actions';
+import {
+  pageChanges,
+  matchesPageEdit,
+  samePage,
+  type ManagedPage,
+  type PageFields,
+  type PageField,
+} from '../page-receipt';
+const FIELDS: { name: PageField; label: string; type?: string; multiline?: boolean }[] = [
+  { name: 'name', label: 'Name' },
+  { name: 'category', label: 'Category' },
+  { name: 'description', label: 'Description', multiline: true },
+  { name: 'contactEmail', label: 'Contact email', type: 'email' },
+  { name: 'contactPhone', label: 'Contact phone', type: 'tel' },
+  { name: 'websiteUrl', label: 'Website', type: 'url' },
+];
+export function EditPageForm({ page }: { page: ManagedPage }) {
+  const [base, setBase] = useState(page);
+  const [draft, setDraft] = useState<PageFields>(page.values);
+  const [state, setState] = useState<PageFormState>({});
+  const [pending, setPending] = useState(false);
+  const gate = useRef(false);
+  function accepted(saved: ManagedPage) {
+    setBase(saved);
+    setDraft(saved.values);
+    setState({ saved });
+  }
+  async function submit() {
+    if (gate.current || state.check) return;
+    gate.current = true;
+    setPending(true);
+    setState({});
+    try {
+      const result = await updatePage(base, draft);
+      if (result.saved) accepted(result.saved);
+      else setState(result);
+    } catch {
+      setState({
+        error: 'The edit could not be confirmed. Check current details before trying again.',
+        check: true,
+      });
+    } finally {
+      gate.current = false;
+      setPending(false);
+    }
+  }
+  async function check() {
+    if (gate.current || !state.check) return;
+    gate.current = true;
+    setPending(true);
+    try {
+      const result = await readManagedPage(base.id);
+      const actual = result.saved;
+      const changes = pageChanges(base, draft);
+      if (actual && samePage(base, actual) && base.state === actual.state) {
+        if (matchesPageEdit(base, changes, actual)) accepted(actual);
+        else {
+          setBase(actual);
+          setDraft({ ...actual.values, ...changes });
+          setState({
+            error:
+              'Current details differ. Your draft edits are retained; review before saving again.',
+          });
+        }
+      } else
+        setState({
+          error:
+            'The page or management role changed. Refresh to review your page; your draft is retained.',
+          check: true,
+        });
+    } catch {
+      setState({
+        error: 'The page could not be confirmed. Check again before retrying.',
+        check: true,
+      });
+    } finally {
+      gate.current = false;
+      setPending(false);
+    }
+  }
   return (
-    <form action={action} className="nx-card space-y-16 p-16" noValidate>
-      <input type="hidden" name="pageId" value={page.id} />
-
-      {state.error ? (
-        <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
+    <form
+      className="nx-card space-y-16 p-16"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      {state.error && (
+        <p role="alert" className="text-sm text-danger">
           {state.error}
         </p>
-      ) : null}
-
-      <div>
-        <label htmlFor="name" className="nx-label">
-          Name
-        </label>
-        <input id="name" name="name" className="nx-input" defaultValue={page.name} />
-      </div>
-
-      <div>
-        <label htmlFor="category" className="nx-label">
-          Category
-        </label>
-        <input id="category" name="category" className="nx-input" defaultValue={page.category} />
-      </div>
-
-      <div>
-        <label htmlFor="description" className="nx-label">
-          Description
-        </label>
-        <textarea
-          id="description"
-          name="description"
-          rows={3}
-          className="nx-input resize-y"
-          defaultValue={page.description ?? ''}
-        />
-      </div>
-
-      <div className="grid gap-16 sm:grid-cols-2">
-        <div>
-          <label htmlFor="contactEmail" className="nx-label">
-            Contact email
-          </label>
-          <input
-            id="contactEmail"
-            name="contactEmail"
-            type="email"
-            className="nx-input"
-            defaultValue={page.contactEmail ?? ''}
-          />
-        </div>
-        <div>
-          <label htmlFor="contactPhone" className="nx-label">
-            Contact phone
-          </label>
-          <input
-            id="contactPhone"
-            name="contactPhone"
-            className="nx-input"
-            defaultValue={page.contactPhone ?? ''}
-          />
-        </div>
-      </div>
-
-      <div>
-        <label htmlFor="websiteUrl" className="nx-label">
-          Website
-        </label>
-        <input
-          id="websiteUrl"
-          name="websiteUrl"
-          type="url"
-          className="nx-input"
-          defaultValue={page.websiteUrl ?? ''}
-        />
-      </div>
-
-      <div className="flex justify-end">
-        <button type="submit" className="nx-btn-primary" disabled={pending}>
-          {pending ? 'Saving…' : 'Save changes'}
-        </button>
+      )}
+      {state.saved && (
+        <p role="status" className="text-sm text-success">
+          Page details saved.
+        </p>
+      )}
+      {FIELDS.map((field) => {
+        const input = {
+          id: field.name,
+          name: field.name,
+          value: draft[field.name],
+          className: 'nx-input',
+          disabled: pending || Boolean(state.check),
+          onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+            setDraft({ ...draft, [field.name]: event.target.value });
+            setState({});
+          },
+        };
+        return (
+          <div key={field.name}>
+            <label htmlFor={field.name} className="nx-label">
+              {field.label}
+            </label>
+            {field.multiline ? (
+              <textarea rows={3} {...input} />
+            ) : (
+              <input type={field.type ?? 'text'} {...input} />
+            )}
+            {state.fieldErrors?.[field.name] && (
+              <p className="text-xs text-danger">{state.fieldErrors[field.name]}</p>
+            )}
+          </div>
+        );
+      })}
+      <div className="flex justify-end gap-8">
+        {state.check ? (
+          <>
+            <button type="button" className="nx-btn-secondary" disabled={pending} onClick={check}>
+              Check page details
+            </button>
+            <Link href={`/pages/${page.id}`} target="_blank" rel="noopener noreferrer">
+              Open current page
+            </Link>
+          </>
+        ) : (
+          <button type="submit" className="nx-btn-primary" disabled={pending}>
+            {pending ? 'Saving…' : 'Save changes'}
+          </button>
+        )}
+        {state.saved && (
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            Refresh page header
+          </button>
+        )}
       </div>
     </form>
   );

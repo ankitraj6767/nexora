@@ -1,18 +1,23 @@
 'use client';
 
-import { useActionState, useState } from 'react';
-import { createPage, type PageFormState } from '../actions';
+import { useRef, useState } from 'react';
+import Link from 'next/link';
+import { createPage, checkCreatedPage, type PageFormState } from '../actions';
 
 /**
  * The create-page form.
  *
  * Client-side because it derives a suggested slug from the name as the user types — a small courtesy
  * the server cannot do. The slug field stays editable and, once the user edits it directly, the
- * auto-suggestion stops overwriting their choice. The submit is a server action; on success the action
- * redirects to the new page, so there is no success state to render here.
+ * auto-suggestion stops overwriting their choice. An exact receipt is shown before the creator opens
+ * their new draft.
  */
 export function CreatePageForm() {
-  const [state, action, pending] = useActionState<PageFormState, FormData>(createPage, {});
+  const [state, setState] = useState<PageFormState>({});
+  const [pending, setPending] = useState(false);
+  const [category, setCategory] = useState('');
+  const [description, setDescription] = useState('');
+  const gate = useRef(false);
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
@@ -25,8 +30,45 @@ export function CreatePageForm() {
       .slice(0, 60);
   }
 
+  async function submit(check = false) {
+    if (gate.current || state.saved || (!check && state.check)) return;
+    gate.current = true;
+    setPending(true);
+    try {
+      setState(
+        await (check ? checkCreatedPage : createPage)({ name, slug, category, description }),
+      );
+    } catch {
+      setState({
+        error: 'The new page could not be confirmed. Check its address before trying again.',
+        check: true,
+      });
+    } finally {
+      gate.current = false;
+      setPending(false);
+    }
+  }
+  if (state.saved)
+    return (
+      <section className="nx-card space-y-12 p-24">
+        <p role="status" className="text-success">
+          Draft page created.
+        </p>
+        <Link href={`/pages/${state.saved.id}`} className="nx-btn-primary">
+          Open draft page
+        </Link>
+      </section>
+    );
+
   return (
-    <form action={action} className="nx-card space-y-16 p-24" noValidate>
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+      className="nx-card space-y-16 p-24"
+      noValidate
+    >
       {state.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
           {state.error}
@@ -42,6 +84,7 @@ export function CreatePageForm() {
           name="name"
           className="nx-input"
           value={name}
+          disabled={pending || Boolean(state.check)}
           onChange={(event) => {
             setName(event.target.value);
             if (!slugTouched) {
@@ -66,6 +109,7 @@ export function CreatePageForm() {
             name="slug"
             className="nx-input"
             value={slug}
+            disabled={pending || Boolean(state.check)}
             onChange={(event) => {
               setSlugTouched(true);
               setSlug(slugify(event.target.value));
@@ -92,6 +136,9 @@ export function CreatePageForm() {
           className="nx-input"
           list="page-categories"
           placeholder="e.g. Musician, Restaurant, Nonprofit"
+          value={category}
+          disabled={pending || Boolean(state.check)}
+          onChange={(event) => setCategory(event.target.value)}
           required
         />
         <datalist id="page-categories">
@@ -113,13 +160,37 @@ export function CreatePageForm() {
         <label htmlFor="description" className="nx-label">
           Description <span className="font-normal text-text-subtle">(optional)</span>
         </label>
-        <textarea id="description" name="description" rows={3} className="nx-input resize-y" />
+        <textarea
+          id="description"
+          name="description"
+          rows={3}
+          className="nx-input resize-y"
+          value={description}
+          disabled={pending || Boolean(state.check)}
+          onChange={(event) => setDescription(event.target.value)}
+        />
       </div>
 
       <div className="flex justify-end">
-        <button type="submit" className="nx-btn-primary" disabled={pending}>
-          {pending ? 'Creating…' : 'Create page'}
-        </button>
+        {state.check ? (
+          <>
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={pending}
+              onClick={() => submit(true)}
+            >
+              Check page address
+            </button>
+            <Link href="/pages" target="_blank" rel="noopener noreferrer" className="nx-btn-ghost">
+              Review my pages
+            </Link>
+          </>
+        ) : (
+          <button type="submit" className="nx-btn-primary" disabled={pending}>
+            {pending ? 'Creating…' : 'Create page'}
+          </button>
+        )}
       </div>
     </form>
   );
