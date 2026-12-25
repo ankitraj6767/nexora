@@ -33,6 +33,19 @@ import java.util.UUID;
 @Repository
 public interface MessageRepository extends JpaRepository<MessageEntity, MessageEntity.Key> {
 
+    /** Transaction-scoped, namespaced lock for one keyed sender/conversation tuple. */
+    @Query(value = "SELECT 1 FROM pg_advisory_xact_lock(1314409811, :key)", nativeQuery = true)
+    int lockSendReceipt(@Param("key") int key);
+
+    /** Includes historical and cleared keys; never infer a receipt from an old correlation id. */
+    @Query("""
+            SELECT m FROM MessageEntity m WHERE m.conversationId = :conversationId
+              AND m.senderId = :senderId AND m.clientId = :clientId
+            """)
+    List<MessageEntity> findSendReceipts(@Param("conversationId") UUID conversationId,
+                                         @Param("senderId") UUID senderId,
+                                         @Param("clientId") String clientId, Limit limit);
+
     /**
      * One message, partition-pruned.
      *

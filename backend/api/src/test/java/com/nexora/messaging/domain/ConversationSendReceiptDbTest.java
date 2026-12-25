@@ -52,7 +52,7 @@ class ConversationSendReceiptDbTest {
                 .addAnnotatedClass(MessageEntity.class).addAnnotatedClass(OutboxEvent.class);
         cfg.getProperties().put("hibernate.connection.datasource",ds);
         cfg.setProperty("hibernate.hbm2ddl.auto","validate");
-        UUID id=UUID.randomUUID(),owner=UUID.randomUUID(),other=UUID.randomUUID();
+        UUID id=UUID.randomUUID(),otherConversation=UUID.randomUUID(),owner=UUID.randomUUID(),other=UUID.randomUUID();
         Instant now=Instant.parse("2026-12-01T10:00:00.123456Z");
         var clock=new AdjustableClock(now);var jdbc=new JdbcTemplate(ds);var props=PropertiesFixture.defaults();
         try(EntityManagerFactory emf=cfg.buildSessionFactory()){
@@ -144,12 +144,98 @@ class ConversationSendReceiptDbTest {
             assertThat(afterTailUnsend.getLastMessageAt()).isEqualTo(clock.instant());
             assertThat(eventCount(jdbc,id,MessagingEvents.MessageSent.TYPE)).isEqualTo(3);
             assertThat(eventCount(jdbc,id,MessagingEvents.MessageDeleted.TYPE)).isEqualTo(2);
+
+            // The same owner-scoped key, even from two simultaneous submissions, is one actual send.
+            clock.time=now.plusSeconds(3);
+            UUID asset=UUID.randomUUID();
+            when(media.kindsOf(List.of(asset))).thenReturn(Map.of(asset,"IMAGE"));
+            when(media.attach(eq(owner),eq(MediaAccess.AttachmentTarget.MESSAGE),any(UUID.class),eq(List.of(asset))))
+                    .thenReturn(List.of(asset));
+            var outgoing=new MessageService.Outgoing("Keyed caption",null,List.of(asset),"same-key");
+            var samePool=Executors.newFixedThreadPool(2);
+            var ready=new CyclicBarrier(2);
+            MessageService.Sent one,two;
+            try {
+                var f1=samePool.submit(() -> {ready.await(20,TimeUnit.SECONDS);return tx.execute(s -> messageService.send(principal(owner),id,outgoing));});
+                var f2=samePool.submit(() -> {ready.await(20,TimeUnit.SECONDS);return tx.execute(s -> messageService.send(principal(owner),id,outgoing));});
+                one=f1.get(30,TimeUnit.SECONDS);two=f2.get(30,TimeUnit.SECONDS);
+            } finally {samePool.shutdownNow();}
+            assertThat(two.message().id()).isEqualTo(one.message().id());
+            assertThat(two.message().body()).isEqualTo(one.message().body());
+            assertThat(two.delivered()).isEqualTo(one.delivered());
+            assertThat(two.requestId()).isEqualTo(one.requestId());
+            verify(media,times(1)).attach(eq(owner),eq(MediaAccess.AttachmentTarget.MESSAGE),any(UUID.class),eq(List.of(asset)));
+            assertThat(eventCount(jdbc,id,MessagingEvents.MessageSent.TYPE)).isEqualTo(4);
+            assertThat(tx.execute(s -> conversations.findById(id).orElseThrow()).getMessageCount()).isEqualTo(5);
+            var differentBody=new MessageService.Outgoing("Changed caption",null,List.of(asset),"same-key");
+            var differentAsset=new MessageService.Outgoing("Keyed caption",null,List.of(UUID.randomUUID()),"same-key");
+            conflict(() -> tx.execute(s -> messageService.send(principal(owner),id,differentBody)));
+            conflict(() -> tx.execute(s -> messageService.send(principal(owner),id,differentAsset)));
+            assertThat(eventCount(jdbc,id,MessagingEvents.MessageSent.TYPE)).isEqualTo(4);
+            var independent=tx.execute(s -> messageService.send(principal(other),id,
+                    new MessageService.Outgoing("Other own key",null,List.of(),"same-key")));
+            assertThat(independent.message().id()).isNotEqualTo(one.message().id());
+            assertThat(eventCount(jdbc,id,MessagingEvents.MessageSent.TYPE)).isEqualTo(5);
+            tx.executeWithoutResult(s -> messageService.deleteForSelf(principal(owner),id,one.message().id()));
+            conflict(() -> tx.execute(s -> messageService.send(principal(owner),id,outgoing)));
+            tx.executeWithoutResult(s -> messageService.deleteForEveryone(principal(other),id,independent.message().id()));
+            conflict(() -> tx.execute(s -> messageService.send(principal(other),id,
+                    new MessageService.Outgoing("Other own key",null,List.of(),"same-key"))));
+            assertThat(jdbc.queryForObject("SELECT send_fingerprint IS NULL FROM messaging_message WHERE conversation_id=? AND id=?",
+                    Boolean.class,id,independent.message().id())).isTrue();
+            // A historical correlation id is not a confirmed request. Even exact text is ambiguous.
+            var legacy=UUID.randomUUID();
+            jdbc.update("INSERT INTO messaging_message(id,conversation_id,sender_id,body,client_id,created_at) VALUES (?,?,?,?,?,?)",
+                    legacy,id,owner,"Historic text","legacy-key",clock.instant().atOffset(ZoneOffset.UTC));
+            conflict(() -> tx.execute(s -> messageService.send(principal(owner),id,
+                    new MessageService.Outgoing("Historic text",null,List.of(),"legacy-key"))));
+            assertThat(eventCount(jdbc,id,MessagingEvents.MessageSent.TYPE)).isEqualTo(5);
+            var editable=new MessageService.Outgoing("Original editable",null,List.of(),"editable");
+            var editedMessage=tx.execute(s -> messageService.send(principal(owner),id,editable));
+            tx.execute(s -> messageService.edit(principal(owner),id,editedMessage.message().id(),"Edited text"));
+            conflict(() -> tx.execute(s -> messageService.send(principal(owner),id,editable)));
+            conflict(() -> tx.execute(s -> messageService.send(principal(owner),id,
+                    new MessageService.Outgoing("Edited text",null,List.of(),"editable"))));
+            assertThat(jdbc.queryForObject("SELECT send_fingerprint IS NULL FROM messaging_message WHERE conversation_id=? AND id=?",
+                    Boolean.class,id,editedMessage.message().id())).isTrue();
+            var rejoinKey=new MessageService.Outgoing("Before rejoin",null,List.of(),"rejoin-key");
+            tx.execute(s -> messageService.send(principal(other),id,rejoinKey));
+            clock.time=now.plusSeconds(5);
+            tx.executeWithoutResult(s -> {
+                var participant=participants.findActive(id,other).orElseThrow();
+                participant.leave(clock.instant());participant.rejoin(clock.instant());
+            });
+            conflict(() -> tx.execute(s -> messageService.send(principal(other),id,rejoinKey)));
+            assertThat(eventCount(jdbc,id,MessagingEvents.MessageSent.TYPE)).isEqualTo(7);
+            assertThat(tx.execute(s -> conversations.findById(id).orElseThrow()).getMessageCount()).isEqualTo(8);
+            tx.executeWithoutResult(s -> {
+                em.persist(ConversationEntity.group(otherConversation,"Independent conversation",owner,now));em.flush();
+                em.persist(ParticipantEntity.admin(otherConversation,owner,now));
+                em.persist(ParticipantEntity.member(otherConversation,other,now));
+            });
+            var newConversationReceipt=tx.execute(s -> messageService.send(principal(owner),otherConversation,
+                    new MessageService.Outgoing("Independent conversation key",null,List.of(),"same-key")));
+            assertThat(newConversationReceipt.message().id()).isNotEqualTo(one.message().id());
+            assertThat(eventCount(jdbc,otherConversation,MessagingEvents.MessageSent.TYPE)).isEqualTo(1);
+
+
         }finally{
             jdbc.update("DELETE FROM platform_outbox_event WHERE payload->>'conversationId'=? AND event_type IN (?,?)",
                     id.toString(),MessagingEvents.MessageSent.TYPE,MessagingEvents.MessageDeleted.TYPE);
+            jdbc.update("DELETE FROM messaging_message_hidden WHERE conversation_id=?",id);
             jdbc.update("DELETE FROM messaging_message WHERE conversation_id=?",id);
             jdbc.update("DELETE FROM messaging_conversation WHERE id=?",id);
+            jdbc.update("DELETE FROM platform_outbox_event WHERE payload->>'conversationId'=? AND event_type=?",
+                    otherConversation.toString(),MessagingEvents.MessageSent.TYPE);
+            jdbc.update("DELETE FROM messaging_message WHERE conversation_id=?",otherConversation);
+            jdbc.update("DELETE FROM messaging_conversation WHERE id=?",otherConversation);
         }
+    }
+
+    private static void conflict(Runnable action) {
+        org.assertj.core.api.Assertions.assertThatThrownBy(action::run)
+                .isInstanceOfSatisfying(com.nexora.platform.error.NexoraException.class,
+                        ex -> assertThat(ex.code()).isEqualTo(com.nexora.platform.error.ErrorCode.CONFLICT));
     }
 
     private static int eventCount(JdbcTemplate jdbc,UUID id,String eventType){

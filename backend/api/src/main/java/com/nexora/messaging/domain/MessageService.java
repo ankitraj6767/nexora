@@ -12,6 +12,7 @@ import com.nexora.messaging.infrastructure.ParticipantRepository;
 import com.nexora.messaging.infrastructure.PresenceStore;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.crypto.Hashing;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
@@ -304,6 +305,21 @@ public class MessageService {
                 membership.requireWithConversation(actor, conversationId);
         ConversationEntity conversation = resolved.conversation();
 
+        String fingerprint = null;
+        if (clientId != null && !clientId.isBlank()) {
+            if (clientId.length() > 64) {
+                throw NexoraException.validation("clientId", "TOO_LONG", "Choose a shorter message reference.");
+            }
+            fingerprint = sendFingerprint(text, replyToMessageId, plan, forwardedFromMessageId, storyId);
+            int key = java.nio.ByteBuffer.wrap(Hashing.sha256(conversationId + ":" + senderId + ":" + clientId))
+                    .getInt();
+            messages.lockSendReceipt(key);
+            List<MessageEntity> prior = messages.findSendReceipts(conversationId, senderId, clientId, Limit.of(2));
+            if (!prior.isEmpty()) {
+                return replaySend(actor, conversationId, resolved.participant(), fingerprint, prior);
+            }
+        }
+
         boolean hasMedia = plan.any();
         if ((text == null || text.isBlank()) && !hasMedia) {
             throw NexoraException.validation("body", "REQUIRED", "Write something first.");
@@ -408,6 +424,9 @@ public class MessageService {
         if (storyId != null) {
             resolvedKind = MessageEntity.Kind.STORY_REPLY;
         }
+        if (fingerprint != null) {
+            message.recordSendReceipt(fingerprint, deliverability.deliverable(), deliverability.requestId());
+        }
         messages.save(message);
         // Every active recipient, deliverable or not: a message stored pending a request still satisfies the badge
         // query for them. Quiet — a Redis blip must not fail a send; the 30 s TTL bounds a lost eviction.
@@ -462,6 +481,38 @@ public class MessageService {
                 List.of(message), Set.of());
         return new Sent(rendered.isEmpty() ? null : rendered.get(0), deliverability.deliverable(),
                 deliverability.requestId());
+    }
+
+    private static String sendFingerprint(String text, UUID replyTo, AttachmentPlan plan, UUID forwarded, UUID story) {
+        // Length prefix distinguishes null, empty, delimiters and arbitrary Unicode in the normalized body.
+        String body = text == null ? "-1:" : text.length() + ":" + text;
+        return Hashing.toHex(Hashing.sha256("send-v1:" + body + ":" + replyTo + ":" + plan.reuse()
+                + ":" + plan.assetIds() + ":" + forwarded + ":" + story));
+    }
+
+    private Sent replaySend(NexoraPrincipal actor, UUID conversationId, ParticipantEntity self,
+                            String fingerprint, List<MessageEntity> prior) {
+        if (prior.size() != 1) {
+            throw receiptConflict();
+        }
+        MessageEntity message = prior.getFirst();
+        if (!fingerprint.equals(message.getSendFingerprint()) || message.getSendDelivered() == null
+                || message.isDeletedForEveryone() || message.getEditedAt() != null
+                || message.getCreatedAt().isBefore(self.getJoinedAt())
+                || !hidden.hiddenAmong(actor.userId(), List.of(new HiddenMessageStore.MessageKey(
+                        conversationId, message.getId()))).isEmpty()) {
+            throw receiptConflict();
+        }
+        List<MessageView> rendered = projector.projectMessages(actor, conversationId, List.of(message), Set.of());
+        if (rendered.isEmpty()) {
+            throw receiptConflict();
+        }
+        return new Sent(rendered.getFirst(), message.getSendDelivered(), message.getSendRequestId());
+    }
+
+    private static NexoraException receiptConflict() {
+        return new NexoraException(ErrorCode.CONFLICT,
+                "This message reference already exists. Review the conversation before sending again.");
     }
 
     // ------------------------------------------------------------------ forward

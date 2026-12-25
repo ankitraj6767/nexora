@@ -97,6 +97,26 @@ public class MessageEntity {
     @Column(name = "client_id", length = 64, updatable = false)
     private String clientId;
 
+    /** Digest of the normalized keyed send, not a copy of the request. Cleared when content changes. */
+    @Column(name = "send_fingerprint", length = 64)
+    private String sendFingerprint;
+
+    @Column(name = "send_delivered", updatable = false)
+    private Boolean sendDelivered;
+
+    @Column(name = "send_request_id", updatable = false)
+    private UUID sendRequestId;
+
+    public void recordSendReceipt(String fingerprint, boolean delivered, UUID requestId) {
+        this.sendFingerprint = fingerprint;
+        this.sendDelivered = delivered;
+        this.sendRequestId = requestId;
+    }
+
+    public String getSendFingerprint() { return sendFingerprint; }
+    public Boolean getSendDelivered() { return sendDelivered; }
+    public UUID getSendRequestId() { return sendRequestId; }
+
     /** 64-bit SimHash for cross-recipient duplicate detection (T-17). A signal only; never a refusal. */
     @Column(name = "simhash")
     private Long simhash;
@@ -191,6 +211,7 @@ public class MessageEntity {
     public void edit(String newBody, Instant now) {
         this.body = newBody;
         this.editedAt = now;
+        this.sendFingerprint = null;
     }
 
     /**
@@ -209,6 +230,7 @@ public class MessageEntity {
             this.deletedScope = DeletedScope.EVERYONE.name();
             this.body = null;
             this.mediaAssetId = null;
+            this.sendFingerprint = null;
         }
     }
 
