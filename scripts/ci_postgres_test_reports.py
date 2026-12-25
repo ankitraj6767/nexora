@@ -61,6 +61,7 @@ REQUIRED = {
     "com.nexora.socialgraph.infrastructure.GraphAccountExportDbTest": 1,
     "com.nexora.socialgraph.infrastructure.SocialGraphCountersDbTest": 8,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,
+    "com.nexora.users.domain.DataExportClaimDbTest": 3,
     "com.nexora.users.infrastructure.DataRequestDeletionLockDbTest": 2,
     "com.nexora.users.infrastructure.OnboardingStateDbTest": 3,
 }
