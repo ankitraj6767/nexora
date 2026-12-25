@@ -46,6 +46,21 @@ public class GraphAccountExport implements AccountExport {
     private static final List<String> FRIEND_REQUEST_COLUMNS = List.of(
             "id", "requester_id", "addressee_id", "state", "message", "created_at", "decided_at");
 
+    /**
+     * Outgoing pending and silently declined requests have the same representation, including time.
+     * A requester can retain their own cancellation and an explicitly notified acceptance. The addressee
+     * can read the decision on a request they received. This archive must not become a decline oracle.
+     */
+    private static final String FRIEND_REQUEST_SQL = """
+            SELECT id, requester_id, addressee_id,
+                   CASE WHEN addressee_id = ? OR state IN ('ACCEPTED', 'CANCELLED') THEN state END AS state,
+                   message, created_at,
+                   CASE WHEN addressee_id = ? OR state IN ('ACCEPTED', 'CANCELLED') THEN decided_at END AS decided_at
+            FROM socialgraph_friend_request
+            WHERE requester_id = ? OR addressee_id = ?
+            ORDER BY created_at
+            """;
+
     private static final List<String> BLOCK_COLUMNS = List.of("id", "blocked_id", "created_at");
 
     private static final List<String> MUTE_COLUMNS = List.of(
@@ -111,9 +126,11 @@ public class GraphAccountExport implements AccountExport {
 
         Dataset requests = sink.dataset("socialgraph_friend_requests",
                 "Friend requests",
-                "Friend requests you sent and received, with any message and how each was decided.");
-        exporter.exportByAny("socialgraph_friend_request", FRIEND_REQUEST_COLUMNS,
-                List.of("requester_id", "addressee_id"), userId, "created_at", requests::row);
+                "Friend requests you sent and received, including your message or one addressed to you. "
+                        + "Received requests include the decision; sent requests show a known acceptance or your "
+                        + "own cancellation, but no distinction between unanswered and silently declined.");
+        exporter.exportQuery(FRIEND_REQUEST_SQL, FRIEND_REQUEST_COLUMNS,
+                new Object[]{userId, userId, userId, userId}, requests::row);
 
         Dataset blocks = sink.dataset("socialgraph_blocks_you_made",
                 "Accounts you blocked",
@@ -159,6 +176,10 @@ public class GraphAccountExport implements AccountExport {
                 "A block is invisible on purpose. Telling the blocked person is what turns a block into "
                         + "an argument, and a platform that reveals the list through a data export has not "
                         + "built blocking, only delayed it.");
+        sink.omit("Silent decisions on friend requests you sent",
+                "An unanswered request and a declined one look the same to the sender, including the decision "
+                        + "time. Your own cancellation, a notified acceptance, and decisions on requests you received "
+                        + "remain available.");
         sink.omit("Whose close friends list you are on",
                 "That list is theirs, and it decides who sees their posts. It is not a fact about your "
                         + "account that we would disclose to you.");
