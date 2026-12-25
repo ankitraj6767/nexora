@@ -1,11 +1,12 @@
 'use server';
 
-import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type {
   Audience,
   MessageView,
+  MediaView,
+  ProfileView,
   StoryHighlightDetail,
   StoryHighlightView,
   StoryPollResults,
@@ -21,9 +22,9 @@ import type { MessageKey } from '@/i18n/translate';
  * first, then post the asset id (`createMediaStory`).
  */
 
-export interface CreateStoryState {
-  error?: string;
-}
+export type CreateStoryState =
+  | { ok: true; id: string }
+  | { ok: false; error: string; unconfirmed?: boolean };
 
 /** Reads a text field safely: a non-string entry is treated as absent, not coerced to "[object Object]". */
 function field(formData: FormData, name: string): string {
@@ -85,39 +86,131 @@ function clampFraction(value: unknown): number {
   return Math.min(1, Math.max(0, number));
 }
 
+const CREATE_AUDIENCES = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS'];
+
+async function currentStoryAuthor(expectedViewerId: string): Promise<boolean> {
+  if (typeof expectedViewerId !== 'string' || !UUID.test(expectedViewerId)) return false;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    return me?.userId === expectedViewerId;
+  } catch {
+    return false;
+  }
+}
+
+type StoryPublishInput = {
+  kind: 'TEXT' | 'PHOTO' | 'VIDEO';
+  mediaAssetId?: string;
+  textBody?: string;
+  background?: string;
+  audience: string;
+  stickers?: StickerDraft[];
+};
+
+/** Persisted stickers are independently identified; matching does not depend on database row order. */
+function confirmedStickers(story: StoryView, requested: StickerDraft[]): boolean {
+  const remaining = Array.isArray(story.stickers) ? [...story.stickers] : [];
+  if (
+    remaining.length !== requested.length ||
+    remaining.some((sticker) => typeof sticker?.id !== 'string' || !UUID.test(sticker.id)) ||
+    new Set(remaining.map((sticker) => sticker.id)).size !== remaining.length
+  )
+    return false;
+  return requested.every((draft) => {
+    const match = remaining.findIndex(
+      (sticker) =>
+        sticker.kind === draft.kind &&
+        typeof sticker.positionX === 'number' &&
+        Math.abs(sticker.positionX - draft.positionX) < 1e-6 &&
+        typeof sticker.positionY === 'number' &&
+        Math.abs(sticker.positionY - draft.positionY) < 1e-6 &&
+        (draft.kind === 'MENTION'
+          ? sticker.payload?.userId === draft.payload.userId
+          : sticker.payload?.question === draft.payload.question?.trim() &&
+            Array.isArray(sticker.payload?.options) &&
+            JSON.stringify(sticker.payload.options) ===
+              JSON.stringify(draft.payload.options?.map((option) => option.trim()))),
+    );
+    if (match < 0) return false;
+    remaining.splice(match, 1);
+    return true;
+  });
+}
+
+async function publishStory(
+  expectedViewerId: string,
+  input: StoryPublishInput,
+): Promise<CreateStoryState> {
+  const t = await getT();
+  const unknown = { ok: false, error: t('stories.shareUnconfirmed'), unconfirmed: true } as const;
+  try {
+    const story = await api<StoryView>('/api/v1/stories', {
+      method: 'POST',
+      body: input,
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    if (
+      typeof story?.id !== 'string' ||
+      !UUID.test(story.id) ||
+      story.authorId !== expectedViewerId ||
+      story.kind !== input.kind ||
+      story.audience !== input.audience ||
+      (story.textBody ?? '') !== (input.textBody ?? '') ||
+      (story.background ?? '') !== (input.background ?? '') ||
+      (input.kind === 'TEXT'
+        ? story.media != null
+        : !story.media ||
+          story.media.id !== input.mediaAssetId ||
+          story.media.kind !== (input.kind === 'VIDEO' ? 'VIDEO' : 'IMAGE')) ||
+      !Number.isFinite(Date.parse(story.createdAt)) ||
+      !Number.isFinite(Date.parse(story.expiresAt)) ||
+      Date.parse(story.expiresAt) <= Date.parse(story.createdAt) ||
+      !confirmedStickers(story, input.stickers ?? [])
+    )
+      return unknown;
+    return { ok: true, id: story.id };
+  } catch (error) {
+    // A lost response may follow an actual create. Never replay a story publication.
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    ) {
+      return { ok: false, error: error.message };
+    }
+    return unknown;
+  }
+}
+
 export async function createTextStory(
-  _previous: CreateStoryState,
+  expectedViewerId: string,
   formData: FormData,
 ): Promise<CreateStoryState> {
   const textBody = field(formData, 'textBody');
   const background = field(formData, 'background');
   const audience = field(formData, 'audience') || 'FOLLOWERS';
   const stickers = parseStickers(field(formData, 'stickers'));
-
-  if (!textBody) {
-    return { error: (await getT())('stories.errors.textRequired') };
-  }
-
-  try {
-    await api<StoryView>('/api/v1/stories', {
-      method: 'POST',
-      body: {
-        kind: 'TEXT',
-        textBody,
-        ...(background ? { background } : {}),
-        audience,
-        ...(stickers.length > 0 ? { stickers } : {}),
-      },
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not post your story. Try again.' };
-  }
-
-  revalidatePath('/stories');
-  redirect('/stories');
+  const t = await getT();
+  if (!textBody) return { ok: false, error: t('stories.errors.textRequired') };
+  if (
+    textBody.length > 280 ||
+    !CREATE_AUDIENCES.includes(audience) ||
+    !(await currentStoryAuthor(expectedViewerId))
+  )
+    return { ok: false, error: t('composer.publishFailed') };
+  return publishStory(expectedViewerId, {
+    kind: 'TEXT',
+    textBody,
+    ...(background ? { background } : {}),
+    audience,
+    ...(stickers.length ? { stickers } : {}),
+  });
 }
 
 /**
@@ -140,6 +233,7 @@ export async function markStoryViewed(storyId: string, completed: boolean): Prom
  * kind; a video keeps transcoding after this returns and plays once it is ready.
  */
 export async function createMediaStory(input: {
+  expectedViewerId: string;
   mediaAssetId: string;
   video: boolean;
   caption: string;
@@ -147,32 +241,56 @@ export async function createMediaStory(input: {
   altText: string;
   stickers?: StickerDraft[];
 }): Promise<CreateStoryState> {
+  const t = await getT();
+  if (
+    !input ||
+    typeof input.mediaAssetId !== 'string' ||
+    !UUID.test(input.mediaAssetId) ||
+    typeof input.video !== 'boolean' ||
+    typeof input.caption !== 'string' ||
+    input.caption.trim().length > 280 ||
+    typeof input.altText !== 'string' ||
+    !CREATE_AUDIENCES.includes(input.audience) ||
+    !(await currentStoryAuthor(input.expectedViewerId))
+  )
+    return { ok: false, error: t('composer.publishFailed') };
   const stickers = parseStickers(JSON.stringify(input.stickers ?? []));
-  try {
-    if (input.altText.trim()) {
-      await api(`/api/v1/media/${encodeURIComponent(input.mediaAssetId)}/alt-text`, {
+  const altText = input.altText.trim();
+  if (altText) {
+    try {
+      const media = await api<MediaView>(`/api/v1/media/${input.mediaAssetId}/alt-text`, {
         method: 'PATCH',
-        body: { altText: input.altText.trim() },
+        body: { altText },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
       });
+      if (
+        media?.id !== input.mediaAssetId ||
+        media.kind !== (input.video ? 'VIDEO' : 'IMAGE') ||
+        media.altText !== altText
+      )
+        return { ok: false, error: t('reels.altTextUnconfirmed') };
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof ApiError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408
+            ? (error.fieldMessage('altText') ?? error.message)
+            : t('reels.altTextUnconfirmed'),
+      };
     }
-    await api<StoryView>('/api/v1/stories', {
-      method: 'POST',
-      body: {
-        kind: input.video ? 'VIDEO' : 'PHOTO',
-        mediaAssetId: input.mediaAssetId,
-        ...(input.caption.trim() ? { textBody: input.caption.trim() } : {}),
-        audience: input.audience || 'FOLLOWERS',
-        ...(stickers.length > 0 ? { stickers } : {}),
-      },
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not post your story. Try again.' };
   }
-  revalidatePath('/stories');
-  redirect('/stories');
+  return publishStory(input.expectedViewerId, {
+    kind: input.video ? 'VIDEO' : 'PHOTO',
+    mediaAssetId: input.mediaAssetId,
+    ...(input.caption.trim() ? { textBody: input.caption.trim() } : {}),
+    audience: input.audience,
+    ...(stickers.length ? { stickers } : {}),
+  });
 }
 
 export interface StoryViewerRow {

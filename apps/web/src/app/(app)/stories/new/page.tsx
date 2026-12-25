@@ -4,6 +4,8 @@ import { videoUploadAvailable } from '@/lib/capabilities';
 import { CreateStoryForm } from './CreateStoryForm';
 import { MediaStoryForm } from './MediaStoryForm';
 import { getT } from '@/i18n/server';
+import { getViewer } from '@/lib/viewer';
+import { redirect } from 'next/navigation';
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
   return { title: t('stories.addTitle') };
@@ -18,6 +20,8 @@ export default async function NewStoryPage({
   const media = type === 'media';
   const allowVideo = await videoUploadAvailable();
   const t = await getT();
+  const viewer = await getViewer();
+  if (viewer.kind !== 'signed-in' || !viewer.me.userId) redirect('/stories');
 
   return (
     <div className="space-y-16">
@@ -46,7 +50,15 @@ export default async function NewStoryPage({
           {allowVideo ? t('stories.photoOrVideo') : t('stories.photo')}
         </Link>
       </nav>
-      {media ? <MediaStoryForm allowVideo={allowVideo} /> : <CreateStoryForm />}
+      {media ? (
+        <MediaStoryForm
+          key={viewer.me.userId}
+          viewerId={viewer.me.userId}
+          allowVideo={allowVideo}
+        />
+      ) : (
+        <CreateStoryForm key={viewer.me.userId} viewerId={viewer.me.userId} />
+      )}
     </div>
   );
 }
