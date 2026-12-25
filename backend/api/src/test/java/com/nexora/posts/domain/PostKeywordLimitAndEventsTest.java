@@ -199,10 +199,69 @@ class PostKeywordLimitAndEventsTest {
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.create(principal(AUTHOR), command))
                     .isInstanceOfSatisfying(com.nexora.platform.error.NexoraException.class, failure -> {
                         assertThat(failure.code()).isEqualTo(com.nexora.platform.error.ErrorCode.VALIDATION_FAILED);
-                        assertThat(failure.details()).isNotEmpty();
+                        assertThat(failure.details()).singleElement().satisfies(detail -> {
+                            assertThat(detail.field()).isEqualTo("body");
+                            assertThat(detail.code()).isEqualTo("REQUIRED");
+                        });
                     });
             verify(posts, never()).save(any());
             verify(events, never()).publish(any());
+        }
+
+        @Test
+        void omittedShortVideoUsesExactMediaReceiptWithOrWithoutCaptionBeforeAnyWrite() {
+            UUID asset = UUID.randomUUID();
+            when(media.attach(eq(AUTHOR), eq(com.nexora.media.api.MediaAccess.AttachmentTarget.POST), any(), eq(List.of(asset))))
+                    .thenReturn(List.of());
+            var items = Mockito.mock(com.nexora.shortvideo.infrastructure.ShortVideoRepository.class);
+            var projector = Mockito.mock(com.nexora.shortvideo.domain.ShortVideoProjector.class);
+            var shortVideos = new com.nexora.shortvideo.domain.ShortVideoService(items,
+                    Mockito.mock(com.nexora.shortvideo.infrastructure.WatchEventRepository.class),
+                    Mockito.mock(com.nexora.shortvideo.infrastructure.WatchProgressRepository.class),
+                    Mockito.mock(com.nexora.shortvideo.domain.ShortVideoVisibility.class), projector, service,
+                    Mockito.mock(com.nexora.socialgraph.api.SocialGraph.class),
+                    Mockito.mock(com.nexora.platform.ratelimit.RateLimiter.class), events,
+                    new SignedCursor(PropertiesFixture.defaults(), clock), PropertiesFixture.defaults(), clock);
+            for (String caption : java.util.Arrays.asList(null, "A real caption")) {
+                var command = new com.nexora.shortvideo.domain.ShortVideoService.PublishCommand(
+                        asset, null, caption, 5000, Audience.PUBLIC, "en");
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> shortVideos.publish(principal(AUTHOR), command))
+                        .isInstanceOfSatisfying(com.nexora.platform.error.NexoraException.class, failure -> {
+                            assertThat(failure.code()).isEqualTo(com.nexora.platform.error.ErrorCode.VALIDATION_FAILED);
+                            assertThat(failure.details()).singleElement().satisfies(detail -> {
+                                assertThat(detail.field()).isEqualTo("mediaAssetId");
+                                assertThat(detail.code()).isEqualTo("NOT_CLAIMABLE");
+                            });
+                            var response = new com.nexora.platform.error.ProblemMapper(new org.springframework.context.support.StaticMessageSource())
+                                    .handleNexora(failure, new org.springframework.mock.web.MockHttpServletRequest("POST", "/api/v1/shortvideos"));
+                            assertThat(response.getStatusCode().value()).isEqualTo(400);
+                            com.fasterxml.jackson.databind.JsonNode json = new com.nexora.platform.PlatformConfiguration()
+                                    .nexoraObjectMapper().valueToTree(response.getBody());
+                            assertThat(json.at("/error/details/0/field").asText()).isEqualTo("mediaAssetId");
+                            assertThat(json.at("/error/details/0/code").asText()).isEqualTo("NOT_CLAIMABLE");
+                        });
+            }
+            verify(posts, never()).save(any());
+            verify(postMedia, never()).save(any());
+            verify(items, never()).save(any());
+            verify(events, never()).publish(any());
+            Mockito.verifyNoInteractions(projector);
+        }
+
+        @Test
+        void claimedVideoCompanionStillPublishesWithExactMediaAndKind() {
+            UUID asset = UUID.randomUUID();
+            when(media.attach(eq(AUTHOR), eq(com.nexora.media.api.MediaAccess.AttachmentTarget.POST), any(), eq(List.of(asset))))
+                    .thenReturn(List.of(asset));
+            when(media.kindsOf(List.of(asset))).thenReturn(Map.of(asset, "VIDEO"));
+            UUID postId = service.publishCompanion(principal(AUTHOR), new com.nexora.posts.api.PostComposition.CompanionPost(
+                    com.nexora.posts.api.PostComposition.CompanionPost.Kind.SHORT_VIDEO, null, Audience.PUBLIC, asset, "en"));
+            ArgumentCaptor<PostEntity> saved = ArgumentCaptor.forClass(PostEntity.class);
+            verify(posts).save(saved.capture());
+            assertThat(saved.getValue().getId()).isEqualTo(postId);
+            assertThat(saved.getValue().getKind()).isEqualTo(PostEntity.Kind.SHORT_VIDEO);
+            verify(postMedia).save(any());
+            assertThat(published()).singleElement().isInstanceOf(com.nexora.posts.api.PostCreated.class);
         }
 
         @Test

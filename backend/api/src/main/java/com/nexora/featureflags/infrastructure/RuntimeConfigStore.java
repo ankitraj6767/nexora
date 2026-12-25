@@ -1,7 +1,10 @@
 package com.nexora.featureflags.infrastructure;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -15,17 +18,45 @@ import java.util.UUID;
 @Component
 public class RuntimeConfigStore {
 
+    /** Distinct namespace (NXCF) for runtime-config key locks. */
+    private static final int LOCK_CLASS = 0x4E584346;
+
     private final JdbcTemplate jdbc;
 
     public RuntimeConfigStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 
+    /** One database snapshot: active overrides and the last version/actor of reverted keys. */
     public List<Row> all() {
         return jdbc.query("""
                 SELECT key, value, updated_at, updated_by, version FROM featureflags_config
+                UNION ALL
+                SELECT h.key, NULL AS value, h.changed_at, h.changed_by, h.version FROM (
+                  SELECT DISTINCT ON (key) key, changed_at, changed_by, version
+                    FROM featureflags_config_history
+                    ORDER BY key, version DESC, changed_at DESC, id DESC
+                ) h
+                WHERE NOT EXISTS (SELECT 1 FROM featureflags_config c WHERE c.key = h.key)
                 """, (rs, i) -> new Row(rs.getString(1), rs.getString(2), rs.getTimestamp(3).toInstant(),
                 rs.getObject(4, UUID.class), rs.getInt(5)));
+    }
+
+    /** Serializes a key even when it has no override row to lock. Collisions only serialize unrelated keys. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockKey(String key) {
+        jdbc.query("SELECT pg_advisory_xact_lock(?, hashtext(?))",
+                (ResultSetExtractor<Void>) rs -> null, LOCK_CLASS, key);
+    }
+
+    /** The latest history metadata for a key with no override, or empty before its first change. */
+    public Optional<Row> reverted(String key) {
+        return jdbc.query("""
+                SELECT key, NULL AS value, changed_at, changed_by, version
+                  FROM featureflags_config_history WHERE key = ?
+                  ORDER BY version DESC, changed_at DESC, id DESC LIMIT 1
+                """, (rs, i) -> new Row(rs.getString(1), rs.getString(2), rs.getTimestamp(3).toInstant(),
+                rs.getObject(4, UUID.class), rs.getInt(5)), key).stream().findFirst();
     }
 
     public Optional<Row> find(String key) {

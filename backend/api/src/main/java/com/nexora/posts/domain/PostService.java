@@ -484,6 +484,13 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                         postId, command.mediaAssetIds())
                 : List.of();
 
+        // A short video's companion requires the claimed video even when it has a caption. Preserve the
+        // short-video field receipt here, before the ordinary media-only guard can report a missing body.
+        if (command.kindOverride() == PostEntity.Kind.SHORT_VIDEO && attachedMedia.isEmpty()) {
+            throw NexoraException.validation("mediaAssetId", "NOT_CLAIMABLE",
+                    "That upload isn't available. Upload the video again before publishing.");
+        }
+
         // A stale upload may be omitted, but never turn a media-only submission into an empty post.
         if ((body == null || body.isBlank()) && attachedMedia.isEmpty() && !hasPoll) {
             throw NexoraException.validation("body", "REQUIRED", "Write something or add a photo first.");

@@ -76,8 +76,8 @@ public class RuntimeConfigService implements RuntimeSettings {
     private final Map<String, RuntimeSettingDefinition> catalogue;
     private final Duration dbRefresh;
 
-    private volatile Map<String, String> overrides = Map.of();
-    private volatile Map<String, RuntimeConfigStore.Row> rows = Map.of();
+    private record Snapshot(Map<String, String> overrides, Map<String, RuntimeConfigStore.Row> rows) {}
+    private volatile Snapshot snapshot = new Snapshot(Map.of(), Map.of());
     private final AtomicLong localVersion = new AtomicLong();
     private volatile String lastRedisVersion;
     private volatile Instant lastDbLoad = Instant.EPOCH;
@@ -117,7 +117,7 @@ public class RuntimeConfigService implements RuntimeSettings {
 
     @Override
     public Optional<String> override(String key) {
-        return Optional.ofNullable(overrides.get(key));
+        return Optional.ofNullable(snapshot.overrides().get(key));
     }
 
     @Override
@@ -152,23 +152,25 @@ public class RuntimeConfigService implements RuntimeSettings {
         }
     }
 
-    private void reload(String why) {
+    private synchronized void reload(String why) {
         try {
             Map<String, String> next = new HashMap<>();
             Map<String, RuntimeConfigStore.Row> nextRows = new HashMap<>();
             for (RuntimeConfigStore.Row row : store.all()) {
                 if (catalogue.containsKey(row.key())) {
-                    next.put(row.key(), row.value());
+                    if (row.value() != null) {
+                        next.put(row.key(), row.value());
+                    }
                     nextRows.put(row.key(), row);
                 }
             }
             lastDbLoad = clock.instant();
-            if (!next.equals(overrides)) {
-                overrides = Map.copyOf(next);
+            boolean changed = !next.equals(snapshot.overrides());
+            snapshot = new Snapshot(Map.copyOf(next), Map.copyOf(nextRows));
+            if (changed) {
                 localVersion.incrementAndGet();
                 log.info("Runtime configuration reloaded ({}): {} override(s)", why, next.size());
             }
-            rows = Map.copyOf(nextRows);
         } catch (RuntimeException e) {
             // Keep the snapshot we have. A store outage must not change a limit in either direction.
             log.warn("Runtime configuration reload ({}) failed; keeping the current snapshot: {}", why, e.getMessage());
@@ -201,10 +203,11 @@ public class RuntimeConfigService implements RuntimeSettings {
     // ------------------------------------------------------------------ staff surface
 
     public List<Setting> list() {
+        Snapshot current = snapshot;
         List<Setting> out = new ArrayList<>();
         catalogue.values().stream()
                 .sorted(Comparator.comparing(RuntimeSettingDefinition::key))
-                .forEach(definition -> out.add(settingOf(definition)));
+                .forEach(definition -> out.add(settingOf(definition, current.rows().get(definition.key()))));
         return out;
     }
 
@@ -231,16 +234,20 @@ public class RuntimeConfigService implements RuntimeSettings {
             canonical = definition.canonicalise(value).orElseThrow(() -> NexoraException.validation("value",
                     "OUT_OF_BOUNDS", boundsMessage(definition)));
         }
+        // Lock even an absent override (first set or after a revert), before evaluating the CAS.
+        store.lockKey(key);
         Instant now = clock.instant();
         Optional<RuntimeConfigStore.Row> existing = store.find(key);
-        int currentVersion = existing.map(RuntimeConfigStore.Row::version).orElse(store.lastVersion(key));
+        RuntimeConfigStore.Row current = existing.orElseGet(() -> store.reverted(key).orElse(null));
+        int currentVersion = current == null ? 0 : current.version();
         if (expectedVersion != null && expectedVersion != currentVersion) {
             throw new NexoraException(ErrorCode.CONFLICT,
                     "Someone else changed this setting. Reload and try again.");
         }
         String oldValue = existing.map(RuntimeConfigStore.Row::value).orElse(null);
         if (java.util.Objects.equals(oldValue, canonical)) {
-            return settingOf(definition);
+            // Return the authoritative locked row (or history tombstone), not a possibly stale pod cache.
+            return settingOf(definition, current);
         }
         int nextVersion = Math.max(currentVersion, store.lastVersion(key)) + 1;
         if (canonical == null) {
@@ -291,11 +298,14 @@ public class RuntimeConfigService implements RuntimeSettings {
     }
 
     private Setting settingOf(RuntimeSettingDefinition definition) {
-        String override = overrides.get(definition.key());
+        return settingOf(definition, snapshot.rows().get(definition.key()));
+    }
+
+    private Setting settingOf(RuntimeSettingDefinition definition, RuntimeConfigStore.Row row) {
+        String override = row == null ? null : row.value();
         // An override stored under wider, older bounds is shown but not in effect.
         String effective = override != null && definition.canonicalise(override).isPresent()
                 ? override : definition.defaultValue();
-        RuntimeConfigStore.Row row = rows.get(definition.key());
         return new Setting(definition.key(), definition.type().name(), definition.description(),
                 boundOf(definition, definition.min()), boundOf(definition, definition.max()),
                 definition.defaultValue(), override, effective, definition.rateLimit(),
