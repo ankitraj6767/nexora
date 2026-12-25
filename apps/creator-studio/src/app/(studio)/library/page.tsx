@@ -6,6 +6,7 @@ import { formatBytes, kindLabel, statusOf, thumbnailOf } from '@/lib/media';
 import { AccessNotice, EmptyState, PageHeader } from '@/components/ui';
 import type { MediaLibraryItem, Page } from '@/lib/types';
 import { MediaItemControls } from './MediaItemControls';
+import { LibraryUploader } from './LibraryUploader';
 
 export const metadata: Metadata = { title: 'Media library' };
 
@@ -71,6 +72,7 @@ export default async function LibraryPage({
         description="Everything you’ve uploaded, where it’s used, and its description."
       />
 
+      {page !== null && !cursor ? <LibraryUploader /> : null}
       {page === null ? (
         <AccessNotice what="your media library" />
       ) : page.items.length === 0 ? (
@@ -79,7 +81,7 @@ export default async function LibraryPage({
           body={
             cursor
               ? 'You have reached the end of your library.'
-              : 'Photos and videos you add to posts, stories or your profile appear here.'
+              : 'Upload media here, or find files from your posts, stories and profile.'
           }
           action={
             cursor ? (
