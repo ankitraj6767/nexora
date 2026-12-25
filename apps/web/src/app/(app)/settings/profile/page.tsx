@@ -6,6 +6,7 @@ import { getMetaConfig } from '@/lib/meta';
 import { formatBirthday } from '@/lib/profile-links';
 import { getFormatLocale, getT } from '@/i18n/server';
 import { ProfileForm } from './ProfileForm';
+import { HandleEditor } from './HandleEditor';
 import { ProfileImages } from './ProfileImages';
 
 /** The part of `GET /privacy/settings` this page reads. */
@@ -60,6 +61,10 @@ export default async function EditProfilePage() {
         cover={me.cover}
         displayName={me.displayName ?? me.handle ?? ''}
       />
+
+      {me.handle && me.userId && (
+        <HandleEditor key={me.userId} userId={me.userId} currentHandle={me.handle} />
+      )}
 
       <ProfileForm
         handle={me.handle ?? ''}

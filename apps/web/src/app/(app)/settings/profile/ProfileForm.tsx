@@ -17,9 +17,7 @@ import { ProfileLinksEditor, linksSubmittable } from './ProfileLinksEditor';
  * replaced the single website in V1074 — the first link is what older clients show as the website), workplace,
  * education, and whether a visible birthday shows the year. Who can see the birthday is a privacy setting and is
  * saved through `PATCH /privacy/settings`, only when it changed; a minor sees it locked, because the server forces
- * it. The handle is shown read-only because that endpoint does not accept it — the
- * handle has a reservation and confusable-skeleton check behind it, and changing one needs handle history
- * so old links keep working.
+ * it. The separate HandleEditor changes the handle through its own authenticated endpoint.
  *
  * The display name is required (the server has no "clear" for it) and is a controlled input, so a refused
  * name stays in the box beside its error instead of being reset by the form action. Its limit is in code
@@ -195,7 +193,6 @@ export function ProfileForm(props: {
           <dt className="text-xs text-text-muted">{t('settings.handle')}</dt>
           <dd className="text-sm text-text">@{props.handle}</dd>
         </dl>
-        <p className="mt-4 text-xs text-text-muted">{t('settings.handleNotEditable')}</p>
       </div>
 
       <div className="nx-card space-y-16 p-16">

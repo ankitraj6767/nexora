@@ -596,6 +596,26 @@
     }
   },
   "settings": {
+    "handleEditor": {
+      "title": "Change your handle",
+      "current": "Current handle: @{handle}",
+      "input": "New handle",
+      "consequence": "Old profile links will stop working. Existing mentions still point to your account. We will alert you about the change.",
+      "rules": "Use 3–24 letters, numbers, dots or underscores.",
+      "check": "Check availability",
+      "checking": "Checking availability…",
+      "save": "Change handle",
+      "available": "This handle is available.",
+      "taken": "This handle is not available.",
+      "cooldown": "You can change your handle again on {date}.",
+      "changed": "Your handle is now @{handle}.",
+      "stale": "Your account or handle has changed. Reload this page before continuing.",
+      "unavailable": "We could not check the handle. Try checking again.",
+      "refused": "We could not change the handle. Check availability again; a cooldown or another account may affect it.",
+      "rateLimited": "Too many attempts. Wait before trying again.",
+      "unconfirmed": "We could not confirm whether your handle changed. Reload and check the current handle before trying again.",
+      "reload": "Reload profile settings"
+    },
     "searchLabel": "Search settings",
     "searchPlaceholder": "Try password, privacy or notifications",
     "searchClear": "Clear search",
