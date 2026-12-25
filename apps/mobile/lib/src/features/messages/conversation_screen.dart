@@ -65,12 +65,14 @@ class ConversationScreen extends StatefulWidget {
   State<ConversationScreen> createState() => _ConversationScreenState();
 }
 
-/// Collapsed messages from blocked accounts the person chose to see, by message id.
-///
-/// In memory for the life of the app process on purpose — the mobile counterpart of the web client's
-/// `sessionStorage`: "Show" survives leaving and reopening the conversation, and the next launch starts
-/// collapsed again, because the block is still in force and the reveal was a one-off.
-final Set<String> _revealedBlockedMessages = <String>{};
+/// One-off reveals survive navigation, not a change of signed-in account or session.
+/// Keep only the current owner’s choices per service container.
+typedef _BlockedReveal = ({
+  String owner,
+  int generation,
+  Set<({String conversationId, String messageId})> ids,
+});
+final _blockedReveals = Expando<_BlockedReveal>();
 
 typedef _MessageHistoryScope = ({
   String actor,
@@ -129,6 +131,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
   String get _channel => RealtimeClient.conversationChannel(widget.conversationId);
 
   String? get _viewerId => NexoraScope.of(context).session.me?.userId;
+
+  Set<({String conversationId, String messageId})>? _currentBlockedReveals() {
+    final owner = _services.session.profileCacheOwner;
+    final generation = _services.api.sessionGeneration;
+    if (owner == null) {
+      _blockedReveals[_services] = null;
+      return null;
+    }
+    final previous = _blockedReveals[_services];
+    if (previous != null && previous.owner == owner && previous.generation == generation) {
+      return previous.ids;
+    }
+    final ids = <({String conversationId, String messageId})>{};
+    _blockedReveals[_services] = (owner: owner, generation: generation, ids: ids);
+    return ids;
+  }
 
   /// Captured in initState: `dispose` runs after the element is deactivated, when looking the scope up
   /// again is an assertion failure.
@@ -1269,12 +1287,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                 final message = _messages[index - 1];
                                 // Collapsed: a label and Show, and nothing else — no menu, so nobody replies
                                 // to, forwards or reports a message they have not read.
+                                final revealed = _currentBlockedReveals();
+                                final revealKey = (conversationId: widget.conversationId, messageId: message.id);
                                 if (message.collapsesAsBlocked(viewerId: viewerId ?? '') &&
-                                    !_revealedBlockedMessages.contains(message.id)) {
+                                    !(revealed?.contains(revealKey) ?? false)) {
                                   return _BlockedMessageRow(
                                     key: ValueKey('blocked-${message.id}'),
-                                    onShow: () =>
-                                        setState(() => _revealedBlockedMessages.add(message.id)),
+                                    onShow: () {
+                                      if (revealed == null ||
+                                          !identical(revealed, _currentBlockedReveals())) {
+                                        return;
+                                      }
+                                      setState(() => revealed.add(revealKey));
+                                    },
                                   );
                                 }
                                 return _MessageBubble(

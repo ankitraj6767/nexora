@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nexora_mobile/src/core/token_store.dart';
 import 'package:nexora_mobile/src/features/messages/conversation_screen.dart';
 import 'package:nexora_mobile/src/features/notifications/notifications_screen.dart';
 import 'package:nexora_mobile/src/models/gif.dart';
@@ -121,6 +122,41 @@ void main() {
       await pumpScreen(tester, harness, const ConversationScreen(conversationId: 'g1'));
       await tester.pumpAndSettle();
       expect(find.text('second hidden'), findsOneWidget);
+    });
+    testWidgets('a reveal belongs only to its original owner and session', (tester) async {
+      final h = groupHarness(history: [
+        message('m-blocked-scope', sender: 'u-blocked', body: 'one-off private reveal', blocked: true),
+      ]);
+      await h.boot();
+      const screen = ConversationScreen(conversationId: 'g1');
+      await pumpScreen(tester, h, screen);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('blocked-message-show')));
+      await tester.pumpAndSettle();
+      expect(find.text('one-off private reveal'), findsOneWidget);
+
+      await pumpScreen(tester, h, const SizedBox());
+      await h.services.api.setTokens(const TokenPair(
+        accessToken: 'replacement-fixture-access', refreshToken: 'replacement-fixture-refresh',
+      ));
+      await h.services.session.refreshProfile();
+      await pumpScreen(tester, h, screen);
+      await tester.pumpAndSettle();
+      expect(find.text('one-off private reveal'), findsNothing);
+      expect(find.byKey(const Key('blocked-message-show')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('blocked-message-show')));
+      await tester.pumpAndSettle();
+      expect(find.text('one-off private reveal'), findsOneWidget);
+      await pumpScreen(tester, h, const SizedBox());
+      h.backend.on('GET', '/api/v1/users/me', (_) => {
+        ...viewerProfile, 'userId': 'other-fixture-viewer', 'handle': 'other-fixture',
+      });
+      await h.services.session.refreshProfile();
+      await pumpScreen(tester, h, screen);
+      await tester.pumpAndSettle();
+      expect(find.text('one-off private reveal'), findsNothing);
+      expect(find.byKey(const Key('blocked-message-show')), findsOneWidget);
     });
   });
 
