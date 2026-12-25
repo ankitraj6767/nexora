@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { API_URL, clearRateLimits, createVerifiedAccount, signIn } from './helpers/account';
 import type { TestAccount } from './helpers/account';
+import { apiAs } from './helpers/api';
 
 /**
  * The events surface.
@@ -231,6 +232,64 @@ test.describe('events', () => {
     await test.step('Withhold the link again when the guest withdraws', async () => {
       await answer("Can't go");
       await expectLinkWithheld();
+    });
+
+    await test.step('A committed withdrawal with its response lost never reveals the old URL', async () => {
+      const guestToken = await tokenFor(guest);
+      await answer('Going');
+      await expect(linkByName.and(exactLink)).toBeVisible();
+      let release!: () => void;
+      let committed!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const received = new Promise<void>((resolve) => {
+        committed = resolve;
+      });
+      let writes = 0;
+      await page.route(`**/e/${event.id}`, async (route) => {
+        if (
+          route.request().method() !== 'POST' ||
+          !route.request().postData()?.includes('NOT_GOING')
+        ) {
+          await route.continue();
+          return;
+        }
+        writes += 1;
+        const response = await route.fetch({ maxRedirects: 0 });
+        expect(response.status()).toBe(200);
+        committed();
+        await held;
+        await route.abort('failed');
+      });
+      try {
+        await page.getByRole('button', { name: "Can't go", exact: true }).click();
+        await received;
+        const actual = await apiAs<{ viewerRsvp: string; onlineUrl?: string | null }>(
+          guestToken,
+          'GET',
+          `/api/v1/events/${event.id}`,
+        );
+        expect(actual.viewerRsvp).toBe('NOT_GOING');
+        expect(actual.onlineUrl ?? null).toBeNull();
+        // The real backend has withdrawn eligibility, but the browser is still awaiting the response.
+        await expect(exactLink).toHaveCount(0);
+        await expect(page.getByRole('button', { name: "Can't go", exact: true })).toBeDisabled();
+      } finally {
+        release();
+      }
+      await expect(activeEvent.getByRole('alert')).toContainText(
+        'We couldn’t confirm your answer.',
+      );
+      await expect(exactLink).toHaveCount(0);
+      await expect(page.getByRole('button', { name: "Can't go", exact: true })).toBeDisabled();
+      expect(writes).toBe(1);
+      await activeEvent.getByRole('button', { name: 'Reload event', exact: true }).click();
+      await expect(
+        page.getByRole('button', { name: "Can't go", exact: true, pressed: true }),
+      ).toBeEnabled();
+      await expectLinkWithheld();
+      expect(writes).toBe(1);
     });
   });
 

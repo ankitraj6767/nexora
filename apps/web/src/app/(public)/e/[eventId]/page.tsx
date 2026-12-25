@@ -24,7 +24,7 @@ import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
 import { JsonLd } from '@/app/JsonLd';
-import type { FriendView, MetaConfig, PostView, ProfileView } from '@/lib/types';
+import type { FriendView, MetaConfig, PostView } from '@/lib/types';
 import { EventDiscussion } from './EventDiscussion';
 import { DISCUSSION_PAGE_SIZE, discussionStanding } from './discussion-config';
 
@@ -127,10 +127,8 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
       ? publicEventCalendar(event, brand.name, new Date())
       : null;
 
-  // Who the viewer is decides host-only controls (co-hosts) versus manager controls (invites). Only fetched for
-  // somebody who manages the event, so an ordinary read pays nothing for it.
-  const me = event.canManage ? await api<ProfileView>('/api/v1/users/me').catch(() => null) : null;
-  const viewerId = me?.userId;
+  // The same verified owner as the signed-in shell scopes all current event controls.
+  const viewerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
   const isHost = viewerId !== undefined && viewerId === event.hostId;
   const isCohost = viewerId !== undefined && event.cohostIds.includes(viewerId);
 
@@ -368,8 +366,12 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
               <Link href="/login" className="nx-btn-primary">
                 {t('public.signInToRsvp')}
               </Link>
+            ) : viewerId ? (
+              <RsvpControls key={`${viewerId}:${event.id}`} event={event} viewerId={viewerId} />
             ) : (
-              <RsvpControls event={event} />
+              <p role="alert" className="text-sm text-danger">
+                {t('events.rsvp.unconfirmed')}
+              </p>
             )}
           </section>
         ) : anonymous ? null : (

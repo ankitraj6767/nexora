@@ -4,7 +4,14 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { isConfirmedInviteRejection, isExactInviteReceipt } from '@/lib/event-invite-settlement';
-import type { EventView, EventVisibility, InviteReceipt, RsvpStatus } from '@/lib/types';
+import type {
+  EventView,
+  EventVisibility,
+  InviteReceipt,
+  ProfileView,
+  RsvpStatus,
+} from '@/lib/types';
+import { exactEventRsvpReceipt } from '@/lib/event-rsvp-receipt';
 import type { ActionResult } from '../actions';
 
 /**
@@ -63,16 +70,49 @@ function refresh(eventId?: string) {
 export async function respondToEvent(
   eventId: string,
   status: RsvpStatus,
+  expectedViewerId: string,
 ): Promise<ActionResult & { event?: EventView }> {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const unavailable = { ok: false, code: 'EVENT_RSVP_SCOPE_CHANGED' };
+  const unknown = { ok: false, code: 'EVENT_RSVP_UNCONFIRMED' };
+  if (
+    typeof eventId !== 'string' ||
+    !uuid.test(eventId) ||
+    typeof expectedViewerId !== 'string' ||
+    !uuid.test(expectedViewerId) ||
+    !['GOING', 'INTERESTED', 'NOT_GOING'].includes(status)
+  )
+    return unavailable;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (me?.userId !== expectedViewerId) return unavailable;
+  } catch {
+    return unavailable;
+  }
   try {
     const event = await api<EventView>(`/api/v1/events/${eventId}/rsvp`, {
       method: 'POST',
       body: { status },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
     });
-    refresh(eventId);
+    if (!exactEventRsvpReceipt(event, eventId, status)) return unknown;
+    // The detail widget has the exact current authorized receipt; avoid competing Flight
+    // revalidation carrying a stale private joining link. Subsequent event reads are no-store.
     return { ok: true, event };
   } catch (error) {
-    return failure(error, 'We could not save your answer.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![401, 404, 408, 409].includes(error.status)
+    )
+      return failure(error, 'We could not save your answer.');
+    return unknown;
   }
 }
 

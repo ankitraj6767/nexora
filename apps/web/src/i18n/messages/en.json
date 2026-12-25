@@ -3004,6 +3004,7 @@
       "notGoing": "Can't go",
       "notGoingHint": "No reminders. The host sees your answer.",
       "saveError": "We could not save your answer.",
+      "unconfirmed": "We couldn’t confirm your answer. Reload this event to check your current answer and joining link before trying again.",
       "yourAnswer": "Your answer",
       "saved": "Your answer is saved.",
       "notAnswered": "You have not answered yet. Reminders start once you say going or interested.",
