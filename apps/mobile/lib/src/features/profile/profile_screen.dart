@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -62,18 +64,67 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   bool get _isOwnRoute => widget.handle == null;
 
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeOwner;
+  int _loadSequence = 0;
+  StreamSubscription<void>? _credentialChanges;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  bool _ownsAction(String? owner, int session) =>
+      mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession;
+
+  void _syncScope() {
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    if (!mounted || (_scopeOwner == owner && _scopeSession == session)) return;
+    _scopeOwner = owner;
+    _scopeSession = session;
+    _loadSequence++;
+    setState(() {
+      _profile = null;
+      _relationship = null;
+      _posts = const [];
+      _error = null;
+      _loading = true;
+      _actionBusy = false;
+      _restricted = null;
+      _fromCache = false;
+    });
+    if (owner != null) _load();
+  }
+
+
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeSession = _services.api.sessionGeneration;
+    _services.session.addListener(_syncScope);
+    _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _load();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentialChanges?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if (!_ownsScope) return;
+    final sequence = ++_loadSequence;
+    bool current() => mounted && _ownsScope && sequence == _loadSequence;
     setState(() {
       _loading = true;
       _error = null;
     });
-    final services = NexoraScope.of(context);
+    final services = _services;
 
     try {
       final Profile profile;
@@ -89,22 +140,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
         fromCache = result.fromCache;
       }
 
+      if (!current()) return;
       final posts = await services.posts.byAuthor(profile.userId, limit: 20).catchError((_) => <Post>[]);
 
+      if (!current()) return;
       Relationship? relationship;
       if (!profile.isSelf) {
-        relationship = await services.social
-            .relationship(profile.userId)
-            .catchError((_) => const Relationship(
-                  following: false,
-                  followedBy: false,
-                  friends: false,
-                  closeFriend: false,
-                  muted: false,
-                ));
+        try {
+          relationship = await services.social.relationship(profile.userId);
+        } catch (_) {
+          // A missing relationship receipt is not an unfollowed state.
+        }
       }
 
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _profile = profile;
         _relationship = relationship;
@@ -121,10 +170,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ? 'FRIEND'
                 : relationship.following
                     ? 'FOLLOWING'
-                    : 'NONE',
+                    : relationship.followPending == false ? 'NONE' : null,
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -133,21 +182,61 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _runAction(Future<void> Function() action, {String? success}) async {
+    if (!_ownsScope || _actionBusy) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
     setState(() => _actionBusy = true);
     try {
       await action();
-      // Reloaded rather than patched: following an approval-required account produces a *pending request*
-      // rather than a follow, and a local flip would show "Following" for a request nobody accepted.
+      if (!_ownsAction(owner, session)) return;
       await _load();
-      if (mounted && success != null) showMessage(context, success);
+      if (mounted && _ownsAction(owner, session) && success != null) showMessage(context, success);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsAction(owner, session)) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _actionBusy = false);
+      if (_ownsAction(owner, session)) setState(() => _actionBusy = false);
     }
   }
 
+  Future<void> _follow(Profile profile) async {
+    if (!_ownsScope || !identical(_profile, profile)) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final words = L10n.of(context);
+    await _runAction(() async {
+      final outcome = await _services.social.follow(profile.userId);
+      if (!mounted || !_ownsAction(owner, session)) return;
+      if (outcome == FollowOutcome.following) {
+        _services.analytics.record('follow_created', properties: {
+          'targetUserId': profile.userId,
+          'source': 'profile',
+        });
+      } else {
+        showMessage(context, words.profileRequestSent);
+      }
+    });
+  }
+
+  Future<void> _cancelFollowRequest(Profile profile) async {
+    if (!_ownsScope || !identical(_profile, profile) || _relationship?.followPending != true) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final words = L10n.of(context);
+    final confirmed = await confirmDestructive(
+      context,
+      title: words.profileCancelFollowRequestTitle(profile.title),
+      message: words.profileCancelFollowRequestBody,
+      confirmLabel: words.profileCancelFollowRequest,
+    );
+    if (!confirmed || !_ownsAction(owner, session) || _relationship?.followPending != true) return;
+    await _runAction(() => _services.social.unfollow(profile.userId),
+        success: words.followRequestsCancelled);
+  }
+
   Future<void> _openOverflow() async {
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    if (!_ownsScope) return;
     final profile = _profile;
     final relationship = _relationship;
     if (profile == null) return;
@@ -228,7 +317,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
       ),
     );
-    if (action == null || !mounted) return;
+    if (action == null || !mounted || !_ownsAction(owner, session)) return;
 
     switch (action) {
       case 'edit':
@@ -244,7 +333,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           message: l10n.settingsHubSignOutBody,
           confirmLabel: l10n.actionSignOut,
         );
-        if (ok) await services.session.signOut();
+        if (ok && _ownsAction(owner, session)) await services.session.signOut();
       case 'closeFriend':
         await _runAction(() => relationship?.closeFriend == true
             ? services.social.removeCloseFriend(profile.userId)
@@ -263,10 +352,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           message: l10n.profileRestrictConfirm,
           confirmLabel: l10n.profileRestrict,
         );
-        if (!ok || !mounted) return;
+        if (!ok || !_ownsAction(owner, session)) return;
         await _runAction(() async {
           await services.social.restrict(profile.userId);
-          _restricted = true;
+          if (_ownsAction(owner, session)) _restricted = true;
         }, success: l10n.profileRestricted);
       case 'unrestrict':
         final ok = await confirmDestructive(
@@ -275,10 +364,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           message: l10n.profileUnrestrictConfirm,
           confirmLabel: l10n.profileUnrestrict,
         );
-        if (!ok || !mounted) return;
+        if (!ok || !_ownsAction(owner, session)) return;
         await _runAction(() async {
           await services.social.unrestrict(profile.userId);
-          _restricted = false;
+          if (_ownsAction(owner, session)) _restricted = false;
         }, success: l10n.profileUnrestricted);
       case 'block':
         final ok = await confirmDestructive(
@@ -287,10 +376,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
           message: l10n.postBlockBody(Brand.name),
           confirmLabel: l10n.actionBlock,
         );
-        if (!ok || !mounted) return;
+        if (!ok || !_ownsAction(owner, session)) return;
         try {
           await services.social.block(profile.userId);
-          if (!mounted) return;
+          if (!mounted || !_ownsAction(owner, session)) return;
           showMessage(context, l10n.postBlocked);
           // The profile becomes a 404 for both parties, so staying on it would show an error screen.
           if (context.canPop()) {
@@ -299,7 +388,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             context.go('/feed');
           }
         } catch (error) {
-          if (mounted) showMessage(context, describeError(error), isError: true);
+          if (mounted && _ownsAction(owner, session)) showMessage(context, describeError(error), isError: true);
         }
       case 'report':
         await showReportSheet(
@@ -314,7 +403,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final profile = _profile;
+    final profile = _ownsScope ? _profile : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -334,7 +423,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
         ],
       ),
-      body: _loading
+      body: !_ownsScope || _loading
           ? const SkeletonFeed(rows: 3)
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
@@ -574,6 +663,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
     final following = relationship?.following ?? false;
+    final pending = relationship?.followPending;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
     final friends = relationship?.friends ?? false;
 
     return Row(
@@ -581,40 +673,52 @@ class _ProfileScreenState extends State<ProfileScreen> {
         Expanded(
           child: following
               ? OutlinedButton(
-                  onPressed: _actionBusy
-                      ? null
-                      : () => _runAction(() => services.social.unfollow(profile.userId)),
+                  onPressed: _actionBusy ? null : () {
+                    if (_ownsAction(owner, session) && identical(_profile, profile)) {
+                      _runAction(() => services.social.unfollow(profile.userId));
+                    }
+                  },
                   child: Text(l10n.actionFollowing),
                 )
-              : FilledButton(
-                  onPressed: _actionBusy
-                      ? null
-                      : () => _runAction(() async {
-                            await services.social.follow(profile.userId);
-                            services.analytics.record('follow_created', properties: {
-                              'targetUserId': profile.userId,
-                              'source': 'profile',
-                            });
-                          }),
-                  child: Text(l10n.actionFollow),
-                ),
+              : pending == true
+                  ? OutlinedButton(
+                      key: const Key('profile-follow-requested'),
+                      onPressed: _actionBusy ? null : () {
+                        if (_ownsAction(owner, session)) _cancelFollowRequest(profile);
+                      },
+                      child: Text(l10n.actionRequested),
+                    )
+                  : pending == false
+                      ? FilledButton(
+                          onPressed: _actionBusy ? null : () {
+                            if (_ownsAction(owner, session)) _follow(profile);
+                          },
+                          child: Text(l10n.actionFollow),
+                        )
+                      : OutlinedButton(
+                          onPressed: _actionBusy ? null : _load,
+                          child: Text(l10n.actionRetry),
+                        ),
         ),
         const SizedBox(width: Space.x8),
         Expanded(
           child: OutlinedButton(
-            onPressed: _actionBusy
+            onPressed: _actionBusy || relationship == null
                 ? null
                 : friends
                     ? () async {
+                        if (!_ownsAction(owner, session)) return;
                         final ok = await confirmDestructive(
                           context,
                           title: l10n.profileRemoveFriendTitle,
                           message: l10n.profileRemoveFriendBody,
                           confirmLabel: l10n.actionRemove,
                         );
-                        if (ok) await _runAction(() => services.social.unfriend(profile.userId));
+                        if (ok && _ownsAction(owner, session)) await _runAction(() => services.social.unfriend(profile.userId));
                       }
-                    : () => _runAction(
+                    : () {
+                        if (!_ownsAction(owner, session)) return;
+                        _runAction(
                           () async {
                             await services.social.sendFriendRequest(profile.userId);
                             services.analytics.record('friend_request_sent', properties: {
@@ -623,7 +727,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             });
                           },
                           success: l10n.profileRequestSent,
-                        ),
+                        );
+                      },
             child: Text(friends ? l10n.profileFriends : l10n.actionAddFriend),
           ),
         ),
@@ -635,12 +740,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
             onPressed: _actionBusy
                 ? null
                 : () async {
+                    if (!_ownsAction(owner, session)) return;
                     try {
                       final conversation = await services.messages.openDirect(profile.userId);
-                      if (!context.mounted) return;
+                      if (!context.mounted || !_ownsAction(owner, session)) return;
                       context.push('/messages/${conversation.id}');
                     } catch (error) {
-                      if (context.mounted) {
+                      if (context.mounted && _ownsAction(owner, session)) {
                         showMessage(context, describeError(error), isError: true);
                       }
                     }

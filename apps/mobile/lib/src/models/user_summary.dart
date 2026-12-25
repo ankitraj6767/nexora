@@ -94,9 +94,14 @@ class GraphCursor {
 /// answer `404` on every surface — so "blocked" is not a state the profile screen renders, it is the
 /// reason the profile screen has nothing to render. The block list is its own endpoint for the viewer's
 /// own blocks.
+/// The exact result of creating a follow edge. A request awaiting approval
+/// is not an active follow and must not increment active-follow UI or analytics.
+enum FollowOutcome { following, pending }
+
 class Relationship {
   const Relationship({
     required this.following,
+    this.followPending,
     required this.followedBy,
     required this.friends,
     required this.closeFriend,
@@ -104,6 +109,8 @@ class Relationship {
   });
 
   final bool following;
+  // Only the viewer’s own live outgoing request. Null is an older or unknown response.
+  final bool? followPending;
   final bool followedBy;
   final bool friends;
   final bool closeFriend;
@@ -111,16 +118,26 @@ class Relationship {
 
   bool get mutualFollow => following && followedBy;
 
-  factory Relationship.fromJson(Map<String, dynamic> json) => Relationship(
-        following: json['following'] as bool? ?? false,
-        followedBy: json['followedBy'] as bool? ?? false,
-        friends: json['friends'] as bool? ?? false,
-        closeFriend: json['closeFriend'] as bool? ?? false,
-        muted: json['muted'] as bool? ?? false,
-      );
+  factory Relationship.fromJson(Map<String, dynamic> json) {
+    final following = json['following'];
+    final pending = json['followPending'];
+    if (following is! bool || (pending != null && pending is! bool) ||
+        (following && pending == true)) {
+      throw const FormatException('Unconfirmed follow relationship.');
+    }
+    return Relationship(
+      following: following,
+      followPending: pending as bool?,
+      followedBy: json['followedBy'] as bool? ?? false,
+      friends: json['friends'] as bool? ?? false,
+      closeFriend: json['closeFriend'] as bool? ?? false,
+      muted: json['muted'] as bool? ?? false,
+    );
+  }
 
   Relationship copyWith({
     bool? following,
+    bool? followPending,
     bool? followedBy,
     bool? friends,
     bool? closeFriend,
@@ -128,6 +145,7 @@ class Relationship {
   }) =>
       Relationship(
         following: following ?? this.following,
+        followPending: followPending ?? this.followPending,
         followedBy: followedBy ?? this.followedBy,
         friends: friends ?? this.friends,
         closeFriend: closeFriend ?? this.closeFriend,

@@ -27,13 +27,36 @@ class SocialService {
 
   // ---------------------------------------------------------------- following
 
-  /// Follows an account. For an account that requires approval this creates a pending request rather
-  /// than a follow, which is why the caller should reload the relationship rather than assuming.
-  Future<void> follow(String targetId) =>
-      _api.post('/api/v1/graph/follows/${Uri.encodeComponent(targetId)}');
+  /// Only an exact native FollowResponse authorizes rendering an active
+  /// follow or pending request. A normal 2xx or a lost receipt is not success.
+  Future<FollowOutcome> follow(String targetId) async {
+    var complete = false;
+    final json = await _api.postExactSession(
+      '/api/v1/graph/follows/${Uri.encodeComponent(targetId)}',
+      expectedStatus: 200,
+      onHeaders: (headers) => complete = _wholeFollowRequestJson(headers),
+    );
+    if (!complete || json is! Map<String, dynamic>) throw _followUnconfirmed();
+    final following = json['following'];
+    final pending = json['pending'];
+    if (following is! bool || pending is! bool || following == pending) {
+      throw _followUnconfirmed();
+    }
+    return following ? FollowOutcome.following : FollowOutcome.pending;
+  }
 
-  Future<void> unfollow(String targetId) =>
-      _api.delete('/api/v1/graph/follows/${Uri.encodeComponent(targetId)}');
+  /// Both active and pending outgoing edges use the same exact 204 delete.
+  Future<void> unfollow(String targetId) async {
+    if (!await _api.deleteExactSessionNoContent('/api/v1/graph/follows/${Uri.encodeComponent(targetId)}')) {
+      throw _followUnconfirmed();
+    }
+  }
+
+  static ApiException _followUnconfirmed() => ApiException(
+    status: 409,
+    code: 'FOLLOW_OUTCOME_UNCONFIRMED',
+    message: 'The follow outcome could not be confirmed. Refresh the profile before retrying.',
+  );
 
   /// An account's followers, newest edge first. [targetId] is a user id — the graph routes take nothing
   /// else. A private list is `403 FOLLOWERS_LIST_PRIVATE`, never an empty array. Pass the last row's
