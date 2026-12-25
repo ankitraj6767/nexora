@@ -5,22 +5,25 @@ import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { clearSession } from '@/lib/session';
 import type { ActionResult } from '../../actions';
-import type { AssertionOptionsJSON } from '@/lib/webauthn-client';
 
 /**
  * Security settings, as Server Actions: password, second factors, passkeys, email, sessions.
  *
  * <h2>Step-up</h2>
  * Removing a factor, regenerating recovery codes, removing a passkey and changing the email address are
- * step-up protected on the server (15 minutes). Those actions return `code: 'STEP_UP_REQUIRED'` untouched,
- * and the client component asks for a factor with {@link stepUpWithCode} or the passkey pair, then retries.
+ * step-up protected on the server (15 minutes). Those actions return the explicit 403 `STEP_UP_REQUIRED` gate,
+ * and the client component asks for a factor with the dedicated step-up actions, then retries only after a verified fresh proof.
  * Nothing here decides locally whether a step-up is needed — the server's window is the only truth, and a
  * client-side guess would be wrong the moment it lapsed.
  */
 
 function failure(error: unknown, fallback: string): ActionResult {
   if (error instanceof ApiError) {
-    return { ok: false, error: error.message, code: error.code };
+    return {
+      ok: false,
+      error: error.message,
+      code: error.code === 'STEP_UP_REQUIRED' && error.status !== 403 ? 'UNCONFIRMED' : error.code,
+    };
   }
   return { ok: false, error: fallback };
 }
@@ -72,44 +75,6 @@ export async function changePassword(
       return failure(error, unconfirmed);
     }
     return { ok: false, error: unconfirmed };
-  }
-}
-
-// ------------------------------------------------------------------ step-up
-
-/** Re-asserts an authenticator or recovery code for this session. */
-export async function stepUpWithCode(code: string): Promise<ActionResult> {
-  const cleaned = code.replace(/\s/g, '');
-  if (cleaned.length < 6) {
-    return { ok: false, error: 'Enter the code from your authenticator app, or a recovery code.' };
-  }
-  try {
-    await api<unknown>('/api/v1/auth/step-up', { method: 'POST', body: { code: cleaned } });
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'That code could not be checked.');
-  }
-}
-
-export async function beginPasskeyStepUp(): Promise<
-  ActionResult & { options?: AssertionOptionsJSON }
-> {
-  try {
-    const options = await api<AssertionOptionsJSON>('/api/v1/auth/webauthn/step-up/options', {
-      method: 'POST',
-    });
-    return { ok: true, options };
-  } catch (error) {
-    return failure(error, 'We could not start the passkey check.');
-  }
-}
-
-export async function finishPasskeyStepUp(response: string): Promise<ActionResult> {
-  try {
-    await api<unknown>('/api/v1/auth/webauthn/step-up', { method: 'POST', body: { response } });
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'Your passkey could not be verified.');
   }
 }
 
@@ -245,7 +210,11 @@ function phoneFailure(error: unknown, fallback: string): ActionResult {
   if (error instanceof ApiError) {
     const message =
       error.fieldMessage('currentPassword') ?? error.fieldMessage('phone') ?? error.message;
-    return { ok: false, error: message, code: error.code };
+    return {
+      ok: false,
+      error: message,
+      code: error.code === 'STEP_UP_REQUIRED' && error.status !== 403 ? 'UNCONFIRMED' : error.code,
+    };
   }
   return { ok: false, error: fallback };
 }

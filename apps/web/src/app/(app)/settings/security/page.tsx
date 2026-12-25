@@ -6,6 +6,7 @@ import { PasswordPanel } from './PasswordPanel';
 import { TotpPanel } from './TotpPanel';
 import { PasskeysPanel } from './PasskeysPanel';
 import { currentPasskeyBinding } from './passkey-session';
+import { StepUpScopeProvider } from './useStepUp';
 import { EmailPanel } from './EmailPanel';
 import { PhonePanel } from './PhonePanel';
 import { ConnectedAccountsPanel } from './ConnectedAccountsPanel';
@@ -68,8 +69,12 @@ async function SecurityPanels({
     viewer?.kind === 'signed-in' && typeof viewer.me.userId === 'string'
       ? await currentPasskeyBinding(viewer.me.userId)
       : null;
+  const scope =
+    passkeyBinding && viewer?.kind === 'signed-in' && typeof viewer.me.userId === 'string'
+      ? { userId: viewer.me.userId, binding: passkeyBinding }
+      : null;
   return (
-    <>
+    <StepUpScopeProvider key={passkeyBinding ?? 'unavailable'} scope={scope}>
       <TotpPanel
         enrolled={mfa.totpEnrolled}
         recoveryCodesRemaining={mfa.recoveryCodesRemaining}
@@ -141,7 +146,7 @@ async function SecurityPanels({
           retry={retry}
         />
       )}
-    </>
+    </StepUpScopeProvider>
   );
 }
 

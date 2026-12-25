@@ -3311,6 +3311,10 @@
       "saved": "I’ve saved them"
     },
     "stepUp": {
+      "ownerStale": "Your sign-in session has changed. Reload security settings before continuing.",
+      "unconfirmed": "We could not confirm the verification. Reload security settings before trying again.",
+      "actionUnconfirmed": "We could not confirm the security action. Reload and check the current settings before trying again.",
+      "busy": "Finish the current security action before starting another.",
       "passkeyStartError": "We could not start the passkey check.",
       "passkeyFailed": "Your passkey could not be verified.",
       "cancelled": "Cancelled. Nothing was changed.",
