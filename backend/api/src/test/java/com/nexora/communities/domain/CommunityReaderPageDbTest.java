@@ -6,6 +6,7 @@ import com.nexora.communities.api.JoinRequestView;
 import com.nexora.communities.infrastructure.BanRepository;
 import com.nexora.communities.infrastructure.CommunityRepository;
 import com.nexora.communities.infrastructure.JoinRequestRepository;
+import com.nexora.communities.infrastructure.InviteRepository;
 import com.nexora.communities.infrastructure.MembershipRepository;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.error.ErrorCode;
@@ -223,7 +224,7 @@ class CommunityReaderPageDbTest {
         CommunityProjector projector = new CommunityProjector(memberships, requests, bans, identity, CLOCK);
         CommunityModerationLog log = mock(CommunityModerationLog.class);
         SignedCursor cursors = new SignedCursor(PropertiesFixture.defaults(), CLOCK);
-        MembershipService members = new MembershipService(communities, memberships, requests, bans,
+        MembershipService members = new MembershipService(communities, memberships, requests, mock(InviteRepository.class), bans,
                 authority, projector, log, mock(DomainEventPublisher.class), cursors, PropertiesFixture.defaults(),
                 privacy, CLOCK);
         JoinRequestService queue = new JoinRequestService(requests, authority, projector, members, log, cursors,
