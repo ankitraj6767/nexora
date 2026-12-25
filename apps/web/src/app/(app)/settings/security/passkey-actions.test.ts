@@ -23,7 +23,6 @@ const handle = 'fixture_user';
 const label = 'Fixture virtual key';
 const own = { isSelf: true, userId: user, handle };
 const exact = { expectedStatus: 200, noRetry: true, rejectRedirect: true };
-const path = '/api/v1/auth/webauthn';
 const token = (subject = user, session = sid, iat = 1) =>
   'fixture.' +
   Buffer.from(JSON.stringify({ sub: subject, sid: session, iat })).toString('base64url') +
@@ -81,7 +80,10 @@ describe('passkey session and options binding', () => {
     expect(await beginPasskeyEnrolment(user, binding)).toMatchObject({ ok: true, options });
     expect(mocks.api.mock.calls).toEqual([
       ['/api/v1/users/me', { ...exact, boundedJsonBytes: 65536 }],
-      [path + '/registration/options', { ...exact, method: 'POST', boundedJsonBytes: 65536 }],
+      [
+        '/api/v1/auth/webauthn/registration/options',
+        { ...exact, method: 'POST', boundedJsonBytes: 65536 },
+      ],
     ]);
     mocks.api.mockReset();
     mocks.token.mockResolvedValue(token(user, other));
@@ -116,7 +118,7 @@ describe('exact enrollment and removal', () => {
       ok: true,
       credentialId,
     });
-    expect(mocks.api).toHaveBeenNthCalledWith(2, path + '/registration', {
+    expect(mocks.api).toHaveBeenNthCalledWith(2, '/api/v1/auth/webauthn/registration', {
       ...exact,
       expectedStatus: 201,
       method: 'POST',
@@ -167,11 +169,15 @@ describe('exact enrollment and removal', () => {
   it('requires exact 204 for removal and only explicit step-up may retry', async () => {
     mocks.api.mockResolvedValueOnce(own).mockResolvedValueOnce(undefined);
     expect(await removePasskey(user, binding, credentialId)).toEqual({ ok: true });
-    expect(mocks.api).toHaveBeenNthCalledWith(2, path + '/credentials/' + credentialId, {
-      ...exact,
-      expectedStatus: 204,
-      method: 'DELETE',
-    });
+    expect(mocks.api).toHaveBeenNthCalledWith(
+      2,
+      `/api/v1/auth/webauthn/credentials/${credentialId}`,
+      {
+        ...exact,
+        expectedStatus: 204,
+        method: 'DELETE',
+      },
+    );
     mocks.api
       .mockReset()
       .mockResolvedValueOnce(own)

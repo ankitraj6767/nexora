@@ -18,7 +18,6 @@ export type FinishPasskeyResult = ActionResult & { credentialId?: string };
 const exact = { expectedStatus: 200, noRetry: true, rejectRedirect: true } as const;
 const stale = { ok: false, code: 'PASSKEY_OWNER_STALE' } as const;
 const invalid = { ok: false, code: 'PASSKEY_INVALID_INPUT' } as const;
-const path = '/api/v1/auth/webauthn';
 
 async function ownHandle(userId: string, binding: string): Promise<string | null> {
   if (
@@ -79,7 +78,7 @@ export async function beginPasskeyEnrolment(
   if (!('handle' in owner)) return owner;
   try {
     const options = ownRegistrationOptions(
-      await api<unknown>(path + '/registration/options', {
+      await api<unknown>('/api/v1/auth/webauthn/registration/options', {
         ...exact,
         method: 'POST',
         boundedJsonBytes: 65536,
@@ -111,7 +110,7 @@ export async function finishPasskeyEnrolment(
   const expectedLabel = label.trim() || null;
   try {
     const receipt = readPasskeyReceipt(
-      await api<unknown>(path + '/registration', {
+      await api<unknown>('/api/v1/auth/webauthn/registration', {
         ...exact,
         expectedStatus: 201,
         method: 'POST',
@@ -136,7 +135,7 @@ export async function removePasskey(
   const owner = await checkedOwner(userId, binding);
   if (!('handle' in owner)) return owner;
   try {
-    await api<void>(path + '/credentials/' + encodeURIComponent(credentialId), {
+    await api<void>(`/api/v1/auth/webauthn/credentials/${encodeURIComponent(credentialId)}`, {
       ...exact,
       expectedStatus: 204,
       method: 'DELETE',
