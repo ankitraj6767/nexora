@@ -189,6 +189,27 @@ The dated follow-ups below record V1085 and V1086 separately.
   known badge and clear retry behavior under that condition; this is not an invitation
   limit or a claim that large inboxes always return a complete count.
 
+### Bookmark compatibility gate for the manual rollout
+
+- **26 December 2026 (IST).** The existing `PUT /api/v1/posts/{postId}/bookmark`
+  request supports the additive, optional boolean `preserveExisting`.
+  With `true` and an omitted or null collection, the compatible backend keeps an
+  existing own bookmark's collection and saved time; if absent, it creates a
+  bookmark in the default collection. With `false` or absent, the legacy behavior
+  for an intentional collection move is unchanged. The existing success response
+  and `DELETE` contract are unchanged. The workstreams reported 21/21 targeted
+  backend tests, 51/51 targeted web tests and the generated contract check passed
+  on synthetic inputs; hosted integrated verification remains a separate gate.
+- **Backend first:** before enabling or serving clients that rely on preservation,
+  verify every API replica runs the compatible request handling. An older backend
+  may ignore the optional field and perform the legacy collection move. Do not
+  fall back to a legacy request when preservation was requested. During the
+  authorized manual staging check, verify an existing nondefault bookmark retains
+  its collection and saved time, an absent bookmark becomes a default save, and a
+  deliberate legacy move still works. Do not infer these results from a successful
+  HTTP status alone. This is a compatibility sequence, not a production migration
+  or deployment performed by the coding workstream.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,
