@@ -242,13 +242,8 @@ public class GraphController {
                     "Mute for between 1 and 3650 days, or leave it open-ended.");
         }
         var actor = CurrentPrincipal.require();
-        String stored = writes.muteKeyword(actor, request.keyword(), request.scope(),
-                request.days() == null ? null : Duration.ofDays(request.days()));
-        return writes.mutedKeywords(actor).stream()
-                .filter(k -> k.keyword().equals(stored))
-                .findFirst()
-                .map(MutedKeywordView::of)
-                .orElseThrow();
+        return MutedKeywordView.of(writes.muteKeyword(actor, request.keyword(), request.scope(),
+                request.days() == null ? null : Duration.ofDays(request.days())));
     }
 
     /** Unmutes a keyword. {@code keyword} is a query parameter because a phrase or hashtag is awkward in a path. */

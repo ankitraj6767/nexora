@@ -167,8 +167,10 @@ class GraphCounterMaintenanceTest {
     @Test
     @DisplayName("a keyword mute is stored normalised, replaces an existing one, publishes nothing, and is capped")
     void keywordMutes() {
+        when(accounts.lockStateForSecurityChange(me)).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
         when(mutes.countActiveKeywords(eq(me), any())).thenReturn(0L);
-        assertThat(writes.muteKeyword(principal(me), "  Café ", MuteEntity.Scope.ALL, null)).isEqualTo("cafe");
+        assertThat(writes.muteKeyword(principal(me), "  Café ", MuteEntity.Scope.ALL, null))
+                .isEqualTo(new RelationshipWriteService.MutedKeyword("cafe", MuteEntity.Scope.ALL, null, NOW));
         verify(mutes).deleteKeywordMute(me, "cafe");
         verify(mutes).save(any(MuteEntity.class));
         verify(events, never()).publish(any());

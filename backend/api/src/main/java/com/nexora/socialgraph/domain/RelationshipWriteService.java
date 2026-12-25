@@ -496,11 +496,11 @@ public class RelationshipWriteService {
      * <p>Publishes nothing. A keyword is user-authored text, and no event may carry it
      * ({@code EventPayloadPiiTest}); the consumers read the current list through {@code MutedKeywords}.
      *
-     * @return the stored form
+     * @return the exact committed keyword receipt
      * @throws NexoraException {@code VALIDATION_FAILED} for an empty, over-long or over-cap keyword
      */
     @Transactional
-    public String muteKeyword(NexoraPrincipal actor, String keyword, MuteEntity.Scope scope, Duration duration) {
+    public MutedKeyword muteKeyword(NexoraPrincipal actor, String keyword, MuteEntity.Scope scope, Duration duration) {
         String stored = MutedKeywordMatcher.normalise(keyword);
         if (stored == null) {
             throw NexoraException.validation("keyword", "REQUIRED",
@@ -510,8 +510,13 @@ public class RelationshipWriteService {
             throw NexoraException.validation("keyword", "TOO_LONG",
                     "Muted words can be up to %d characters.".formatted(MutedKeywordMatcher.MAX_KEYWORD_LENGTH));
         }
-        Instant now = clock.instant();
+        // Serialize the canonical replacement and active count with every own keyword mutation.
+        // The unique index handles equal words, not the cardinality of different active words.
+        lockKeywordOwner(actor);
+        // Match PostgreSQL's timestamp precision for the write receipt without another read transaction.
+        Instant now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         Instant expiresAt = duration == null ? null : now.plus(duration);
+        MuteEntity.Scope effectiveScope = scope == null ? MuteEntity.Scope.ALL : scope;
 
         // Replace, so muting an existing word again changes its scope or expiry rather than conflicting.
         mutes.deleteKeywordMute(actor.userId(), stored);
@@ -520,24 +525,35 @@ public class RelationshipWriteService {
                     "You can mute up to %d words.".formatted(MutedKeywordMatcher.MAX_KEYWORDS));
         }
         mutes.save(MuteEntity.ofKeyword(Uuid7.generate(), actor.userId(), stored,
-                scope == null ? MuteEntity.Scope.ALL : scope, expiresAt, now));
-        log.debug("{} muted a keyword (scope={}, until={})", actor.userId(), scope, expiresAt);
-        return stored;
+                effectiveScope, expiresAt, now));
+        log.debug("{} muted a keyword (scope={}, until={})", actor.userId(), effectiveScope, expiresAt);
+        return new MutedKeyword(stored, effectiveScope, expiresAt, now);
     }
 
     @Transactional
     public void unmuteKeyword(NexoraPrincipal actor, String keyword) {
         String stored = MutedKeywordMatcher.normalise(keyword);
         if (stored != null) {
+            lockKeywordOwner(actor);
             mutes.deleteKeywordMute(actor.userId(), stored);
+        }
+    }
+
+    private void lockKeywordOwner(NexoraPrincipal actor) {
+        var state = accounts.lockStateForSecurityChange(actor.userId())
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        if (!state.canAuthenticate()) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
+        if (!state.canWrite()) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
         }
     }
 
     /** The caller's own active keyword mutes, newest first. */
     @Transactional(readOnly = true)
     public List<MutedKeyword> mutedKeywords(NexoraPrincipal actor) {
-        return mutes.findActiveByMuter(actor.userId(), clock.instant()).stream()
-                .filter(m -> m.getKeyword() != null)
+        return mutes.findActiveKeywordMutes(actor.userId(), clock.instant()).stream()
                 .map(m -> new MutedKeyword(m.getKeyword(), MuteEntity.Scope.valueOf(m.getScope()),
                         m.getExpiresAt(), m.getCreatedAt()))
                 .toList();

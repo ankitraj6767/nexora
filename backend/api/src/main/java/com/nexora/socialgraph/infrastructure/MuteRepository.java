@@ -34,10 +34,11 @@ public interface MuteRepository extends JpaRepository<MuteEntity, UUID> {
     @Query("""
             SELECT m FROM MuteEntity m
              WHERE m.muterId = :muterId
+               AND m.keyword IS NOT NULL
                AND (m.expiresAt IS NULL OR m.expiresAt > :now)
-             ORDER BY m.createdAt DESC
+             ORDER BY m.createdAt DESC, m.id DESC
             """)
-    List<MuteEntity> findActiveByMuter(@Param("muterId") UUID muterId, @Param("now") Instant now);
+    List<MuteEntity> findActiveKeywordMutes(@Param("muterId") UUID muterId, @Param("now") Instant now);
 
     /** Active keyword mutes, for the content filter. */
     @Query("""
