@@ -69,13 +69,13 @@ export default async function ProfilePage() {
         <ProfileImageSlot
           slot="avatar"
           currentUrl={avatar?.url}
-          hasImage={Boolean(me.avatarMediaId)}
+          initialAssetId={me.avatarMediaId ?? null}
           processing={Boolean(me.avatarMediaId) && me.avatar?.status !== 'READY'}
         />
         <ProfileImageSlot
           slot="cover"
           currentUrl={cover?.url}
-          hasImage={Boolean(me.coverMediaId)}
+          initialAssetId={me.coverMediaId ?? null}
           processing={Boolean(me.coverMediaId) && me.cover?.status !== 'READY'}
         />
       </div>

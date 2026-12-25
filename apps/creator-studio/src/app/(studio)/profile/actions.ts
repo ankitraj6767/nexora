@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import {
   TEXT_FIELDS,
@@ -12,7 +11,16 @@ import {
   type TextValues,
   type ProfileText,
 } from './profile-text-receipt';
-import type { MediaView, UploadTicket } from '@/lib/types';
+import { isUuid } from '../content/post-receipt';
+import { checkedTicket, type LibraryTicket } from '../library/upload-receipt';
+import {
+  imageAsset,
+  ownProfileImage,
+  validSlot,
+  type ImageSlot,
+  type ImageAsset,
+  type ProfileImage,
+} from './profile-image-receipt';
 
 /**
  * Profile writes: the text fields through `PATCH /users/me/profile`, and the avatar and cover through the ordinary
@@ -106,84 +114,151 @@ export async function updateProfile(
   };
 }
 
-export interface ActionOutcome {
-  ok: boolean;
+export interface ImageActionOutcome {
   error?: string;
+  check?: true;
+  image?: ProfileImage;
 }
-
-/** Step one of an upload: a presigned ticket for exactly this type and size. */
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export async function requestImageTicket(
   contentType: string,
   byteSize: number,
-): Promise<
-  ActionOutcome & { ticket?: Pick<UploadTicket, 'assetId' | 'url' | 'method' | 'headers'> }
-> {
-  if (!Number.isFinite(byteSize) || byteSize <= 0) {
-    return { ok: false, error: 'That file is empty.' };
-  }
+): Promise<{ ticket?: LibraryTicket; error?: string }> {
+  if (!IMAGE_TYPES.includes(contentType) || !Number.isSafeInteger(byteSize) || byteSize <= 0)
+    return { error: 'Choose a nonempty JPEG, PNG or WebP image.' };
   try {
-    const ticket = await api<UploadTicket>('/api/v1/media/tickets', {
-      method: 'POST',
-      body: { contentType, byteSize },
-    });
-    return {
-      ok: true,
-      ticket: {
-        assetId: ticket.assetId,
-        url: ticket.url,
-        method: ticket.method,
-        headers: ticket.headers,
-      },
-    };
+    const ticket = checkedTicket(
+      await api<unknown>('/api/v1/media/tickets', {
+        method: 'POST',
+        body: { contentType, byteSize },
+        expectedStatus: 201,
+      }),
+    );
+    return ticket
+      ? { ticket }
+      : { error: 'The upload ticket could not be verified. No file was sent.' };
   } catch (error) {
     return {
-      ok: false,
-      error: error instanceof ApiError ? error.readable : 'We could not start that upload.',
-    };
-  }
-}
-
-/**
- * Step three: confirm the upload and attach it as the avatar or cover. The previous image is replaced only now, so
- * a failed upload never leaves somebody without one.
- */
-export async function attachProfileImage(
-  slot: 'avatar' | 'cover',
-  assetId: string,
-): Promise<ActionOutcome> {
-  try {
-    await api<MediaView>(`/api/v1/media/${encodeURIComponent(assetId)}/complete`, {
-      method: 'POST',
-    });
-    await api('/api/v1/users/me/profile', {
-      method: 'PATCH',
-      body: slot === 'avatar' ? { avatarMediaId: assetId } : { coverMediaId: assetId },
-    });
-  } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof ApiError ? error.readable : 'We could not use that image. Try again.',
-    };
-  }
-  revalidatePath('/profile');
-  revalidatePath('/library');
-  return { ok: true };
-}
-
-export async function removeProfileImage(slot: 'avatar' | 'cover'): Promise<ActionOutcome> {
-  try {
-    await api('/api/v1/users/me/profile', {
-      method: 'PATCH',
-      body: slot === 'avatar' ? { clearAvatar: true } : { clearCover: true },
-    });
-  } catch (error) {
-    return {
-      ok: false,
       error:
-        error instanceof ApiError ? error.readable : 'We could not remove that image. Try again.',
+        error instanceof ApiError
+          ? error.readable
+          : 'The upload service is unavailable. No file was sent.',
     };
   }
-  revalidatePath('/profile');
-  revalidatePath('/library');
-  return { ok: true };
+}
+async function assetReceipt(
+  assetId: string,
+  complete: boolean,
+): Promise<{ asset?: ImageAsset; error?: string }> {
+  if (!isUuid(assetId)) return { error: 'That image could not be identified.' };
+  try {
+    const raw = await api<unknown>(`/api/v1/media/${assetId}${complete ? '/complete' : ''}`, {
+      method: complete ? 'POST' : 'GET',
+      cache: 'no-store',
+      expectedStatus: 200,
+    });
+    const asset = imageAsset(raw, assetId);
+    return asset
+      ? { asset }
+      : { error: 'The image upload could not be verified. The old image has not been changed.' };
+  } catch (error) {
+    return {
+      error:
+        error instanceof ApiError
+          ? error.readable
+          : 'The upload could not be confirmed. Check its status before retrying.',
+    };
+  }
+}
+export async function completeProfileImage(assetId: string) {
+  return assetReceipt(assetId, true);
+}
+export async function readProfileImageAsset(assetId: string) {
+  return assetReceipt(assetId, false);
+}
+export async function readProfileImage(slot: ImageSlot): Promise<ImageActionOutcome> {
+  if (!validSlot(slot)) return { error: 'Invalid image slot.' };
+  try {
+    const image = ownProfileImage(await api<unknown>('/api/v1/users/me', READ), slot);
+    if (image) return { image };
+  } catch {
+    /* no unverified image */
+  }
+  return { error: 'Your current profile image could not be confirmed.' };
+}
+const imageUnknown: ImageActionOutcome = {
+  error:
+    'The profile image change could not be confirmed. Check your current profile image before retrying.',
+  check: true,
+};
+async function changeImage(
+  slot: ImageSlot,
+  expectedId: string | null,
+  newId: string | null,
+): Promise<ImageActionOutcome> {
+  if (
+    !validSlot(slot) ||
+    (expectedId !== null && !isUuid(expectedId)) ||
+    (newId !== null && !isUuid(newId))
+  )
+    return { error: 'Invalid image selection.' };
+  const current = await readProfileImage(slot);
+  if (!current.image)
+    return { error: 'Your current profile image could not be checked. No change was attempted.' };
+  if (current.image.assetId !== expectedId)
+    return {
+      error: 'The profile image changed since this page was opened. No change was attempted.',
+      check: true,
+    };
+  if (newId !== null) {
+    const result = await readProfileImageAsset(newId);
+    if (result.asset?.status !== 'READY')
+      return {
+        error: 'The new image is not confirmed ready. Your existing image has not been changed.',
+      };
+  }
+  if (newId === current.image.assetId) return { image: current.image };
+  const body =
+    newId === null
+      ? slot === 'avatar'
+        ? { clearAvatar: true }
+        : { clearCover: true }
+      : slot === 'avatar'
+        ? { avatarMediaId: newId }
+        : { coverMediaId: newId };
+  try {
+    const image = ownProfileImage(
+      await api<unknown>('/api/v1/users/me/profile', {
+        method: 'PATCH',
+        body,
+        expectedStatus: 200,
+      }),
+      slot,
+    );
+    return image?.userId === current.image.userId &&
+      image.assetId === newId &&
+      (newId === null || (image.status === 'READY' && image.kind === 'IMAGE'))
+      ? { image }
+      : imageUnknown;
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    )
+      return { error: error.readable };
+    return imageUnknown;
+  }
+}
+export async function attachProfileImage(
+  slot: ImageSlot,
+  assetId: string,
+  expectedId: string | null,
+) {
+  if (!isUuid(assetId)) return { error: 'Invalid image selection.' };
+  return changeImage(slot, expectedId, assetId);
+}
+export async function removeProfileImage(slot: ImageSlot, expectedId: string | null) {
+  return changeImage(slot, expectedId, null);
 }
