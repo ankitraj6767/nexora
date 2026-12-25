@@ -99,6 +99,7 @@ class EmailRecoveryDeletionPrerequisiteTest {
         // The exact persisted state of a new verified-email OAuth-only account.
         when(accounts.findByVerifiedEmail(EMAIL)).thenReturn(Optional.of(ACCOUNT));
         when(accounts.findById(OWNER)).thenReturn(Optional.of(ACCOUNT));
+        when(accounts.lockStateForSecurityChange(OWNER)).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
         when(accounts.primaryEmailAddress(OWNER)).thenReturn(Optional.of(EMAIL));
         when(credentials.findById(OWNER)).thenReturn(Optional.empty());
         assertCode(ErrorCode.INVALID_CREDENTIALS,
@@ -120,6 +121,10 @@ class EmailRecoveryDeletionPrerequisiteTest {
         byte[] hash = Hashing.sha256(transientToken);
         when(resets.findByTokenHash(argThat(candidate -> candidate != null && MessageDigest.isEqual(hash, candidate))))
                 .thenReturn(Optional.of(reset));
+        when(resets.claimUsable(reset.getId(), NOW)).thenAnswer(invocation -> {
+            reset.consume(NOW); // mock the database's conditional update for this fixture
+            return 1;
+        });
 
         assertCode(ErrorCode.TOKEN_INVALID, () -> recovery.confirmReset("unrelated-fixture-token", NEW_PASSWORD));
         verifyNoInteractions(tokens);

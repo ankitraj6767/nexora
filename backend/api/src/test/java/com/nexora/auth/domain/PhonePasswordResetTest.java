@@ -75,6 +75,7 @@ class PhonePasswordResetTest {
         when(hasher.currentParams()).thenReturn("argon2id");
         when(breach.check(anyString())).thenReturn(BreachedPasswordCheck.Result.CHECKED);
         when(accounts.primaryEmailAddress(USER)).thenReturn(Optional.empty());
+        when(accounts.lockStateForSecurityChange(USER)).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
     }
 
     @Test
@@ -126,6 +127,7 @@ class PhonePasswordResetTest {
         verify(credentials).save(saved.capture());
         assertThat(saved.getValue().getUserId()).isEqualTo(USER);
         verify(resets).invalidateOutstanding(USER, NOW);
+        verify(otp).invalidateAccountRecovery(USER, NOW);
         verify(tokenIssuer).revokeAllSessions(USER, null, "PASSWORD_RESET");
         verify(events).publish(any(SecurityEvents.AccountSecurityChanged.class));
     }
@@ -140,6 +142,7 @@ class PhonePasswordResetTest {
                 Uuid7.generate(), "other", "Other", NexoraPrincipal.AccountState.ACTIVE,
                 NexoraPrincipal.AgeBand.ADULT_18_PLUS, "en", "UTC", "ROW", null, false, false);
         when(accounts.findByVerifiedPhone(any())).thenReturn(Optional.of(someoneElse));
+        when(accounts.lockStateForSecurityChange(someoneElse.userId())).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
 
         assertThatThrownBy(() -> passwords.confirmPhoneReset(NUMBER, "654321", "a new long passphrase", CLIENT))
                 .isInstanceOfSatisfying(NexoraException.class,

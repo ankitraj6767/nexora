@@ -151,6 +151,12 @@ public class OtpService {
                 .isPresent();
     }
 
+    /** Invalidates only this account's recovery proofs, in the same security-change transaction. */
+    @Transactional
+    public void invalidateAccountRecovery(UUID userId, Instant now) {
+        challenges.invalidateAccountRecovery(userId, now);
+    }
+
     private byte[] hashDestination(String destination) {
         return Hashing.hmacSha256(pepper, destination.strip().toLowerCase(java.util.Locale.ROOT));
     }

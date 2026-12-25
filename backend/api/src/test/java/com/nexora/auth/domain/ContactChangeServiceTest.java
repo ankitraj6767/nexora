@@ -53,6 +53,7 @@ class ContactChangeServiceTest {
     private static final String NEW = "priya.new@example.org";
 
     private final OtpService otp = Mockito.mock(OtpService.class);
+    private final com.nexora.auth.infrastructure.PasswordResetRepository resets = Mockito.mock(com.nexora.auth.infrastructure.PasswordResetRepository.class);
     private final AccountDirectory accounts = Mockito.mock(AccountDirectory.class);
     private final AuthMailer mailer = Mockito.mock(AuthMailer.class);
     private final SessionService sessions = Mockito.mock(SessionService.class);
@@ -70,7 +71,7 @@ class ContactChangeServiceTest {
 
     private final ContactChangeService service = new ContactChangeService(
             otp, accounts, mailer, sessions, rateLimiter, events,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC), resets);
 
     private static ClientContext client() {
         return new ClientContext("web", "1.0.0", "device-1", "203.0.113.4", "ua", null);
@@ -89,6 +90,7 @@ class ContactChangeServiceTest {
     @BeforeEach
     void setUp() {
         when(accounts.primaryEmailAddress(USER)).thenReturn(Optional.of(CURRENT));
+        when(accounts.lockStateForSecurityChange(USER)).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
         when(accounts.lastCompletedContactChange(USER, "EMAIL")).thenReturn(Optional.empty());
         when(accounts.isCurrentPrimaryEmail(eq(USER), anyString())).thenReturn(false);
         when(accounts.isEmailTakenByVerifiedAccount(anyString())).thenReturn(false);
@@ -284,6 +286,8 @@ class ContactChangeServiceTest {
                     service.confirmEmailChange(principal(), changeId, NEW, "123456", client());
 
             verify(accounts).completePrimaryEmailChange(USER, changeId, NEW, NOW);
+            verify(resets).invalidateOutstanding(USER, NOW);
+            verify(otp).invalidateAccountRecovery(USER, NOW);
             assertThat(done.otherSessionsEnded()).isEqualTo(3);
         }
 

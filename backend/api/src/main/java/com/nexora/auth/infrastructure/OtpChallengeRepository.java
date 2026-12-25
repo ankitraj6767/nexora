@@ -49,6 +49,15 @@ public interface OtpChallengeRepository extends JpaRepository<OtpChallengeEntity
                   @Param("purpose") String purpose,
                   @Param("now") Instant now);
 
+    /** Revoke pending account-recovery codes when the account's security credentials change. */
+    @Modifying
+    @Query("""
+            UPDATE OtpChallengeEntity c SET c.consumedAt = :now
+             WHERE c.userId = :userId AND c.purpose = 'ACCOUNT_RECOVERY'
+               AND c.consumedAt IS NULL
+            """)
+    int invalidateAccountRecovery(@Param("userId") UUID userId, @Param("now") Instant now);
+
     /**
      * Charges one guess.
      *

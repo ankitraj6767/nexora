@@ -663,6 +663,12 @@ public class AccountDirectoryService implements AccountDirectory {
     }
 
     @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Optional<NexoraPrincipal.AccountState> lockStateForSecurityChange(UUID userId) {
+        return users.lockStateForSecurityChange(userId).map(NexoraPrincipal.AccountState::valueOf);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Optional<Instant> createdAt(UUID userId) {
         return users.findById(userId).map(UserEntity::getCreatedAt);

@@ -60,6 +60,13 @@ public interface AccountDirectory {
     Optional<Account> findById(UUID userId);
 
     /**
+     * Locks the account row for a recovery or credential/contact change in the caller's transaction
+     * and returns its current state from the primary. Do not use on a read-only request. The scalar
+     * state is authoritative even if a preceding lookup loaded a now-stale managed account.
+     */
+    Optional<NexoraPrincipal.AccountState> lockStateForSecurityChange(UUID userId);
+
+    /**
      * When the account was created. For tenure-based decisions (risk scoring's trust levels) only; deliberately
      * not on {@link Account}, which is rendered to many surfaces that have no business showing account age.
      */

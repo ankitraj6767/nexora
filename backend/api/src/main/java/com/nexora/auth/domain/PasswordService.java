@@ -110,6 +110,9 @@ public class PasswordService {
      */
     @Transactional
     public int changePassword(NexoraPrincipal actor, String currentPassword, String newPassword) {
+        if (!lockRecoverable(actor.userId())) {
+            throw new NexoraException(ErrorCode.INVALID_CREDENTIALS);
+        }
         Instant now = clock.instant();
 
         CredentialEntity credential = credentials.findById(actor.userId())
@@ -136,7 +139,7 @@ public class PasswordService {
         recordBreachCheck(credential, breach, now);
         credentials.save(credential);
 
-        resets.invalidateOutstanding(actor.userId(), now);
+        invalidateRecoveryProofs(actor.userId(), now);
         int endedSessions = tokenIssuer.revokeAllSessions(
                 actor.userId(), actor.sessionId(), "PASSWORD_CHANGED");
 
@@ -166,20 +169,20 @@ public class PasswordService {
                 RateLimiter.Bucket.of(RateLimitPolicy.PASSWORD_RESET,
                         RateLimiter.ipKey(client.ipAddress()))));
 
-        Instant now = clock.instant();
         Optional<AccountDirectory.Account> account = accounts.findByVerifiedEmail(email);
-
         if (account.isEmpty()) {
             log.debug("Password reset requested for an unknown address; nothing sent");
             return;
         }
-        if (!account.get().state().canAuthenticate()) {
-            // A banned or deleted account has nothing to reset into.
-            log.debug("Password reset requested for a non-authenticable account; nothing sent");
+        UUID userId = account.get().userId();
+        // A concurrent credential/contact change cannot leave a newly issued proof for an old
+        // verified address: acquire the identity-owned security lock, then resolve the address again.
+        if (!lockRecoverable(userId) || accounts.findByVerifiedEmail(email)
+                .filter(found -> found.userId().equals(userId)).isEmpty()) {
+            log.debug("Password reset requested for a non-current or non-authenticable account; nothing sent");
             return;
         }
-
-        UUID userId = account.get().userId();
+        Instant now = clock.instant();
 
         // Only the newest link works. Otherwise every "resend" adds another live way in.
         resets.invalidateOutstanding(userId, now);
@@ -221,13 +224,27 @@ public class PasswordService {
             throw new NexoraException(ErrorCode.TOKEN_EXPIRED);
         }
 
-        AccountDirectory.Account account = accounts.findById(reset.getUserId())
+        UUID userId = reset.getUserId();
+        if (!lockRecoverable(userId)) {
+            throw new NexoraException(ErrorCode.TOKEN_INVALID);
+        }
+        AccountDirectory.Account account = accounts.findById(userId)
                 .orElseThrow(() -> new NexoraException(ErrorCode.TOKEN_INVALID));
-
-        // Consumed before the password is applied; a refused password rolls the whole transaction back, so the link
-        // still works for the corrected retry.
-        reset.consume(now);
-        resets.save(reset);
+        // Also protects links created before this invalidation rule was deployed.
+        if (accounts.lastCompletedContactChange(userId, "EMAIL")
+                .filter(changed -> changed.isAfter(reset.getCreatedAt())).isPresent()) {
+            throw new NexoraException(ErrorCode.TOKEN_INVALID);
+        }
+        now = clock.instant();
+        if (!reset.getExpiresAt().isAfter(now)) {
+            throw new NexoraException(ErrorCode.TOKEN_EXPIRED);
+        }
+        // The token may have been consumed/superseded while this transaction awaited the owner
+        // lock. The conditional claim sees the database, not the entity loaded before the wait.
+        // It commits with the password; a refused policy rolls the claim back for a corrected retry.
+        if (resets.claimUsable(reset.getId(), now) != 1) {
+            throw new NexoraException(ErrorCode.TOKEN_INVALID);
+        }
 
         applyReset(account, newPassword, now);
     }
@@ -258,8 +275,7 @@ public class PasswordService {
                         RateLimiter.ipKey(client.ipAddress()))));
         smsGate.meterSend(phone, client, null);
 
-        Optional<AccountDirectory.Account> account = accounts.findByVerifiedPhone(phone)
-                .filter(found -> found.state().canAuthenticate());
+        Optional<AccountDirectory.Account> account = lockCurrentPhoneAccount(phone);
 
         OtpService.IssuedCode code = otp.issue(account.map(AccountDirectory.Account::userId).orElse(null),
                 OtpChallengeEntity.Purpose.ACCOUNT_RECOVERY, OtpChallengeEntity.Channel.SMS, phone.e164(),
@@ -286,11 +302,16 @@ public class PasswordService {
         PhoneNumber phone = PhoneNumber.parse(rawPhone, "phone");
         smsGate.meterVerify(phone, client);
 
+        // Serialize this account's recovery proof with password/email changes before the OTP
+        // ledger consumes it. The unknown-number path still verifies and returns the same code error.
+        Optional<AccountDirectory.Account> locked = lockCurrentPhoneAccount(phone);
         OtpChallengeEntity challenge = otp.verify(OtpChallengeEntity.Purpose.ACCOUNT_RECOVERY, phone.e164(), code);
         UUID userId = challenge.getUserId();
-        AccountDirectory.Account account = userId == null ? null : accounts.findByVerifiedPhone(phone)
+        AccountDirectory.Account account = userId == null ? null : locked
                 // The number may have moved to another account between the text and the reset.
                 .filter(found -> found.userId().equals(userId))
+                .flatMap(owner -> accounts.findByVerifiedPhone(phone)
+                        .filter(current -> current.userId().equals(owner.userId())))
                 .orElse(null);
         if (account == null) {
             throw new NexoraException(ErrorCode.OTP_INVALID);
@@ -319,7 +340,7 @@ public class PasswordService {
         recordBreachCheck(credential, breach, now);
         credentials.save(credential);
 
-        resets.invalidateOutstanding(userId, now);
+        invalidateRecoveryProofs(userId, now);
 
         int ended = tokenIssuer.revokeAllSessions(userId, null, "PASSWORD_RESET");
 
@@ -330,6 +351,24 @@ public class PasswordService {
                 userId, SecurityEvents.Kind.PASSWORD_RESET, ended, now));
 
         log.info("Password reset completed for {}; {} session(s) ended", userId, ended);
+    }
+
+    private boolean lockRecoverable(UUID userId) {
+        return accounts.lockStateForSecurityChange(userId)
+                .filter(NexoraPrincipal.AccountState::canAuthenticate).isPresent();
+    }
+
+    private Optional<AccountDirectory.Account> lockCurrentPhoneAccount(PhoneNumber phone) {
+        Optional<AccountDirectory.Account> found = accounts.findByVerifiedPhone(phone);
+        if (found.isEmpty()) return Optional.empty();
+        UUID owner = found.get().userId();
+        if (!lockRecoverable(owner)) return Optional.empty();
+        return accounts.findByVerifiedPhone(phone).filter(current -> current.userId().equals(owner));
+    }
+
+    private void invalidateRecoveryProofs(UUID userId, Instant now) {
+        resets.invalidateOutstanding(userId, now);
+        otp.invalidateAccountRecovery(userId, now);
     }
 
     /**

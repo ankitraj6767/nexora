@@ -21,6 +21,10 @@ public interface UserRepository extends JpaRepository<UserEntity, UUID> {
     @Query("SELECT u FROM UserEntity u WHERE u.id = :id")
     Optional<UserEntity> findByIdForUpdate(@Param("id") UUID id);
 
+    /** Account security lifecycle lock; return the actual scalar state, not a cached managed entity. */
+    @Query(value = "SELECT state FROM identity_user WHERE id = :id FOR UPDATE", nativeQuery = true)
+    Optional<String> lockStateForSecurityChange(@Param("id") UUID id);
+
     Optional<UserEntity> findByHandle(String handle);
 
     /**

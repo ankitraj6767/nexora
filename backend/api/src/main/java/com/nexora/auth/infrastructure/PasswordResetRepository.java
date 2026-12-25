@@ -16,6 +16,14 @@ public interface PasswordResetRepository extends JpaRepository<PasswordResetEnti
 
     Optional<PasswordResetEntity> findByTokenHash(byte[] tokenHash);
 
+    /** Single-use claim in the password-write transaction; policy rejection rolls it back. */
+    @Modifying
+    @Query("""
+            UPDATE PasswordResetEntity r SET r.usedAt = :now
+             WHERE r.id = :id AND r.usedAt IS NULL AND r.expiresAt > :now
+            """)
+    int claimUsable(@Param("id") UUID id, @Param("now") Instant now);
+
     /**
      * Invalidates outstanding tokens for an account.
      *

@@ -1,6 +1,7 @@
 package com.nexora.auth.domain;
 
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.auth.infrastructure.PasswordResetRepository;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
@@ -82,6 +83,7 @@ public class ContactChangeService {
     private static final String CHANNEL_EMAIL = "EMAIL";
 
     private final OtpService otp;
+    private final PasswordResetRepository resets;
     private final AccountDirectory accounts;
     private final AuthMailer mailer;
     private final SessionService sessions;
@@ -95,8 +97,9 @@ public class ContactChangeService {
                                 SessionService sessions,
                                 RateLimiter rateLimiter,
                                 com.nexora.platform.event.DomainEventPublisher events,
-                                Clock clock) {
+                                Clock clock, PasswordResetRepository resets) {
         this.otp = otp;
+        this.resets = resets;
         this.accounts = accounts;
         this.mailer = mailer;
         this.sessions = sessions;
@@ -188,6 +191,11 @@ public class ContactChangeService {
                 RateLimiter.Bucket.of(RateLimitPolicy.OTP_VERIFY, RateLimiter.accountKey(userId.toString())),
                 RateLimiter.Bucket.of(RateLimitPolicy.OTP_VERIFY, RateLimiter.ipKey(client.ipAddress()))));
 
+        if (accounts.lockStateForSecurityChange(userId)
+                .filter(NexoraPrincipal.AccountState::canWrite).isEmpty()) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+        now = clock.instant();
         requireOutsideCoolingPeriod(userId, now);
 
         OtpChallengeEntity challenge = otp.verify(
@@ -204,6 +212,10 @@ public class ContactChangeService {
 
         String previousAddress =
                 accounts.completePrimaryEmailChange(userId, changeId, newAddress, now);
+        // A recovery proof issued before a recovery-channel change cannot remain valid. These
+        // revocations commit with the address swap, and issuance/redemption takes the same owner lock.
+        resets.invalidateOutstanding(userId, now);
+        otp.invalidateAccountRecovery(userId, now);
 
         // Same reasoning as a password change: if this was an attacker, the owner keeps a session; if it was
         // the owner, the attacker loses one. `revokeAllOthers` keeps the caller's own session, which is what
