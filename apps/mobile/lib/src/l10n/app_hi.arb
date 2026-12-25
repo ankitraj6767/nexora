@@ -217,6 +217,8 @@
   "messagesTyping": "लिख रहे हैं…",
   "messagesDelivered": "पहुँच गया",
   "messagesRead": "पढ़ लिया",
+  "messagesSendUnconfirmed": "भेजने की पुष्टि नहीं हुई",
+  "messagesReviewConversation": "बातचीत देखें",
   "messagesFailed": "नहीं भेजा गया",
   "messagesUnsend": "भेजना वापस लें",
   "messagesDeleteForMe": "मेरे लिए मिटाएँ",

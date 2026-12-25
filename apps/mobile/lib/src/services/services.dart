@@ -161,7 +161,8 @@ class Services {
     final comments = CommentService(api);
     final reactions = ReactionService(api);
     // Both take the store so the inbox and Activity have something to show offline.
-    final messages = MessageService(api, store, () => session.profileCacheOwner);
+    final messages = MessageService(api, store, () => session.profileCacheOwner,
+        () => session.status == AuthStatus.signedIn && session.isValidated);
     final notifications = NotificationService(api, store, () => session.profileCacheOwner);
     final outbox = Outbox(
       store: store,
@@ -170,6 +171,8 @@ class Services {
       reactions: reactions,
       messages: messages,
       sessionGeneration: () => api.sessionGeneration,
+      messageOwner: () => session.profileCacheOwner,
+      messageCanDispatch: () => session.status == AuthStatus.signedIn && session.isValidated,
     );
     final presence =
         PresenceService(messages: messages, realtime: realtime, heartbeat: presenceHeartbeat);

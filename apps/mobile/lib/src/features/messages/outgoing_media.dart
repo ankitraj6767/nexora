@@ -16,10 +16,8 @@ enum OutgoingStage { uploading, sending, uploadFailed, sendFailed, sent, cancell
 /// Owned by the conversation screen, keyed by the message's `clientId`, and rendered inside the optimistic
 /// bubble — so progress, cancel and retry live where the person is looking rather than in a separate tray.
 ///
-/// **The two failure points retry differently, and that is the reason this is a state machine.** A failed
-/// *upload* has no asset yet and starts over. A failed *send* already has an uploaded asset, and re-sends
-/// that asset with the *same* `clientId`, so a send whose response was lost cannot become two messages and
-/// the bytes are not uploaded twice over a connection that is already struggling.
+/// Failed uploads may retry before message dispatch; failed sends are
+/// ambiguous and never replayed or deleted on an unverified server.
 ///
 /// The message is sent as soon as the asset is uploaded and handed to processing, not when processing
 /// finishes: the server accepts a processing asset, the recipient sees its pending state, and waiting for a
@@ -152,11 +150,25 @@ class OutgoingMedia extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Retries from wherever it failed: the upload if there is no asset, only the send if there is.
+  /// The conversation has already matched an exact own authoritative
+  /// receipt to this immutable asset attempt. Stop waiting for the HTTP
+  /// result (which may have been lost); its later result cannot overwrite it.
+  void confirmFromHistory(Message message) {
+    if ((_stage != OutgoingStage.sending && _stage != OutgoingStage.sendFailed) ||
+        message.clientId != clientId || message.media.length != 1 ||
+        message.media.single.id != _assetId) {
+      return;
+    }
+    _sent = message;
+    _stage = OutgoingStage.sent;
+    _error = null;
+    notifyListeners();
+  }
+
+  /// Retry only an upload that never dispatched a message. A failed send
+  /// may have landed and must be reviewed, not replayed on unknown servers.
   void retry() {
-    if (_stage == OutgoingStage.sendFailed && _assetId != null) {
-      _deliver();
-    } else if (_stage == OutgoingStage.uploadFailed) {
+    if (_stage == OutgoingStage.uploadFailed) {
       _assetId = null;
       start();
     }
@@ -167,7 +179,8 @@ class OutgoingMedia extends ChangeNotifier {
   String? cancel() {
     _upload?.cancel();
     _upload = null;
-    final assetId = _stage == OutgoingStage.sent ? null : _assetId;
+    final assetId = _stage == OutgoingStage.sent || _stage == OutgoingStage.sending ||
+        _stage == OutgoingStage.sendFailed ? null : _assetId;
     _stage = OutgoingStage.cancelled;
     notifyListeners();
     return assetId;

@@ -76,7 +76,7 @@ void main() {
       expect(outgoing.sent?.media.single.id, 'a1');
     });
 
-    test('a failed send retries the send only, with the same asset', () async {
+    test('a failed send cannot replay or delete its potentially referenced asset', () async {
       final media = ScriptedMedia();
       var attempts = 0;
       final outgoing = OutgoingMedia(
@@ -96,8 +96,33 @@ void main() {
 
       outgoing.retry();
       await pumpEventQueue();
-      expect(outgoing.stage, OutgoingStage.sent);
+      expect(outgoing.stage, OutgoingStage.sendFailed);
+      expect(attempts, 1);
+      expect(outgoing.cancel(), isNull);
       expect(media.uploads, hasLength(1), reason: 'the bytes were not uploaded twice');
+    });
+
+    test('exact own history confirmation retires the pending media attempt before its lost receipt', () async {
+      final media = ScriptedMedia();
+      final pending = Completer<Message>();
+      final outgoing = OutgoingMedia(
+        clientId: 'c-1', contentType: 'image/png', bytes: png, media: media,
+        send: (_) => pending.future,
+      )..start();
+      media.uploads.single.add(const UploadProgress(phase: UploadPhase.ready, assetId: 'a1'));
+      await pumpEventQueue();
+      Message receipt(String assetId) => Message.fromJson({
+        'id': 'm-1', 'clientId': 'c-1', 'senderId': 'u-me', 'conversationId': 'c1',
+        'kind': 'IMAGE', 'media': [{'id': assetId, 'kind': 'IMAGE', 'status': 'READY'}],
+      });
+      outgoing.confirmFromHistory(receipt('wrong'));
+      expect(outgoing.stage, OutgoingStage.sending);
+      outgoing.confirmFromHistory(receipt('a1'));
+      expect(outgoing.stage, OutgoingStage.sent);
+      pending.completeError(http.ClientException('lost receipt'));
+      await pumpEventQueue();
+      expect(outgoing.stage, OutgoingStage.sent);
+      expect(outgoing.sent?.media.single.id, 'a1');
     });
 
     test('a failed upload retries the upload; cancel reports the asset to delete', () async {
@@ -170,20 +195,24 @@ void main() {
         ..on('POST', '/api/v1/media/a-new/complete', (_) => {'id': 'a-new', 'kind': 'IMAGE', 'status': 'READY'})
         ..on('POST', '/api/v1/conversations/c1/messages', (request) {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
-          return {
+          return FakeBackend.json({
             'message': {
-              'id': 'm-new',
+              'id': '11111111-1111-4111-8111-111111111111',
               'conversationId': 'c1',
               'senderId': 'u-me',
               'body': body['body'],
               'clientId': body['clientId'],
               'kind': 'IMAGE',
               'sentAt': DateTime.now().toUtc().toIso8601String(),
+              'attachments': [
+                {'id': body['mediaAssetId'], 'kind': 'IMAGE', 'status': 'READY'},
+              ],
               'media': [
                 {'id': body['mediaAssetId'], 'kind': 'IMAGE', 'status': 'READY'},
               ],
             },
-          };
+            'delivered': true,
+          }, 201);
         });
       return harness;
     }

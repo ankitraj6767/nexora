@@ -18,6 +18,7 @@ class Message {
     required this.body,
     required this.sentAt,
     this.recordedSentAt,
+    this.hasReceiptTimestamp = false,
     this.mayDiscloseRecordedTime = false,
     required this.kind,
     this.clientId,
@@ -50,6 +51,7 @@ class Message {
 
   /// The exact server instant, never the local ordering fallback or optimistic clock.
   final DateTime? recordedSentAt;
+  final bool hasReceiptTimestamp;
 
   /// All native visibility flags were present and permitted timing disclosure for this text row.
   final bool mayDiscloseRecordedTime;
@@ -102,6 +104,17 @@ class Message {
 
   bool get isOptimistic => status == MessageStatus.sending || status == MessageStatus.failed;
 
+  /// An own, authoritative message can reconcile only the exact immutable
+  /// attempt. Another participant may legitimately use the same client key.
+  bool confirmsAttempt({
+    required String viewerId, required String conversation,
+    required String key, required String text, String? replyId, String? assetId,
+  }) => !isOptimistic && !deletedForEveryone && !editedFlag &&
+      _messageUuid.hasMatch(id) && hasReceiptTimestamp &&
+      senderId == viewerId && conversationId == conversation && clientId == key &&
+      body == text.trim() && replyToMessageId == replyId &&
+      (assetId == null ? media.isEmpty : media.length == 1 && media.single.id == assetId);
+
   String get senderTitle =>
       senderDisplayName.isNotEmpty ? senderDisplayName : '@$senderHandle';
 
@@ -122,6 +135,7 @@ class Message {
         body: json['body'] as String? ?? '',
         sentAt: _date(json['sentAt']) ?? DateTime.now(),
         recordedSentAt: _serverInstant(json['sentAt']),
+        hasReceiptTimestamp: _validReceiptInstant(json['sentAt']),
         mayDiscloseRecordedTime: json['kind'] == 'TEXT' &&
             json['deletedForEveryone'] == false && json['fromBlockedAccount'] == false &&
             json['pendingReview'] == false && json['forwarded'] == false,
@@ -188,9 +202,17 @@ class Message {
       );
 }
 
+final _messageUuid = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
 final _serverInstantPattern = RegExp(
   r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$',
 );
+
+bool _validReceiptInstant(Object? data) {
+  if (data is! String || !_serverInstantPattern.hasMatch(data)) return false;
+  final parsed = DateTime.tryParse(data);
+  return parsed != null && parsed.toIso8601String().substring(0, 19) == data.substring(0, 19);
+}
 
 DateTime? _serverInstant(Object? data) {
   if (data is! String) return null;

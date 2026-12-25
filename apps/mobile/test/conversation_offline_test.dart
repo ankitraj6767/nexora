@@ -25,16 +25,18 @@ void main() {
       ..on('POST', '/api/v1/presence/query', (_) => presence)
       ..on('POST', '/api/v1/conversations/c1/messages', (request) {
         final body = jsonDecode(request.body) as Map<String, dynamic>;
-        return {
+        return FakeBackend.json({
           'message': {
-            'id': 'm-server',
+            'id': '11111111-1111-4111-8111-111111111111',
             'conversationId': 'c1',
             'senderId': 'u-me',
             'body': body['body'],
             'clientId': body['clientId'],
             'sentAt': DateTime.now().toUtc().toIso8601String(),
+            'media': <Object>[], 'attachments': <Object>[],
           },
-        };
+          'delivered': true,
+        }, 201);
       });
     return harness;
   }

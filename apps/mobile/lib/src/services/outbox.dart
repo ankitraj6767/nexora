@@ -52,6 +52,9 @@ class OutboxEntry {
     this.feeling,
     this.locationName,
     this.replyToMessageId,
+    this.messageOwner,
+    this.messageNeverAttempted = false,
+    this.mediaAssetId,
   });
 
   /// The idempotency key. Generated once, when the entry is queued, and **never regenerated** — that is
@@ -86,6 +89,13 @@ class OutboxEntry {
 
   /// For a message: the message it replies to.
   final String? replyToMessageId;
+  final String? messageOwner;
+  final String? mediaAssetId;
+
+  /// Only an explicitly never-dispatched entry can drain. Legacy entries
+  /// without a marker may already have landed; they are not replayable.
+  final bool messageNeverAttempted;
+
 
   OutboxEntry withAttempt({String? error}) => OutboxEntry(
         key: key,
@@ -105,6 +115,8 @@ class OutboxEntry {
         feeling: feeling,
         locationName: locationName,
         replyToMessageId: replyToMessageId,
+        messageOwner: messageOwner,
+        mediaAssetId: mediaAssetId,
       );
 
   Map<String, Object?> toJson() => {
@@ -125,6 +137,9 @@ class OutboxEntry {
         if (feeling != null) 'feeling': feeling,
         if (locationName != null) 'locationName': locationName,
         if (replyToMessageId != null) 'replyToMessageId': replyToMessageId,
+        if (kind == OutboxKind.message) 'messageOwner': messageOwner,
+        if (kind == OutboxKind.message) 'messageNeverAttempted': messageNeverAttempted,
+        if (mediaAssetId != null) 'mediaAssetId': mediaAssetId,
       };
 
   static OutboxEntry? tryFromJson(Map<String, dynamic> json) {
@@ -154,14 +169,18 @@ class OutboxEntry {
       feeling: json['feeling'] as String?,
       locationName: json['locationName'] as String?,
       replyToMessageId: json['replyToMessageId'] as String?,
+      messageOwner: json['messageOwner'] as String?,
+      messageNeverAttempted: json['messageNeverAttempted'] == true && json['mediaAssetId'] == null,
+      mediaAssetId: json['mediaAssetId'] as String?,
     );
   }
 }
 
 /// A durable outbox for posts, comments, reactions and text messages made without a connection.
 ///
-/// Messages are keyed by their `clientId` rather than an `Idempotency-Key`: the send endpoint deduplicates
-/// on that value itself, and it is also what an open conversation matches its optimistic bubble on.
+/// Messages keep their immutable clientId, owner, conversation and payload.
+/// A never-attempted offline message can drain once; an attempted send is
+/// persisted as review-only until exact own receipt/history reconciliation.
 ///
 /// Brief §45: *nothing a user typed is lost.* A composer that shows "couldn't post" and keeps the text on
 /// screen loses it the moment the app is killed, which on a phone is whenever the OS decides.
@@ -197,12 +216,16 @@ class Outbox extends ChangeNotifier {
     ReactionService? reactions,
     MessageService? messages,
     int Function()? sessionGeneration,
+    String? Function()? messageOwner,
+    bool Function()? messageCanDispatch,
   })  : _store = store,
         _posts = posts,
         _comments = comments,
         _reactions = reactions,
         _messages = messages,
-        _sessionGeneration = sessionGeneration;
+        _sessionGeneration = sessionGeneration,
+        _messageOwner = messageOwner,
+        _messageCanDispatch = messageCanDispatch;
 
   final LocalStore _store;
   final PostService _posts;
@@ -210,6 +233,13 @@ class Outbox extends ChangeNotifier {
   final ReactionService? _reactions;
   final MessageService? _messages;
   final int Function()? _sessionGeneration;
+  final String? Function()? _messageOwner;
+  final bool Function()? _messageCanDispatch;
+
+  bool _ownedMessage(OutboxEntry e) => e.kind == OutboxKind.message &&
+      e.messageOwner != null && e.messageOwner == _messageOwner?.call();
+  bool _dispatchable(OutboxEntry e) => e.kind != OutboxKind.message ||
+      (_ownedMessage(e) && e.messageNeverAttempted);
   final _random = Random();
 
   /// Each queued message as the server stored it, the moment it drains — so an open conversation can swap
@@ -224,9 +254,9 @@ class Outbox extends ChangeNotifier {
   Future<void> _queueWrites = Future.value();
 
   /// Everything waiting to be sent, oldest first.
-  List<OutboxEntry> get entries => List.unmodifiable(_entries);
+  List<OutboxEntry> get entries => List.unmodifiable(_entries.where(_dispatchable));
 
-  int get pendingCount => _entries.length;
+  int get pendingCount => _entries.where(_dispatchable).length;
 
   /// Queued posts only — what the feed's "waiting to send" notice counts.
   int get pendingPostCount => _entries.where((entry) => entry.kind == OutboxKind.post).length;
@@ -246,12 +276,12 @@ class Outbox extends ChangeNotifier {
 
   /// Messages waiting to send in one conversation, oldest first.
   List<OutboxEntry> pendingMessagesFor(String conversationId) => _entries
-      .where((entry) => entry.kind == OutboxKind.message && entry.targetId == conversationId)
+      .where((entry) => _ownedMessage(entry) && entry.messageNeverAttempted && entry.targetId == conversationId)
       .toList(growable: false);
 
-  /// Messages in one conversation the server refused, kept so the text is recoverable and retryable.
-  List<OutboxEntry> failedMessagesFor(String conversationId) => failed
-      .where((entry) => entry.kind == OutboxKind.message && entry.targetId == conversationId)
+  /// Unconfirmed own messages, retained for read-only review, never automatic replay.
+  List<OutboxEntry> failedMessagesFor(String conversationId) => _entries
+      .where((entry) => _ownedMessage(entry) && !entry.messageNeverAttempted && entry.targetId == conversationId)
       .toList(growable: false);
 
   bool get isDraining => _draining;
@@ -344,38 +374,73 @@ class Outbox extends ChangeNotifier {
     ));
   }
 
-  /// Queues a text message for [conversationId].
-  ///
-  /// [clientId] is the one the optimistic bubble already carries, and it becomes the entry's key. It is the
-  /// server's idempotency handle for sends — the same value twice produces one message — so a send that
-  /// actually landed before the connection dropped is answered with that message, not a second one. A
-  /// clientId already queued is not queued twice.
+  /// Only called before the first dispatch, when the device is offline.
   Future<OutboxEntry> enqueueMessage({
     required String conversationId,
     required String body,
     required String clientId,
     String? replyToMessageId,
+  }) => _rememberMessage(conversationId: conversationId, body: body,
+      clientId: clientId, replyToMessageId: replyToMessageId, neverAttempted: true);
+
+  /// Persist the immutable text before dispatch. If the app is killed or
+  /// the receipt is ambiguous, this entry remains review-only, not queued.
+  Future<OutboxEntry> rememberMessageForReview({
+    required String conversationId,
+    required String body,
+    required String clientId,
+    String? replyToMessageId,
+    String? mediaAssetId,
+  }) => _rememberMessage(conversationId: conversationId, body: body,
+      clientId: clientId, replyToMessageId: replyToMessageId, mediaAssetId: mediaAssetId, neverAttempted: false);
+
+  Future<OutboxEntry> _rememberMessage({
+    required String conversationId,
+    required String body,
+    required String clientId,
+    String? replyToMessageId,
+    String? mediaAssetId,
+    required bool neverAttempted,
   }) async {
-    final existing = _entries.where((entry) => entry.key == clientId).firstOrNull;
-    if (existing != null) return existing;
-    failed.removeWhere((entry) => entry.key == clientId);
-    return _add(OutboxEntry(
-      key: clientId,
-      kind: OutboxKind.message,
-      body: body,
-      audience: 'PUBLIC',
-      createdAt: DateTime.now().toUtc(),
-      targetType: 'CONVERSATION',
-      targetId: conversationId,
-      replyToMessageId: replyToMessageId,
-    ));
+    final owner = _messageOwner?.call();
+    if (owner == null) throw StateError('No current message owner');
+    final existing = _entries.where((entry) => entry.key == clientId && _ownedMessage(entry)).firstOrNull;
+    if (existing != null) {
+      if (existing.targetId != conversationId || existing.body != body ||
+          existing.replyToMessageId != replyToMessageId || existing.mediaAssetId != mediaAssetId) {
+        throw StateError('Message key belongs to different text');
+      }
+      return existing;
+    }
+    final entry = OutboxEntry(
+      key: clientId, kind: OutboxKind.message, body: body, audience: 'PUBLIC',
+      createdAt: DateTime.now().toUtc(), targetType: 'CONVERSATION',
+      targetId: conversationId, replyToMessageId: replyToMessageId,
+      messageOwner: owner, messageNeverAttempted: neverAttempted, mediaAssetId: mediaAssetId,
+    );
+    // Do not mark an in-flight online bubble failed until its receipt arrives.
+    _entries = [..._entries, entry];
+    await _persist();
+    if (neverAttempted) notifyListeners();
+    return entry;
+  }
+
+  /// Accept an exact current-owner history/echo/HTTP confirmation only.
+  Future<void> reconcileMessage(Message receipt) async {
+    final entry = _entries.where((e) => _ownedMessage(e) &&
+        receipt.confirmsAttempt(viewerId: e.messageOwner!, conversation: e.targetId!,
+            key: e.key, text: e.body, replyId: e.replyToMessageId, assetId: e.mediaAssetId)).firstOrNull;
+    if (entry == null) return;
+    _entries = _entries.where((e) => !identical(e, entry)).toList(growable: false);
+    await _persist();
+    notifyListeners();
   }
 
   /// Puts a refused entry back in the queue and tries to send it, for a "Retry" the person chose. The key
   /// is unchanged, so this is still safe against a duplicate.
   Future<void> retryFailed(String key) async {
     final entry = failed.where((candidate) => candidate.key == key).firstOrNull;
-    if (entry == null) return;
+    if (entry == null || entry.kind == OutboxKind.message) return;
     failed.remove(entry);
     await _add(OutboxEntry(
       key: entry.key,
@@ -423,7 +488,7 @@ class Outbox extends ChangeNotifier {
   /// the server, neither can the next, and hammering a dead connection wastes battery. Ordering is also
   /// preserved that way, which matters because these are somebody's posts in the order they wrote them.
   Future<void> drain() async {
-    if (_draining || _entries.isEmpty) return;
+    if (_draining || !_entries.any(_dispatchable)) return;
     _draining = true;
     final generation = _generation;
     final session = _sessionGeneration?.call();
@@ -436,7 +501,27 @@ class Outbox extends ChangeNotifier {
         if (retired()) return;
         // The queue may have changed since the snapshot was taken, even when
         // the account did not. Never dispatch a removed or replaced entry.
-        if (!_entries.any((candidate) => candidate.key == entry.key)) continue;
+        if (!_entries.any((candidate) => identical(candidate, entry)) || !_dispatchable(entry)) continue;
+        if (entry.kind == OutboxKind.message) {
+          if (_messages == null || _messageCanDispatch?.call() == false) continue;
+          // Commit review-only before touching the network. Even a crash
+          // between this write and the response must not re-dispatch it.
+          final reviewed = entry.withAttempt();
+          _entries = _entries.map((e) => identical(e, entry) ? reviewed : e).toList(growable: false);
+          try {
+            await _persist();
+            if (retired() || !_ownedMessage(reviewed) || _messageCanDispatch?.call() == false) return;
+            await _send(reviewed, retired);
+            if (retired()) return;
+            _entries = _entries.where((e) => !identical(e, reviewed)).toList(growable: false);
+            await _persist();
+          } catch (_) {
+            if (retired()) return;
+            // Keep the exact text and key for read-only reconciliation.
+            break;
+          }
+          continue;
+        }
         try {
           final sent = await _send(entry, retired);
           if (retired()) return;

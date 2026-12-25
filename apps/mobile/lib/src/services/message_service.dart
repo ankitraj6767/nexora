@@ -13,10 +13,11 @@ import '../models/presence.dart';
 /// frame, and a message sent as a frame is readable over HTTP. So history, membership and receipts are
 /// always read here, and the socket only pushes what changed.
 class MessageService {
-  MessageService(this._api, [this._store, this._viewerId]);
+  MessageService(this._api, [this._store, this._viewerId, this._canSend]);
 
   final NexoraApiClient _api;
   final String? Function()? _viewerId;
+  final bool Function()? _canSend;
   int _inboxSequence = 0;
 
   /// Where the inbox's first page is kept for offline display. Optional so a unit test can build the
@@ -356,15 +357,9 @@ class MessageService {
     return CursorPage(items: rows, nextCursor: next as String?);
   }
 
-  /// Sends over HTTP. The socket is preferred when connected; this is the fallback and the path used
-  /// for anything with an attachment, since the frame grammar carries no media field.
-  ///
-  /// [clientId] is the caller's idempotency handle. The same value sent twice produces one message, so a
-  /// retry after a timeout cannot double-post.
-  ///
-  /// The answer's `delivered` flag is deliberately ignored: a first message to a stranger is stored into
-  /// a silent request queue rather than delivered, and the sender must not be able to tell the
-  /// difference. Surfacing it would turn a safety property into a probe.
+  /// One HTTP send attempt with its exact authenticated receipt. A transport
+  /// failure is ambiguous, never proof that the server did not store it.
+  /// Do not auto-replay just because a client key was provided.
   Future<Message> send(
     String conversationId, {
     required String body,
@@ -372,8 +367,14 @@ class MessageService {
     String? replyToMessageId,
     String? mediaAssetId,
   }) async {
-    final json = await _api.post(
+    final viewer = _viewerId?.call();
+    final epoch = _api.sessionGeneration;
+    if (viewer == null || _canSend?.call() == false || !_api.hasSession || clientId.isEmpty || clientId.length > 64) {
+      throw _sendUnconfirmed();
+    }
+    final json = await _conversationPost(
       '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages',
+      201,
       body: {
         'body': body,
         'clientId': clientId,
@@ -381,10 +382,33 @@ class MessageService {
         'mediaAssetId': ?mediaAssetId,
       },
     );
-    final map = json as Map<String, dynamic>;
-    final message = map['message'];
-    return Message.fromJson(message is Map<String, dynamic> ? message : map);
+    if (viewer != _viewerId?.call() || _canSend?.call() == false || epoch != _api.sessionGeneration ||
+        json is! Map<String, dynamic> || json['message'] is! Map<String, dynamic> ||
+        json['delivered'] is! bool) {
+      throw _sendUnconfirmed();
+    }
+    final row = json['message'] as Map<String, dynamic>;
+    bool exactAssets(Object? value) => value is List &&
+        (mediaAssetId == null ? value.isEmpty : value.length == 1 &&
+            value.single is Map && (value.single as Map)['id'] == mediaAssetId);
+    if (!exactAssets(row['media']) || !exactAssets(row['attachments']) ||
+        row['sentAt'] is! String || (row['body'] != null && row['body'] is! String)) {
+      throw _sendUnconfirmed();
+    }
+    final message = Message.fromJson(row);
+    if (!message.confirmsAttempt(viewerId: viewer, conversation: conversationId,
+        key: clientId, text: body, replyId: replyToMessageId, assetId: mediaAssetId)) {
+      throw _sendUnconfirmed();
+    }
+    // Never use delivered/requestId to distinguish the recipient's hidden
+    // message-request decision from an ordinary sent message.
+    return message;
   }
+
+  static ApiException _sendUnconfirmed() => ApiException(
+    status: 0, code: 'MESSAGE_SEND_UNCONFIRMED',
+    message: 'Review the conversation before sending again.',
+  );
 
   /// Unsends for everyone. The server clears the stored body rather than flagging it, so there is no
   /// copy left for a client to render.

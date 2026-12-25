@@ -336,6 +336,8 @@
   "messagesTyping": "typing…",
   "messagesDelivered": "Delivered",
   "messagesRead": "Read",
+  "messagesSendUnconfirmed": "Send unconfirmed",
+  "messagesReviewConversation": "Review conversation",
   "messagesFailed": "Not sent",
   "messagesUnsend": "Unsend",
   "messagesDeleteForMe": "Delete for me",

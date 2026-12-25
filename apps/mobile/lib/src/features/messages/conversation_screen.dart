@@ -43,9 +43,8 @@ import '../../theme/brand.dart';
 ///
 ///  - **History, membership and receipts are read over HTTP.** That is the source of truth.
 ///  - **The socket delivers what changed** — a new message, a typing signal, a read receipt.
-///  - **Sending prefers the socket** and falls back to HTTP, with the *same* `clientId` either way, so a
-///    retry after a timeout cannot post twice and the confirmation can be matched to the optimistic
-///    bubble that produced it.
+///  - **Sending uses one authenticated HTTP receipt**, with an immutable owner-bound clientId.
+///    The socket still fans out stored messages; an ambiguous send is review-only, not replayed.
 ///
 /// What this screen does **not** claim: end-to-end encryption. Messages are encrypted in transit and the
 /// server can read them. That is stated in the conversation's own details rather than implied by a
@@ -139,6 +138,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   /// Photo and video messages still uploading or sending, by clientId. Rendered inside their optimistic
   /// bubbles; removed once the server's copy replaces the bubble or the person cancels.
   final Map<String, OutgoingMedia> _outgoing = {};
+  final Set<String> _attemptingText = {};
 
   /// Voice-note recording. [_holding] is true when the note is being recorded by holding the mic, which
   /// sends on release; a tap records hands-free with explicit send and discard controls instead — the mode
@@ -288,6 +288,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (!mounted || !_ownsConversation || generation != _historyGeneration) {
         return;
       }
+      final confirmedAttachments = <OutgoingMedia, Message>{};
+      final local = _queuedBubbles(history);
+      // An explicit review refresh must not erase a different local upload
+      // which has not reached dispatch/persistence, or an in-flight text.
+      for (final previous in _messages.where((m) => m.isOptimistic && m.senderId == _viewerId)) {
+        final outgoing = _outgoing[previous.clientId];
+        final confirmed = history.where((m) => _matchesAttempt(m, previous)).firstOrNull;
+        if (confirmed != null) {
+          if (outgoing != null) confirmedAttachments[outgoing] = confirmed;
+          continue;
+        }
+        if (outgoing != null || _attemptingText.contains(previous.clientId)) {
+          local.removeWhere((m) => m.clientId == previous.clientId);
+          local.add(previous);
+        }
+      }
       setState(() {
         _conversation = conversation;
         _signedHistory = signed;
@@ -295,7 +311,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         _legacyOldest = !signed && history.isNotEmpty
             ? history.first.sentAt
             : null;
-        _messages = [...history, ..._queuedBubbles(history)];
+        _messages = [...history, ...local];
         _loading = false;
       });
       if (revision == _timeObservation &&
@@ -304,6 +320,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
           conversation.id == observed.conversationId) {
         _verifiedTimeScope = observed;
         _recordHistoryTimes(history, observed);
+      }
+      for (final message in history) {
+        unawaited(services.outbox.reconcileMessage(message));
+      }
+      for (final entry in confirmedAttachments.entries) {
+        entry.key.confirmFromHistory(entry.value);
       }
       _markRead();
       _watchCounterpart(conversation);
@@ -327,7 +349,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final viewerId = _viewerId;
     if (viewerId == null) return const [];
     final outbox = _services.outbox;
-    final landed = history.map((m) => m.clientId).whereType<String>().toSet();
+    bool landed(OutboxEntry e) => history.any((m) => m.confirmsAttempt(
+      viewerId: viewerId, conversation: widget.conversationId,
+      key: e.key, text: e.body, replyId: e.replyToMessageId, assetId: e.mediaAssetId,
+    ));
     Message bubble(OutboxEntry entry, MessageStatus status) =>
         Message.optimistic(
             clientId: entry.key,
@@ -340,9 +365,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ..failureMessage = entry.lastError;
     return [
       for (final entry in outbox.pendingMessagesFor(widget.conversationId))
-        if (!landed.contains(entry.key)) bubble(entry, MessageStatus.sending),
+        if (!landed(entry)) bubble(entry, MessageStatus.sending),
       for (final entry in outbox.failedMessagesFor(widget.conversationId))
-        if (!landed.contains(entry.key)) bubble(entry, MessageStatus.failed),
+        if (!landed(entry)) bubble(entry, MessageStatus.failed),
     ];
   }
 
@@ -354,12 +379,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
           .any((entry) => entry.key == clientId);
 
   void _onQueuedSent(Message sent) {
-    // Matched on clientId alone: it is unique per message, and this conversation's bubbles are the only
-    // ones on screen.
     if (!mounted || !_ownsConversation || sent.clientId == null) return;
-    final index = _messages.indexWhere((m) => m.clientId == sent.clientId);
+    final index = _messages.indexWhere((m) => _matchesAttempt(sent, m));
     if (index < 0) return;
-    setState(() => _messages[index] = sent);
+    setState(() {
+      _messages[index] = sent;
+      _messages.removeWhere((m) => !identical(m, sent) && m.id == sent.id);
+    });
     _services.analytics.record(
       'message_sent',
       properties: {
@@ -373,7 +399,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
-  /// A queued message the server refused turns its bubble into "Not sent" with the reason and a retry.
+  /// An attempted message without confirmation remains review-only.
   void _onOutboxChanged() {
     if (!mounted || !_ownsConversation) return;
     final refused = {
@@ -385,7 +411,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
     var changed = false;
     for (final message in _messages) {
       final entry = refused[message.clientId];
-      if (entry != null && message.status != MessageStatus.failed) {
+      if (entry != null && !(_attemptingText.contains(message.clientId) || _services.outbox.isDraining ||
+              _outgoing[message.clientId]?.stage == OutgoingStage.sending) &&
+          message.isOptimistic && message.senderId == _viewerId &&
+          message.status != MessageStatus.failed) {
         message
           ..status = MessageStatus.failed
           ..failureMessage = entry.lastError;
@@ -548,19 +577,25 @@ class _ConversationScreenState extends State<ConversationScreen> {
       case 'MSG':
         final data = frame.data;
         if (data == null) return;
-        final incoming = Message.fromJson(data);
+        final Message incoming;
+        try {
+          incoming = Message.fromJson(data);
+        } catch (_) {
+          return;
+        }
+        if (incoming.conversationId != widget.conversationId) return;
+        final index = _messages.indexWhere((m) => _matchesAttempt(incoming, m));
+        final confirmedAttachment = index < 0 ? null : _outgoing[_messages[index].clientId];
         setState(() {
-          // Match by clientId first: this may be the confirmation of a bubble already on screen, and
-          // appending it would render the message twice.
-          final index = incoming.clientId == null
-              ? -1
-              : _messages.indexWhere((m) => m.clientId == incoming.clientId);
           if (index >= 0) {
             _messages[index] = incoming;
+            _messages.removeWhere((m) => !identical(m, incoming) && m.id == incoming.id);
           } else if (!_messages.any((m) => m.id == incoming.id)) {
             _messages.add(incoming);
           }
         });
+        unawaited(_services.outbox.reconcileMessage(incoming));
+        confirmedAttachment?.confirmFromHistory(incoming);
         _timeRevision.value++;
         _scrollToBottom();
         if (incoming.senderId != _viewerId) _markRead();
@@ -671,37 +706,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _scrollToBottom();
 
     // No connection: straight to the outbox, which sends it with this same clientId when one returns.
-    if (!services.network.isOnline) {
+    if (!services.network.isOnline || !services.session.isValidated) {
       await _queue(optimistic);
       return;
     }
 
-    if (services.realtime.isReady && optimistic.replyToMessageId == null) {
-      // The frame grammar carries no reply or media field, so anything with either goes over HTTP. That
-      // is a protocol limit, documented server-side, not an oversight here.
-      services.realtime.sendMessage(
-        conversationId: widget.conversationId,
-        body: body,
-        clientId: clientId,
-      );
-      // The kind and the length, never the message.
-      services.analytics.record(
-        'message_sent',
-        properties: {
-          'conversationId': widget.conversationId,
-          'kind': 'TEXT',
-          'bodyLength': body.runes.length,
-          'hasAttachment': false,
-          'viaWebsocket': true,
-          'queuedOffline': false,
-        },
-      );
-      // The gateway echoes a MSG frame back, which replaces the optimistic bubble in `_onFrame`.
-      return;
-    }
-
+    // The HTTP response is authoritative; the shared realtime gateway still
+    // publishes the stored message to the conversation. Persist review-only
+    // *before* dispatch to survive process termination or a lost response.
     final sendClock = Stopwatch()..start();
+    _attemptingText.add(clientId);
     try {
+      await services.outbox.rememberMessageForReview(
+        conversationId: widget.conversationId, body: body, clientId: clientId,
+        replyToMessageId: optimistic.replyToMessageId,
+      );
+      if (!mounted || !_ownsConversation) return;
       final sent = await services.messages.send(
         widget.conversationId,
         body: body,
@@ -709,9 +729,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
         replyToMessageId: optimistic.replyToMessageId,
       );
       if (!mounted || !_ownsConversation) return;
+      await services.outbox.reconcileMessage(sent);
+      if (!mounted || !_ownsConversation) return;
       setState(() {
-        final index = _messages.indexWhere((m) => m.clientId == clientId);
-        if (index >= 0) _messages[index] = sent;
+        final index = _messages.indexWhere((m) => _matchesAttempt(sent, m));
+        if (index >= 0) {
+          _messages[index] = sent;
+          _messages.removeWhere((m) => !identical(m, sent) && m.id == sent.id);
+        } else if (!_messages.any((m) => m.id == sent.id)) {
+          _messages.add(sent);
+        }
       });
       services.analytics.record(
         'message_sent',
@@ -727,20 +754,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
       );
     } catch (error) {
       if (!mounted || !_ownsConversation) return;
-      if (error is ApiException && error.isNetwork) {
-        // Nothing reached the server (or its answer never came back). Queued rather than failed; if it did
-        // land, the retry with the same clientId is answered with that message instead of a duplicate.
-        await _queue(optimistic);
-        return;
-      }
       setState(() {
-        final index = _messages.indexWhere((m) => m.clientId == clientId);
+        final index = _messages.indexWhere((m) => m.clientId == clientId && m.isOptimistic && m.senderId == viewerId);
         if (index >= 0) {
           _messages[index]
             ..status = MessageStatus.failed
             ..failureMessage = describeError(error);
         }
       });
+    } finally {
+      _attemptingText.remove(clientId);
     }
   }
 
@@ -954,15 +977,23 @@ class _ConversationScreenState extends State<ConversationScreen> {
       audioDuration: audioDuration,
       providerGifId: providerGifId,
       media: services.media,
-      send: (assetId) {
+      send: (assetId) async {
         if (!_ownsConversation) throw StateError('Conversation session ended.');
-        return services.messages.send(
+        await services.outbox.rememberMessageForReview(
+          conversationId: widget.conversationId, body: caption, clientId: clientId,
+          replyToMessageId: replyTo, mediaAssetId: assetId,
+        );
+        if (!_ownsConversation) throw StateError('Conversation session ended.');
+        final sent = await services.messages.send(
           widget.conversationId,
           body: caption,
           clientId: clientId,
           replyToMessageId: replyTo,
           mediaAssetId: assetId,
         );
+        if (!_ownsConversation) throw StateError('Conversation session ended.');
+        await services.outbox.reconcileMessage(sent);
+        return sent;
       },
     );
     outgoing.addListener(() => _onOutgoingChanged(outgoing));
@@ -1086,7 +1117,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (outgoing.stage == OutgoingStage.sent && sent != null) {
       setState(() {
         final index = _messages.indexWhere(
-          (m) => m.clientId == outgoing.clientId,
+          (m) => m.clientId == outgoing.clientId && m.isOptimistic && m.senderId == _viewerId,
         );
         // The socket's echo may already have replaced the bubble; only swap if it is still local.
         if (index >= 0 && _messages[index].isOptimistic) {
@@ -1111,7 +1142,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
     setState(() {
       final index = _messages.indexWhere(
-        (m) => m.clientId == outgoing.clientId,
+        (m) => m.clientId == outgoing.clientId && m.isOptimistic && m.senderId == _viewerId,
       );
       if (index >= 0) {
         _messages[index]
@@ -1128,7 +1159,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final assetId = outgoing.cancel();
     setState(() {
       _outgoing.remove(outgoing.clientId);
-      _messages.removeWhere((m) => m.clientId == outgoing.clientId);
+      _messages.removeWhere((m) => m.clientId == outgoing.clientId && m.isOptimistic && m.senderId == _viewerId);
     });
     scheduleMicrotask(outgoing.dispose);
     // Best effort: an orphaned asset is reaped server-side anyway.
@@ -1147,63 +1178,26 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
+  bool _matchesAttempt(Message receipt, Message local) {
+    final viewer = _viewerId;
+    final key = local.clientId;
+    if (viewer == null || key == null || !local.isOptimistic || local.senderId != viewer) return false;
+    final outgoing = _outgoing[key];
+    if (outgoing != null && outgoing.assetId == null) return false;
+    return receipt.confirmsAttempt(viewerId: viewer, conversation: widget.conversationId,
+        key: key, text: local.body, replyId: local.replyToMessageId, assetId: outgoing?.assetId);
+  }
+
   Future<void> _retry(Message message) async {
     if (!_ownsConversation) return;
     final outgoing = _outgoing[message.clientId];
-    if (outgoing != null) {
+    if (outgoing != null && outgoing.stage == OutgoingStage.uploadFailed) {
       outgoing.retry();
       return;
     }
-    final services = NexoraScope.of(context);
-    // A queued message the server refused: back into the queue under its own key.
-    if (services.outbox
-        .failedMessagesFor(widget.conversationId)
-        .any((e) => e.key == message.clientId)) {
-      setState(() {
-        message
-          ..status = MessageStatus.sending
-          ..failureMessage = null;
-      });
-      await services.outbox.retryFailed(message.clientId!);
-      return;
-    }
-    if (!services.network.isOnline) {
-      await _queue(message);
-      return;
-    }
-    setState(() {
-      message
-        ..status = MessageStatus.sending
-        ..failureMessage = null;
-    });
-    try {
-      final sent = await services.messages.send(
-        widget.conversationId,
-        body: message.body,
-        // The same clientId, which is what makes the retry safe: if the first attempt actually landed,
-        // the server returns that message rather than creating a second one.
-        clientId: message.clientId!,
-        replyToMessageId: message.replyToMessageId,
-      );
-      if (!mounted || !_ownsConversation) return;
-      setState(() {
-        final index = _messages.indexWhere(
-          (m) => m.clientId == message.clientId,
-        );
-        if (index >= 0) _messages[index] = sent;
-      });
-    } catch (error) {
-      if (!mounted || !_ownsConversation) return;
-      if (error is ApiException && error.isNetwork && message.media.isEmpty) {
-        await _queue(message);
-        return;
-      }
-      setState(() {
-        message
-          ..status = MessageStatus.failed
-          ..failureMessage = describeError(error);
-      });
-    }
+    // A dispatch without an exact receipt never implies that the message
+    // did not land. Refresh own history, never automatically resend.
+    await _load();
   }
 
   // ------------------------------------------------------------ message menu
@@ -2067,6 +2061,7 @@ class _MessageBubble extends StatelessWidget {
                         child: _OutgoingAttachment(
                           outgoing: pending,
                           onCancel: onCancelUpload,
+                          onReview: onRetry,
                         ),
                       )
                     else if (message.isVoiceNote && message.media.isNotEmpty)
@@ -2170,7 +2165,7 @@ class _MessageBubble extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              l10n.messagesFailed,
+                              l10n.messagesSendUnconfirmed,
                               style: TextStyle(
                                 fontSize: 11,
                                 color: colors.danger,
@@ -2187,7 +2182,7 @@ class _MessageBubble extends StatelessWidget {
                                 ),
                               ),
                               child: Text(
-                                l10n.actionRetry,
+                                l10n.messagesReviewConversation,
                                 style: const TextStyle(fontSize: 11),
                               ),
                             ),
@@ -2241,10 +2236,11 @@ class _MessageBubble extends StatelessWidget {
 
 /// The local preview and progress of a photo or video message still on its way out.
 class _OutgoingAttachment extends StatelessWidget {
-  const _OutgoingAttachment({required this.outgoing, this.onCancel});
+  const _OutgoingAttachment({required this.outgoing, this.onCancel, required this.onReview});
 
   final OutgoingMedia outgoing;
   final VoidCallback? onCancel;
+  final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
@@ -2258,7 +2254,7 @@ class _OutgoingAttachment extends StatelessWidget {
             : l10n.composerUploading,
       OutgoingStage.sending => l10n.messagesSendingAttachment,
       OutgoingStage.uploadFailed => l10n.composerUploadFailed,
-      OutgoingStage.sendFailed => l10n.messagesFailed,
+      OutgoingStage.sendFailed => l10n.messagesSendUnconfirmed,
       OutgoingStage.sent => l10n.messagesDelivered,
       OutgoingStage.cancelled => l10n.composerUploadCancelled,
     };
@@ -2339,9 +2335,11 @@ class _OutgoingAttachment extends StatelessWidget {
             error: outgoing.failed
                 ? (outgoing.error?.isNotEmpty == true ? outgoing.error : label)
                 : null,
-            onRetry: outgoing.failed ? outgoing.retry : null,
-            onCancel: outgoing.stage == OutgoingStage.sending ? null : onCancel,
+            onRetry: outgoing.stage == OutgoingStage.uploadFailed ? outgoing.retry : null,
+            onCancel: outgoing.stage == OutgoingStage.sending || outgoing.stage == OutgoingStage.sendFailed ? null : onCancel,
           ),
+          if (outgoing.stage == OutgoingStage.sendFailed)
+            TextButton(onPressed: onReview, child: Text(l10n.messagesReviewConversation)),
         ],
       ),
     );

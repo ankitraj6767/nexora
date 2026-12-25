@@ -181,13 +181,16 @@ void main() {
             })
         ..on('POST', '/api/v1/conversations/g1/messages', (request) {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
-          return {
+          return FakeBackend.json({
             'message': {
-              ...message('m-gif', sender: 'u-me', body: body['body'] as String? ?? ''),
+              ...message('11111111-1111-4111-8111-111111111111', sender: 'u-me', body: body['body'] as String? ?? ''),
               'kind': 'GIF',
               'clientId': body['clientId'],
+              'media': [{'id': body['mediaAssetId'], 'kind': 'GIF', 'status': 'READY'}],
+              'attachments': [{'id': body['mediaAssetId'], 'kind': 'GIF', 'status': 'READY'}],
             },
-          };
+            'delivered': true,
+          }, 201);
         });
       return harness;
     }
