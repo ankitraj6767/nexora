@@ -94,10 +94,10 @@ public class AppealController {
      * the original was about.
      */
     @GetMapping("/moderation/appeals")
-    @RequiresPermission(Permission.APPEALS_APPEAL_READ_ANY)
+    @RequiresPermission(value = Permission.APPEALS_APPEAL_READ_ANY, audited = true)
     public List<AppealService.Queued> queue(
             @RequestParam(name = "limit", defaultValue = "20") int limit) {
-        return appeals.queue(limit);
+        return appeals.queue(CurrentPrincipal.require(), limit);
     }
 
     @PostMapping("/moderation/appeals/{appealId}/assign")

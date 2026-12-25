@@ -293,6 +293,14 @@ export interface DecisionOutcome {
   awaitingConfirmation: boolean;
 }
 
+/** Minimal original decision evidence, supplied only to an eligible independent appeal reviewer. */
+export interface OriginalAppealDecision {
+  caseId: string;
+  action: string;
+  policyRule: string;
+  durationSeconds?: number | null;
+}
+
 export interface QueuedAppeal {
   appealId: string;
   decisionId: string;
@@ -302,6 +310,10 @@ export interface QueuedAppeal {
   statement?: string;
   structuredReason?: string;
   createdAt: string;
+  /** Absence on an older API is not authorization to offer review actions. */
+  canAssign?: boolean;
+  canDecide?: boolean;
+  originalDecision?: OriginalAppealDecision | null;
 }
 
 /** `DecisionService.Pending` — a severe decision applied and waiting for a second approver. */

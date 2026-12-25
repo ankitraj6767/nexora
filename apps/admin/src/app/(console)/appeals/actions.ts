@@ -1,15 +1,34 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import type { AppealDecided, AppealOutcome } from '@/lib/types';
+import {
+  APPEAL_ID,
+  checkedAppealDecision,
+  isAppealOutcome,
+  reversesOriginal,
+} from './review-context';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const OUTCOMES: readonly AppealOutcome[] = ['UPHELD', 'OVERTURNED', 'MODIFIED', 'INVALID'];
+export type AppealActionResult = ActionResult & {
+  decided?: AppealDecided;
+  /** An appeal is terminal or its write receipt was uncertain; check a fresh queue before retrying. */
+  reloadRequired?: true;
+};
 
-/** `OVERTURNED` and `MODIFIED` reverse the original, and the server refuses them without a note. */
-const REVERSING: readonly AppealOutcome[] = ['OVERTURNED', 'MODIFIED'];
+const UNCONFIRMED =
+  'We could not confirm the appeal update. Reload the queue and check its status before trying again.';
+
+function appealFailure(error: unknown, permission: string): AppealActionResult {
+  if (!(error instanceof ApiError) || error.status >= 500) {
+    return { error: UNCONFIRMED, reloadRequired: true };
+  }
+  return {
+    ...describeFailure(error, permission),
+    ...(error.status === 404 || error.status === 409 ? { reloadRequired: true } : {}),
+  };
+}
 
 /**
  * Takes an appeal into review.
@@ -17,8 +36,8 @@ const REVERSING: readonly AppealOutcome[] = ['OVERTURNED', 'MODIFIED'];
  * Needs `appeals:appeal:assign` (`SENIOR_MODERATOR` and above). The server refuses the original decider
  * and the appellant — the separation that makes an appeal a second opinion rather than the same one twice.
  */
-export async function assignAppeal(appealId: string): Promise<ActionResult> {
-  if (!UUID.test(appealId)) {
+export async function assignAppeal(appealId: string): Promise<AppealActionResult> {
+  if (!APPEAL_ID.test(appealId)) {
     return { error: 'That is not a valid appeal id.' };
   }
   try {
@@ -26,7 +45,7 @@ export async function assignAppeal(appealId: string): Promise<ActionResult> {
       method: 'POST',
     });
   } catch (error) {
-    return describeFailure(error, 'appeals:appeal:assign');
+    return appealFailure(error, 'appeals:appeal:assign');
   }
   revalidatePath('/appeals');
   return { success: 'Assigned to you. The appeal is now in review.' };
@@ -48,28 +67,35 @@ export async function decideAppeal(
   appealId: string,
   outcome: AppealOutcome,
   note: string,
-): Promise<ActionResult & { decided?: AppealDecided }> {
-  if (!UUID.test(appealId)) {
+): Promise<AppealActionResult> {
+  if (!APPEAL_ID.test(appealId)) {
     return { error: 'That is not a valid appeal id.' };
   }
-  if (!OUTCOMES.includes(outcome)) {
+  if (!isAppealOutcome(outcome)) {
     return { error: 'Choose an outcome.' };
   }
+  if (typeof note !== 'string') {
+    return { error: 'Write a valid note or leave it blank.' };
+  }
   const trimmed = note.trim();
-  if (REVERSING.includes(outcome) && trimmed.length === 0) {
+  if (reversesOriginal(outcome) && trimmed.length === 0) {
     return { error: 'Explain what changed. The appellant reads this.' };
   }
   if (trimmed.length > 2000) {
     return { error: 'The note can be at most 2000 characters.' };
   }
-  let decided: AppealDecided;
+  let receipt: unknown;
   try {
-    decided = await api<AppealDecided>(
+    receipt = await api<unknown>(
       `/api/v1/moderation/appeals/${encodeURIComponent(appealId)}/decision`,
       { method: 'POST', body: { outcome, ...(trimmed ? { note: trimmed } : {}) } },
     );
   } catch (error) {
-    return describeFailure(error, 'appeals:appeal:decide');
+    return appealFailure(error, 'appeals:appeal:decide');
+  }
+  const decided = checkedAppealDecision(receipt, appealId, outcome);
+  if (decided === null) {
+    return { error: UNCONFIRMED, reloadRequired: true };
   }
   /*
    * No revalidatePath. A revalidation from a Server Action re-renders the current page, and this item
@@ -79,8 +105,11 @@ export async function decideAppeal(
    */
   return {
     decided,
-    success: decided.originalReversed
-      ? `Appeal ${decided.outcome.toLowerCase()}. The original decision was reversed and its strike, label or restriction undone.`
-      : `Appeal ${decided.outcome.toLowerCase()}. The original decision stands.`,
+    success:
+      decided.outcome === 'MODIFIED'
+        ? 'Appeal modified. The original decision was reversed; the case was reopened for a lesser decision.'
+        : decided.originalReversed
+          ? `Appeal ${decided.outcome.toLowerCase()}. The original decision was reversed.`
+          : `Appeal ${decided.outcome.toLowerCase()}. The original decision stands.`,
   };
 }

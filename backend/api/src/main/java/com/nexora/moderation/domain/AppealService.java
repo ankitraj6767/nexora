@@ -18,7 +18,10 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Appeals.
@@ -159,21 +162,45 @@ public class AppealService {
                 .toList();
     }
 
-    /** The appeals queue, longest-waiting first. */
+    /**
+     * The appeals queue, longest-waiting first. Queue readers who may not decide an appeal retain its
+     * routing metadata, but only an eligible independent reviewer gets the original decision context.
+     * That is the action and rule the appellant already received, never the internal rationale or identity.
+     */
     @Transactional(readOnly = true)
-    public List<Queued> queue(int limit) {
+    public List<Queued> queue(NexoraPrincipal reviewer, int limit) {
+        if (!reviewer.hasPermission(Permission.APPEALS_APPEAL_READ_ANY)) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
         Instant now = clock.instant();
-        return appeals.findQueue(Limit.of(Math.max(1, Math.min(limit, 50)))).stream()
-                .map(appeal -> new Queued(
-                        appeal.getId(),
-                        appeal.getDecisionId(),
-                        appeal.getStatus().name(),
-                        appeal.getSlaDeadline(),
-                        appeal.getSlaDeadline().isBefore(now),
-                        appeal.getStatement(),
-                        appeal.getStructuredReason(),
-                        appeal.getCreatedAt()))
-                .toList();
+        List<AppealEntity> queued = appeals.findQueue(Limit.of(Math.max(1, Math.min(limit, 50))));
+        boolean canAssignAppeals = reviewer.hasPermission(Permission.APPEALS_APPEAL_ASSIGN);
+        boolean canDecideAppeals = reviewer.hasPermission(Permission.APPEALS_APPEAL_DECIDE);
+        Map<UUID, DecisionRepository.AppealReviewRow> originals =
+                queued.isEmpty() || (!canAssignAppeals && !canDecideAppeals) ? Map.of()
+                        : decisions.findAppealReviewRows(queued.stream().map(AppealEntity::getDecisionId).toList())
+                                .stream().collect(Collectors.toMap(DecisionRepository.AppealReviewRow::getDecisionId,
+                                        Function.identity()));
+
+        return queued.stream().map(appeal -> {
+            DecisionRepository.AppealReviewRow original = originals.get(appeal.getDecisionId());
+            boolean independent = original != null
+                    && appeal.getAppellantId().equals(original.getSubjectUserId())
+                    && !reviewer.userId().equals(appeal.getAppellantId())
+                    && !reviewer.userId().equals(original.getDecidedBy());
+            boolean canAssign = independent && canAssignAppeals && appeal.getStatus() == AppealEntity.Status.RECEIVED;
+            boolean canDecide = independent && canDecideAppeals
+                    && (!DecisionEntity.Action.valueOf(original.getAction()).requiresSeniorApproval()
+                        || reviewer.hasPermission(Permission.APPEALS_APPEAL_DECIDE_SEVERE));
+
+            OriginalDecisionContext context = canDecide
+                    ? new OriginalDecisionContext(original.getCaseId(), original.getAction(),
+                            original.getPolicyRule(), original.getDurationSeconds())
+                    : null;
+            return new Queued(appeal.getId(), appeal.getDecisionId(), appeal.getStatus().name(),
+                    appeal.getSlaDeadline(), appeal.getSlaDeadline().isBefore(now), appeal.getStatement(),
+                    appeal.getStructuredReason(), appeal.getCreatedAt(), canAssign, canDecide, context);
+        }).toList();
     }
 
     /**
@@ -342,13 +369,20 @@ public class AppealService {
             boolean overdue,
             String statement,
             String structuredReason,
-            Instant createdAt
+            Instant createdAt,
+            boolean canAssign,
+            boolean canDecide,
+            OriginalDecisionContext originalDecision
     ) {
         /** Never prints the statement: it is what a user wrote about their own case. */
         @Override
         public String toString() {
             return "Queued[appealId=%s, status=%s, overdue=%s]".formatted(appealId, status, overdue);
         }
+    }
+
+    /** The original enforcement facts already disclosed to the appellant, without staff-only detail. */
+    public record OriginalDecisionContext(UUID caseId, String action, String policyRule, Integer durationSeconds) {
     }
 
     public record Decided(UUID appealId, String outcome, boolean originalReversed) {

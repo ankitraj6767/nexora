@@ -8,11 +8,34 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
 @Repository
 public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> {
+
+    /**
+     * Minimal original-decision projection used for the appeal queue. Appellant and decider ids are needed
+     * only to enforce reviewer independence; never load the private rationale or evidence for this read.
+     */
+    @Query("""
+            SELECT d.id AS decisionId, d.caseId AS caseId, d.subjectUserId AS subjectUserId,
+                   d.decidedBy AS decidedBy, d.action AS action, d.policyRule AS policyRule,
+                   d.durationSeconds AS durationSeconds
+            FROM DecisionEntity d WHERE d.id IN :decisionIds
+            """)
+    List<AppealReviewRow> findAppealReviewRows(@Param("decisionIds") Collection<UUID> decisionIds);
+
+    interface AppealReviewRow {
+        UUID getDecisionId();
+        UUID getCaseId();
+        UUID getSubjectUserId();
+        UUID getDecidedBy();
+        String getAction();
+        String getPolicyRule();
+        Integer getDurationSeconds();
+    }
 
     @Query("SELECT d FROM DecisionEntity d WHERE d.caseId = :caseId ORDER BY d.createdAt DESC")
     List<DecisionEntity> findByCase(@Param("caseId") UUID caseId);

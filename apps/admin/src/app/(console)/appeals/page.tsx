@@ -1,35 +1,18 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { apiOrForbidden } from '@/lib/api';
-import { deadlineLabel, humanise, shortId, timestamp } from '@/lib/format';
+import { deadlineLabel, exactCount, humanise, shortId, timestamp } from '@/lib/format';
 import type { QueuedAppeal } from '@/lib/types';
 import { Panel, NoAccess, Empty } from '../Panel';
 import { AppealReview } from './AppealReview';
+import { appealReviewContext } from './review-context';
 
 export const metadata: Metadata = { title: 'Appeals' };
 
 /**
- * The appeals queue, and deciding one.
- *
- * <h2>Ordered by how long somebody has been waiting, not by severity</h2>
- * Unlike every case queue, and the server does this deliberately: an appeal is a person living with a
- * penalty they say is wrong, and the cost of waiting is the same whatever the original decision was
- * about. This screen preserves that order rather than re-sorting by anything that looks more urgent.
- *
- * <h2>Assign and decide are both wired, and each refuses on its own terms</h2>
- * `POST /appeals/{id}/assign` needs `appeals:appeal:assign` (`SENIOR_MODERATOR` and above) and
- * `POST /appeals/{id}/decision` needs `appeals:appeal:decide` (`MODERATOR` and above, with
- * `appeals:appeal:decide:severe` for a severe original). The earlier worry — that a `MODERATOR` could
- * decide an appeal it could not see — is answered by the server itself: listing needs
- * `appeals:appeal:read:any`, which `MODERATOR` does not hold, so a moderator is refused the whole queue
- * here and never reaches a decision form it cannot use.
- *
- * The server refuses the original decider and the appellant on both routes, checked twice in the service
- * and once by a database constraint; that refusal is shown verbatim.
- *
- * <h2>What the reviewer cannot see from here</h2>
- * The original decision's action and cited rule. The queue row carries only its id, and there is no
- * `GET /moderation/decisions/{id}`. That is named on the page, because deciding an appeal without reading
- * what was decided is exactly the rubber-stamp an appeal exists to prevent.
+ * The server orders the appeals queue by time waiting and exposes only context that an independent
+ * reviewer is authorized to use. An old or incomplete response is a read-only row, never a blind
+ * decision form. Case links retain all of their separate evidence and private-message permissions.
  */
 export default async function AppealsPage() {
   const appeals = await apiOrForbidden<QueuedAppeal[]>('/api/v1/moderation/appeals?limit=50');
@@ -52,6 +35,8 @@ export default async function AppealsPage() {
           <ul className="divide-y divide-border">
             {appeals.map((appeal) => {
               const deadline = deadlineLabel(appeal.slaDeadline);
+              const original = appealReviewContext(appeal);
+              const canAssign = appeal.canAssign === true;
               return (
                 <li key={appeal.appealId} className="px-16 py-12 text-sm">
                   <div className="flex flex-wrap items-center gap-8">
@@ -82,14 +67,61 @@ export default async function AppealsPage() {
                       </p>
                     )}
                   </div>
-                  <details className="mt-12 rounded-md border border-border px-12 py-8">
-                    <summary className="nx-focusable cursor-pointer rounded-sm font-medium text-accent-text">
-                      Review this appeal
-                    </summary>
-                    <div className="mt-12">
-                      <AppealReview appealId={appeal.appealId} status={appeal.status} />
-                    </div>
-                  </details>
+                  {original ? (
+                    <section
+                      aria-label="Original decision"
+                      className="mt-12 rounded-md border border-border bg-surface-sunken p-12"
+                    >
+                      <h3 className="mb-8 text-xs font-semibold uppercase tracking-wide text-text-muted">
+                        Original decision
+                      </h3>
+                      <dl className="space-y-8">
+                        <div>
+                          <dt className="font-medium text-text">Action</dt>
+                          <dd>{humanise(original.action)}</dd>
+                        </div>
+                        <div>
+                          <dt className="font-medium text-text">Policy rule</dt>
+                          <dd className="break-words">{original.policyRule}</dd>
+                        </div>
+                        {original.durationSeconds != null ? (
+                          <div>
+                            <dt className="font-medium text-text">Duration</dt>
+                            <dd>{exactCount(original.durationSeconds)} seconds</dd>
+                          </div>
+                        ) : null}
+                      </dl>
+                      <Link
+                        href={`/cases/${encodeURIComponent(original.caseId)}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="nx-btn-secondary mt-12"
+                      >
+                        Open original case (new tab)
+                      </Link>
+                    </section>
+                  ) : (
+                    <p className="mt-12 text-xs text-text-subtle">
+                      Original decision context is unavailable for your review. Decisions are not
+                      offered without authorized original context.
+                    </p>
+                  )}
+                  {canAssign || original ? (
+                    <details className="mt-12 rounded-md border border-border px-12 py-8">
+                      <summary className="nx-focusable cursor-pointer rounded-sm font-medium text-accent-text">
+                        Review this appeal
+                      </summary>
+                      <div className="mt-12">
+                        <AppealReview
+                          appealId={appeal.appealId}
+                          canAssign={canAssign}
+                          original={original}
+                        />
+                      </div>
+                    </details>
+                  ) : (
+                    <p className="mt-8 text-sm font-medium text-text-muted">Read-only appeal</p>
+                  )}
                 </li>
               );
             })}
@@ -97,9 +129,10 @@ export default async function AppealsPage() {
         )}
       </Panel>
 
-      <Panel title="Before deciding" description="What this screen cannot show you.">
-        <Empty hint="The queue row carries the decision id only, and there is no endpoint that reads a decision by id. Search the audit trail for moderation.decision.created on the subject to see the action and the rule cited.">
-          The original decision&rsquo;s action and cited rule are not available here yet.
+      <Panel title="Before deciding" description="Review the decision, not the reviewer.">
+        <Empty hint="The original case link opens only evidence you are separately permitted to read. Private messages are never exposed by this queue.">
+          Read the cited rule and action alongside the appellant&rsquo;s statement before choosing
+          an outcome.
         </Empty>
       </Panel>
     </>

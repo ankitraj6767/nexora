@@ -8561,6 +8561,14 @@ export interface components {
             /** Format: int32 */
             readonly voteCount?: number;
         };
+        readonly OriginalDecisionContext: {
+            readonly action?: string;
+            /** Format: uuid */
+            readonly caseId?: string;
+            /** Format: int32 */
+            readonly durationSeconds?: number;
+            readonly policyRule?: string;
+        };
         readonly Outcome: {
             readonly action?: string;
             readonly awaitingConfirmation?: boolean;
@@ -9182,10 +9190,13 @@ export interface components {
         readonly Queued: {
             /** Format: uuid */
             readonly appealId?: string;
+            readonly canAssign?: boolean;
+            readonly canDecide?: boolean;
             /** Format: date-time */
             readonly createdAt?: string;
             /** Format: uuid */
             readonly decisionId?: string;
+            readonly originalDecision?: components["schemas"]["OriginalDecisionContext"];
             readonly overdue?: boolean;
             /** Format: date-time */
             readonly slaDeadline?: string;
@@ -10555,6 +10566,7 @@ export type SchemaOpenDeletionStatus = components['schemas']['OpenDeletionStatus
 export type SchemaOpenDirectRequest = components['schemas']['OpenDirectRequest'];
 export type SchemaOpened = components['schemas']['Opened'];
 export type SchemaOption = components['schemas']['Option'];
+export type SchemaOriginalDecisionContext = components['schemas']['OriginalDecisionContext'];
 export type SchemaOutcome = components['schemas']['Outcome'];
 export type SchemaOverrideView = components['schemas']['OverrideView'];
 export type SchemaOverview = components['schemas']['Overview'];

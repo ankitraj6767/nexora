@@ -5870,6 +5870,25 @@
         },
         "type": "object"
       },
+      "OriginalDecisionContext": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "caseId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "durationSeconds": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "policyRule": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Outcome": {
         "properties": {
           "action": {
@@ -7663,6 +7682,12 @@
             "format": "uuid",
             "type": "string"
           },
+          "canAssign": {
+            "type": "boolean"
+          },
+          "canDecide": {
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -7670,6 +7695,9 @@
           "decisionId": {
             "format": "uuid",
             "type": "string"
+          },
+          "originalDecision": {
+            "$ref": "#/components/schemas/OriginalDecisionContext"
           },
           "overdue": {
             "type": "boolean"
