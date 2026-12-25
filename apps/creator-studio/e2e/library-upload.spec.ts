@@ -54,4 +54,24 @@ test('creator uploads a real file directly to their unattached private library',
   expect(after.json).toEqual(before.json);
   await uploader.getByRole('button', { name: 'Refresh library' }).click();
   await expect(page.getByText('Not used anywhere', { exact: true })).toBeVisible();
+  const card = page.getByRole('listitem').filter({ hasText: 'Not used anywhere' });
+  const description = 'Synthetic gradient description';
+  await card.getByRole('button', { name: 'Add description' }).click();
+  await card.getByLabel('Description (alt text)').fill(description);
+  await card.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(card.getByRole('status')).toHaveText('Description saved.');
+  await expect(card.locator('img')).toHaveAttribute('alt', description);
+  const described = await call(`/api/v1/media/${uploaded.media.id}`, {
+    token: account.accessToken,
+  });
+  expect(described.status).toBe(200);
+  expect(described.json).toMatchObject({ id: uploaded.media.id, altText: description });
+  await card.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(card.getByText('Delete this file permanently?')).toBeVisible();
+  await card.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Deleted' })).toBeVisible();
+  await expect(page.locator('img[alt="Synthetic gradient description"]')).toHaveCount(0);
+  expect(
+    (await call(`/api/v1/media/${uploaded.media.id}`, { token: account.accessToken })).status,
+  ).toBe(404);
 });

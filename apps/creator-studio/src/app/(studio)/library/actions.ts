@@ -1,65 +1,102 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { formString, formStringRaw } from '@/lib/form';
-import type { MediaView } from '@/lib/types';
-
-/** Media library writes: the existing owner-only alt-text and delete routes, nothing more. */
+import { isUuid } from '../content/post-receipt';
 
 export interface AltTextState {
   error?: string;
   saved?: string;
+  check?: true;
+}
+export interface DeleteMediaState {
+  error?: string;
+  done?: string;
+  check?: true;
+}
+type MediaRead = { current?: string; unavailable?: true; error?: string };
+const statuses = ['PENDING', 'UPLOADED', 'PROCESSING', 'READY', 'FAILED', 'REJECTED'];
+function exactMedia(raw: unknown, id: string, visual = false): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const media = raw as Record<string, unknown>;
+  if (
+    media.id !== id ||
+    typeof media.status !== 'string' ||
+    !statuses.includes(media.status) ||
+    typeof media.kind !== 'string' ||
+    (visual && !['IMAGE', 'GIF', 'VIDEO'].includes(media.kind)) ||
+    (media.altText != null && typeof media.altText !== 'string')
+  )
+    return null;
+  return typeof media.altText === 'string' ? media.altText : '';
+}
+function definite(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  );
 }
 
-/** `PATCH /media/{id}/alt-text`. Blank clears the description; nothing is generated to fill the gap. */
+/** The exact authenticated asset and description must be returned; never revalidate a Flight receipt. */
 export async function saveAltText(
   _previous: AltTextState,
   formData: FormData,
 ): Promise<AltTextState> {
   const assetId = formString(formData, 'assetId');
   const altText = formStringRaw(formData, 'altText').trim();
-  if (!assetId) {
-    return { error: 'Nothing to describe.' };
-  }
+  if (!isUuid(assetId)) return { error: 'Nothing to describe.' };
+  if (altText.length > 1000) return { error: 'Descriptions can be up to 1,000 characters.' };
   try {
-    const media = await api<MediaView>(`/api/v1/media/${encodeURIComponent(assetId)}/alt-text`, {
+    const raw = await api<unknown>(`/api/v1/media/${assetId}/alt-text`, {
       method: 'PATCH',
       body: { altText },
+      expectedStatus: 200,
     });
-    revalidatePath('/library');
-    return { saved: media.altText ?? '' };
+    const actual = exactMedia(raw, assetId, true);
+    if (actual === altText) return { saved: actual };
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.status === 404 ? 'That file is no longer available.' : error.readable };
-    }
-    return { error: 'We could not save that description. Try again.' };
+    if (definite(error)) return { error: error.readable };
   }
+  return {
+    error:
+      'The description change could not be confirmed. Check the current description before retrying.',
+    check: true,
+  };
 }
 
-export interface DeleteMediaState {
-  error?: string;
-  done?: string;
-}
-
-/** `DELETE /media/{id}`. The bytes are removed; a post that used it shows the image as missing. */
+/** Only the explicit successful 204 confirms deletion. A 404 or transport error cannot prove it. */
 export async function deleteMedia(
   _previous: DeleteMediaState,
   formData: FormData,
 ): Promise<DeleteMediaState> {
   const assetId = formString(formData, 'assetId');
-  if (!assetId) {
-    return { error: 'Nothing to delete.' };
-  }
+  if (!isUuid(assetId)) return { error: 'Nothing to delete.' };
   try {
-    await api<void>(`/api/v1/media/${encodeURIComponent(assetId)}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/media/${assetId}`, { method: 'DELETE', expectedStatus: 204 });
+    return { done: 'Deleted' };
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.status === 404 ? 'That file is already gone.' : error.readable };
-    }
-    return { error: 'We could not delete that file. Try again.' };
+    if (definite(error)) return { error: error.readable };
+    return {
+      error: 'Deletion could not be confirmed. Check the file before trying again.',
+      check: true,
+    };
   }
-  revalidatePath('/library');
-  revalidatePath('/profile');
-  return { done: 'Deleted' };
+}
+
+export async function readMediaMutation(assetId: string): Promise<MediaRead> {
+  if (!isUuid(assetId)) return { error: 'That file could not be identified.' };
+  try {
+    const raw = await api<unknown>(`/api/v1/media/${assetId}`, {
+      method: 'GET',
+      expectedStatus: 200,
+      cache: 'no-store',
+    });
+    const current = exactMedia(raw, assetId);
+    return current !== null ? { current } : { error: 'The current file could not be verified.' };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return { unavailable: true };
+    return { error: 'The current file could not be verified. Check again before retrying.' };
+  }
 }
