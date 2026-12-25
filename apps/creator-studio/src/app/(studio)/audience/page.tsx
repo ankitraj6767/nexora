@@ -4,6 +4,12 @@ import { api, apiOrForbidden } from '@/lib/api';
 import { compactCount, exactCount, shortDate } from '@/lib/format';
 import { AccessNotice, PageHeader, StatTile, EmptyState, PageStatePill } from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
+import {
+  MANAGED_PAGE_LIMIT,
+  availableCount,
+  followerRelationships,
+  listedPageAudience,
+} from '@/lib/audience-summary';
 import type { CreatorFollowerSeries, Page, PageView, ProfileView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Audience' };
@@ -20,9 +26,9 @@ function signedCount(value: number): string {
 }
 
 /**
- * The audience overview: personal following plus every page's followers in one place.
+ * The audience overview: personal followers plus listed pages' followers in one place.
  *
- * The totals are aggregated from the profile and `GET /pages/mine`. Profile follower growth comes from
+ * Counts are aggregated from the profile and bounded `GET /pages/mine`. Profile follower growth comes from
  * `GET /creators/me/followers/series`, which needs the creator insights permission, so a `403` degrades that
  * section alone to an access notice. Per-page growth lives on each page's own insights screen, which this
  * links to; a cross-page time series would need a demographics join the platform deliberately does not offer.
@@ -30,10 +36,12 @@ function signedCount(value: number): string {
 
 export default async function AudiencePage() {
   const me = await api<ProfileView>('/api/v1/users/me');
-  const pages = (await apiOrForbidden<Page<PageView>>('/api/v1/pages/mine?limit=50'))?.items ?? [];
-
-  const pageFollowers = pages.reduce((sum, page) => sum + page.followerCount, 0);
-  const personalFollowers = me.followerCount != null ? Number(me.followerCount) : 0;
+  const pageList = await apiOrForbidden<Page<PageView>>(
+    `/api/v1/pages/mine?limit=${MANAGED_PAGE_LIMIT}`,
+  );
+  const pages = pageList?.items ?? [];
+  const pageAudience = listedPageAudience(pageList);
+  const personalFollowers = availableCount(me.followerCount);
   const series = await apiOrForbidden<CreatorFollowerSeries>(
     '/api/v1/creators/me/followers/series?days=30',
   );
@@ -42,15 +50,25 @@ export default async function AudiencePage() {
     <>
       <PageHeader
         title="Audience"
-        description="Your combined reach across your profile and pages."
+        description="Follower counts across your profile and listed pages."
       />
 
       <div className="mb-24 grid grid-cols-2 gap-12 sm:grid-cols-4">
         <StatTile value={personalFollowers} label="Profile followers" />
-        <StatTile value={pageFollowers} label="Page followers" />
-        <StatTile value={personalFollowers + pageFollowers} label="Combined" />
-        <StatTile value={pages.length} label="Pages" />
+        <StatTile value={pageAudience.followers} label="Listed page followers" />
+        <StatTile
+          value={followerRelationships([personalFollowers, pageAudience.followers])}
+          label="Follower relationships"
+          hint="Not unique people"
+        />
+        <StatTile value={pageAudience.pageCount} label="Pages listed" />
       </div>
+
+      <p className="-mt-12 mb-24 text-xs text-text-subtle">
+        Page figures cover up to {MANAGED_PAGE_LIMIT} pages returned by the management API. The same
+        person can follow your profile and more than one page, so the combined figure counts
+        follower relationships, not unique people.
+      </p>
 
       {series ? (
         <FollowerGrowth series={series} />
@@ -63,7 +81,9 @@ export default async function AudiencePage() {
         By page
       </h2>
 
-      {pages.length === 0 ? (
+      {pageList === null ? (
+        <AccessNotice what="your pages and their followers" />
+      ) : pages.length === 0 ? (
         <EmptyState
           title="No pages yet"
           body="Create a page to build an audience separate from your personal profile."
@@ -87,7 +107,11 @@ export default async function AudiencePage() {
             <tbody>
               {pages
                 .slice()
-                .sort((a, b) => b.followerCount - a.followerCount)
+                .sort(
+                  (a, b) =>
+                    (availableCount(b.followerCount) ?? -1) -
+                    (availableCount(a.followerCount) ?? -1),
+                )
                 .map((page) => (
                   <tr key={page.id}>
                     <td>
@@ -99,7 +123,11 @@ export default async function AudiencePage() {
                     <td>
                       <PageStatePill state={page.state} />
                     </td>
-                    <td className="nx-num text-right">{compactCount(page.followerCount)}</td>
+                    <td className="nx-num text-right">
+                      {availableCount(page.followerCount) === null
+                        ? '—'
+                        : compactCount(page.followerCount)}
+                    </td>
                     <td className="text-right">
                       <Link
                         href={`/pages/${page.id}/insights`}

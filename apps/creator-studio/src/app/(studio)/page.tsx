@@ -3,7 +3,8 @@ import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
 import { compactCount, exactCount, percent, shortDate } from '@/lib/format';
 import { sumByDate } from '@/lib/series';
-import { PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
+import { MANAGED_PAGE_LIMIT, listedPageAudience } from '@/lib/audience-summary';
+import { AccessNotice, PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
 import { EngagementPanel } from '@/components/EngagementPanel';
 import type {
@@ -60,7 +61,10 @@ export default async function OverviewPage() {
   const recent = (await apiOrForbidden<PostView[]>('/api/v1/posts/mine?limit=20')) ?? [];
 
   // Pages the creator holds a role on. This is a Page<PageView> envelope.
-  const pages = (await apiOrForbidden<Page<PageView>>('/api/v1/pages/mine?limit=50'))?.items ?? [];
+  const pageList = await apiOrForbidden<Page<PageView>>(
+    `/api/v1/pages/mine?limit=${MANAGED_PAGE_LIMIT}`,
+  );
+  const pages = pageList?.items ?? [];
 
   const engagement = recent.reduce(
     (acc, post) => {
@@ -72,7 +76,7 @@ export default async function OverviewPage() {
     { reactions: 0, comments: 0, shares: 0 },
   );
 
-  const pageFollowers = pages.reduce((sum, page) => sum + page.followerCount, 0);
+  const pageAudience = listedPageAudience(pageList);
 
   // Daily engagement on the account's own posts. `null` for an account without the creator permission, which
   // then simply has no chart rather than a refusal in the middle of its overview.
@@ -190,11 +194,13 @@ export default async function OverviewPage() {
           <div className="nx-card mb-24 overflow-x-auto">
             <table className="nx-table">
               <caption className="sr-only">
-                Engagement across all your pages, over the last 7, 30 and 90 days
+                Page engagement across the pages returned for each of the last 7, 30 and 90 day
+                windows
               </caption>
               <thead>
                 <tr>
                   <th scope="col">Window</th>
+                  <th scope="col">Pages covered</th>
                   <th scope="col">Posts</th>
                   <th scope="col">Reactions</th>
                   <th scope="col">Comments</th>
@@ -211,6 +217,7 @@ export default async function OverviewPage() {
                     </th>
                     {dashboard ? (
                       <>
+                        <td className="nx-num">{exactCount(dashboard.pages.length)}</td>
                         <td className="nx-num">{exactCount(dashboard.totals.posts)}</td>
                         <td className="nx-num">{exactCount(dashboard.totals.reactions)}</td>
                         <td className="nx-num">{exactCount(dashboard.totals.comments)}</td>
@@ -220,7 +227,7 @@ export default async function OverviewPage() {
                         <td className="nx-num">{percent(dashboard.totals.engagementRate)}</td>
                       </>
                     ) : (
-                      <td colSpan={6} className="text-text-muted">
+                      <td colSpan={7} className="text-text-muted">
                         Not available to this account.
                       </td>
                     )}
@@ -230,9 +237,9 @@ export default async function OverviewPage() {
             </table>
           </div>
           <p className="-mt-12 mb-24 text-xs text-text-subtle">
-            Totals over each trailing window, across every page you hold a role on. Impressions are
-            reconciled rather than counted exactly; the engagement rate is blank when nothing was
-            seen.
+            Each window covers the pages returned by its dashboard response (up to 25). Impressions
+            are reconciled rather than counted exactly; the engagement rate is blank when nothing
+            was seen.
           </p>
         </>
       ) : null}
@@ -247,19 +254,31 @@ export default async function OverviewPage() {
           />
           <p className="mt-8 text-xs text-text-subtle">
             Gross additions — unfollows are not counted, because an unfollow leaves no row to count.
-            {pages.length > INSIGHT_PAGES_MAX
-              ? ` Covers your first ${INSIGHT_PAGES_MAX} of ${pages.length} pages.`
-              : ''}
+            Covers {readable.length} of {pages.length} listed pages.
           </p>
         </div>
+      ) : pages.length > 0 ? (
+        <p className="mb-24 text-sm text-text-muted">
+          Daily page follower gains are unavailable for the listed pages.
+        </p>
       ) : null}
 
       {/* Pages summary */}
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">Pages</h2>
       <div className="mb-12 grid grid-cols-2 gap-12 sm:grid-cols-4">
-        <StatTile value={pages.length} label="Pages you manage" />
-        <StatTile value={pageFollowers} label="Total page followers" />
+        <StatTile value={pageAudience.pageCount} label="Pages listed" />
+        <StatTile value={pageAudience.followers} label="Listed page followers" />
       </div>
+      {pageList === null ? (
+        <div className="mb-12">
+          <AccessNotice what="your pages and their followers" />
+        </div>
+      ) : (
+        <p className="mb-12 text-xs text-text-subtle">
+          Counts cover up to {MANAGED_PAGE_LIMIT} pages returned by the management API. Followers
+          shared between pages are counted on each page.
+        </p>
+      )}
       <div className="flex gap-12">
         <Link href="/content" className="nx-btn-secondary">
           Manage content

@@ -188,9 +188,16 @@ export default async function CasePage({
 
           <Panel
             title="Decide"
-            description="Recorded against your account, applied immediately, and audited."
+            description="Recorded against your account and audited. Some enforcement requires a second approver."
           >
-            <DecisionForm caseId={summary.caseId} lockToken={lock} lockExpiresAt={undefined} />
+            <DecisionForm
+              key={JSON.stringify([summary.caseId, lock])}
+              caseId={summary.caseId}
+              assignedToYou={detail.assignedToYou}
+              lockToken={lock}
+              subjectHandle={detail.subject?.handle}
+              targetLabel={`${humanise(summary.targetType)} · ${summary.targetId}`}
+            />
           </Panel>
 
           {detail.assignedToYou ? (

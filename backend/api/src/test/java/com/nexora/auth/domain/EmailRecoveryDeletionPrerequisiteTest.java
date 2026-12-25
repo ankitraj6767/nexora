@@ -158,7 +158,7 @@ class EmailRecoveryDeletionPrerequisiteTest {
         assertThat(scheduled.effectiveAt()).isEqualTo(NOW.plus(DataRequestEntity.DELETION_GRACE));
         assertThat(scheduled.deactivatedNow()).isTrue();
         var request = ArgumentCaptor.forClass(DataRequestEntity.class);
-        verify(requests).save(request.capture());
+        verify(requests).saveAndFlush(request.capture());
         assertThat(request.getValue().getUserId()).isEqualTo(OWNER);
         assertThat(request.getValue().getId()).isEqualTo(scheduled.requestId());
         verify(accounts).transitionState(eq(OWNER), eq(NexoraPrincipal.AccountState.DELETION_PENDING),

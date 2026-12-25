@@ -1,0 +1,123 @@
+# Nexora — development freeze and client handoff
+
+**Target:** development freeze on 31 December 2026 (IST); client delivery on 6 January 2027.
+**Status:** work in progress, not launch approval. This checklist separates the coding milestone
+from deployment and public-release evidence. Recheck every gate against the final freeze SHA;
+a prior green run cannot certify a later commit.
+
+## 1. Verified starting point (25 December 2026)
+
+At the review, the `main` ref was
+[`afaeaea05264e33afedc93c92d5f0647df66a756`](https://github.com/ankitraj6767/nexora/commit/afaeaea05264e33afedc93c92d5f0647df66a756)
+(committed 23 December 2026).
+
+| Check                                                                                                | Observed result                                                                                            |
+| ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| [CI, run 471](https://github.com/ankitraj6767/nexora/actions/runs/51433476718)                       | 25 jobs succeeded; the PR-only API contract job skipped on the direct push.                                |
+| [Direct-push API contract, run 219](https://github.com/ankitraj6767/nexora/actions/runs/51433476715) | Succeeded; separate from the skipped CI job.                                                               |
+| [Deploy, run 332](https://github.com/ankitraj6767/nexora/actions/runs/51433476690)                   | Skipped; build, staging, staging browser and production jobs individually skipped. No deployment evidence. |
+
+Green CI covered negative authorization, dependency scan, CodeQL (Java/Kotlin and JS/TS),
+backend static checks and live-stack verification, six scanned container builds, Terraform,
+load-script smoke, web bundle budgets, Chromium/mobile-web browser suites, staff console and
+Creator Studio E2E, Flutter analyze/unit/widget tests, host feed-scroll performance, Android
+debug APK/release size and native-layout checks, and an unsigned iOS simulator build artifact.
+
+It did **not** prove physical-device E2E, launch of the exact iOS artifact, signed store builds,
+provider delivery on real accounts, staging/production availability, disaster recovery with a
+real staging snapshot, legal readiness, or load-test capacity. The repository has a main-push
+Deploy workflow gated by the repository variable `AWS_DEPLOY_ROLE_ARN`; a historic skip is not
+proof that current configuration or external integrations cannot deploy. The exact baseline's
+31 check runs were all GitHub Actions (26 successful, five skipped); no external status was
+reported. Check the configuration before changing main, and do not publish a mobile release
+tag before the operator is ready.
+
+## 2. Coding milestone — full master requirements
+
+The 100-section master requirements are the source of product scope. The
+[requirements traceability matrix](../MASTER_REQUIREMENTS_TRACEABILITY.md) maps every numbered
+section to current evidence, remaining work, and explicit later/conditional items. Sections 71–72
+define the P0 first-launch floor; §43's complete screen set, §70 phases 3–6 and §100's final product
+also require rich media, stories/reels, communities/pages/events, creators, heuristic discovery and
+all four applications. These remain in the requested product workstream even when not P0.
+
+Follow the [roadmap quality gate](../ROADMAP.md) and
+[critical journeys](../testing/TEST_STRATEGY.md#10-critical-e2e-journeys). A feature is done only
+when applicable UI, API, DB, authorization, validation, analytics, logs, failure states,
+tests, accessibility, responsiveness, security and documentation (§74/93) are verified.
+
+- [ ] **P0 backend and safety:** Auth, recovery, profiles, graph, posts/images, feed, reactions,
+      comments, search, in-app notifications, messages, privacy, blocking, reporting, moderation,
+      deletion/export, audit and retention. Verify explicit §52 denied operations and all effective
+      visibility checks. Never weaken tests to pass.
+- [ ] **P0 core web/native:** Register/onboard/recover, core social actions, settings, account
+      deletion/export and the public outside-app guide. Verify loading, empty, retry, offline,
+      permission failure and accessibility; no session loss, draft loss or fake completion.
+- [ ] **P0 staff console:** Moderator queue, decision/reason, notice, independent appeal, role
+      isolation, privacy-safe evidence, step-up and audit. Confirm deployment backup/monitoring and
+      other external P0 gates separately with actual evidence.
+- [ ] **P1/P2 full master product:** Complete rich post/composer/media, stories/reels, group
+      messaging/presence/notifications, communities/pages/events, creator/business management,
+      broad search, recommendation/analytics and the entire §43 screen set. Reassess GIF comments,
+      consent-gated duration metrics, provider gates and native parity; verify non-happy states
+      and restrained premium UI instead of simply counting screens.
+- [ ] **Explicit later/conditional work:** Kafka/OpenSearch/Kubernetes/sharding/extraction,
+      multi-region and load-driven scaling, creator revenue/payments/ads/marketplace post-PMF,
+      voice/video calls/live streaming, E2EE and complex ML. Don't fake or unblock these through
+      unsupported shortcuts. Scheduled posts and provider-gated translation exist in source;
+      preserve implemented behavior without claiming unsupported activation.
+- [ ] **Freeze:** Record exact commit SHA, CI/direct-push contract and artifact links, verified
+      per-client journeys, changed migrations, open issues/capabilities, provider requirements and
+      rollback instructions. No checkboxes move based on a draft branch or skipped check.
+
+Open drafts at the starting review (not certified on current main): #35, #36, #37 passed their
+own CI; #9, #16, #18 and #27 failed their own CI. Reconcile against current source and retain
+only relevant implementation/test changes. In particular #36 adds public deletion guidance,
+#35 mobile recovery guidance, and #37 fixes stale mobile people suggestions; none of those
+draft checks alone establishes that the change is present in main.
+
+## 3. Operator handoff, 1–6 January 2027
+
+Follow the detailed [deployment guide](DEPLOYMENT.md), [disaster recovery](DISASTER_RECOVERY.md),
+[runbooks](RUNBOOKS.md), [.env.example](../../.env.example) and
+[mobile release guide](../../apps/mobile/README.md). Keep credentials/private evidence outside Git.
+
+| Proposed window (IST) | Manual gate and evidence                                                                                                                                                                                                                                                                     |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 Jan                 | Confirm client acceptance scope, final main SHA, staging/production isolation, approved launch markets, and provider/store accounts. Configure repository variables, GitHub environment gates and private secrets; do not commit credentials.                                                |
+| 2–3 Jan               | Deploy exact frozen revision to synthetic staging; confirm six image digests, migration order, smoke/readiness, browser journeys, real provider configuration, account deletion/cancellation and recovery. Run private synthetic restore drill; collect evidence without real customer data. |
+| 4 Jan                 | Run supported-device smoke tests and signed internal mobile builds when accounts are ready; verify legal URLs, store configuration, release endpoints and disabled-capability behavior.                                                                                                      |
+| 5 Jan                 | Resolve P0 failures or hold release; confirm rollback, client-facing acceptance checklist and production approval. Perform load tests if staging is ready; state only measured capacity.                                                                                                     |
+| 6 Jan                 | Deliver source revision, deployment instructions, verified artifacts/results, known limitations and access handoff. Deploy/promote only after approval and applicable gates; observe smoke and the post-release watch window.                                                                |
+
+The [deployment discipline](DEPLOYMENT.md#8-deploy-discipline) forbids routine production deploys
+after 16:00 local or on Fridays and requires a separate approver. A handoff date is not an
+App Store/Play review guarantee; signed-build availability and public listing are different gates.
+
+### External dependencies that cannot be closed by coding alone
+
+- AWS or chosen deployment environment, separate data stores, object storage, private secrets,
+  DNS/TLS, monitoring and backups; configure and verify the appropriate environment explicitly.
+- SMTP/SES email; FCM/APNs push, Google/Apple OAuth, SMS/DLT and GIF provider only if those
+  capabilities are included and configured. Real provider round-trips require staging credentials.
+- Real malware scanner in staging/production; do not substitute the local noop provider.
+- Android upload keys/Play service account; iOS signing/team/App Store Connect; production API,
+  realtime and web endpoints. Internal builds and store approvals are not interchangeable.
+- [Legal review](../security/LEGAL_REVIEW.md) and [privacy-model gates](../security/PRIVACY_MODEL.md):
+  do not claim legal compliance or enable blocked markets/minor accounts without approval.
+- S1–S3 and other [staging load tests](../testing/TEST_STRATEGY.md#11-load-tests) have no committed
+  capacity evidence in the reviewed baseline; no claim of millions of users.
+
+## 4. Final acceptance evidence (fill at freeze, not before)
+
+| Evidence                                                | Final result |
+| ------------------------------------------------------- | ------------ |
+| Exact freeze commit and generated artifacts             | Pending      |
+| CI, direct-push contract and per-client journey results | Pending      |
+| P0 defects and unresolved limitations                   | Pending      |
+| Manual staging/deployment/restore evidence              | Pending      |
+| Signed mobile artifacts and store status                | Pending      |
+| Client acceptance/approved launch markets               | Pending      |
+
+A delivery may be a source-code handoff without public release if external gates are unresolved.
+Do not describe an unverified or blocked capability as shipped.

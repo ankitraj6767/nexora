@@ -1,7 +1,7 @@
 'use client';
 
-import { useTransition } from 'react';
-import { releaseCase } from '../../queues/actions';
+import { useState, useTransition } from 'react';
+import { releaseCase, type ReleaseState } from '../../queues/actions';
 
 /**
  * Puts a claimed case back in the queue.
@@ -16,15 +16,33 @@ import { releaseCase } from '../../queues/actions';
  */
 export function ReleaseButton({ caseId }: { caseId: string }) {
   const [pending, startTransition] = useTransition();
+  const [result, setResult] = useState<ReleaseState | null>(null);
 
   return (
-    <button
-      type="button"
-      className="nx-btn-secondary"
-      disabled={pending}
-      onClick={() => startTransition(() => releaseCase(caseId))}
-    >
-      {pending ? 'Releasing…' : 'Release claim'}
-    </button>
+    <div className="flex flex-col items-end gap-8">
+      <button
+        type="button"
+        className="nx-btn-secondary"
+        disabled={pending || result?.checkClaim}
+        onClick={() => {
+          setResult(null);
+          startTransition(async () => {
+            setResult(await releaseCase(caseId));
+          });
+        }}
+      >
+        {pending ? 'Releasing…' : 'Release claim'}
+      </button>
+      {result ? (
+        <p role="alert" className="max-w-xs text-right text-xs text-danger">
+          {result.error}
+        </p>
+      ) : null}
+      {result?.checkClaim ? (
+        <button type="button" className="nx-btn-ghost" onClick={() => window.location.reload()}>
+          Reload case
+        </button>
+      ) : null}
+    </div>
   );
 }

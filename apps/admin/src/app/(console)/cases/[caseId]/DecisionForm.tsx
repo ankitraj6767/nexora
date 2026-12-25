@@ -1,10 +1,17 @@
 'use client';
 
 import Link from 'next/link';
-import { useActionState, useState } from 'react';
+import { startTransition, useActionState, useId, useRef, useState } from 'react';
 import { DECISION_ACTIONS, DURATION_REQUIRED, type DecisionAction } from '@/lib/types';
-import { humanise } from '@/lib/format';
+import { exactCount, humanise } from '@/lib/format';
 import { decide, type DecisionState } from './actions';
+import {
+  DURATION_MAX_SECONDS,
+  POLICY_RULE_MAX,
+  RATIONALE_MAX,
+  readDecisionInput,
+  type DecisionCommand,
+} from './decision-input';
 
 /**
  * The decision form.
@@ -28,28 +35,26 @@ export function DecisionForm({
   caseId,
   lockToken,
   lockExpiresAt,
+  subjectHandle,
+  targetLabel,
+  assignedToYou,
 }: {
   caseId: string;
   lockToken: string | undefined;
   lockExpiresAt?: string;
+  subjectHandle?: string;
+  targetLabel: string;
+  assignedToYou: boolean;
 }) {
   const [state, formAction, pending] = useActionState<DecisionState, FormData>(decide, {});
   const [action, setAction] = useState<DecisionAction | ''>('');
-
-  if (!lockToken) {
-    return (
-      <div className="px-16 py-24 text-sm text-text-muted">
-        <p className="font-medium text-text">You don&rsquo;t hold this case.</p>
-        <p className="mt-4">
-          A decision needs the claim receipt issued when the case was claimed. Claim it from the
-          queue to decide.
-        </p>
-        <Link href="/queues" className="nx-btn-secondary mt-16">
-          Back to queues
-        </Link>
-      </div>
-    );
-  }
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [candidate, setCandidate] = useState<{ data: FormData; command: DecisionCommand } | null>(
+    null,
+  );
+  const dialog = useRef<HTMLDialogElement>(null);
+  const confirmTitle = useId();
+  const confirmDescription = useId();
 
   if (state.outcome) {
     const outcome = state.outcome;
@@ -59,6 +64,10 @@ export function DecisionForm({
           Decision recorded: {humanise(outcome.action)}
         </p>
         <dl className="mt-12 space-y-4 text-sm text-text-muted">
+          <div>
+            <dt className="inline font-medium text-text">Decision reference: </dt>
+            <dd className="inline break-all nx-num">{outcome.decisionId}</dd>
+          </div>
           <div>
             <dt className="inline font-medium text-text">Rule cited: </dt>
             <dd className="inline">{outcome.policyRule}</dd>
@@ -82,9 +91,8 @@ export function DecisionForm({
         </dl>
 
         {/*
-          The two-person control, surfaced. A severe decision applies immediately and waits for a second
-          approver; if the console did not say so, the confirmation step would be invisible and the
-          decision would sit unconfirmed indefinitely.
+          The two-person control, surfaced. The server tells us when a decision awaits a second approver;
+          some enforcement is deferred until then. Do not imply it is final.
         */}
         {outcome.awaitingConfirmation ? (
           <p className="mt-16 rounded-md bg-warning-subtle px-12 py-8 text-sm text-warning">
@@ -100,22 +108,66 @@ export function DecisionForm({
     );
   }
 
+  if (!lockToken || !assignedToYou) {
+    return (
+      <div className="px-16 py-24 text-sm text-text-muted">
+        <p className="font-medium text-text">This page has no usable claim receipt.</p>
+        <p className="mt-4">
+          A decision needs an assigned case and the claim receipt issued when it was claimed. Claim
+          it from the queue to decide.
+        </p>
+        <Link href="/queues" className="nx-btn-secondary mt-16">
+          Back to queues
+        </Link>
+      </div>
+    );
+  }
+
   const needsDuration = action !== '' && DURATION_REQUIRED.includes(action);
+  const unavailable = pending || state.lockLost === true || state.unconfirmed === true;
 
   return (
-    <form action={formAction} className="space-y-16 p-16" noValidate>
+    <form
+      method="post"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (unavailable) {
+          return;
+        }
+        const data = new FormData(event.currentTarget);
+        const input = readDecisionInput(data);
+        if (!input.ok) {
+          setReviewError(input.error);
+          return;
+        }
+        setReviewError(null);
+        setCandidate({ data, command: input.command });
+        dialog.current?.showModal();
+      }}
+      className="space-y-16 p-16"
+      noValidate
+    >
       <input type="hidden" name="caseId" value={caseId} />
       <input type="hidden" name="lockToken" value={lockToken} />
 
-      {state.error ? (
+      {reviewError || state.error ? (
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
-          {state.error}
+          {reviewError ?? state.error}
           {state.lockLost ? (
             <>
               {' '}
               <Link href="/queues" className="underline">
                 Return to the queue
               </Link>
+              .
+            </>
+          ) : null}
+          {state.unconfirmed ? (
+            <>
+              {' '}
+              <button type="button" className="underline" onClick={() => window.location.reload()}>
+                Reload case
+              </button>
               .
             </>
           ) : null}
@@ -139,6 +191,7 @@ export function DecisionForm({
           name="action"
           className="nx-input"
           value={action}
+          disabled={pending}
           onChange={(event) => setAction(event.target.value as DecisionAction | '')}
           required
         >
@@ -165,6 +218,8 @@ export function DecisionForm({
           name="policyRule"
           className="nx-input"
           placeholder="spam.unsolicited-bulk-content"
+          maxLength={POLICY_RULE_MAX}
+          disabled={pending}
           required
         />
         <p className="mt-4 text-xs text-text-subtle">
@@ -183,6 +238,8 @@ export function DecisionForm({
             name="durationSeconds"
             type="number"
             min={1}
+            max={DURATION_MAX_SECONDS}
+            disabled={pending}
             className="nx-input"
             // 7 days. A default here is safe in a way that a default action is not: the field only
             // exists once a time-boxed action is chosen, so the reviewer has already decided the
@@ -191,8 +248,7 @@ export function DecisionForm({
             required
           />
           <p className="mt-4 text-xs text-text-subtle">
-            604800 is 7 days. A temporary action with no end is a permanent one nobody chose, so
-            this is required.
+            604800 is 7 days. The maximum is 365 days. A temporary action needs an explicit end.
           </p>
         </div>
       ) : null}
@@ -201,16 +257,100 @@ export function DecisionForm({
         <label htmlFor="rationale" className="nx-label">
           Internal rationale <span className="font-normal text-text-muted">(optional)</span>
         </label>
-        <textarea id="rationale" name="rationale" className="nx-input" rows={3} maxLength={2000} />
+        <textarea
+          id="rationale"
+          name="rationale"
+          className="nx-input"
+          rows={3}
+          maxLength={RATIONALE_MAX}
+          disabled={pending}
+        />
         <p className="mt-4 text-xs text-text-subtle">
           Never shown to the account. It is for the next reviewer and for an audit. What the person
           reads is the appeal outcome note.
         </p>
       </div>
 
-      <button type="submit" className="nx-btn-primary" disabled={pending || action === ''}>
-        {pending ? 'Recording…' : 'Record decision'}
+      <button type="submit" className="nx-btn-primary" disabled={unavailable || action === ''}>
+        {pending ? 'Recording…' : 'Review decision'}
       </button>
+      <dialog
+        ref={dialog}
+        aria-labelledby={confirmTitle}
+        aria-describedby={confirmDescription}
+        className="nx-card w-full max-w-prose p-0 text-text backdrop:bg-[rgb(0_0_0/0.45)]"
+        onClose={() => setCandidate(null)}
+      >
+        <div className="p-16">
+          <h2 id={confirmTitle} className="text-base font-semibold">
+            Confirm moderation decision
+          </h2>
+          <p id={confirmDescription} className="mt-8 text-sm text-text-muted">
+            Check the specific case, action and policy rule before recording. The decision will be
+            audited; some enforcement requires a second approver.
+          </p>
+          {candidate ? (
+            <dl className="mt-16 space-y-8 text-sm">
+              <div>
+                <dt className="font-medium text-text">Case</dt>
+                <dd className="nx-num break-all text-text-muted">{caseId}</dd>
+              </div>
+              <div>
+                <dt className="font-medium text-text">Target</dt>
+                <dd className="break-words text-text-muted">{targetLabel}</dd>
+                {subjectHandle ? <dd className="text-text-muted">@{subjectHandle}</dd> : null}
+              </div>
+              <div>
+                <dt className="font-medium text-text">Action</dt>
+                <dd className="text-text-muted">{humanise(candidate.command.action)}</dd>
+              </div>
+              <div>
+                <dt className="font-medium text-text">Policy rule</dt>
+                <dd className="break-words text-text-muted">{candidate.command.policyRule}</dd>
+              </div>
+              {candidate.command.durationSeconds !== undefined ? (
+                <div>
+                  <dt className="font-medium text-text">Duration</dt>
+                  <dd className="text-text-muted">
+                    {exactCount(candidate.command.durationSeconds)} seconds
+                  </dd>
+                </div>
+              ) : null}
+              {candidate.command.rationale ? (
+                <div>
+                  <dt className="font-medium text-text">Internal rationale</dt>
+                  <dd className="whitespace-pre-wrap break-words text-text-muted">
+                    {candidate.command.rationale}
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          ) : null}
+          <div className="mt-16 flex flex-wrap justify-end gap-8">
+            <button type="button" className="nx-btn-ghost" onClick={() => dialog.current?.close()}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className={
+                candidate?.command.action === 'NO_ACTION' ? 'nx-btn-primary' : 'nx-btn-danger'
+              }
+              disabled={!candidate || unavailable}
+              onClick={() => {
+                if (!candidate || unavailable) {
+                  return;
+                }
+                const data = candidate.data;
+                dialog.current?.close();
+                setCandidate(null);
+                startTransition(() => formAction(data));
+              }}
+            >
+              Record decision
+            </button>
+          </div>
+        </div>
+      </dialog>
     </form>
   );
 }

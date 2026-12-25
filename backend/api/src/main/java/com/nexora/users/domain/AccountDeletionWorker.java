@@ -205,8 +205,13 @@ public class AccountDeletionWorker {
         java.util.UUID requestId = request.getId();
         Instant startedAt = clock.instant();
 
+        if (!claimInProgress(requestId, startedAt)) {
+            // A candidate can become cancelled, finished or freshly claimed after the queue read.
+            // No participant may run unless this transaction won the current-state claim.
+            log.debug("Deletion {} is no longer eligible to run", requestId);
+            return;
+        }
         log.info("Starting deletion {} for account {}", requestId, userId);
-        markInProgress(requestId, startedAt);
 
         Map<String, Integer> rowsByParticipant = new LinkedHashMap<>();
         List<AccountErasure.Retention> retained = new ArrayList<>();
@@ -285,23 +290,38 @@ public class AccountDeletionWorker {
     //
     // Opened through statusTransaction, never through @Transactional: these are self-invoked (see the field).
 
-    void markInProgress(java.util.UUID requestId, Instant now) {
-        statusTransaction.executeWithoutResult(status ->
-                requests.findById(requestId).ifPresent(request -> {
+    boolean claimInProgress(java.util.UUID requestId, Instant now) {
+        return Boolean.TRUE.equals(statusTransaction.execute(status ->
+                requests.findByIdForUpdate(requestId).map(request -> {
+                    // The queue read was only a hint. Re-check under the row lock shared with cancellation
+                    // and staff updates, including whether another worker claimed it in the meantime.
+                    if (request.getRequestType() != DataRequestEntity.RequestType.DELETION) {
+                        return false;
+                    }
+                    boolean due = request.getStatus() == DataRequestEntity.Status.VERIFIED
+                            && request.isGraceElapsed(now);
+                    boolean stalled = request.getStatus() == DataRequestEntity.Status.IN_PROGRESS
+                            && request.getStartedAt() != null
+                            && request.getStartedAt().isBefore(now.minus(STALLED_AFTER));
+                    if (!due && !stalled) {
+                        return false;
+                    }
                     request.markInProgress(now);
                     requests.save(request);
-                }));
+                    return true;
+                }).orElse(false)));
     }
 
     void recordFailure(java.util.UUID requestId, String reason) {
         statusTransaction.executeWithoutResult(status ->
-                requests.findById(requestId).ifPresent(request -> {
-                    // Deliberately NOT markFailed(): that moves the request to REJECTED, which is terminal, and a
-                    // participant failure is a retry rather than a refusal. Only the reason is recorded, so the
-                    // person can see something is wrong and support can see what.
-                    request.recordAttemptFailure(reason);
-                    requests.save(request);
-                }));
+                requests.findByIdForUpdate(requestId)
+                        .filter(request -> request.getStatus() == DataRequestEntity.Status.IN_PROGRESS)
+                        .ifPresent(request -> {
+                            // Deliberately NOT markFailed(): REJECTED is terminal, but a participant failure is
+                            // a retry rather than a refusal. Record only the reason for the person and support.
+                            request.recordAttemptFailure(reason);
+                            requests.save(request);
+                        }));
     }
 
     /** Marks the request terminal and appends {@code UserDeleted}, atomically. Throws if either fails. */
@@ -318,7 +338,7 @@ public class AccountDeletionWorker {
      * {@code UserDeleted} per deletion rather than one per pass.
      */
     void completeAndAnnounce(java.util.UUID requestId, java.util.UUID userId, Instant now, boolean partial) {
-        requests.findById(requestId).ifPresent(request -> {
+        requests.findByIdForUpdate(requestId).ifPresent(request -> {
             if (request.getStatus().isTerminal()) {
                 log.info("Deletion {} is already {}; not completing it again", requestId, request.getStatus());
                 return;

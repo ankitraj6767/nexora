@@ -78,7 +78,10 @@ class SessionController extends ChangeNotifier {
   /// not, which made launching offline a silent sign-out — and because tokens were cleared, it was
   /// unrecoverable: reconnecting did not bring the session back, the user had to type a password.
   Future<void> bootstrap() async {
-    await _api.restore();
+    final restoring = _api.restore();
+    final generation = _api.sessionGeneration;
+    await restoring;
+    if (generation != _api.sessionGeneration) return;
     if (!_api.hasSession) {
       _set(AuthStatus.signedOut, null, validated: false);
       return;
@@ -88,18 +91,24 @@ class SessionController extends ChangeNotifier {
 
   /// Adopts a fresh token pair (from sign-in, MFA completion or verification) and loads the profile.
   Future<void> adoptSession(TokenPair tokens) async {
-    await _api.setTokens(tokens);
+    final adopting = _api.setTokens(tokens);
+    final generation = _api.sessionGeneration;
+    await adopting;
+    if (generation != _api.sessionGeneration) return;
     await _loadProfileOrSignOut();
   }
 
   /// Re-fetches the profile, e.g. after an edit. Silent on failure — the existing profile stays.
   Future<void> refreshProfile() async {
+    final generation = _api.sessionGeneration;
     try {
       final json = await _api.get('/api/v1/users/me');
+      if (generation != _api.sessionGeneration) return;
       final profile = Profile.fromJson(json as Map<String, dynamic>);
       _me = profile;
       _validated = true;
       await _cache(profile);
+      if (generation != _api.sessionGeneration) return;
       notifyListeners();
     } catch (_) {
       // Non-fatal: keep the profile we have rather than blanking the UI.
@@ -124,34 +133,46 @@ class SessionController extends ChangeNotifier {
   Future<void> Function()? beforeSignOut;
 
   Future<void> signOut() async {
+    final generation = _api.sessionGeneration;
     try {
       await beforeSignOut?.call().timeout(const Duration(seconds: 5));
     } catch (_) {
       // Best effort; the server also drops a token once the provider reports it dead.
     }
+    if (generation != _api.sessionGeneration) return;
     try {
       await _auth.logout();
     } catch (_) {
       // Already expired, revoked, or unreachable. The local tokens still have to go.
     }
+    if (generation != _api.sessionGeneration) return;
     await _api.clear();
+    if (generation + 1 != _api.sessionGeneration) return;
     await _store.clearSessionScoped();
+    if (generation + 1 != _api.sessionGeneration) return;
     _set(AuthStatus.signedOut, null, validated: false);
   }
 
   Future<void> _loadProfileOrSignOut() async {
+    final generation = _api.sessionGeneration;
     try {
       final json = await _api.get('/api/v1/users/me');
+      if (generation != _api.sessionGeneration) return;
       final profile = Profile.fromJson(json as Map<String, dynamic>);
       await _cache(profile);
+      if (generation != _api.sessionGeneration) return;
       _set(AuthStatus.signedIn, profile, validated: true);
     } on ApiException catch (e) {
+      // Old requests must not sign out a replacement account, or render the
+      // profile that belonged to a retired session.
+      if (generation != _api.sessionGeneration) return;
       if (e.isNetwork) {
         // The server was never reached. The token is untested, not rejected — keep it, and fall back
         // to the last profile this device saw so the app opens into its shell. Any subsequent request
         // that does reach the server will resolve the question: a genuinely revoked token produces a
         // 401, the refresh fails, and `onAuthLost` signs out for real.
         final cached = await _store.readProfile();
+        if (generation != _api.sessionGeneration) return;
         if (cached != null) {
           try {
             _set(AuthStatus.signedIn, Profile.fromJson(cached), validated: false);
@@ -167,6 +188,7 @@ class SessionController extends ChangeNotifier {
       // or the account is gone. This is the only branch that may destroy credentials.
       await _forget();
     } catch (_) {
+      if (generation != _api.sessionGeneration) return;
       // A malformed body from an otherwise-successful call. Treated as a dead session rather than a
       // network fault, because the server did answer.
       await _forget();
@@ -174,8 +196,11 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> _forget() async {
+    final generation = _api.sessionGeneration;
     await _api.clear();
+    if (generation + 1 != _api.sessionGeneration) return;
     await _store.clearSessionScoped();
+    if (generation + 1 != _api.sessionGeneration) return;
     _set(AuthStatus.signedOut, null, validated: false);
   }
 

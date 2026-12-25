@@ -29,10 +29,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -57,6 +59,7 @@ class AccountDeletionCompletionTest {
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
+    private final AtomicInteger eraseCalls = new AtomicInteger();
     private final UUID userId = Uuid7.generate();
     private final UUID requestId = Uuid7.generate();
     private final Instant requestedAt = NOW.minus(DataRequestEntity.DELETION_GRACE);
@@ -81,6 +84,7 @@ class AccountDeletionCompletionTest {
                 case IN_PROGRESS -> fresh.markInProgress(NOW);
                 case COMPLETED -> fresh.markCompleted(NOW, false);
                 case PARTIALLY_FULFILLED -> fresh.markCompleted(NOW, true);
+                case CANCELLED -> fresh.cancel();
                 default -> { }
             }
         }
@@ -90,7 +94,7 @@ class AccountDeletionCompletionTest {
     @BeforeEach
     void setUp() {
         request = DataRequestEntity.deletion(requestId, userId, requestedAt);
-        when(requests.findById(requestId)).thenAnswer(call -> load());
+        when(requests.findByIdForUpdate(requestId)).thenAnswer(call -> load());
 
         // Every write is recorded against the transaction it happened in, with the state it wrote.
         when(requests.save(any(DataRequestEntity.class))).thenAnswer(call -> {
@@ -123,6 +127,7 @@ class AccountDeletionCompletionTest {
 
             @Override
             public Result erase(UUID id) {
+                eraseCalls.incrementAndGet();
                 return Result.of(3);
             }
         };
@@ -189,6 +194,59 @@ class AccountDeletionCompletionTest {
 
         assertThat(transactions.committed()).noneMatch(write -> write.startsWith("outbox:"))
                 .doesNotContain("request:COMPLETED");
+    }
+
+    @Test
+    @DisplayName("cancellation after the due queue read wins without running a destructive participant")
+    void cancelledCandidateDoesNotErase() {
+        transactions.write("request:CANCELLED");
+
+        worker.process(request);
+
+        assertThat(transactions.committed()).containsExactly("request:CANCELLED");
+        assertThat(eraseCalls.get()).isZero();
+        verifyNoInteractions(tombstone, outbox);
+    }
+
+    @Test
+    @DisplayName("another worker's fresh claim is not taken over")
+    void freshlyClaimedCandidateDoesNotEraseAgain() {
+        transactions.write("request:IN_PROGRESS");
+
+        worker.process(request);
+
+        assertThat(transactions.committed()).containsExactly("request:IN_PROGRESS");
+        assertThat(eraseCalls.get()).isZero();
+        verifyNoInteractions(tombstone, outbox);
+    }
+
+    @Test
+    @DisplayName("a missing or not-yet-due row cannot authorize erasure")
+    void missingOrNotDueCandidateDoesNotErase() {
+        when(requests.findByIdForUpdate(requestId)).thenReturn(Optional.empty());
+        worker.process(request);
+        when(requests.findByIdForUpdate(requestId))
+                .thenReturn(Optional.of(DataRequestEntity.deletion(requestId, userId, NOW)));
+        worker.process(request);
+
+        assertThat(transactions.committed()).isEmpty();
+        assertThat(eraseCalls.get()).isZero();
+        verifyNoInteractions(tombstone, outbox);
+    }
+
+    @Test
+    @DisplayName("a genuinely stale claim still resumes and completes")
+    void staleClaimResumes() {
+        DataRequestEntity stalled = DataRequestEntity.deletion(requestId, userId, requestedAt);
+        stalled.markInProgress(NOW.minusSeconds(31 * 60L));
+        when(requests.findByIdForUpdate(requestId)).thenReturn(Optional.of(stalled))
+                .thenAnswer(call -> load());
+
+        worker.process(stalled);
+
+        assertThat(eraseCalls.get()).isEqualTo(1);
+        assertThat(transactions.committed()).containsExactly(
+                "request:IN_PROGRESS", "request:COMPLETED", "outbox:" + AccountLifecycleEvents.UserDeleted.TYPE);
     }
 
     @Test

@@ -2,7 +2,6 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import { formInteger, formString } from '@/lib/form';
 import { readCaseNotes, type CaseNotesRead } from '@/lib/case-notes';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import {
@@ -12,113 +11,59 @@ import {
   REVIEW_NOTE_MAX,
   REVIEW_NOTE_MIN,
 } from '@/lib/limits';
-import {
-  DURATION_REQUIRED,
-  type CaseMessages,
-  type CaseNote,
-  type DecisionAction,
-  type DecisionOutcome,
-} from '@/lib/types';
+import type { CaseMessages, CaseNote, DecisionOutcome } from '@/lib/types';
+import { checkedDecisionOutcome, readDecisionInput } from './decision-input';
 
 export interface DecisionState {
   error?: string;
   /** Set when the lock expired or another reviewer took over. The reviewer has to re-claim. */
   lockLost?: boolean;
+  /** The write may have reached the server; verify prior decisions before another attempt. */
+  unconfirmed?: boolean;
   outcome?: DecisionOutcome;
 }
 
+const DECISION_UNCONFIRMED =
+  'We could not confirm the decision was recorded. Reload the case and check its prior decisions before trying again.';
+
 /**
- * Records a decision.
- *
- * <h2>Client-side validation here duplicates the server, deliberately</h2>
- * The server refuses a category as a policy rule and refuses a temporary action with no duration. Those
- * checks are repeated below not because the server might miss them — it will not — but because the cost
- * of discovering them server-side is a lost lock: the reviewer has already spent their claim window
- * composing a rationale, and a `400` sends them back to a form whose state Next has to rebuild. Failing
- * fast keeps the claim.
- *
- * <h2>`409 CASE_LOCKED` is the one error worth its own state</h2>
- * It means the lock token is stale — twenty minutes lapsed, or a lead reassigned the case. Rendering it
- * as a generic error would invite the reviewer to retry, which cannot succeed. `lockLost` is what lets
- * the form say "re-claim this case" instead.
+ * Records exactly the command previewed by the reviewer. The API remains responsible for permissions,
+ * policy and the claim token. A lost or incomplete receipt is not permission to repeat an enforcement.
  */
 export async function decide(_previous: DecisionState, formData: FormData): Promise<DecisionState> {
-  // formString, not String(formData.get(...) ?? ''). FormData.get returns `string | File | null`, so the
-  // old form was well typed and could still put the literal "[object Object]" into a policy citation or
-  // an audit rationale for any request that sent a file part. See lib/form.ts.
-  const caseId = formString(formData, 'caseId');
-  const lockToken = formString(formData, 'lockToken');
-  const action = formString(formData, 'action') as DecisionAction;
-  const policyRule = formString(formData, 'policyRule');
-  const rationale = formString(formData, 'rationale');
-
-  if (!caseId || !lockToken) {
-    return {
-      lockLost: true,
-      error: 'This page has lost its claim on the case. Re-claim it to decide.',
-    };
+  const input = readDecisionInput(formData);
+  if (!input.ok) {
+    return { error: input.error, ...(input.lockLost ? { lockLost: true } : {}) };
   }
-  if (!action) {
-    return { error: 'Choose an action.' };
-  }
-
-  /*
-   * The policy rule is required and a category is not one.
-   *
-   * The server enforces this and the reason is worth restating where a reviewer will read it: the rule
-   * cited here is what the subject is told, and what their appeal is answered against. "Violates our
-   * guidelines" is not something anybody can contest, so a decision carrying it is a decision that has
-   * removed the appeal right in practice while appearing to preserve it.
-   */
-  if (policyRule.length < 8) {
-    return {
-      error:
-        'Cite the specific rule broken, not a category. This is what the account is told and what their appeal is answered against.',
-    };
-  }
-
-  let durationSeconds: number | undefined;
-  if (DURATION_REQUIRED.includes(action)) {
-    // formInteger returns null for absent, non-numeric and unsafe values alike, so the guard below
-    // covers all of them. It also refuses "12abc" and "1e5", which Number() and parseInt each accept in
-    // their own different and wrong way.
-    const parsed = formInteger(formData, 'durationSeconds');
-    if (parsed === null || parsed <= 0) {
-      return {
-        error: `${action} needs a duration. A temporary action with no end is a permanent one nobody chose.`,
-      };
-    }
-    durationSeconds = parsed;
-  }
+  const { caseId, command } = input;
 
   try {
-    const outcome = await api<DecisionOutcome>(
+    const receipt = await api<unknown>(
       `/api/v1/moderation/cases/${encodeURIComponent(caseId)}/decision`,
-      {
-        method: 'POST',
-        body: {
-          action,
-          lockToken,
-          policyRule,
-          // Sent only when written. The server treats it as optional internal prose and never shows it
-          // to the subject; an empty string would store a blank rationale rather than none.
-          ...(rationale ? { rationale } : {}),
-          ...(durationSeconds !== undefined ? { durationSeconds } : {}),
-        },
-      },
+      { method: 'POST', body: command },
     );
+    const outcome = checkedDecisionOutcome(receipt, command);
+    if (!outcome) {
+      return { error: DECISION_UNCONFIRMED, unconfirmed: true };
+    }
 
     revalidatePath('/queues');
     revalidatePath(`/cases/${caseId}`);
     return { outcome };
   } catch (error) {
     if (error instanceof ApiError) {
-      if (error.code === 'CASE_LOCKED') {
+      if (
+        error.code === 'CASE_LOCKED' ||
+        error.code === 'CASE_NOT_ASSIGNED' ||
+        error.code === 'CASE_NOT_FOUND'
+      ) {
         return { lockLost: true, error: error.message };
       }
-      return { error: error.message };
+      if (error.status < 500) {
+        return { error: error.message };
+      }
     }
-    return { error: 'We could not reach the API. Try again.' };
+    return { error: DECISION_UNCONFIRMED, unconfirmed: true };
   }
 }
 

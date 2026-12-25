@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -144,6 +145,121 @@ void main() {
       expect(authLost, 0);
       expect(client.hasSession, isTrue);
       expect(stored['nx_refresh_token'], 'r');
+    });
+
+    test('a delayed 401 never refreshes or replays a mutation under a new account', () async {
+      final sent = Completer<void>();
+      final oldResponse = Completer<http.Response>();
+      final calls = <String>[];
+      final client = NexoraApiClient(
+        tokenStore: storeWith(access: 'a1', refresh: 'r1'),
+        httpClient: MockClient((request) async {
+          calls.add('${request.url.path} ${request.headers['Authorization']}');
+          if (!sent.isCompleted) {
+            sent.complete();
+            return oldResponse.future;
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      await client.restore();
+
+      final failure = expectLater(
+        client.post('/api/v1/posts', body: {'text': 'First account only'}),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'SESSION_SCOPE_RETIRED')),
+      );
+      await sent.future;
+      await client.setTokens(const TokenPair(accessToken: 'a2', refreshToken: 'r2'));
+      oldResponse.complete(http.Response('{}', 401));
+      await failure;
+
+      expect(calls, ['/api/v1/posts Bearer a1']);
+      expect(client.tokens?.accessToken, 'a2');
+      expect(stored['nx_refresh_token'], 'r2');
+    });
+
+    for (final status in [200, 401]) {
+      test('a retired refresh ($status) cannot overwrite or clear replacement credentials', () async {
+        final refreshStarted = Completer<void>();
+        final oldRefresh = Completer<http.Response>();
+        var replayed = false;
+        var authLost = 0;
+        final client = NexoraApiClient(
+          tokenStore: storeWith(access: 'a1', refresh: 'r1'),
+          httpClient: MockClient((request) async {
+            if (request.url.path.endsWith('/auth/refresh')) {
+              final body = jsonDecode(request.body) as Map;
+              if (body['refreshToken'] == 'r1') {
+                refreshStarted.complete();
+                return oldRefresh.future;
+              }
+              expect(body['refreshToken'], 'r2');
+              return http.Response(
+                jsonEncode({'accessToken': 'a3', 'refreshToken': 'r3'}),
+                200,
+              );
+            }
+            if (request.url.path.endsWith('/first-account')) {
+              if (request.headers['Authorization'] != 'Bearer a1') replayed = true;
+              return http.Response('{}', 401);
+            }
+            return request.headers['Authorization'] == 'Bearer a3'
+                ? http.Response('{"ok":true}', 200)
+                : http.Response('{}', 401);
+          }),
+        )..onAuthLost = () => authLost++;
+        await client.restore();
+
+        final failure = expectLater(
+          client.get('/api/v1/first-account'),
+          throwsA(isA<ApiException>()),
+        );
+        await refreshStarted.future;
+        await client.clear();
+        await client.setTokens(const TokenPair(accessToken: 'a2', refreshToken: 'r2'));
+
+        // A new account can refresh independently even while the old request
+        // is still awaiting its response.
+        final result = await client.get('/api/v1/second-account');
+        expect(result, {'ok': true});
+        oldRefresh.complete(
+          http.Response(
+            jsonEncode({'accessToken': 'obsolete', 'refreshToken': 'obsolete'}),
+            status,
+          ),
+        );
+        await failure;
+
+        expect(replayed, isFalse);
+        expect(authLost, 0);
+        expect(client.tokens?.accessToken, 'a3');
+        expect(stored['nx_access_token'], 'a3');
+        expect(stored['nx_refresh_token'], 'r3');
+      });
+    }
+
+    test('an ordinary private read from a retired session is discarded', () async {
+      final sent = Completer<void>();
+      final oldResponse = Completer<http.Response>();
+      final client = NexoraApiClient(
+        tokenStore: storeWith(access: 'a1', refresh: 'r1'),
+        httpClient: MockClient((request) async {
+          sent.complete();
+          return oldResponse.future;
+        }),
+      );
+      await client.restore();
+
+      final failure = expectLater(
+        client.get('/api/v1/users/me'),
+        throwsA(isA<ApiException>().having((e) => e.code, 'code', 'SESSION_SCOPE_RETIRED')),
+      );
+      await sent.future;
+      await client.clear();
+      await client.setTokens(const TokenPair(accessToken: 'a2', refreshToken: 'r2'));
+      oldResponse.complete(http.Response('{"userId":"old"}', 200));
+      await failure;
+      expect(client.tokens?.accessToken, 'a2');
     });
 
     test('does not retry an anonymous request', () async {

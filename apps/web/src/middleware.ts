@@ -5,6 +5,7 @@ import {
   edgeHeadersFrom,
   validDeviceId,
 } from '@/lib/edge-core';
+import { readRefreshOutcome, type RefreshOutcome } from '@/lib/refresh-outcome';
 
 /**
  * Token refresh, done here because this is the only place in a page navigation that can write
@@ -98,11 +99,6 @@ function needsRefresh(accessToken: string | undefined): boolean {
   return expiry - EXPIRY_SKEW_SECONDS <= Math.floor(Date.now() / 1000);
 }
 
-interface RefreshResult {
-  accessToken: string;
-  refreshToken: string;
-}
-
 /**
  * In-flight refreshes, keyed by the token being spent.
  *
@@ -115,18 +111,18 @@ interface RefreshResult {
  * result to a different user's request, which resolves as a spurious success and then fails
  * confusingly downstream.
  */
-const inFlight = new Map<string, Promise<RefreshResult | null>>();
+const inFlight = new Map<string, Promise<RefreshOutcome>>();
 
 async function refresh(
   refreshToken: string,
   edge: Record<string, string>,
-): Promise<RefreshResult | null> {
+): Promise<RefreshOutcome> {
   const existing = inFlight.get(refreshToken);
   if (existing) {
     return existing;
   }
 
-  const attempt = (async (): Promise<RefreshResult | null> => {
+  const attempt = (async (): Promise<RefreshOutcome> => {
     try {
       const response = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
         method: 'POST',
@@ -138,17 +134,11 @@ async function refresh(
         },
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
+        redirect: 'error',
       });
-
-      if (!response.ok) {
-        return null;
-      }
-
-      return (await response.json()) as RefreshResult;
+      return await readRefreshOutcome(response);
     } catch {
-      // The API is unreachable. Distinct from a rejected token, and handled differently by the
-      // caller: cookies are left alone so a blip does not sign everyone out.
-      return null;
+      return { kind: 'unavailable' };
     } finally {
       inFlight.delete(refreshToken);
     }
@@ -201,23 +191,31 @@ export async function middleware(request: NextRequest) {
 
   const refreshed = await refresh(refreshToken, edgeHeadersFrom(request.headers, deviceId));
 
-  if (!refreshed) {
-    if (accessToken) {
-      // An access token that is still present but past its expiry, with a refresh token the server
-      // will not honour. Leaving them in place would make every request fail identically forever,
-      // so they are cleared and the layout sends the user to sign in once.
-      const response = passThrough();
-      response.cookies.delete(ACCESS_COOKIE);
-      response.cookies.delete(REFRESH_COOKIE);
-      return response;
-    }
+  if (refreshed.kind === 'unavailable') {
+    // Keep the existing cookies. A provider outage, limiter or incomplete response has not
+    // established that this session ended. The application gate still checks the API.
     return passThrough();
   }
+  if (refreshed.kind === 'revoked') {
+    // Clear the current render's credentials as well as the browser's, so the layout does not
+    // attempt to rotate a token the API has just refused.
+    request.cookies.delete(ACCESS_COOKIE);
+    request.cookies.delete(REFRESH_COOKIE);
+    const response = withDevice(
+      NextResponse.next({ request: { headers: request.headers } }),
+      deviceId,
+      issued,
+    );
+    response.cookies.delete(ACCESS_COOKIE);
+    response.cookies.delete(REFRESH_COOKIE);
+    return response;
+  }
 
-  // Update the *request* so this render sees the new token, and the *response* so the browser keeps
-  // it. Doing only the latter would refresh successfully and still render the current page as
-  // signed-out, which looks exactly like a broken login.
-  request.cookies.set(ACCESS_COOKIE, refreshed.accessToken);
+  // Update the *request* so this render sees both replacement credentials, and the *response*
+  // so the browser keeps them. Otherwise a same-request server action would use the spent refresh.
+  const { accessToken: nextAccessToken, refreshToken: nextRefreshToken } = refreshed.tokens;
+  request.cookies.set(ACCESS_COOKIE, nextAccessToken);
+  request.cookies.set(REFRESH_COOKIE, nextRefreshToken);
 
   const response = withDevice(
     NextResponse.next({ request: { headers: request.headers } }),
@@ -226,8 +224,8 @@ export async function middleware(request: NextRequest) {
   );
 
   const options = cookieOptions();
-  response.cookies.set(ACCESS_COOKIE, refreshed.accessToken, options);
-  response.cookies.set(REFRESH_COOKIE, refreshed.refreshToken, {
+  response.cookies.set(ACCESS_COOKIE, nextAccessToken, options);
+  response.cookies.set(REFRESH_COOKIE, nextRefreshToken, {
     ...options,
     maxAge: REFRESH_MAX_AGE_SECONDS,
   });

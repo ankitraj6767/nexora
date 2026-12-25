@@ -11,6 +11,7 @@ import com.nexora.users.infrastructure.DataRequestAdminStore;
 import com.nexora.users.infrastructure.DataRequestRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -122,7 +123,7 @@ public class DataRequestAdminService {
 
     @Transactional
     public View expedite(NexoraPrincipal actor, UUID id, String reason) {
-        DataRequestEntity request = require(id);
+        DataRequestEntity request = requireForUpdate(id);
         Instant now = clock.instant();
         if (request.getRequestType() != DataRequestEntity.RequestType.DELETION
                 || request.getStatus() != DataRequestEntity.Status.VERIFIED
@@ -140,7 +141,7 @@ public class DataRequestAdminService {
 
     @Transactional
     public View rerun(NexoraPrincipal actor, UUID id, String reason) {
-        DataRequestEntity request = require(id);
+        DataRequestEntity request = requireForUpdate(id);
         Instant now = clock.instant();
         if (!rerunnable(request, now)) {
             throw new NexoraException(ErrorCode.CONFLICT,
@@ -149,7 +150,14 @@ public class DataRequestAdminService {
         }
         String before = request.getStatus().name();
         request.resetForRerun();
-        requests.save(request);
+        try {
+            requests.saveAndFlush(request);
+        } catch (DataIntegrityViolationException failure) {
+            if (!DataRequestRepository.isOpenDeletionConflict(failure)) {
+                throw failure;
+            }
+            throw new NexoraException(ErrorCode.CONFLICT, "This account already has an open deletion request.");
+        }
         record(actor, request, "admin.data-request.rerun", reason, before);
         return view(request, now);
     }
@@ -169,6 +177,10 @@ public class DataRequestAdminService {
 
     private DataRequestEntity require(UUID id) {
         return requests.findById(id).orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+    }
+
+    private DataRequestEntity requireForUpdate(UUID id) {
+        return requests.findByIdForUpdate(id).orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
     }
 
     private static <E extends Enum<E>> String parse(String raw, String field, Class<E> type) {

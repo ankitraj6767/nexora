@@ -200,6 +200,12 @@ test.describe('sections', () => {
     ] as const) {
       await page.goto(path);
       await expect(page.getByRole('heading', { name: heading, level: 1 })).toBeVisible();
+      if (path === '/audience') {
+        await expect(page.getByText('Follower relationships', { exact: true })).toBeVisible();
+        await expect(page.getByText('Not unique people', { exact: true })).toBeVisible();
+        await expect(page.getByText('Listed page followers', { exact: true })).toBeVisible();
+        await expect(page.getByText('Pages listed', { exact: true })).toBeVisible();
+      }
     }
   });
 });
