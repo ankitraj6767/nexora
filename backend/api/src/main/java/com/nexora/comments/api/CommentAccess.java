@@ -15,8 +15,8 @@ import java.util.UUID;
  * have raised it and will not raise it again.
  *
  * <p>Resolution could not simply read {@code comments_comment}: {@code MODULE_BOUNDARIES.md} rule 1 forbids it,
- * and more importantly a comment's visibility is a <b>composite</b> of three independent things — the post's
- * audience gate, the comment's own state under the post author's controls, and any moderation label. Duplicating
+ * and more importantly a comment's visibility is a <b>composite</b> of the post audience gate, each comment's own state, bidirectional blocks,
+ * safety labels and the reader's ability to see every ancestor in the thread. Duplicating
  * that rule inside {@code moderation} would produce a second, drifting copy of it, and the direction it drifts
  * is towards being permissive.
  *
@@ -24,7 +24,7 @@ import java.util.UUID;
  * A report on content the reporter cannot see is either a mistake or a probe. Without the gate, the report
  * endpoint becomes an existence oracle for comments on private posts — send a report for a guessed id, and a
  * receipt means it exists. So this resolves through the reporter's own view, and "absent", "deleted", "held",
- * "hidden", "on a post you cannot see" and "already removed by moderation" are all a single indistinguishable
+ * "hidden", "on a post you cannot see" and "already removed by moderation", blocked authors and withheld ancestors are all a single indistinguishable
  * empty answer.
  */
 public interface CommentAccess {
@@ -33,7 +33,7 @@ public interface CommentAccess {
      * Resolves a comment the reader is entitled to see.
      *
      * @return empty when the comment is absent, deleted, invisible to this reader, on a post they cannot see,
-     *         or already withheld by a safety label — all indistinguishable to the caller, on purpose
+     *         withheld by a safety label or has an unreadable ancestor — all indistinguishable to the caller, on purpose
      */
     Optional<CommentFacts> resolveForReader(NexoraPrincipal reader, UUID commentId);
 
@@ -48,7 +48,7 @@ public interface CommentAccess {
      *                     situation from a comment on a stranger's — and because the reporter being the post
      *                     author makes a harassment report first-person, which materially raises triage
      *                     priority
-     * @param replyToAuthorId the author of the parent comment when this is a reply, otherwise null. Same
+     * @param replyToAuthorId the visible author of the parent comment when this is a reply, otherwise null. Same
      *                        reasoning: a reply aimed at a specific person is the common shape of harassment in
      *                        a comment thread
      */

@@ -13,6 +13,8 @@ import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.reactions.api.ReactableTarget;
 import com.nexora.reactions.api.ReactionTarget;
 import com.nexora.reactions.api.ReactionCreated;
@@ -22,12 +24,12 @@ import com.nexora.reactions.infrastructure.ReactionRepository;
 import com.nexora.reactions.infrastructure.ReactionTypeRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
@@ -57,6 +59,8 @@ public class ReactionService implements ViewerReactions {
     private static final Logger log = LoggerFactory.getLogger(ReactionService.class);
 
     private static final int ACTORS_PAGE = 50;
+    /** Bounded work even for a reader who may not see anybody in a large reaction list. */
+    private static final int ACTORS_SCAN_BATCHES = 20;
 
     /** Binds a paged-actors cursor to this endpoint, so it cannot be replayed against another list. */
     private static final String ACTORS_ENDPOINT = "reactions.actors";
@@ -64,6 +68,7 @@ public class ReactionService implements ViewerReactions {
     private final SignedCursor cursors;
     private final NexoraProperties.Limits limits;
     private final ReactionRepository reactions;
+    private final PrivacyDecisionService privacy;
     private final ReactionCounterStore counters;
     private final ReactionTypeRepository types;
     private final RateLimiter rateLimiter;
@@ -81,10 +86,12 @@ public class ReactionService implements ViewerReactions {
                            Clock clock,
                            List<ReactableTarget> targetResolvers,
                            SignedCursor cursors,
-                           NexoraProperties properties) {
+                           NexoraProperties properties,
+                           PrivacyDecisionService privacy) {
         this.cursors = cursors;
         this.limits = properties.limits();
         this.reactions = reactions;
+        this.privacy = privacy;
         this.counters = counters;
         this.types = types;
         this.rateLimiter = rateLimiter;
@@ -223,38 +230,24 @@ public class ReactionService implements ViewerReactions {
         return stateOf(viewer, targetType, targetId, own);
     }
 
-    /**
-     * Who reacted.
-     *
-     * <p>Returns actor ids. The caller hydrates them through the privacy gate, so this cannot become a way
-     * to enumerate accounts that would otherwise be invisible to the viewer — a reaction list on a popular
-     * post is otherwise a very convenient directory.
-     */
+    /** Who reacted, filtered before returning identifiers — hydration is not an authorization boundary. */
     @Transactional(readOnly = true)
     public List<UUID> actors(NexoraPrincipal viewer, ReactionTarget targetType, UUID targetId,
                              String reactionType) {
         resolverFor(targetType).resolveForActor(viewer, targetId)
                 .orElseThrow(() -> NexoraException.notFound(targetType.notFoundCode()));
-
-        return reactionType == null
-                ? reactions.findActorIds(targetType.name(), targetId, Limit.of(ACTORS_PAGE))
-                : reactions.findActorIdsByType(targetType.name(), targetId, reactionType,
-                        Limit.of(ACTORS_PAGE));
+        return scanVisibleActors(viewer, targetType, targetId, reactionType, null, ACTORS_PAGE)
+                .rows().stream().map(ReactionEntity::getActorId).toList();
     }
 
-    /** One entry on the paged reactions sheet. The id is hydrated through the profile endpoint's privacy gate. */
+    /** One already-authorized entry on the paged reactions sheet. */
     public record ReactionActor(UUID userId, String reactionType, Instant reactedAt) {
     }
 
     /**
-     * Who reacted, keyset-paged on {@code (created_at, actor_id)} newest first.
-     *
-     * <p>The gate is exactly {@link #actors}' — the target resolver, and nothing per actor — so the paged and
-     * unpaged lists always agree about who may see them. The tiebreak is the actor, which the unique index
-     * {@code (target_type, target_id, actor_id)} makes unique per target, so equal timestamps never skip or repeat a
-     * row. The cursor is signed and bound to the caller, the endpoint and the filter, and carries the timestamp as
-     * ISO-8601 so the microsecond precision of {@code timestamptz} survives the round trip — an epoch-millisecond
-     * key would silently skip rows that share a millisecond with the page boundary.
+     * Newest-first keyset on (created_at, actor_id). The target and each actor both go through their
+     * reader gates; aggregate counts remain on the separate reaction state endpoint.
+     * Signed cursors are readable, so their boundary is always a row actually returned to the viewer.
      */
     @Transactional(readOnly = true)
     public Page<ReactionActor> actorsPage(NexoraPrincipal viewer, ReactionTarget targetType, UUID targetId,
@@ -267,32 +260,67 @@ public class ReactionService implements ViewerReactions {
         String filterHash = SignedCursor.filterHash(ACTORS_ENDPOINT, targetType.name(), targetId,
                 reactionType == null ? "" : reactionType);
         Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ACTORS_ENDPOINT, filterHash);
+        ActorScan scan = scanVisibleActors(viewer, targetType, targetId, reactionType,
+                decoded.orElse(null), request.limit());
 
-        List<ReactionEntity> rows = decoded
-                .map(c -> reactions.findActorsBefore(targetType.name(), targetId, reactionType,
-                        CursorKeys.instant(c.sortKey()), c.lastId(), request.fetchLimit()))
-                .orElseGet(() -> reactions.findActorsFirst(targetType.name(), targetId, reactionType,
-                        request.fetchLimit()));
-
-        boolean more = rows.size() > request.limit();
-        List<ReactionEntity> page = more ? rows.subList(0, request.limit()) : rows;
-        List<ReactionActor> items = page.stream()
+        List<ReactionActor> items = scan.rows().stream()
                 .map(row -> new ReactionActor(row.getActorId(), row.getReactionType(), row.getCreatedAt()))
                 .toList();
-
         String next = null;
-        if (more) {
-            ReactionEntity last = page.get(page.size() - 1);
+        if (scan.more() && !scan.rows().isEmpty()) {
+            ReactionEntity last = scan.rows().getLast();
             next = cursors.encode(new Cursor(last.getCreatedAt().toString(), last.getActorId(), viewerId,
                     ACTORS_ENDPOINT, filterHash, clock.instant()));
         }
-        if (decoded.isPresent()) {
-            return Page.of(items, next);
+        // The raw count is not a count of people this viewer can see. Keep this field null, rather than
+        // expose a hidden actor count or perform an unbounded privacy scan for a cosmetic total.
+        return Page.of(items, next);
+    }
+
+    private record ActorScan(List<ReactionEntity> rows, boolean more) {
+    }
+
+    private ActorScan scanVisibleActors(NexoraPrincipal viewer, ReactionTarget targetType, UUID targetId,
+                                        String reactionType, Cursor after, int limit) {
+        // No anonymous actor listing even if a future caller accidentally exposes it without auth.
+        if (viewer == null || viewer.isAnonymous()) {
+            return new ActorScan(List.of(), false);
         }
-        long total = reactionType == null
-                ? reactions.countForTarget(targetType.name(), targetId)
-                : reactions.countForTargetAndType(targetType.name(), targetId, reactionType);
-        return Page.of(items, next, total);
+        int fetch = Math.max(ACTORS_PAGE, limit + 1);
+        Instant before = after == null ? null : CursorKeys.instant(after.sortKey());
+        UUID beforeId = after == null ? null : after.lastId();
+        List<ReactionEntity> visible = new ArrayList<>(limit + 1);
+        boolean exhausted = false;
+        for (int batch = 0; batch < ACTORS_SCAN_BATCHES && visible.size() <= limit; batch++) {
+            List<ReactionEntity> rows = before == null
+                    ? reactions.findActorsFirst(targetType.name(), targetId, reactionType, fetch)
+                    : reactions.findActorsBefore(targetType.name(), targetId, reactionType, before, beforeId, fetch);
+            if (rows.isEmpty()) {
+                exhausted = true;
+                break;
+            }
+            List<UUID> candidates = rows.stream().map(ReactionEntity::getActorId).toList();
+            Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(viewer, candidates);
+            for (ReactionEntity row : rows) {
+                PrivacyDecision decision = decisions.get(row.getActorId());
+                if (decision != null && decision.isAllowed()) {
+                    visible.add(row);
+                    if (visible.size() > limit) {
+                        return new ActorScan(List.copyOf(visible.subList(0, limit)), true);
+                    }
+                }
+            }
+            if (rows.size() < fetch) {
+                exhausted = true;
+                break;
+            }
+            ReactionEntity tail = rows.getLast();
+            before = tail.getCreatedAt();
+            beforeId = tail.getActorId();
+        }
+        // If the bounded scan found no readable actor, stop rather than put an unreadable actor's
+        // identifier or timestamp in a continuation. Otherwise any continuation is a visible row.
+        return new ActorScan(List.copyOf(visible), !exhausted && !visible.isEmpty());
     }
 
     /**

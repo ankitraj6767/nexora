@@ -87,9 +87,7 @@ public class ReactionController {
      * Who reacted.
      *
      * <p>Returns ids only, and requires authentication. A public reaction list would be a convenient
-     * directory of accounts on any popular post, so the caller must be signed in and the ids are hydrated
-     * through the privacy gate by the profile endpoint — which will withhold anyone who is not visible to
-     * them.
+     * directory of accounts on any popular post, so the caller must be signed in and the service applies the batched profile privacy gate before returning any ids.
      */
     @GetMapping("/{targetType}/{targetId}/actors")
     @RequiresPermission(Permission.POSTS_POST_READ)
@@ -106,9 +104,8 @@ public class ReactionController {
      * {@code ?paged=true} that turned a bare array into an object would be one URL with two schemas, which is the
      * surprising version for a generated client. {@code /actors} is unchanged for existing clients.
      *
-     * <p>Same gate and the same absence of per-actor filtering as {@code /actors}: the target's privacy gate decides
-     * whether the caller may see the list at all, and each id is hydrated through the profile endpoint's gate.
-     * {@code totalCount} is filled on the first page only (it is a count query) and null after.
+     * <p>Same target and per-actor visibility gates as {@code /actors}. The cursor is based on a visible
+     * row, and {@code totalCount} stays null because raw totals are not the visible actor count.
      */
     @GetMapping("/{targetType}/{targetId}/actors/page")
     @RequiresPermission(Permission.POSTS_POST_READ)

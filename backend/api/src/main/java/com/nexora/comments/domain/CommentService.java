@@ -82,14 +82,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     private final CommentControlRepository controls;
     private final PostAccess postAccess;
     private final PrivacyDecisionService privacy;
-    /**
-     * The moderation label stage, which this service had no idea existed.
-     *
-     * <p>Before this, a comment removed by a reviewer stayed visible to every reader: the read path checked the
-     * post's gate and the comment's own {@code state}, and {@code state} is the <em>post author's</em> control,
-     * not moderation's. See {@link CommentSafety} for what that cost.
-     */
-    private final CommentSafety safety;
+    private final CommentReaderGate readerGate;
     private final AccountDirectory accounts;
     private final ViewerReactions reactions;
     private final RateLimiter rateLimiter;
@@ -98,12 +91,6 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     /** Limits with runtime overrides applied; read through {@link #limits()} at the point of use. */
     private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
     private final com.nexora.platform.security.LinkGuard linkGuard;
-    /**
-     * The block filter for thread reads. A thread is a list of other people's words, and a block has to remove
-     * the blocked person's comments from it in both directions — otherwise blocking somebody leaves them talking
-     * to you under every post you both read.
-     */
-    private final com.nexora.socialgraph.api.SocialGraph socialGraph;
     private final com.nexora.platform.pagination.SignedCursor cursors;
     /** The post author's temporary interaction limits: a limited commenter's comment is held silently. */
     private final com.nexora.socialgraph.api.InteractionLimits interactionLimits;
@@ -114,7 +101,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                           CommentControlRepository controls,
                           PostAccess postAccess,
                           PrivacyDecisionService privacy,
-                          CommentSafety safety,
+                          CommentReaderGate readerGate,
                           AccountDirectory accounts,
                           ViewerReactions reactions,
                           RateLimiter rateLimiter,
@@ -122,7 +109,6 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                           Clock clock,
                           NexoraProperties properties,
                           com.nexora.platform.config.EffectiveLimits effectiveLimits,
-                          com.nexora.socialgraph.api.SocialGraph socialGraph,
                           com.nexora.platform.pagination.SignedCursor cursors,
                           com.nexora.platform.security.LinkGuard linkGuard,
                           com.nexora.socialgraph.api.InteractionLimits interactionLimits,
@@ -130,13 +116,12 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         this.interactionLimits = interactionLimits;
         this.mutedKeywords = mutedKeywords;
         this.linkGuard = linkGuard;
-        this.socialGraph = socialGraph;
         this.cursors = cursors;
         this.comments = comments;
         this.controls = controls;
         this.postAccess = postAccess;
         this.privacy = privacy;
-        this.safety = safety;
+        this.readerGate = readerGate;
         this.accounts = accounts;
         this.reactions = reactions;
         this.rateLimiter = rateLimiter;
@@ -200,17 +185,13 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
         CommentEntity parent = null;
         if (parentCommentId != null) {
-            parent = comments.findLive(parentCommentId)
-                    .filter(candidate -> candidate.getPostId().equals(postId))
-                    .filter(candidate -> candidate.isVisibleTo(actor.userId()))
+            CommentReaderGate.Resolved resolvedParent = readerGate.resolveOnPost(actor, post, parentCommentId)
                     .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+            parent = resolvedParent.comment();
 
             if (parent.getDepth() + 1 > Math.min(CommentEntity.MAX_DEPTH, limits().commentMaxDepth())) {
-                // Replying at max depth attaches to the same level rather than failing, because to a user
-                // there is no meaningful difference and a refusal here is baffling.
-                parent = parent.getParentCommentId() == null
-                        ? parent
-                        : comments.findLive(parent.getParentCommentId()).orElse(parent);
+                // Preserve the depth clamp, but never fall back to an ancestor that bypassed reader visibility.
+                parent = resolvedParent.parent() == null ? parent : resolvedParent.parent();
             }
         }
 
@@ -512,47 +493,20 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 .filter(reply -> reply.isVisibleTo(viewerId))
                 .toList();
 
-        // The moderation label stage, in one query for the whole page rather than one per comment. A removed
-        // root takes its replies with it: the thread would otherwise render orphaned replies to content that is
-        // no longer there, which reads as a rendering bug and re-exposes the removed comment through the
-        // quotes and @-mentions in the replies that answered it.
-        Set<UUID> withheld = new java.util.HashSet<>(safety.withheldAmong(
-                java.util.stream.Stream.concat(
-                                candidateRoots.stream().map(CommentEntity::getId),
-                                candidateReplies.stream().map(CommentEntity::getId))
-                        .toList()));
+        List<CommentEntity> candidates = new ArrayList<>(candidateRoots);
+        candidates.addAll(candidateReplies);
+        Set<UUID> visible = readerGate.visibleAmong(viewer, post.postId(), candidates);
 
-        // Blocks, in either direction, in one query for every author on the page. A blocked author's root takes
-        // its replies with it for the same reason a removed root does — the replies are answers to words this
-        // viewer has chosen not to see. The viewer's own comments are never withheld from them.
-        if (viewerId != null) {
-            Set<UUID> authorIds = new LinkedHashSet<>();
-            candidateRoots.forEach(comment -> authorIds.add(comment.getAuthorId()));
-            candidateReplies.forEach(comment -> authorIds.add(comment.getAuthorId()));
-            authorIds.remove(viewerId);
-            Set<UUID> blocked = authorIds.isEmpty() ? Set.of() : socialGraph.blockedAmong(viewerId, authorIds);
-            if (!blocked.isEmpty()) {
-                candidateRoots.stream().filter(comment -> blocked.contains(comment.getAuthorId()))
-                        .forEach(comment -> withheld.add(comment.getId()));
-                candidateReplies.stream().filter(comment -> blocked.contains(comment.getAuthorId()))
-                        .forEach(comment -> withheld.add(comment.getId()));
-            }
-        }
-
-        List<CommentEntity> roots = withheld.isEmpty()
-                ? candidateRoots
-                : candidateRoots.stream()
-                        .filter(comment -> !withheld.contains(comment.getId()))
-                        .toList();
+        List<CommentEntity> roots = candidateRoots.stream()
+                .filter(comment -> visible.contains(comment.getId()))
+                .toList();
         if (roots.isEmpty()) {
             return List.of();
         }
 
         Map<UUID, List<CommentEntity>> repliesByRoot = candidateReplies.stream()
-                .filter(reply -> !withheld.contains(reply.getId()))
-                .filter(reply -> !withheld.contains(reply.getRootCommentId()))
-                .collect(java.util.stream.Collectors.groupingBy(
-                        CommentEntity::getRootCommentId));
+                .filter(reply -> visible.contains(reply.getId()))
+                .collect(java.util.stream.Collectors.groupingBy(CommentEntity::getRootCommentId));
 
         // Author hydration and the viewer's own reactions, both batched.
         Set<UUID> authorIds = new LinkedHashSet<>();
@@ -610,68 +564,14 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
     // ------------------------------------------------------------------ CommentAccess
 
-    /**
-     * Resolves a comment for another module, through this reader's own view of it.
-     *
-     * <p>The composite gate, in the order that matters. Each stage is a separate reason a comment may be
-     * invisible, and collapsing any of them into the others is how a report endpoint becomes an existence
-     * oracle:
-     *
-     * <ol>
-     *   <li><b>Live</b> — a soft-deleted comment is gone.</li>
-     *   <li><b>The post's audience</b> — via {@code PostAccess}, so a comment on a friends-only post is
-     *       unreachable by a stranger. This is the stage a hand-rolled copy inside {@code moderation} would
-     *       most likely omit, because the comment row itself carries no audience.</li>
-     *   <li><b>The comment's own state</b> — {@code HELD} and {@code HIDDEN} are visible only to their author,
-     *       which is the post author's control rather than moderation's.</li>
-     *   <li><b>The moderation label</b> — already-removed content cannot be reported again. Not a refusal
-     *       worth distinguishing: a second report on something already gone would open a case with nothing
-     *       left to decide.</li>
-     * </ol>
-     *
-     * <p>Every failure returns the same empty, and the caller turns it into the same {@code 404} an unknown id
-     * produces.
-     */
+    /** Ordinary reader gate: all inaccessible targets produce the same empty result. */
     @Override
     @Transactional(readOnly = true)
     public java.util.Optional<CommentFacts> resolveForReader(NexoraPrincipal reader, UUID commentId) {
-        if (commentId == null) {
-            return java.util.Optional.empty();
-        }
-
-        CommentEntity comment = comments.findLive(commentId).orElse(null);
-        if (comment == null) {
-            return java.util.Optional.empty();
-        }
-
-        PostAccess.PostFacts post = postAccess.resolveForActor(reader, comment.getPostId()).orElse(null);
-        if (post == null) {
-            return java.util.Optional.empty();
-        }
-
-        UUID readerId = reader == null || reader.isAnonymous() ? null : reader.userId();
-        if (!comment.isVisibleTo(readerId)) {
-            return java.util.Optional.empty();
-        }
-
-        if (safety.labelFor(commentId).hidesContent()) {
-            return java.util.Optional.empty();
-        }
-
-        // The parent's author, for a reply. Read without a gate: the parent is on the same post, which this
-        // reader has already been cleared for, and only the author id leaves this method.
-        UUID replyToAuthorId = comment.getParentCommentId() == null
-                ? null
-                : comments.findLive(comment.getParentCommentId())
-                        .map(CommentEntity::getAuthorId)
-                        .orElse(null);
-
-        return java.util.Optional.of(new CommentFacts(
-                comment.getId(),
-                comment.getPostId(),
-                comment.getAuthorId(),
-                post.authorId(),
-                replyToAuthorId));
+        return readerGate.resolve(reader, commentId).map(resolved -> new CommentFacts(
+                resolved.comment().getId(), resolved.comment().getPostId(),
+                resolved.comment().getAuthorId(), resolved.post().authorId(),
+                resolved.parent() == null ? null : resolved.parent().getAuthorId()));
     }
 
     /** Approves a held comment. Only the post author. */

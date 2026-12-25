@@ -8,6 +8,8 @@ import com.nexora.platform.pagination.Page;
 import com.nexora.platform.pagination.SignedCursor;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.privacy.api.PrivacyDecision;
+import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.reactions.api.ReactableTarget;
 import com.nexora.reactions.api.ReactionTarget;
 import com.nexora.reactions.infrastructure.ReactionCounterStore;
@@ -47,6 +49,7 @@ class ReactionActorsPageTest {
     private final ReactableTarget posts = Mockito.mock(ReactableTarget.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     private final ReactionService service;
+    private final PrivacyDecisionService privacy = Mockito.mock(PrivacyDecisionService.class);
     private final UUID post = Uuid7.generate();
     private final NexoraPrincipal viewer = new NexoraPrincipal(Uuid7.generate(), Uuid7.generate(), Set.of(),
             Set.of(), NexoraPrincipal.AccountState.ACTIVE, NexoraPrincipal.TrustLevel.T0,
@@ -57,7 +60,12 @@ class ReactionActorsPageTest {
         service = new ReactionService(reactions, Mockito.mock(ReactionCounterStore.class),
                 Mockito.mock(ReactionTypeRepository.class), Mockito.mock(RateLimiter.class),
                 Mockito.mock(DomainEventPublisher.class), clock, List.of(posts),
-                new SignedCursor(PropertiesFixture.defaults(), clock), PropertiesFixture.defaults());
+                new SignedCursor(PropertiesFixture.defaults(), clock), PropertiesFixture.defaults(), privacy);
+        when(privacy.canViewProfileBatch(eq(viewer), any())).thenAnswer(call -> {
+            java.util.Collection<UUID> ids = call.getArgument(1);
+            return ids.stream().collect(java.util.stream.Collectors.toMap(id -> id,
+                    id -> PrivacyDecision.allow()));
+        });
     }
 
     private ReactionEntity row(Instant at, String type) {
@@ -72,7 +80,7 @@ class ReactionActorsPageTest {
         ReactionEntity a = row(t.plusSeconds(3), "LIKE");
         ReactionEntity b = row(t.plusSeconds(2), "LOVE");
         ReactionEntity c = row(t, "LIKE");
-        Mockito.doReturn(List.of(a, b, c)).when(reactions).findActorsFirstPage("POST", post, 3);
+        Mockito.doReturn(List.of(a, b, c)).when(reactions).findActorsFirstPage("POST", post, 50);
         Mockito.doReturn(7L).when(reactions).countForTarget("POST", post);
 
         Page<ReactionService.ReactionActor> first = service.actorsPage(viewer, ReactionTarget.POST, post, null, null, 2);
@@ -81,7 +89,8 @@ class ReactionActorsPageTest {
                 .containsExactly(a.getActorId(), b.getActorId());
         assertThat(first.items().get(1).reactionType()).isEqualTo("LOVE");
         assertThat(first.items().get(1).reactedAt()).isEqualTo(b.getCreatedAt());
-        assertThat(first.totalCount()).isEqualTo(7L);
+        assertThat(first.totalCount()).isNull();
+        verify(reactions, never()).countForTarget(any(), any());
         assertThat(first.nextCursor()).isNotBlank();
 
         Mockito.doReturn(List.of(c)).when(reactions)
@@ -89,7 +98,7 @@ class ReactionActorsPageTest {
         Page<ReactionService.ReactionActor> second =
                 service.actorsPage(viewer, ReactionTarget.POST, post, null, first.nextCursor(), 2);
 
-        verify(reactions).findActorsPageBefore("POST", post, b.getCreatedAt(), b.getActorId(), 3);
+        verify(reactions).findActorsPageBefore("POST", post, b.getCreatedAt(), b.getActorId(), 50);
         assertThat(second.items()).extracting(ReactionService.ReactionActor::userId).containsExactly(c.getActorId());
         assertThat(second.nextCursor()).isNull();
         assertThat(second.totalCount()).isNull();
@@ -101,13 +110,14 @@ class ReactionActorsPageTest {
         when(posts.resolveForActor(viewer, post)).thenReturn(Optional.of(new ReactableTarget.Resolved(post, null)));
         ReactionEntity a = row(NOW.minusSeconds(2), "LIKE");
         ReactionEntity b = row(NOW.minusSeconds(3), "LIKE");
-        Mockito.doReturn(List.of(a, b)).when(reactions).findActorsFirstPageOfType("POST", post, "LIKE", 2);
+        Mockito.doReturn(List.of(a, b)).when(reactions).findActorsFirstPageOfType("POST", post, "LIKE", 50);
         Mockito.doReturn(2L).when(reactions).countForTargetAndType("POST", post, "LIKE");
 
         Page<ReactionService.ReactionActor> page =
                 service.actorsPage(viewer, ReactionTarget.POST, post, "LIKE", null, 1);
 
-        assertThat(page.totalCount()).isEqualTo(2L);
+        assertThat(page.totalCount()).isNull();
+        verify(reactions, never()).countForTargetAndType(any(), any(), any());
         assertThatThrownBy(() -> service.actorsPage(viewer, ReactionTarget.POST, post, "LOVE", page.nextCursor(), 1))
                 .isInstanceOfSatisfying(NexoraException.class,
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.INVALID_CURSOR));
@@ -123,4 +133,32 @@ class ReactionActorsPageTest {
                         e -> assertThat(e.code()).isEqualTo(ErrorCode.POST_NOT_FOUND));
         verify(reactions, never()).findActorsFirstPage(any(), any(), anyInt());
     }
+    @Test
+    void blockedPrivateAndMissingActorsAreNeverSerializedOrUsedAsCursorBoundaries() {
+        when(posts.resolveForActor(viewer, post)).thenReturn(Optional.of(new ReactableTarget.Resolved(post, null)));
+        ReactionEntity hidden = row(NOW.minusSeconds(1), "LOVE");
+        ReactionEntity a = row(NOW.minusSeconds(2), "LIKE");
+        ReactionEntity missing = row(NOW.minusSeconds(3), "LOVE");
+        ReactionEntity b = row(NOW.minusSeconds(4), "LIKE");
+        when(reactions.findActorsFirstPage("POST", post, 50)).thenReturn(List.of(hidden, a, missing, b));
+        when(privacy.canViewProfileBatch(eq(viewer), any())).thenReturn(java.util.Map.of(
+                hidden.getActorId(), PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND,
+                        PrivacyDecision.Rule.BLOCK, "blocked"),
+                a.getActorId(), PrivacyDecision.allow(),
+                b.getActorId(), PrivacyDecision.allow()));
+        Page<ReactionService.ReactionActor> first =
+                service.actorsPage(viewer, ReactionTarget.POST, post, null, null, 1);
+        assertThat(first.items()).extracting(ReactionService.ReactionActor::userId)
+                .containsExactly(a.getActorId());
+        assertThat(first.totalCount()).isNull();
+        var decoded = new String(java.util.Base64.getUrlDecoder().decode(first.nextCursor()),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(decoded).contains(a.getActorId().toString())
+                .doesNotContain(hidden.getActorId().toString(), missing.getActorId().toString(),
+                        hidden.getCreatedAt().toString(), missing.getCreatedAt().toString());
+        // Legacy array is filtered by the same gate, independently of downstream hydration.
+        when(reactions.findActorsFirstPage("POST", post, 51)).thenReturn(List.of(hidden, a, missing, b));
+        assertThat(service.actors(viewer, ReactionTarget.POST, post, null)).containsExactly(a.getActorId(), b.getActorId());
+    }
+
 }

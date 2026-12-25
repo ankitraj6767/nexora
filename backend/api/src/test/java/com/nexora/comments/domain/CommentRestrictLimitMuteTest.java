@@ -72,9 +72,9 @@ class CommentRestrictLimitMuteTest {
     private final InteractionLimits interactionLimits = Mockito.mock(InteractionLimits.class);
     private final MutedKeywords mutedKeywords = Mockito.mock(MutedKeywords.class);
 
-    private final CommentService service = new CommentService(comments, controls, posts, privacy, safety, accounts,
+    private final CommentService service = new CommentService(comments, controls, posts, privacy, new CommentReaderGate(comments, posts, safety, socialGraph), accounts,
             reactions, Mockito.mock(RateLimiter.class), events, Clock.fixed(NOW, ZoneOffset.UTC),
-            PropertiesFixture.defaults(), limits, socialGraph, Mockito.mock(SignedCursor.class),
+            PropertiesFixture.defaults(), limits, Mockito.mock(SignedCursor.class),
             Mockito.mock(LinkGuard.class), interactionLimits, mutedKeywords);
 
     CommentRestrictLimitMuteTest() {
@@ -180,7 +180,7 @@ class CommentRestrictLimitMuteTest {
         private void thread(CommentEntity... roots) {
             when(comments.findTopLevel(eq(postId), any(), any())).thenReturn(List.of(roots));
             when(comments.findRepliesForRoots(any())).thenReturn(List.of());
-            when(safety.withheldAmong(any())).thenReturn(Set.of());
+            when(safety.labelsFor(any(), any())).thenReturn(java.util.Map.of());
             when(socialGraph.blockedAmong(any(), any())).thenReturn(Set.of());
             when(accounts.findAllById(any())).thenReturn(List.of());
             when(reactions.ownReactionsAmong(any(), any(), any())).thenReturn(Map.of());

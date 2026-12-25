@@ -143,7 +143,8 @@ class ModuleBoundaryArchTest {
             // COMMENT/REPLY/MENTION notifications. One-way.
             Map.entry("comments", Set.of("posts", "privacy", "socialgraph", "identity", "reactions",
                     "moderation", "notifications")),
-            Map.entry("reactions", Set.of()),
+            // A reaction actor list must authorize each account before returning its identity.
+            Map.entry("reactions", Set.of("privacy")),
             // `pages` for the same reason `communities` is here: fan-out has to know whose followers receive a
             // post, and for a page post that is the page's followers rather than the publishing account's.
             //
