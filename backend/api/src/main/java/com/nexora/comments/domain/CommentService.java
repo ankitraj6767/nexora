@@ -930,8 +930,10 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         Map<UUID, String> ownReactions = projection.ownReactions();
         UUID viewerId = viewer == null || viewer.isAnonymous() ? null : viewer.userId();
         boolean own = viewerId != null && viewerId.equals(comment.getAuthorId());
-        // A silent hold reads as published to its own author: see CommentEntity.HeldReason.
-        boolean silentToViewer = own && comment.isSilentlyHeld();
+        // A silent hold or a post author's hide reads normally to the commenter. The post
+        // author knows their own moderation action and privileged case snapshots keep the stored state.
+        boolean silentToViewer = own && (comment.isSilentlyHeld()
+                || (comment.getState() == CommentEntity.State.HIDDEN && !viewerId.equals(postAuthorId)));
         boolean collapsed = !own && projection.muted().matches(comment.getBody());
 
         AccountDirectory.Account author = cachedAuthor != null
