@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { param } from '@/lib/read';
 import { hasSession } from '@/lib/session';
+import { sessionRefreshUnavailable, sessionUnavailableError } from '@/lib/api';
 import { safeReturnPath } from '@/lib/validate';
 import { LoginForm } from '../LoginForm';
 
@@ -16,12 +17,25 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const returnTo = safeReturnPath(param((await searchParams).next));
-  // Presence only, which is all this needs to decide. Somebody who already has a session should not be
-  // looking at a sign-in form; whether that session is actually valid is the console layout's question,
-  // and it will bounce them straight back here if it is not.
+  const params = await searchParams;
+  const returnTo = safeReturnPath(param(params.next));
+  const expired = param(params.expired) === '1';
+  // The protected layout validates the session. If it is conclusively dead, the expiry
+  // handler clears the cookies before this page is reached again.
   if (await hasSession()) {
     redirect(returnTo ?? '/');
   }
-  return <LoginForm returnTo={returnTo ?? undefined} />;
+  if (await sessionRefreshUnavailable()) {
+    throw sessionUnavailableError();
+  }
+  return (
+    <>
+      {expired ? (
+        <p role="status" className="mb-12 text-sm text-text-muted">
+          Your session ended. Sign in again to continue.
+        </p>
+      ) : null}
+      <LoginForm returnTo={returnTo ?? undefined} />
+    </>
+  );
 }

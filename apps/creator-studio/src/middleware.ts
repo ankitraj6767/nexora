@@ -1,5 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { DEVICE_COOKIE, edgeHeadersFrom } from '@/lib/edge-core';
+import {
+  readRefreshOutcome,
+  REFRESH_UNAVAILABLE_HEADER,
+  type RefreshOutcome,
+} from '@/lib/refresh-outcome';
 
 /**
  * Token refresh, done here because this is the only place in a page navigation that can write cookies.
@@ -75,27 +80,22 @@ function needsRefresh(accessToken: string | undefined): boolean {
   return expiry - EXPIRY_SKEW_SECONDS <= Math.floor(Date.now() / 1000);
 }
 
-interface RefreshResult {
-  accessToken: string;
-  refreshToken: string;
-}
-
 /**
  * In-flight refreshes, keyed by the token being spent, so a page's fan-out of requests does not race
  * to spend one single-use token and trip the server's replay revocation.
  */
-const inFlight = new Map<string, Promise<RefreshResult | null>>();
+const inFlight = new Map<string, Promise<RefreshOutcome>>();
 
 async function refresh(
   refreshToken: string,
   edge: Record<string, string>,
-): Promise<RefreshResult | null> {
+): Promise<RefreshOutcome> {
   const existing = inFlight.get(refreshToken);
   if (existing) {
     return existing;
   }
 
-  const attempt = (async (): Promise<RefreshResult | null> => {
+  const attempt = (async (): Promise<RefreshOutcome> => {
     try {
       const response = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
         method: 'POST',
@@ -107,14 +107,11 @@ async function refresh(
         },
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
+        redirect: 'error',
       });
-
-      if (!response.ok) {
-        return null;
-      }
-      return (await response.json()) as RefreshResult;
+      return await readRefreshOutcome(response);
     } catch {
-      return null;
+      return { kind: 'unavailable' };
     } finally {
       inFlight.delete(refreshToken);
     }
@@ -124,12 +121,27 @@ async function refresh(
   return attempt;
 }
 
+/** Strip any incoming marker; only middleware's own observed result may suppress a repeated refresh. */
+function passThrough(request: NextRequest, unavailable = false) {
+  const headers = new Headers(request.headers);
+  headers.delete(REFRESH_UNAVAILABLE_HEADER);
+  if (unavailable) {
+    headers.set(REFRESH_UNAVAILABLE_HEADER, '1');
+  }
+  return NextResponse.next({ request: { headers } });
+}
+
 export async function middleware(request: NextRequest) {
+  // This handler already knows the session is over and owns the cookie-clearing response.
+  if (request.nextUrl.pathname === '/session/expired') {
+    return passThrough(request);
+  }
+
   const accessToken = request.cookies.get(ACCESS_COOKIE)?.value;
   const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
 
   if (!refreshToken || !needsRefresh(accessToken)) {
-    return NextResponse.next();
+    return passThrough(request);
   }
 
   const refreshed = await refresh(
@@ -137,26 +149,32 @@ export async function middleware(request: NextRequest) {
     edgeHeadersFrom(request.headers, request.cookies.get(DEVICE_COOKIE)?.value),
   );
 
-  if (!refreshed) {
-    if (accessToken) {
-      const response = NextResponse.next();
-      response.cookies.delete(ACCESS_COOKIE);
-      response.cookies.delete(REFRESH_COOKIE);
-      return response;
-    }
-    return NextResponse.next();
+  if (refreshed.kind === 'unavailable') {
+    // A retryable failure is not a sign-out. Keep both cookies and communicate that the edge
+    // already tried once, so a Server Component cannot immediately repeat the rotation.
+    return passThrough(request, true);
+  }
+  if (refreshed.kind === 'revoked') {
+    request.cookies.delete(ACCESS_COOKIE);
+    request.cookies.delete(REFRESH_COOKIE);
+    const response = passThrough(request);
+    response.cookies.delete(ACCESS_COOKIE);
+    response.cookies.delete(REFRESH_COOKIE);
+    return response;
   }
 
-  request.cookies.set(ACCESS_COOKIE, refreshed.accessToken);
+  // Both the render and the browser must receive the complete replacement pair.
+  const { accessToken: nextAccessToken, refreshToken: nextRefreshToken } = refreshed.tokens;
+  request.cookies.set(ACCESS_COOKIE, nextAccessToken);
+  request.cookies.set(REFRESH_COOKIE, nextRefreshToken);
 
-  const response = NextResponse.next({ request: { headers: request.headers } });
+  const response = passThrough(request);
   const options = cookieOptions();
-  response.cookies.set(ACCESS_COOKIE, refreshed.accessToken, options);
-  response.cookies.set(REFRESH_COOKIE, refreshed.refreshToken, {
+  response.cookies.set(ACCESS_COOKIE, nextAccessToken, options);
+  response.cookies.set(REFRESH_COOKIE, nextRefreshToken, {
     ...options,
     maxAge: REFRESH_MAX_AGE_SECONDS,
   });
-
   return response;
 }
 

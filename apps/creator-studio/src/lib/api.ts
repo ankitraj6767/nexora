@@ -1,14 +1,8 @@
 import { redirect } from 'next/navigation';
-import {
-  getAccessToken,
-  getRefreshToken,
-  setSession,
-  clearSession,
-  toSessionTokens,
-} from './session';
-import type { TokenResponse } from './types';
+import { getAccessToken, getRefreshToken, setSession, clearSession } from './session';
 import { cookies, headers as requestHeaders } from 'next/headers';
 import { DEVICE_COOKIE, edgeHeadersFrom } from './edge-core';
+import { readRefreshOutcome, REFRESH_UNAVAILABLE_HEADER } from './refresh-outcome';
 
 /** The end user's address, user agent and device id, for the API. See `edge-core.ts`. */
 async function edgeHeaders(): Promise<Record<string, string>> {
@@ -133,12 +127,54 @@ interface RequestOptions {
  * studio page fans out into several server requests, all carrying the same cookie, so without this
  * they would race to spend one token and sign the creator out for loading a page.
  */
-const refreshInFlight = new Map<string, Promise<boolean>>();
+type SessionRefreshResult = 'refreshed' | 'revoked' | 'unavailable' | 'missing';
+const refreshInFlight = new Map<string, Promise<SessionRefreshResult>>();
 
-async function refreshSession(): Promise<boolean> {
+const CREDENTIAL_REJECTIONS = new Set([
+  'OTP_INVALID',
+  'OTP_EXPIRED',
+  'INVALID_CREDENTIALS',
+  'OAUTH_FAILED',
+  'PASSKEY_NOT_ACCEPTED',
+]);
+const SESSION_REJECTIONS = new Set(['UNAUTHENTICATED', 'ACCESS_TOKEN_EXPIRED', 'SESSION_REVOKED']);
+
+async function authFailureCode(response: Response): Promise<string> {
+  try {
+    const parsed = (await response.clone().json()) as ApiErrorBody;
+    return parsed?.error?.code ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** The edge attempted recovery already; a second attempt could spend the same rotating token. */
+export async function sessionRefreshUnavailable(): Promise<boolean> {
+  try {
+    return (await requestHeaders()).get(REFRESH_UNAVAILABLE_HEADER) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function sessionUnavailableError(): ApiError {
+  const message = 'Could not refresh your session. Try again.';
+  return new ApiError(503, { error: { code: 'DEPENDENCY_UNAVAILABLE', message } }, message);
+}
+
+/** A stale cookie must be cleared in a Route Handler before sign-in can redirect again. */
+export async function redirectUnauthenticated(): Promise<never> {
+  const [access, refresh] = await Promise.all([getAccessToken(), getRefreshToken()]);
+  redirect(access || refresh ? '/session/expired' : '/login');
+}
+
+async function refreshSession(): Promise<SessionRefreshResult> {
+  if (await sessionRefreshUnavailable()) {
+    return 'unavailable';
+  }
   const refreshToken = await getRefreshToken();
   if (!refreshToken) {
-    return false;
+    return 'missing';
   }
 
   const existing = refreshInFlight.get(refreshToken);
@@ -146,7 +182,7 @@ async function refreshSession(): Promise<boolean> {
     return existing;
   }
 
-  const attempt = (async (): Promise<boolean> => {
+  const attempt = (async (): Promise<SessionRefreshResult> => {
     try {
       const response = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
         method: 'POST',
@@ -157,25 +193,22 @@ async function refreshSession(): Promise<boolean> {
         },
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
+        redirect: 'error',
       });
-
-      if (!response.ok) {
+      const outcome = await readRefreshOutcome(response);
+      if (outcome.kind === 'revoked') {
         await clearSession();
-        return false;
+        return 'revoked';
+      }
+      if (outcome.kind === 'unavailable') {
+        return 'unavailable';
       }
 
-      const tokens = toSessionTokens((await response.json()) as TokenResponse);
-      if (!tokens) {
-        return false;
-      }
-
-      // The rotation only counts if it was persisted — during a Server Component render Next.js
-      // refuses cookie writes, and reporting success there would leave the browser presenting a token
-      // the server has already treated as spent.
-      return await setSession(tokens);
+      // A rotation is only usable after it can be persisted. A failed cookie write is not
+      // permission to retry the protected request or assume a confirmed sign-out.
+      return (await setSession(outcome.tokens)) ? 'refreshed' : 'unavailable';
     } catch {
-      // A network failure is not a revoked session, so the cookies are left alone.
-      return false;
+      return 'unavailable';
     } finally {
       refreshInFlight.delete(refreshToken);
     }
@@ -213,9 +246,30 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     cache,
   });
 
-  if (response.status === 401 && !anonymous && !noRetry) {
-    if (await refreshSession()) {
-      return api<T>(path, { ...options, noRetry: true });
+  if (response.status === 401 && !anonymous) {
+    const code = await authFailureCode(response);
+    // A wrong authenticator or password must not be submitted twice by a refresh retry.
+    if (!CREDENTIAL_REJECTIONS.has(code)) {
+      if (!noRetry) {
+        const recovery = await refreshSession();
+        if (recovery === 'refreshed') {
+          return api<T>(path, { ...options, noRetry: true });
+        }
+        if (recovery === 'unavailable') {
+          throw sessionUnavailableError();
+        }
+        if (recovery === 'revoked') {
+          throw new ApiError(
+            401,
+            { error: { code: 'SESSION_REVOKED', message: 'Your session ended. Sign in again.' } },
+            'Your session ended. Sign in again.',
+          );
+        }
+      }
+      // An intermediary's generic 401 is not evidence of a revoked Nexora session.
+      if (!SESSION_REJECTIONS.has(code)) {
+        throw sessionUnavailableError();
+      }
     }
   }
 
@@ -273,7 +327,7 @@ export async function apiOrForbidden<T>(
         return null;
       }
       if (error.isUnauthenticated) {
-        redirect('/login');
+        await redirectUnauthenticated();
       }
     }
     throw error;

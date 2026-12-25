@@ -1,15 +1,32 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { hasSession } from '@/lib/session';
+import { sessionRefreshUnavailable, sessionUnavailableError } from '@/lib/api';
 import { LoginForm } from '../LoginForm';
 
 export const metadata: Metadata = { title: 'Sign in' };
 
-export default async function LoginPage() {
-  // Presence only. Somebody who already has a session should not see a sign-in form; whether that
-  // session is actually valid is the studio layout's question, and it bounces them back here if not.
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ expired?: string }>;
+}) {
+  // The studio validates the session, and a confirmed stale cookie is cleared by the expiry handler.
+  const { expired } = await searchParams;
   if (await hasSession()) {
     redirect('/');
   }
-  return <LoginForm />;
+  if (await sessionRefreshUnavailable()) {
+    throw sessionUnavailableError();
+  }
+  return (
+    <>
+      {expired === '1' ? (
+        <p role="status" className="mb-12 text-sm text-text-muted">
+          Your session ended. Sign in again to continue.
+        </p>
+      ) : null}
+      <LoginForm />
+    </>
+  );
 }

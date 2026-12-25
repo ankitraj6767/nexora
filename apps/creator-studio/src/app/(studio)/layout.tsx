@@ -2,7 +2,13 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
 import { hasSession } from '@/lib/session';
-import { api, ApiError } from '@/lib/api';
+import {
+  api,
+  ApiError,
+  redirectUnauthenticated,
+  sessionRefreshUnavailable,
+  sessionUnavailableError,
+} from '@/lib/api';
 import { signOut } from '../(auth)/actions';
 import type { ProfileView } from '@/lib/types';
 
@@ -42,6 +48,9 @@ const NAVIGATION: NavItem[] = [
 
 export default async function StudioLayout({ children }: { children: React.ReactNode }) {
   if (!(await hasSession())) {
+    if (await sessionRefreshUnavailable()) {
+      throw sessionUnavailableError();
+    }
     redirect('/login');
   }
 
@@ -49,12 +58,15 @@ export default async function StudioLayout({ children }: { children: React.React
   try {
     me = await api<ProfileView>('/api/v1/users/me');
   } catch (error) {
-    // Anything the API refuses on /users/me means there is no usable session to render the studio for,
-    // and the answer is the sign-in screen. A creator account is not forced to hold a hardware factor,
-    // so there is no staff-style "your role needs a passkey" branch to distinguish here.
-    if (error instanceof ApiError && (error.isUnauthenticated || error.isForbidden)) {
-      redirect('/login');
+    if (error instanceof ApiError) {
+      if (error.isUnauthenticated) {
+        await redirectUnauthenticated();
+      }
+      if (error.isForbidden) {
+        return <AccessDenied message={error.message} requestId={error.requestId} />;
+      }
     }
+    // A dependency outage is not a revoked session. The root retry boundary retains cookies.
     throw error;
   }
 
@@ -116,6 +128,30 @@ export default async function StudioLayout({ children }: { children: React.React
           </Link>
         ))}
       </nav>
+    </div>
+  );
+}
+
+/** A valid session was refused this surface, so signing in again is not an automatic remedy. */
+function AccessDenied({ message, requestId }: { message: string; requestId?: string }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center px-16">
+      <main id="main" tabIndex={-1} className="nx-card max-w-lg p-24">
+        <h1 className="text-xl">Studio access unavailable</h1>
+        <p role="alert" className="mt-12 text-sm text-text-muted">
+          {message}
+        </p>
+        <p className="mt-8 text-sm text-text-muted">
+          Your current session cannot open this workspace. Ask for help if the refusal is
+          unexpected.
+        </p>
+        {requestId ? <p className="mt-8 text-xs text-text-subtle">Reference: {requestId}</p> : null}
+        <form action={signOut} className="mt-16">
+          <button type="submit" className="nx-btn-secondary">
+            Sign out
+          </button>
+        </form>
+      </main>
     </div>
   );
 }

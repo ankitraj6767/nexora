@@ -2,7 +2,14 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
 import { hasSession } from '@/lib/session';
-import { api, apiOrForbidden, ApiError } from '@/lib/api';
+import {
+  api,
+  apiOrForbidden,
+  ApiError,
+  redirectUnauthenticated,
+  sessionRefreshUnavailable,
+  sessionUnavailableError,
+} from '@/lib/api';
 import { signOut } from '../(auth)/actions';
 import type { MfaStatus, ProfileView } from '@/lib/types';
 
@@ -97,6 +104,9 @@ const NAVIGATION: NavItem[] = [
 
 export default async function ConsoleLayout({ children }: { children: React.ReactNode }) {
   if (!(await hasSession())) {
+    if (await sessionRefreshUnavailable()) {
+      throw sessionUnavailableError();
+    }
     redirect('/login');
   }
 
@@ -104,33 +114,21 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
   try {
     me = await api<ProfileView>('/api/v1/users/me');
   } catch (error) {
-    /*
-     * A 403 here is the one case worth distinguishing, and it is the reason this console needed the
-     * WebAuthn work to land first.
-     *
-     * `TRUST_SAFETY_ADMIN`, `ADMIN` and `SUPER_ADMIN` require a hardware factor. Such an account can
-     * sign in with a password and a TOTP code, hold a perfectly valid session, and be refused on
-     * `/users/me` — on everything, in fact. Redirecting to /login would loop: signing in again produces
-     * the same session and the same refusal.
-     *
-     * So it renders an explanation instead. Anything else is either a dead session or a revoked one,
-     * and sign-in is the right answer for those.
-     */
-    if (error instanceof ApiError && error.needsStrongerFactor) {
-      /*
-       * Which factor is missing cannot be read from the status or the code: "you have no second
-       * factor" and "your role needs a hardware one" are both `403 MFA_REQUIRED`. Branching on the
-       * message text would be a string comparison against server prose.
-       *
-       * So the console asks. `GET /auth/mfa` carries `@PermitStaffFactorEnrolment`, which is exactly
-       * why that carve-out exists — a staff account short of a factor has to be able to find out
-       * which factors it has and which the platform supports, or it cannot tell what to enrol. This
-       * is that route being used for its stated purpose.
-       */
-      const status = await apiOrForbidden<MfaStatus>('/api/v1/auth/mfa');
-      return <FactorRequired message={error.message} status={status} />;
+    if (error instanceof ApiError) {
+      if (error.needsStrongerFactor) {
+        // Preserve the distinction between an absent second factor and a hardware-only staff role.
+        const status = await apiOrForbidden<MfaStatus>('/api/v1/auth/mfa');
+        return <FactorRequired message={error.message} status={status} />;
+      }
+      if (error.isUnauthenticated) {
+        await redirectUnauthenticated();
+      }
+      if (error.isForbidden) {
+        return <AccessDenied message={error.message} requestId={error.requestId} />;
+      }
     }
-    redirect('/login');
+    // An upstream failure is not a revoked session. The root retry boundary keeps cookies intact.
+    throw error;
   }
 
   return (
@@ -267,6 +265,30 @@ function FactorRequired({ message, status }: { message: string; status: MfaStatu
         ) : null}
 
         <form action={signOut} className="mt-24">
+          <button type="submit" className="nx-btn-secondary">
+            Sign out
+          </button>
+        </form>
+      </main>
+    </div>
+  );
+}
+
+/** A valid session was refused this surface, so signing in again is not an automatic remedy. */
+function AccessDenied({ message, requestId }: { message: string; requestId?: string }) {
+  return (
+    <div className="flex min-h-screen items-center justify-center px-16">
+      <main id="main" tabIndex={-1} className="nx-card max-w-lg p-24">
+        <h1 className="text-xl">Console access unavailable</h1>
+        <p role="alert" className="mt-12 text-sm text-text-muted">
+          {message}
+        </p>
+        <p className="mt-8 text-sm text-text-muted">
+          Your current session cannot open this workspace. Ask for help if the refusal is
+          unexpected.
+        </p>
+        {requestId ? <p className="mt-8 text-xs text-text-subtle">Reference: {requestId}</p> : null}
+        <form action={signOut} className="mt-16">
           <button type="submit" className="nx-btn-secondary">
             Sign out
           </button>

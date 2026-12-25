@@ -1,0 +1,146 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { headers } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { api, redirectUnauthenticated } from './api';
+import { REFRESH_UNAVAILABLE_HEADER } from './refresh-outcome';
+import { clearSession, getAccessToken, getRefreshToken, setSession } from './session';
+
+vi.mock('next/headers', () => ({
+  headers: vi.fn(),
+  cookies: vi.fn(() => Promise.resolve({ get: () => undefined })),
+}));
+vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
+vi.mock('./session', () => ({
+  getAccessToken: vi.fn(),
+  getRefreshToken: vi.fn(),
+  setSession: vi.fn(),
+  clearSession: vi.fn(),
+}));
+
+const expired = () => Response.json({ error: { code: 'ACCESS_TOKEN_EXPIRED' } }, { status: 401 });
+const revoked = () => Response.json({ error: { code: 'SESSION_REVOKED' } }, { status: 401 });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(headers).mockResolvedValue(new Headers());
+  vi.mocked(getAccessToken).mockResolvedValue('old-access');
+  vi.mocked(getRefreshToken).mockResolvedValue('old-refresh');
+  vi.mocked(setSession).mockResolvedValue(true);
+  vi.mocked(clearSession).mockResolvedValue(true);
+  vi.mocked(redirect).mockImplementation(() => {
+    throw new Error('NEXT_REDIRECT');
+  });
+});
+
+describe('session recovery in the authenticated BFF', () => {
+  it('preserves retryable dependency failure rather than translating it into sign-out', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(expired())
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: 'DEPENDENCY_UNAVAILABLE' } }, { status: 503 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/synthetic/read')).rejects.toMatchObject({
+      status: 503,
+      code: 'DEPENDENCY_UNAVAILABLE',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(setSession).not.toHaveBeenCalled();
+  });
+
+  it('clears only after the refresh endpoint confirms native session revocation', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(expired()).mockResolvedValueOnce(revoked());
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api('/synthetic/read')).rejects.toMatchObject({
+      status: 401,
+      code: 'SESSION_REVOKED',
+    });
+    expect(clearSession).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not replay a rotation that middleware already attempted unsuccessfully', async () => {
+    vi.mocked(headers).mockResolvedValue(new Headers({ [REFRESH_UNAVAILABLE_HEADER]: '1' }));
+    const fetchMock = vi.fn().mockResolvedValueOnce(expired());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/synthetic/read')).rejects.toMatchObject({ status: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(clearSession).not.toHaveBeenCalled();
+  });
+
+  it('preserves a generic upstream 401 without a native session rejection', async () => {
+    vi.mocked(getRefreshToken).mockResolvedValue(undefined);
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response('proxy refused', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/synthetic/read')).rejects.toMatchObject({ status: 503 });
+    expect(clearSession).not.toHaveBeenCalled();
+  });
+
+  it('retries the protected read once after a complete persisted credential pair', async () => {
+    vi.mocked(getAccessToken)
+      .mockResolvedValueOnce('old-access')
+      .mockResolvedValueOnce('new-access');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(expired())
+      .mockResolvedValueOnce(
+        Response.json({ accessToken: 'new-access', refreshToken: 'new-refresh' }),
+      )
+      .mockResolvedValueOnce(Response.json({ value: 1 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/synthetic/read')).resolves.toEqual({ value: 1 });
+    expect(setSession).toHaveBeenCalledExactlyOnceWith({
+      accessToken: 'new-access',
+      refreshToken: 'new-refresh',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]?.[1]).toHaveProperty('redirect', 'error');
+    expect(fetchMock.mock.calls[2]?.[1]).toHaveProperty(
+      'headers.Authorization',
+      'Bearer new-access',
+    );
+  });
+
+  it('does not retry the read if the replacement cookies could not be persisted', async () => {
+    vi.mocked(setSession).mockResolvedValue(false);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(expired())
+      .mockResolvedValueOnce(
+        Response.json({ accessToken: 'new-access', refreshToken: 'new-refresh' }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(api('/synthetic/read')).rejects.toMatchObject({ status: 503 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(clearSession).not.toHaveBeenCalled();
+  });
+
+  it('does not resubmit a refused credential or rotate the session for a wrong authenticator', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'OTP_INVALID' } }, { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      api('/synthetic/step-up', { method: 'POST', body: { code: '000000' } }),
+    ).rejects.toMatchObject({ status: 401, code: 'OTP_INVALID' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes a stale cookie through the clearing handler and a fresh guest directly to sign-in', async () => {
+    await expect(redirectUnauthenticated()).rejects.toThrow('NEXT_REDIRECT');
+    expect(redirect).toHaveBeenCalledExactlyOnceWith('/session/expired');
+    vi.mocked(redirect).mockClear();
+    vi.mocked(getAccessToken).mockResolvedValue(undefined);
+    vi.mocked(getRefreshToken).mockResolvedValue(undefined);
+    await expect(redirectUnauthenticated()).rejects.toThrow('NEXT_REDIRECT');
+    expect(redirect).toHaveBeenCalledExactlyOnceWith('/login');
+  });
+});

@@ -1,5 +1,4 @@
-import { redirect } from 'next/navigation';
-import { api, ApiError } from './api';
+import { api, ApiError, redirectUnauthenticated } from './api';
 
 /**
  * A panel read with every outcome kept distinct: data, refused, not found, or failed.
@@ -21,7 +20,7 @@ export async function read<T>(path: string): Promise<Read<T>> {
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.isUnauthenticated) {
-        redirect('/login');
+        await redirectUnauthenticated();
       }
       if (error.isForbidden) {
         return { status: 'forbidden' };
