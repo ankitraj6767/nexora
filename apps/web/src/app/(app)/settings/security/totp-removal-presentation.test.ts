@@ -20,7 +20,13 @@ const output = ts.transpileModule(
 ).outputText;
 
 type Totp = typeof import('./TotpPanel').TotpPanel;
-type Result = { ok: boolean; error?: string; code?: string; codes?: string[] };
+type Result = {
+  ok: boolean;
+  error?: string;
+  code?: string;
+  codes?: string[];
+  enrolment?: { provisioningUri: string; secret: string; issuer: string };
+};
 type HookEffect = { deps: unknown[]; cleanup?: () => void };
 type Clickable = {
   children?: ReactNode;
@@ -35,7 +41,16 @@ function nodes(node: ReactNode): ReactElement<Clickable>[] {
 
 function fixture() {
   const writes = vi.fn<() => Promise<Result>>();
-  const confirm = vi.fn<(code: string) => Promise<Result>>();
+  const confirm = vi.fn<(userId: string, binding: string, code: string) => Promise<Result>>();
+  const start = vi.fn<() => Promise<Result>>().mockResolvedValue({
+    ok: true,
+    enrolment: {
+      provisioningUri: 'otpauth://totp/Fixture',
+      secret: 'SYNTHETIC',
+      issuer: 'Fixture',
+    },
+  });
+  const regenerate = vi.fn<() => Promise<Result>>();
   const refresh = vi.fn();
   const location = { href: origin, reload: vi.fn() };
   const slots: unknown[] = [];
@@ -80,15 +95,8 @@ function fixture() {
     './security-actions': {
       removeTotp: writes,
       confirmTotp: confirm,
-      beginTotp: () =>
-        Promise.resolve({
-          ok: true,
-          enrolment: {
-            provisioningUri: 'otpauth://totp/Fixture',
-            secret: 'SYNTHETIC',
-            issuer: 'Fixture',
-          },
-        }),
+      beginTotp: start,
+      regenerateRecoveryCodes: regenerate,
     },
     './RecoveryCodes': { RecoveryCodes: () => jsx('p', { children: 'fixture one-time codes' }) },
     './QrCode': { QrCode: () => null },
@@ -107,6 +115,8 @@ function fixture() {
   function render(enrolled: boolean) {
     cursor = 0;
     const tree = exports.TotpPanel({
+      userId: 'fixture-owner',
+      binding: 'fixture-binding',
       enrolled,
       recoveryCodesRemaining: 0,
       factors: { code: enrolled, passkey: false },
@@ -124,8 +134,8 @@ function fixture() {
     return button.props.onClick;
   }
 
-  function button(key: string) {
-    const match = nodes(render(false)).find(
+  function button(key: string, enrolled = false) {
+    const match = nodes(render(enrolled)).find(
       (item) => item.type === 'button' && renderToStaticMarkup(item).includes(key),
     );
     if (!match?.props.onClick) throw Error('Missing expected button: ' + key);
@@ -144,6 +154,8 @@ function fixture() {
   return {
     removal,
     confirm,
+    start,
+    regenerate,
     button,
     enterConfirmation,
     html: (enrolled: boolean) => renderToStaticMarkup(render(enrolled)),
@@ -241,7 +253,11 @@ it.each(['unverified receipt', 'interrupted action'])(
     click();
     await test.completed();
     click();
-    expect(test.confirm).toHaveBeenCalledExactlyOnceWith('123456');
+    expect(test.confirm).toHaveBeenCalledExactlyOnceWith(
+      'fixture-owner',
+      'fixture-binding',
+      '123456',
+    );
     const html = test.html(false);
     expect(html).toContain('security.totp.enrolmentUnconfirmed');
     expect(html).not.toContain('security.totp.turnOn');
@@ -268,4 +284,52 @@ it('allows a fresh confirmation only after the native handler explicitly rejecte
   expect(test.confirm).toHaveBeenCalledTimes(2);
   expect(test.html(false)).toContain('fixture one-time codes');
   expect(test.location.reload).not.toHaveBeenCalled();
+});
+
+it('does not show a seed after the owning panel detached; repeated click sent once', async () => {
+  const test = fixture();
+  const result = deferred();
+  test.start.mockReturnValue(result.promise);
+  const click = test.button('security.totp.setUp');
+  click();
+  click();
+  test.detach();
+  result.settle({
+    ok: true,
+    enrolment: {
+      provisioningUri: 'otpauth://totp/Fixture',
+      secret: 'SYNTHETIC',
+      issuer: 'Fixture',
+    },
+  });
+  await test.completed();
+  expect(test.start).toHaveBeenCalledOnce();
+  expect(test.html(false)).not.toContain('SYNT HETI C');
+  expect(test.html(false)).not.toContain('security.totp.setupKey');
+});
+
+it('does not expose late recovery codes when the originating panel is retired', async () => {
+  const test = fixture();
+  const result = deferred();
+  test.regenerate.mockReturnValue(result.promise);
+  const click = test.button('security.totp.newCodes', true);
+  click();
+  click();
+  test.detach();
+  result.settle({ ok: true, codes: ['fixture'] });
+  await test.completed();
+  expect(test.regenerate).toHaveBeenCalledOnce();
+  expect(test.html(true)).not.toContain('fixture one-time codes');
+});
+
+it('requires deliberate reload after uncertain recovery rotation, not an automatic repeat', async () => {
+  const test = fixture();
+  test.regenerate.mockResolvedValue({ ok: false, code: 'TOTP_MUTATION_UNCONFIRMED' });
+  const click = test.button('security.totp.newCodes', true);
+  click();
+  await test.completed();
+  click();
+  expect(test.regenerate).toHaveBeenCalledOnce();
+  expect(test.html(true)).toContain('security.totp.changeUnconfirmed');
+  expect(test.html(true)).not.toContain('fixture one-time codes');
 });

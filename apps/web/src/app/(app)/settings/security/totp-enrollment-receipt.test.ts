@@ -2,6 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { confirmTotp } from './security-actions';
 
+vi.mock('./step-up-actions', () => ({
+  verifyCurrentStepUpScope: vi.fn(() => Promise.resolve({ ok: true })),
+}));
+
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/session', () => ({
   getAccessToken: vi.fn(() => Promise.resolve('synthetic-session')),
@@ -29,7 +33,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('shows the one-time recovery set only from a complete confirmed response', async () => {
   fetchMock.mockResolvedValueOnce(Response.json(receipt));
-  expect(await confirmTotp('123 456')).toEqual({ ok: true, codes });
+  expect(await confirmTotp('fixture-owner', 'fixture-binding', '123 456')).toEqual({
+    ok: true,
+    codes,
+  });
   expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining('/api/v1/auth/mfa/totp/confirm'),
     expect.objectContaining({
@@ -44,7 +51,7 @@ it('shows the one-time recovery set only from a complete confirmed response', as
 
 it.each([201, 202, 206, 502])('does not expose a set on status %s', async (status) => {
   fetchMock.mockResolvedValue(Response.json(receipt, { status }));
-  expect(await confirmTotp('123 456')).toEqual(unconfirmed);
+  expect(await confirmTotp('fixture-owner', 'fixture-binding', '123 456')).toEqual(unconfirmed);
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(revalidatePath).not.toHaveBeenCalled();
 });
@@ -66,14 +73,14 @@ it.each([
   ['wrong one-time marker', Response.json({ ...receipt, shownOnce: false })],
 ])('does not expose codes on a %s receipt', async (_label, reply) => {
   fetchMock.mockResolvedValueOnce(reply);
-  expect(await confirmTotp('123 456')).toEqual(unconfirmed);
+  expect(await confirmTotp('fixture-owner', 'fixture-binding', '123 456')).toEqual(unconfirmed);
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
 it('does not repeat an uncertain enrollment', async () => {
   fetchMock.mockRejectedValue(new TypeError('synthetic interruption'));
-  expect(await confirmTotp('123 456')).toEqual(unconfirmed);
+  expect(await confirmTotp('fixture-owner', 'fixture-binding', '123 456')).toEqual(unconfirmed);
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(revalidatePath).not.toHaveBeenCalled();
 });
@@ -85,7 +92,7 @@ it('preserves an explicit incorrect-code response and does not retry the POST', 
       { status: 401 },
     ),
   );
-  expect(await confirmTotp('123 456')).toEqual({
+  expect(await confirmTotp('fixture-owner', 'fixture-binding', '123 456')).toEqual({
     ok: false,
     code: 'OTP_INVALID',
     error: 'That code is incorrect.',
@@ -95,6 +102,6 @@ it('preserves an explicit incorrect-code response and does not retry the POST', 
 });
 
 it('does not send an invalid confirmation code', async () => {
-  expect(await confirmTotp('123')).toMatchObject({ ok: false });
+  expect(await confirmTotp('fixture-owner', 'fixture-binding', '123')).toMatchObject({ ok: false });
   expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -5,6 +5,11 @@ import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { clearSession } from '@/lib/session';
 import type { ActionResult } from '../../actions';
+import { currentPasskeyBinding } from './passkey-session';
+import { emailUuid, matchesEmailOwner } from './email-receipts';
+import { bindingShape } from './passkey-receipts';
+import { readTotpEnrolment, type TotpEnrolment } from './totp-receipt';
+import { verifyCurrentStepUpScope } from './step-up-actions';
 
 /**
  * Security settings, as Server Actions: password, second factors, passkeys, email, sessions.
@@ -80,22 +85,49 @@ export async function changePassword(
 
 // ------------------------------------------------------------------ authenticator app
 
-export interface TotpEnrolment {
-  secret: string;
-  provisioningUri: string;
-  issuer: string;
-}
-
-/**
- * Starts enrolment. The seed is shown once, to this user, and is inert until confirmed — an abandoned
- * enrolment cannot lock anybody out.
- */
-export async function beginTotp(): Promise<ActionResult & { enrolment?: TotpEnrolment }> {
+/** A seed may be displayed only for the current account and session, on an exact JSON receipt. */
+export async function beginTotp(
+  userId: string,
+  binding: string,
+): Promise<ActionResult & { enrolment?: TotpEnrolment }> {
+  const stale = { ok: false, code: 'TOTP_OWNER_STALE' } as const;
+  const uncertain = { ok: false, code: 'TOTP_BEGIN_UNCONFIRMED' } as const;
   try {
-    const enrolment = await api<TotpEnrolment>('/api/v1/auth/mfa/totp', { method: 'POST' });
-    return { ok: true, enrolment };
-  } catch (error) {
-    return failure(error, 'We could not start setting up your authenticator app.');
+    if (
+      typeof userId !== 'string' ||
+      !emailUuid.test(userId) ||
+      typeof binding !== 'string' ||
+      !bindingShape.test(binding) ||
+      (await currentPasskeyBinding(userId)) !== binding
+    )
+      return stale;
+    const exact = { expectedStatus: 200, noRetry: true, rejectRedirect: true } as const;
+    const profile = await api<unknown>('/api/v1/users/me', { ...exact, boundedJsonBytes: 65536 });
+    if (
+      !matchesEmailOwner(profile, userId) ||
+      !profile ||
+      typeof profile !== 'object' ||
+      !('handle' in profile) ||
+      typeof profile.handle !== 'string' ||
+      !/^[a-z0-9._]{3,24}$/.test(profile.handle)
+    )
+      return stale;
+    let completeJson = false;
+    const response = await api<unknown>('/api/v1/auth/mfa/totp', {
+      ...exact,
+      method: 'POST',
+      boundedJsonBytes: 8192,
+      onHeaders: (headers) => {
+        completeJson =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
+    });
+    const enrolment = completeJson ? readTotpEnrolment(response, profile.handle) : null;
+    return enrolment ? { ok: true, enrolment } : uncertain;
+  } catch {
+    // A lost seed response may already have replaced the pending secret. Never replay it.
+    return uncertain;
   }
 }
 
@@ -135,11 +167,17 @@ async function requestRecoveryCodes(
 }
 
 /** Confirms enrolment with the first code, and returns the recovery codes — shown once, never again. */
-export async function confirmTotp(code: string): Promise<ActionResult & { codes?: string[] }> {
-  const cleaned = code.replace(/\s/g, '');
+export async function confirmTotp(
+  userId: string,
+  binding: string,
+  code: string,
+): Promise<ActionResult & { codes?: string[] }> {
+  const cleaned = typeof code === 'string' ? code.replace(/\s/g, '') : '';
   if (!/^\d{6,8}$/.test(cleaned)) {
     return { ok: false, error: 'Enter the six-digit code your authenticator app shows.' };
   }
+  const scope = await verifyCurrentStepUpScope(userId, binding);
+  if (!scope.ok) return scope;
   try {
     const codes = await requestRecoveryCodes('/api/v1/auth/mfa/totp/confirm', { code: cleaned });
     if (codes) {
@@ -160,7 +198,9 @@ export async function confirmTotp(code: string): Promise<ActionResult & { codes?
   };
 }
 
-export async function removeTotp(): Promise<ActionResult> {
+export async function removeTotp(userId: string, binding: string): Promise<ActionResult> {
+  const scope = await verifyCurrentStepUpScope(userId, binding);
+  if (!scope.ok) return scope;
   const unconfirmed =
     'Could not confirm your authenticator change. Reload this page before trying again.';
   try {
@@ -174,30 +214,45 @@ export async function removeTotp(): Promise<ActionResult> {
         complete = !headers.has('content-range');
       },
     });
-    if (!complete) return { ok: false, error: unconfirmed };
+    if (!complete) return { ok: false, error: unconfirmed, code: 'TOTP_MUTATION_UNCONFIRMED' };
     revalidatePath(PATH);
     return { ok: true };
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
       return failure(error, unconfirmed);
     }
-    return { ok: false, error: unconfirmed };
+    return { ok: false, error: unconfirmed, code: 'TOTP_MUTATION_UNCONFIRMED' };
   }
 }
 
-export async function regenerateRecoveryCodes(): Promise<ActionResult & { codes?: string[] }> {
+export async function regenerateRecoveryCodes(
+  userId: string,
+  binding: string,
+): Promise<ActionResult & { codes?: string[] }> {
+  const scope = await verifyCurrentStepUpScope(userId, binding);
+  if (!scope.ok) return scope;
   const unconfirmed =
     'Could not confirm your new recovery codes. Previous codes may no longer work.';
   try {
     const codes = await requestRecoveryCodes('/api/v1/auth/mfa/recovery-codes');
-    if (!codes) return { ok: false, error: unconfirmed };
+    if (!codes) return { ok: false, error: unconfirmed, code: 'TOTP_MUTATION_UNCONFIRMED' };
     revalidatePath(PATH);
     return { ok: true, codes };
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    ) {
       return failure(error, unconfirmed);
     }
-    return { ok: false, error: unconfirmed };
+    return { ok: false, error: unconfirmed, code: 'TOTP_MUTATION_UNCONFIRMED' };
   }
 }
 

@@ -2,13 +2,8 @@
 
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  beginTotp,
-  confirmTotp,
-  regenerateRecoveryCodes,
-  removeTotp,
-  type TotpEnrolment,
-} from './security-actions';
+import { beginTotp, confirmTotp, regenerateRecoveryCodes, removeTotp } from './security-actions';
+import type { TotpEnrolment } from './totp-receipt';
 import { RecoveryCodes } from './RecoveryCodes';
 import { QrCode } from './QrCode';
 import { useStepUp, type Factors } from './useStepUp';
@@ -30,10 +25,14 @@ function grouped(secret: string): string {
  * ({@link QrCode}); a third-party image service would receive the seed, which is the second factor itself.
  */
 export function TotpPanel({
+  userId,
+  binding,
   enrolled,
   recoveryCodesRemaining,
   factors,
 }: {
+  userId: string;
+  binding: string;
   enrolled: boolean;
   recoveryCodesRemaining: number;
   factors: Factors;
@@ -48,17 +47,48 @@ export function TotpPanel({
   const [pending, startTransition] = useTransition();
   const { guard, prompt } = useStepUp(factors);
   const confirming = useRef(false);
+  const mounted = useRef(true);
+  const busy = useRef<RemovalReceipt | null>(null);
+  const [changeUnconfirmed, setChangeUnconfirmed] = useState(false);
+  const retired = useRef(false);
+  const retire = () => {
+    retired.current = true;
+    setChangeUnconfirmed(true);
+    setEnrolment(null);
+    setCodes(null);
+    setCode('');
+  };
+  const begin = () => {
+    if (
+      !mounted.current ||
+      busy.current ||
+      retired.current ||
+      changeUnconfirmed ||
+      enrolmentUnconfirmed
+    )
+      return null;
+    const receipt = { href: window.location.href };
+    busy.current = receipt;
+    return receipt;
+  };
+  const current = (receipt: RemovalReceipt) =>
+    mounted.current && busy.current === receipt && window.location.href === receipt.href;
+  const release = (receipt: RemovalReceipt) => {
+    if (busy.current === receipt) busy.current = null;
+  };
   const [enrolmentUnconfirmed, setEnrolmentUnconfirmed] = useState(false);
   const [removalReceipt, setRemovalReceipt] = useState<RemovalReceipt | null>(null);
   const activeRemoval = useRef<RemovalReceipt | null>(null);
   const requestedFreshPage = useRef<RemovalReceipt | null>(null);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      busy.current = null;
       activeRemoval.current = null;
-    },
-    [],
-  );
+    };
+  }, [userId, binding]);
 
   useEffect(() => {
     if (!removalReceipt || activeRemoval.current !== removalReceipt) return;
@@ -79,30 +109,43 @@ export function TotpPanel({
   }, [enrolled, removalReceipt]);
 
   const start = () => {
+    const receipt = begin();
+    if (!receipt) return;
     setError(null);
     startTransition(async () => {
-      const result = await beginTotp();
-      if (!result.ok || !result.enrolment) {
-        setError(result.error ?? t('security.totp.startError'));
-        return;
+      try {
+        const result = await beginTotp(userId, binding);
+        if (!current(receipt)) return;
+        if (result.ok && result.enrolment) {
+          confirming.current = false;
+          setEnrolment(result.enrolment);
+          return;
+        }
+        retire();
+      } catch {
+        // A response may be lost after the pending seed changed.
+        if (current(receipt)) retire();
+      } finally {
+        release(receipt);
       }
-      confirming.current = false;
-      setEnrolment(result.enrolment);
     });
   };
 
   const confirm = () => {
     if (confirming.current || enrolmentUnconfirmed) return;
-    if (!/^\d{6,8}$/.test(code.replace(/\s/g, ''))) {
+    const cleaned = code.replace(/\s/g, '');
+    if (!/^\d{6,8}$/.test(cleaned)) {
       setError(t('security.totp.mismatch'));
       return;
     }
+    const receipt = begin();
+    if (!receipt) return;
     confirming.current = true;
     setError(null);
     startTransition(async () => {
-      let allowRetry = false;
       try {
-        const result = await confirmTotp(code);
+        const result = await confirmTotp(userId, binding, cleaned);
+        if (!current(receipt)) return;
         if (result.ok && result.codes) {
           setEnrolment(null);
           setCode('');
@@ -110,54 +153,95 @@ export function TotpPanel({
           return;
         }
         if (result.code === 'OTP_INVALID') {
-          allowRetry = true;
+          confirming.current = false;
           setError(result.error ?? t('security.totp.mismatch'));
           return;
         }
+        setEnrolment(null);
+        setCode('');
+        setEnrolmentUnconfirmed(true);
       } catch {
         // The action response itself can be lost after the server committed the change.
+        if (current(receipt)) {
+          setEnrolment(null);
+          setCode('');
+          setEnrolmentUnconfirmed(true);
+        }
       } finally {
-        if (allowRetry) confirming.current = false;
+        release(receipt);
       }
-      setEnrolment(null);
-      setCode('');
-      setEnrolmentUnconfirmed(true);
     });
   };
 
   const regenerate = () => {
+    const receipt = begin();
+    if (!receipt) return;
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await guard(() => regenerateRecoveryCodes());
-      if (!result.ok || !result.codes) {
-        setError(result.error ?? t('security.totp.regenerateError'));
-        return;
+      try {
+        const result = await guard(() => regenerateRecoveryCodes(userId, binding));
+        if (!current(receipt)) return;
+        if (result.ok && result.codes) {
+          setCodes(result.codes);
+          return;
+        }
+        if (
+          result.code &&
+          ![
+            'TOTP_MUTATION_UNCONFIRMED',
+            'STEP_UP_PROOF_UNCONFIRMED',
+            'STEP_UP_OWNER_STALE',
+            'STEP_UP_READ_UNAVAILABLE',
+          ].includes(result.code)
+        ) {
+          setError(result.error ?? t('security.totp.regenerateError'));
+          return;
+        }
+        retire();
+      } catch {
+        if (current(receipt)) retire();
+      } finally {
+        release(receipt);
       }
-      setCodes(result.codes);
     });
   };
 
   const remove = () => {
     if (activeRemoval.current) return;
-    const receipt = { href: window.location.href };
+    const receipt = begin();
+    if (!receipt) return;
     activeRemoval.current = receipt;
     setError(null);
     setNotice(null);
     startTransition(async () => {
       let accepted = false;
       try {
-        const result = await guard(() => removeTotp());
-        if (activeRemoval.current !== receipt || window.location.href !== receipt.href) return;
+        const result = await guard(() => removeTotp(userId, binding));
+        if (!current(receipt) || activeRemoval.current !== receipt) return;
         if (result.ok !== true) {
-          setError(result.error ?? t('security.totp.removeError'));
+          if (
+            [
+              'TOTP_MUTATION_UNCONFIRMED',
+              'STEP_UP_PROOF_UNCONFIRMED',
+              'STEP_UP_OWNER_STALE',
+              'STEP_UP_READ_UNAVAILABLE',
+            ].includes(result.code ?? '')
+          ) {
+            retire();
+          } else {
+            setError(result.error ?? t('security.totp.removeError'));
+          }
           return;
         }
         accepted = true;
         setNotice(t('security.totp.removed'));
         setRemovalReceipt(receipt);
+      } catch {
+        if (current(receipt)) retire();
       } finally {
         if (!accepted && activeRemoval.current === receipt) activeRemoval.current = null;
+        release(receipt);
       }
     });
   };
@@ -168,10 +252,14 @@ export function TotpPanel({
         {t('security.totp.heading')}
       </h2>
 
-      {enrolmentUnconfirmed ? (
+      {enrolmentUnconfirmed || changeUnconfirmed ? (
         <>
           <p role="alert" className="mt-12 text-sm text-danger">
-            {t('security.totp.enrolmentUnconfirmed')}
+            {t(
+              enrolmentUnconfirmed
+                ? 'security.totp.enrolmentUnconfirmed'
+                : 'security.totp.changeUnconfirmed',
+            )}
           </p>
           <button
             type="button"

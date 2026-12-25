@@ -75,11 +75,18 @@ async function SecurityPanels({
       : null;
   return (
     <StepUpScopeProvider key={passkeyBinding ?? 'unavailable'} scope={scope}>
-      <TotpPanel
-        enrolled={mfa.totpEnrolled}
-        recoveryCodesRemaining={mfa.recoveryCodesRemaining}
-        factors={factors}
-      />
+      {scope ? (
+        <TotpPanel
+          key={scope.binding}
+          userId={scope.userId}
+          binding={scope.binding}
+          enrolled={mfa.totpEnrolled}
+          recoveryCodesRemaining={mfa.recoveryCodesRemaining}
+          factors={factors}
+        />
+      ) : (
+        <Unavailable title={t('security.totp.heading')} description={sectionError} retry={retry} />
+      )}
       {passkeys.kind === 'ready' &&
       viewer?.kind === 'signed-in' &&
       typeof viewer.me.userId === 'string' &&

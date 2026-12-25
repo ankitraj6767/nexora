@@ -3277,6 +3277,7 @@
     "sendCode": "Send code",
     "totp": {
       "enrolmentUnconfirmed": "We couldn’t confirm setup. Your authenticator may already be on. Reload to check before trying again.",
+      "changeUnconfirmed": "We couldn’t confirm this authenticator change. Reload settings to check before trying again.",
       "reloadSettings": "Reload security settings",
       "heading": "Authenticator app",
       "startError": "We could not start setting up your authenticator app.",
