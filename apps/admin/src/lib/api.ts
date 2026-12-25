@@ -121,6 +121,8 @@ interface RequestOptions {
   anonymous?: boolean;
   cache?: RequestCache;
   noRetry?: boolean;
+  /** Exact HTTP status for a receipt-bearing operation; unexpected 2xx is unconfirmed. */
+  expectedStatus?: number;
   /**
    * Sent as `X-Nexora-Justification`. Required by routes declaring
    * `@RequiresPermission(requiresJustification = true)`; the interceptor rejects anything under 20
@@ -240,6 +242,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     cache = 'no-store',
     noRetry = false,
     justification,
+    expectedStatus,
   } = options;
 
   const headers: Record<string, string> = { ...CLIENT_HEADERS, ...(await edgeHeaders()) };
@@ -264,6 +267,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     // no-store on every console read. A cached page of moderation cases served to a different
     // reviewer is both a correctness and a confidentiality problem.
     cache,
+    ...(expectedStatus !== undefined ? { redirect: 'error' as const } : {}),
   });
 
   if (response.status === 401 && !anonymous) {
@@ -302,6 +306,11 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       // the information available.
     }
     throw new ApiError(response.status, parsed, `Request failed with status ${response.status}`);
+  }
+
+  if (expectedStatus !== undefined && response.status !== expectedStatus) {
+    void response.body?.cancel().catch(() => {});
+    throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
   }
 
   if (response.status === 204 || response.status === 205) {

@@ -478,4 +478,95 @@ test.describe('passkey-backed admin writes', () => {
     await expect(revoked.first()).toContainText('"role":"MODERATOR"');
     await expect(revoked.first()).toContainText(/\(.*\bADMIN\b.*\)/);
   });
+
+  test('the real passkey admin rejects, approves and revokes an exact synthetic page badge', async () => {
+    test.setTimeout(120_000);
+    const creator = await createAccount('cspvpg');
+    grantRole(creator.account, 'CREATOR');
+    const deviceId = `e2e-verification-${Date.now()}`;
+    const token = creator.accessToken;
+    const slug = `v-${creator.account.handle.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
+    const name = `Synthetic page ${creator.account.handle}`;
+    const created = await call('/api/v1/pages', {
+      method: 'POST',
+      token,
+      deviceId,
+      body: { slug, name, category: 'Creator' },
+    });
+    expect(created.status).toBe(201);
+    const pageId = (created.json as { id: string }).id;
+    expect(
+      (
+        await call(`/api/v1/pages/${pageId}/state`, {
+          method: 'POST',
+          token,
+          deviceId,
+          body: { state: 'PUBLISHED' },
+        })
+      ).status,
+    ).toBe(200);
+    async function request() {
+      const result = await call(`/api/v1/pages/${pageId}/verification`, {
+        method: 'POST',
+        token,
+        deviceId,
+        body: { evidence: ['Synthetic reference'] },
+      });
+      expect(result.status).toBe(201);
+      return (result.json as { id: string }).id;
+    }
+    const first = await request();
+    await page.goto('/page-verifications');
+    const row = page.getByRole('listitem').filter({ hasText: name });
+    await expect(row).toBeVisible();
+    await row.getByText('Decide', { exact: true }).click();
+    const note = 'Synthetic requester-facing rejection note';
+    const audit = 'Synthetic internal audit justification for rejecting fixture page';
+    await row.getByLabel(/Note to the page/).fill(note);
+    await row.getByLabel(/Audit justification/).fill(audit);
+    await row.getByRole('button', { name: 'Reject', exact: true }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Reject', exact: true }).click();
+    await expect(row.getByRole('status')).toContainText('Rejected.');
+    const firstHistory = await call(`/api/v1/pages/${pageId}/verification`, { token, deviceId });
+    expect(firstHistory.status).toBe(200);
+    expect(
+      (firstHistory.json as { id: string; state: string; decisionNote?: string }[]).find(
+        (value) => value.id === first,
+      ),
+    ).toMatchObject({ state: 'REJECTED', decisionNote: note });
+    expect(JSON.stringify(firstHistory.json)).not.toContain(audit);
+    const second = await request();
+    await row.getByRole('button', { name: 'Refresh queue' }).click();
+    await expect(row).toBeVisible();
+    await row.getByText('Decide', { exact: true }).click();
+    await row
+      .getByLabel(/Audit justification/)
+      .fill('Synthetic internal audit reason for approval of fixture');
+    await row.getByRole('button', { name: 'Approve', exact: true }).click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Approve and badge', exact: true })
+      .click();
+    await expect(row.getByRole('status')).toContainText('Approved.');
+    const verified = await call(`/api/v1/pages/${pageId}`, { token, deviceId });
+    expect(verified.status).toBe(200);
+    expect(verified.json).toMatchObject({ id: pageId, verified: true });
+    const history = await call(`/api/v1/pages/${pageId}/verification`, { token, deviceId });
+    expect(history.status).toBe(200);
+    expect(
+      (history.json as { id: string; state: string }[]).find((value) => value.id === second),
+    ).toMatchObject({ state: 'APPROVED' });
+    await page.getByLabel('Page slug').fill(slug);
+    await page.getByRole('button', { name: 'Look up' }).click();
+    await page
+      .locator('#revoke-justification')
+      .fill('Synthetic internal audit reason for revoking fixture badge');
+    await page.getByRole('button', { name: 'Revoke badge' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Revoke', exact: true }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Badge revoked.' })).toBeVisible();
+    const revoked = await call(`/api/v1/pages/${pageId}`, { token, deviceId });
+    expect(revoked.status).toBe(200);
+    expect(revoked.json).toMatchObject({ id: pageId, verified: false });
+    await expect(page.getByText(STEP_UP_HEADING)).toHaveCount(0);
+  });
 });

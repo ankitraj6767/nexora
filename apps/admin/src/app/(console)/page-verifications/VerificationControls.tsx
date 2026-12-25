@@ -1,10 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
-import type { ActionResult } from '@/lib/action-result';
 import { ConfirmButton, Feedback } from '../Confirm';
-import { decideVerification } from './actions';
+import { decideVerification, type VerificationActionResult } from './actions';
+import type { VerificationTarget } from './verification-receipt';
 
 /**
  * Approve or reject one verification request.
@@ -13,29 +13,57 @@ import { decideVerification } from './actions';
  * what tells millions of readers "this is really them" — so it gets no less friction than rejection.
  */
 export function DecideVerification({
-  requestId,
+  target,
   pageName,
 }: {
-  requestId: string;
+  target: VerificationTarget;
   pageName: string;
 }) {
   const [note, setNote] = useState('');
   const [justification, setJustification] = useState('');
-  const [result, setResult] = useState<ActionResult | null>(null);
+  const [result, setResult] = useState<VerificationActionResult | null>(null);
+  const [pending, setPending] = useState(false);
+  const gate = useRef(false);
+  const requestId = target.requestId;
   const [done, setDone] = useState(false);
   const justified = justification.trim().length >= JUSTIFICATION_MIN;
 
-  if (done) {
-    return <Feedback result={result} />;
+  if (done || result?.check) {
+    return (
+      <div className="space-y-8">
+        <Feedback result={result} />
+        {result?.check ? (
+          <div className="space-y-4 text-xs text-text-muted">
+            <p>Unconfirmed requester-facing note: {note || '(none)'}</p>
+            <p>Internal audit justification: {justification}</p>
+          </div>
+        ) : null}
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          {done ? 'Refresh queue' : 'Check current queue'}
+        </button>
+      </div>
+    );
   }
 
   const decide = async (approve: boolean) => {
+    if (gate.current) return;
+    gate.current = true;
+    setPending(true);
     setResult(null);
-    const outcome = await decideVerification(requestId, approve, note, justification);
-    setResult(outcome);
-    if (outcome.decided) {
-      setDone(true);
+    let outcome: VerificationActionResult;
+    try {
+      outcome = await decideVerification(target, approve, note, justification);
+    } catch {
+      outcome = {
+        error:
+          'The verification decision could not be confirmed. Check the current queue before making another decision.',
+        check: true,
+      };
     }
+    setResult(outcome);
+    setPending(false);
+    if (outcome.decided) setDone(true);
+    else if (!outcome.check) gate.current = false;
   };
 
   return (
@@ -51,6 +79,7 @@ export function DecideVerification({
           rows={2}
           maxLength={1000}
           value={note}
+          disabled={pending}
           onChange={(event) => setNote(event.target.value)}
         />
         <p className="mt-4 text-xs text-text-subtle">
@@ -67,6 +96,7 @@ export function DecideVerification({
           rows={2}
           maxLength={REASON_MAX}
           value={justification}
+          disabled={pending}
           onChange={(event) => setJustification(event.target.value)}
         />
         <p className="mt-4 text-xs text-text-subtle">Internal. Recorded on the audit row.</p>
@@ -78,7 +108,7 @@ export function DecideVerification({
           title={`Verify ${pageName}?`}
           confirmLabel="Approve and badge"
           pendingLabel="Approving…"
-          disabled={!justified}
+          disabled={pending || !justified}
           onConfirm={() => decide(true)}
         >
           <p>
@@ -92,7 +122,7 @@ export function DecideVerification({
           title={`Reject ${pageName}'s request?`}
           confirmLabel="Reject"
           pendingLabel="Rejecting…"
-          disabled={!justified || note.trim().length === 0}
+          disabled={pending || !justified || note.trim().length === 0}
           onConfirm={() => decide(false)}
         >
           <p>The page&rsquo;s admins see this note and may resubmit:</p>

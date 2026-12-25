@@ -143,4 +143,30 @@ describe('session recovery in the authenticated BFF', () => {
     await expect(redirectUnauthenticated()).rejects.toThrow('NEXT_REDIRECT');
     expect(redirect).toHaveBeenCalledExactlyOnceWith('/login');
   });
+
+  it('opt-in exact receipt status rejects false 2xx and forbids redirect without affecting old callers', async () => {
+    const response = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ value: 1 }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ value: 2 }, { status: 202 }))
+      .mockResolvedValueOnce(Response.json({ value: 3 }, { status: 200 }));
+    vi.stubGlobal('fetch', response);
+    await expect(
+      api('/synthetic/decision', { method: 'POST', expectedStatus: 200 }),
+    ).rejects.toMatchObject({ status: 202 });
+    expect(response.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
+    await expect(api('/synthetic/old')).resolves.toEqual({ value: 2 });
+    expect(response.mock.calls[1]?.[1]).not.toHaveProperty('redirect');
+    await expect(api('/synthetic/exact', { expectedStatus: 200 })).resolves.toEqual({ value: 3 });
+  });
+
+  it('opt-in exact receipt rejects a redirect with no automatic replay', async () => {
+    const response = vi.fn().mockRejectedValueOnce(new TypeError('redirect mode is set to error'));
+    vi.stubGlobal('fetch', response);
+    await expect(
+      api('/synthetic/decision', { method: 'POST', expectedStatus: 200 }),
+    ).rejects.toThrow();
+    expect(response).toHaveBeenCalledTimes(1);
+    expect(response.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
+  });
 });

@@ -5,6 +5,7 @@ import type { PageSummary, VerificationRequest } from '@/lib/types';
 import { Panel, NoAccess, Empty } from '../Panel';
 import { DecideVerification } from './VerificationControls';
 import RevokeVerification from './RevokeVerification';
+import { exactPage } from './verification-receipt';
 
 export const metadata: Metadata = { title: 'Page verification' };
 
@@ -36,7 +37,13 @@ export default async function PageVerificationsPage() {
       : await Promise.all(
           queue.map(async (request) => {
             try {
-              return await api<PageSummary>(`/api/v1/pages/${encodeURIComponent(request.pageId)}`);
+              const raw = await api<PageSummary>(
+                `/api/v1/pages/${encodeURIComponent(request.pageId)}`,
+                { expectedStatus: 200 },
+              );
+              return typeof raw?.slug === 'string'
+                ? exactPage(raw, raw.slug, request.pageId)
+                : null;
             } catch (error) {
               if (error instanceof ApiError && (error.status === 404 || error.isForbidden)) {
                 return null;
@@ -93,7 +100,15 @@ export default async function PageVerificationsPage() {
                       Decide
                     </summary>
                     <div className="mt-8 rounded-md border border-border p-12">
-                      <DecideVerification requestId={request.id} pageName={name} />
+                      <DecideVerification
+                        target={{
+                          requestId: request.id,
+                          pageId: request.pageId,
+                          requestedBy: request.requestedBy,
+                          createdAt: request.createdAt,
+                        }}
+                        pageName={name}
+                      />
                     </div>
                   </details>
                 </li>
