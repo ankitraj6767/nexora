@@ -8,7 +8,7 @@ import '../models/user_summary.dart';
 /// attached to this exact page rather than an app-global "last page" variable.
 class NotificationPage {
   NotificationPage._(
-    this.items, this._rows, this._viewer, this._session, this._cacheGeneration, this._sequence, this._cacheable,
+    this.items, this._rows, this._viewer, this._session, this._cacheGeneration, this._sequence, this._cacheable, this.nextCursor,
   );
 
   final List<AppNotification> items;
@@ -18,6 +18,7 @@ class NotificationPage {
   final int? _cacheGeneration;
   final int _sequence;
   final bool _cacheable;
+  final String? nextCursor;
 }
 
 /// Notifications. The list endpoint returns a bare array, newest first.
@@ -92,16 +93,38 @@ class NotificationService {
 
   /// [tab] filters server-side: ALL, MENTIONS, REQUESTS, SECURITY.
   /// Keep the original first-page payload and scope bound to this request.
-  Future<NotificationPage> readPage({DateTime? before, int limit = 30, String? tab}) async {
+  Future<NotificationPage> readPage({DateTime? before, int limit = 30, String? tab, bool cursorPaging = false, String? cursor}) async {
     final viewer = _viewerId?.call();
     final session = _api.sessionGeneration;
     final generation = _store?.privatePageGeneration;
-    final cacheable = before == null && (tab == null || tab == 'ALL');
+    final cacheable = before == null && cursor == null && (tab == null || tab == 'ALL');
     final sequence = cacheable ? ++_allSequence : _allSequence;
     final query = <String>['limit=$limit'];
     if (tab != null && tab != 'ALL') query.add('tab=${Uri.encodeQueryComponent(tab)}');
     if (before != null) query.add('before=${Uri.encodeQueryComponent(before.toUtc().toIso8601String())}');
-    final json = await _api.get('/api/v1/notifications?${query.join('&')}');
+    dynamic json;
+    String? nextCursor;
+    if (cursorPaging) {
+      if (cursor != null) query.add('cursor=${Uri.encodeQueryComponent(cursor)}');
+      try {
+        json = await _api.get('/api/v1/notifications/page?${query.join('&')}');
+        if (json is! Map<String, dynamic> || !json.containsKey('nextCursor') ||
+            (json['nextCursor'] != null && (json['nextCursor'] is! String || (json['nextCursor'] as String).isEmpty))) {
+          throw const FormatException('Invalid Activity cursor.');
+        }
+        nextCursor = json['nextCursor'] as String?;
+      } on ApiException catch (error) {
+        // Older servers have only the legacy first page; never downgrade an
+        // active continuation or turn another failure into an empty page.
+        if (cursor != null || error.status != 404 || session != _api.sessionGeneration ||
+            viewer != _viewerId?.call()) {
+          rethrow;
+        }
+        json = await _api.get('/api/v1/notifications?${query.join('&')}');
+      }
+    } else {
+      json = await _api.get('/api/v1/notifications?${query.join('&')}');
+    }
     if (viewer != _viewerId?.call() || session != _api.sessionGeneration) {
       throw ApiException(
         status: 409, code: 'SESSION_SCOPE_RETIRED',
@@ -113,7 +136,7 @@ class NotificationService {
       throw const FormatException('Invalid Activity page.');
     }
     final parsed = raw.cast<Map<String, dynamic>>().map(AppNotification.fromJson).toList(growable: false);
-    return NotificationPage._(parsed, raw, viewer, session, generation, sequence, cacheable);
+    return NotificationPage._(parsed, raw, viewer, session, generation, sequence, cacheable, nextCursor);
   }
 
   /// The exact current owner's unread count; null leaves the existing badge untouched.

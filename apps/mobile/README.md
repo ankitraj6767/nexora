@@ -89,7 +89,8 @@ endpoint behind it exists in `packages/contracts/openapi.json`.
     and accept/decline use the nested request UUID, never the conversation UUID. Acceptance opens the exact
     confirmed conversation. Outgoing first-contact state is not rendered as a recipient decision.
   - Inbox and Activity offline snapshots are viewer-owned and retired at session replacement. Activity caches
-    a specific ALL page only with actors hydrated for that page; stale requests cannot display under a new tab.
+    a specific ALL page only with actors hydrated for that page; stale requests cannot display under a new tab. Activity
+    uses the signed cursor endpoint when available; an empty or short page with a continuation is not the end.
   - Forward a message to up to five conversations; each refusal is reported per conversation.
   - Voice notes: tap the mic to record hands-free, or hold and release to send. Recorded as AAC in MP4
     (`audio/mp4`), streamed to storage, played from the `ORIGINAL` rendition. Offered only when

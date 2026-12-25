@@ -52,6 +52,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   String? _scopeViewer;
   StreamSubscription<void>? _scopeChanges;
   int _loadGeneration = 0;
+  String? _nextCursor;
+  bool _loadingMore = false;
 
   @override
   void initState() {
@@ -91,6 +93,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       _offlineCopy = false;
       _error = null;
       _loading = true;
+      _nextCursor = null;
+      _loadingMore = false;
     });
     if (viewer != null) _load();
   }
@@ -103,10 +107,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     setState(() {
       _loading = true;
       _error = null;
+      _nextCursor = null;
+      _loadingMore = false;
     });
     final services = _services;
     try {
-      final page = await services.notifications.readPage(limit: 40, tab: tab);
+      final page = await services.notifications.readPage(limit: 40, tab: tab, cursorPaging: true);
       if (!current()) return;
       final items = page.items;
       final actorIds = items.map((n) => n.actorId).whereType<String>();
@@ -120,6 +126,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       if (tab == 'ALL') services.notifications.remember(page, actors).ignore();
       setState(() {
         _items = items;
+        _nextCursor = page.nextCursor;
         _actors = actors;
         _discussions = discussions;
         _loading = false;
@@ -145,6 +152,39 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         _error = error;
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final cursor = _nextCursor;
+    if (!_ownsScope || _loadingMore || cursor == null || _offlineCopy) return;
+    final generation = _loadGeneration;
+    final tab = _tab;
+    bool current() => mounted && _ownsScope && generation == _loadGeneration && tab == _tab;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await _services.notifications.readPage(limit: 40, tab: tab, cursorPaging: true, cursor: cursor);
+      if (!current()) return;
+      if (page.nextCursor == cursor) throw const FormatException('Activity cursor did not advance.');
+      final (actors, discussions) = await (
+        _services.profiles.summaries(page.items.map((n) => n.actorId).whereType<String>()),
+        EventDiscussionLabels.load(page.items, _services),
+      ).wait;
+      if (!current()) return;
+      setState(() {
+        final known = _items.map((item) => item.id).toSet();
+        _items = [..._items, ...page.items.where((item) => known.add(item.id))];
+        _actors = {..._actors, ...actors};
+        _discussions = EventDiscussionLabels(
+          titles: {..._discussions.titles, ...discussions.titles},
+          actorCounts: {..._discussions.actorCounts, ...discussions.actorCounts},
+        );
+        _nextCursor = page.nextCursor;
+      });
+    } catch (error) {
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (current()) setState(() => _loadingMore = false);
     }
   }
 
@@ -312,7 +352,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           ? const SkeletonFeed(rows: 6)
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
-              : _items.isEmpty
+              : _items.isEmpty && _nextCursor == null
                   ? EmptyStateView(
                       title: l10n.emptyNotificationsTitle,
                       message: l10n.emptyNotificationsBody,
@@ -321,7 +361,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                   : RefreshIndicator(
                       onRefresh: _load,
                       child: ListView.builder(
-                        itemCount: _items.length + (_offlineCopy ? 1 : 0),
+                        itemCount: _items.length + (_offlineCopy ? 1 : 0) + (_nextCursor != null ? 1 : 0),
                         itemBuilder: (context, index) {
                           if (_offlineCopy) {
                             if (index == 0) {
@@ -334,6 +374,17 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                               );
                             }
                             index -= 1;
+                          }
+                          if (index == _items.length) {
+                            return Center(
+                              child: _loadingMore
+                                  ? const CircularProgressIndicator()
+                                  : OutlinedButton(
+                                      key: const Key('activity-load-more'),
+                                      onPressed: _loadMore,
+                                      child: Text(l10n.ownListLoadMore),
+                                    ),
+                            );
                           }
                           final notification = _items[index];
                           return _NotificationRow(
