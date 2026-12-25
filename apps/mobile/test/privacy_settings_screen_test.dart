@@ -134,7 +134,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(jsonDecode(harness.backend.calls('PATCH', '/api/v1/privacy/settings').single.body), {
-        'changes': {'privacy.messaging.read_receipts': 'false'},
+        'changes': {'privacy.messaging.read_receipts': false},
       });
     });
 

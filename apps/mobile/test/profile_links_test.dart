@@ -184,7 +184,14 @@ void main() {
               ],
               'minor': minor,
             })
-        ..on('PATCH', '/api/v1/privacy/settings', (_) => {'settings': const [], 'minor': minor});
+        ..on('PATCH', '/api/v1/privacy/settings', (request) => {
+          'settings': [{
+            'key':'privacy.profile.birthday_visibility', 'kind':'LEVEL',
+            'value':jsonDecode(request.body)['changes']['privacy.profile.birthday_visibility'],
+            'defaultValue':'NO_ONE','explicit':true,
+          }],
+          'minor':minor,
+        });
       await harness.boot();
       final l10n = await english();
       await pumpScreen(

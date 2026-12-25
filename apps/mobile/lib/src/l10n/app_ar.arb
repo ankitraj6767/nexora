@@ -909,6 +909,7 @@
   "sessionsScreenMethodRecovery": "رمز الاسترداد",
   "privacyScreenFloored": "لا تسمح إعدادات حسابك بذلك، لذا ضُبط هذا على {value} بدلًا منه.",
   "privacyScreenUnavailableTitle": "غير متاح",
+  "privacySettingsRefreshRequired": "حدّث إعدادات الخصوصية الحالية قبل إجراء تغيير آخر.",
   "privacyScreenUnavailableBody": "تعذّر تحميل إعدادات الخصوصية.",
   "privacyScreenMinorNotice": "بعض الإعدادات محدودة لأن هذا الحساب مسجّل لشخص دون 18 عامًا.",
   "privacyScreenGroupGraph": "المتابعون والأصدقاء",

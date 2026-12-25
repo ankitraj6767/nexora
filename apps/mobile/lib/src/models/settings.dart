@@ -56,19 +56,65 @@ class PrivacySetting {
   /// `MINOR_LOCKED`.
   static const minorLockedKeys = {'privacy.profile.birthday_visibility'};
 
-  /// The allowed values: the server's own list when it sent one, else the domain for this [kind].
-  ///
-  /// An unrecognised kind yields none and renders read-only, rather than as a control that sends values the
-  /// server would reject.
+  /// The native catalogue's known key→kind mapping. A future key or kind
+  /// can be shown with its actual value but cannot authorize a guessed edit.
+  static const knownKinds = <String, String>{
+    'privacy.profile.visibility':'LEVEL',
+    'privacy.profile.searchability':'LEVEL',
+    'privacy.profile.suggest_to_others':'BOOLEAN',
+    'privacy.profile.bio_visibility':'LEVEL',
+    'privacy.profile.location_visibility':'LEVEL',
+    'privacy.profile.work_education_visibility':'LEVEL',
+    'privacy.profile.communities_visibility':'LEVEL',
+    'privacy.profile.birthday_visibility':'LEVEL',
+    'privacy.graph.friends_list_visibility':'LEVEL',
+    'privacy.graph.following_list_visibility':'LEVEL',
+    'privacy.graph.followers_list_visibility':'LEVEL',
+    'privacy.graph.follow_approval_required':'BOOLEAN',
+    'privacy.graph.who_can_send_friend_request':'LEVEL',
+    'privacy.content.default_post_audience':'AUDIENCE',
+    'privacy.content.post_visibility_ceiling':'LEVEL',
+    'privacy.content.who_can_comment':'LEVEL',
+    'privacy.content.who_can_share':'LEVEL',
+    'privacy.content.who_can_tag':'LEVEL',
+    'privacy.content.tag_review_required':'BOOLEAN',
+    'privacy.content.who_can_mention':'LEVEL',
+    'privacy.messaging.who_can_message':'LEVEL',
+    'privacy.messaging.who_can_add_to_group':'LEVEL',
+    'privacy.messaging.read_receipts':'BOOLEAN',
+    'privacy.messaging.typing_indicators':'BOOLEAN',
+    'privacy.events.who_can_invite':'LEVEL',
+    'privacy.presence.show_online_status':'LEVEL',
+    'privacy.presence.show_last_active':'LEVEL',
+    'privacy.search_engine_indexing':'BOOLEAN',
+    'privacy.discovery.by_email':'BOOLEAN',
+    'privacy.discovery.by_phone':'BOOLEAN',
+    'privacy.discovery.contact_sync':'BOOLEAN',
+    'privacy.data.personalised_recommendations':'BOOLEAN',
+    'privacy.data.analytics_telemetry':'BOOLEAN',
+    'privacy.data.sensitive_content_filter':'BOOLEAN',
+  };
+
+  static List<String> domain(String kind) => switch (kind) {
+    'BOOLEAN' => const ['true', 'false'],
+    'LEVEL' => levels,
+    'AUDIENCE' => audiences,
+    _ => const [],
+  };
+
+  /// Server-provided options can narrow but not extend the known domain.
   List<String> get options {
-    final fromServer = allowedValues;
-    if (fromServer != null && fromServer.isNotEmpty) return fromServer;
-    return switch (kind) {
-      'BOOLEAN' => const ['true', 'false'],
-      'LEVEL' => levels,
-      'AUDIENCE' => audiences,
-      _ => const [],
-    };
+    final known = domain(kind);
+    final supplied = allowedValues;
+    if (supplied != null) return supplied.where(known.contains).toList(growable: false);
+    return known;
+  }
+
+  bool get canEdit {
+    if (knownKinds[key] != kind || options.isEmpty) return false;
+    final known = domain(kind);
+    bool recognised(String raw) => known.contains(raw) || (kind == 'AUDIENCE' && raw == 'CUSTOM');
+    return recognised(value) && recognised(defaultValue);
   }
 
   /// Whether this setting is forced for this account and so shown read-only.
@@ -120,6 +166,47 @@ class PrivacySettings {
       result.putIfAbsent(group, () => []).add(setting);
     }
     return result;
+  }
+
+  /// Ordinary complete native catalogue. Unknown rows with exact literal
+  /// values can render read-only; missing fields cannot become defaults.
+  factory PrivacySettings.fromExactCatalogue(
+    Object? payload, {required String? contentType, required bool hasContentRange}
+  ) {
+    const invalid = FormatException('Privacy catalogue unconfirmed.');
+    if (hasContentRange || contentType == null || contentType.contains(',') ||
+        contentType.split(';').first.trim().toLowerCase() != 'application/json' ||
+        payload is! Map<String,dynamic> || payload['minor'] is! bool ||
+        payload['settings'] is! List || (payload['settings'] as List).isEmpty ||
+        (payload['settings'] as List).length > 256) {
+      throw invalid;
+    }
+    final keys = <String>{};
+    final settings = <PrivacySetting>[];
+    final keySyntax = RegExp(r'^privacy(?:\.[a-z0-9_]+)+$');
+    for (final row in payload['settings'] as List) {
+      if (row is! Map<String,dynamic>) throw invalid;
+      final key = row['key'];
+      final kind = row['kind'];
+      final value = row['value'];
+      final defaultValue = row['defaultValue'];
+      final allowed = row['allowedValues'];
+      if (key is! String || key.length > 256 || !keySyntax.hasMatch(key) || !keys.add(key) ||
+          kind is! String || kind.isEmpty || kind.length > 64 ||
+          value is! String || value.isEmpty || value.length > 256 ||
+          defaultValue is! String || defaultValue.isEmpty || defaultValue.length > 256 ||
+          row['explicit'] is! bool ||
+          (allowed != null && (allowed is! List || allowed.length > 64 ||
+              allowed.any((option) => option is! String || option.isEmpty || option.length > 256) ||
+              allowed.toSet().length != allowed.length))) {
+        throw invalid;
+      }
+      settings.add(PrivacySetting(
+        key:key,kind:kind,value:value,defaultValue:defaultValue,explicit:row['explicit'] as bool,
+        allowedValues:allowed is List ? List<String>.unmodifiable(allowed.cast<String>()) : null,
+      ));
+    }
+    return PrivacySettings(settings: List.unmodifiable(settings), minor: payload['minor'] as bool);
   }
 
   factory PrivacySettings.fromJson(Map<String, dynamic> json) => PrivacySettings(

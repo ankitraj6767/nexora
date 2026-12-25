@@ -1154,25 +1154,118 @@ class _PrivacyStep extends StatefulWidget {
 }
 
 class _PrivacyStepState extends State<_PrivacyStep> {
-  Audience _audience = Audience.public;
+  static const _key = 'privacy.content.default_post_audience';
+  Audience? _audience;
+  PrivacySetting? _setting;
   bool _saving = false;
+  bool _loading = true;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _scopeChanges;
+  bool _retired = false;
+
+  bool get _ownsScope => !_retired && _owner != null &&
+      _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_retireScope);
+    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _retireScope());
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _scopeChanges?.cancel();
+    _services.session.removeListener(_retireScope);
+    super.dispose();
+  }
+
+  void _retireScope() {
+    if (!mounted || _retired || _ownsScope) return;
+    _retired = true;
+    setState(() {
+      _setting = null;
+      _audience = null;
+      _loading = false;
+      _saving = false;
+    });
+  }
+
+  void _adopt(PrivacySetting? setting) {
+    _setting = setting?.canEdit == true ? setting : null;
+    _audience = null;
+    if (_setting != null) {
+      for (final audience in Audience.values) {
+        if (audience != Audience.custom && audience.wire == _setting!.value &&
+            _setting!.options.contains(audience.wire)) {
+          _audience = audience;
+        }
+      }
+    }
+  }
+
+  Future<void> _load() async {
+    if (!_ownsScope) return;
+    setState(() => _loading = true);
+    try {
+      final settings = await _services.account.privacySettings();
+      if (!mounted || !_ownsScope) return;
+      final setting = settings.byKey(_key);
+      setState(() {
+        _adopt(setting?.lockedFor(minor: settings.minor) == true ? null : setting);
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted && _ownsScope) {
+        setState(() {
+          _setting = null;
+          _audience = null;
+          _loading = false;
+        });
+      }
+    }
+  }
 
   Future<void> _save() async {
+    final setting = _setting;
+    final audience = _audience;
+    if (!_ownsScope || _saving || setting == null || audience == null ||
+        !setting.options.contains(audience.wire)) {
+      return;
+    }
+    // Accepting the already-confirmed default does not force an explicit setting.
+    if (setting.value == audience.wire) {
+      widget.onNext();
+      return;
+    }
     setState(() => _saving = true);
     try {
-      // A real write. This is the setting that decides who sees everything the user posts from now on, so
-      // collecting the answer and not applying it would be the most consequential kind of decorative step.
-      await NexoraScope.of(context).account.updatePrivacy({
-        // The server's key (PrivacySetting.DEFAULT_POST_AUDIENCE). An unknown key is a 400 UNKNOWN_SETTING,
-        // which is how `privacy.posts.default_audience` silently failed this step before.
-        'privacy.content.default_post_audience': _audience.wire,
+      final updated = await _services.account.updatePrivacy({_key: audience.wire});
+      if (!mounted || !_ownsScope) return;
+      final actual = updated.byKey(_key);
+      if (actual == null || !actual.canEdit) throw const FormatException('Privacy change unconfirmed.');
+      setState(() {
+        _adopt(actual);
+        _saving = false;
       });
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
-    }
-    if (mounted) {
-      setState(() => _saving = false);
+      if (actual.value != audience.wire) {
+        final words = L10n.of(context);
+        showMessage(context, words.privacyScreenFloored(audienceLabelOf(words, actual.value)));
+        return;
+      }
       widget.onNext();
+    } catch (error) {
+      if (mounted && _ownsScope) {
+        setState(() => _saving = false);
+        showMessage(context, describeError(error), isError: true);
+      }
     }
   }
 
@@ -1180,7 +1273,7 @@ class _PrivacyStepState extends State<_PrivacyStep> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-
+    final setting = _setting;
     return Padding(
       padding: const EdgeInsets.all(Space.x24),
       child: Column(
@@ -1189,38 +1282,40 @@ class _PrivacyStepState extends State<_PrivacyStep> {
           const SizedBox(height: Space.x16),
           Text(l10n.onboardingPrivacyTitle, style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: Space.x8),
-          Text(
-            l10n.onboardingPrivacyBody,
-            style: TextStyle(color: colors.textMuted, height: 1.45),
-          ),
+          Text(l10n.onboardingPrivacyBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
           const SizedBox(height: Space.x20),
-          RadioGroup<Audience>(
-            groupValue: _audience,
-            onChanged: (next) {
-              if (_saving) return;
-              setState(() => _audience = next ?? _audience);
-            },
-            child: Column(
-              children: [
-                for (final value in const [Audience.public, Audience.followers, Audience.friends])
-                  RadioListTile<Audience>(
-                    value: value,
-                    title: Text(audienceLabelOf(l10n, value.wire)),
-                    subtitle: Text(audienceDescriptionOf(l10n, value)),
-                    contentPadding: EdgeInsets.zero,
-                  ),
-              ],
-            ),
+          Expanded(
+            child: _loading
+                ? const LoadingState()
+                : setting == null
+                    ? EmptyStateView(
+                      title: l10n.privacyScreenUnavailableTitle,
+                      message: l10n.privacyScreenUnavailableBody,
+                      action: _ownsScope ? TextButton(onPressed: _load, child: Text(l10n.actionRetry)) : null,
+                    )
+                    : RadioGroup<Audience>(
+                      groupValue: _audience,
+                      onChanged: (next) {
+                        if (_saving || !_ownsScope || next == null || !setting.options.contains(next.wire)) return;
+                        setState(() => _audience = next);
+                      },
+                      child: ListView(children: [
+                        for (final value in Audience.values)
+                          if (value != Audience.custom && setting.options.contains(value.wire))
+                            RadioListTile<Audience>(
+                              value:value,
+                              enabled: !_saving && _ownsScope,
+                              title:Text(audienceLabelOf(l10n,value.wire)),
+                              subtitle:Text(audienceDescriptionOf(l10n,value)),
+                              contentPadding:EdgeInsets.zero,
+                            ),
+                      ]),
+                    ),
           ),
-          const Spacer(),
           FilledButton(
-            onPressed: _saving ? null : _save,
+            onPressed: !_ownsScope || _saving || _loading || _audience == null ? null : _save,
             child: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                  )
+                ? const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2,color:Colors.white))
                 : Text(l10n.actionNext),
           ),
         ],
@@ -1229,7 +1324,6 @@ class _PrivacyStepState extends State<_PrivacyStep> {
   }
 }
 
-/// A "Not now" under a step's primary button: every step can be left without doing it.
 class _NotNow extends StatelessWidget {
   const _NotNow({required this.onPressed});
 

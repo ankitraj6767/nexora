@@ -443,20 +443,40 @@ class AccountService {
 
   // ----------------------------------------------------------------- privacy
 
-  Future<PrivacySettings> privacySettings() async {
-    final json = await _api.get('/api/v1/privacy/settings');
-    return PrivacySettings.fromJson(json as Map<String, dynamic>);
+  Future<PrivacySettings> privacySettings() => _exactPrivacyCatalogue();
+
+  /// Sparse, typed native patch. Only a real, whole current catalogue can
+  /// confirm the resulting value (including the server's possible floor).
+  Future<PrivacySettings> updatePrivacy(Map<String, String> changes) async {
+    final typed = <String,Object>{};
+    for (final entry in changes.entries) {
+      final kind = PrivacySetting.knownKinds[entry.key];
+      if (kind == null || !PrivacySetting.domain(kind).contains(entry.value)) {
+        throw _sensitiveUnconfirmed();
+      }
+      typed[entry.key] = kind == 'BOOLEAN' ? entry.value == 'true' : entry.value;
+    }
+    if (typed.isEmpty) throw _sensitiveUnconfirmed();
+    final result = await _exactPrivacyCatalogue(changes: typed);
+    for (final key in typed.keys) {
+      final actual = result.byKey(key);
+      if (actual == null || !actual.canEdit) throw const FormatException('Privacy change unconfirmed.');
+    }
+    return result;
   }
 
-  /// Applies privacy changes and returns the **server's** resulting catalogue.
-  ///
-  /// The answer is used rather than the optimistic value because the server may refuse or floor a change
-  /// — a minor's account cannot loosen certain settings — and showing the requested value would tell the
-  /// user something untrue about their own privacy. That is the one category where an optimistic update
-  /// is never acceptable.
-  Future<PrivacySettings> updatePrivacy(Map<String, String> changes) async {
-    final json = await _api.patch('/api/v1/privacy/settings', body: {'changes': changes});
-    return PrivacySettings.fromJson(json as Map<String, dynamic>);
+  Future<PrivacySettings> _exactPrivacyCatalogue({Map<String,Object>? changes}) async {
+    const path = '/api/v1/privacy/settings';
+    String? contentType;
+    var hasContentRange = false;
+    void headers(Map<String,String> value) {
+      contentType = value['content-type'];
+      hasContentRange = value.containsKey('content-range') || value.containsKey('x-next-cursor');
+    }
+    final json = changes == null
+        ? await _api.readExactSession(path, onHeaders: headers)
+        : await _api.patchExactSession(path, body: {'changes':changes}, onHeaders: headers);
+    return PrivacySettings.fromExactCatalogue(json, contentType: contentType, hasContentRange: hasContentRange);
   }
 
   // ----------------------------------------------------------- notifications

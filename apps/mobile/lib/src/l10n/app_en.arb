@@ -1603,6 +1603,7 @@
     }
   },
   "privacyScreenUnavailableTitle": "Unavailable",
+  "privacySettingsRefreshRequired": "Refresh current privacy settings before making another change.",
   "privacyScreenUnavailableBody": "Privacy settings could not be loaded.",
   "privacyScreenMinorNotice": "Some settings are limited because this account is registered to someone under 18.",
   "privacyScreenGroupGraph": "Followers and friends",

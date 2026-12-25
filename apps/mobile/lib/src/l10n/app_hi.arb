@@ -909,6 +909,7 @@
   "sessionsScreenMethodRecovery": "रिकवरी कोड",
   "privacyScreenFloored": "आपके अकाउंट की सेटिंग्स इसकी इजाज़त नहीं देतीं, इसलिए इसे {value} पर सेट किया गया।",
   "privacyScreenUnavailableTitle": "उपलब्ध नहीं है",
+  "privacySettingsRefreshRequired": "अगला बदलाव करने से पहले मौजूदा गोपनीयता सेटिंग फिर से लोड करें।",
   "privacyScreenUnavailableBody": "प्राइवेसी सेटिंग्स लोड नहीं हो सकीं।",
   "privacyScreenMinorNotice": "कुछ सेटिंग्स सीमित हैं, क्योंकि यह अकाउंट 18 साल से कम उम्र के व्यक्ति के नाम पर है।",
   "privacyScreenGroupGraph": "फ़ॉलोअर और दोस्त",
