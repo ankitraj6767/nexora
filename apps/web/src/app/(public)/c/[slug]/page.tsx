@@ -21,6 +21,7 @@ import { getT } from '@/i18n/server';
 import { JsonLd } from '@/app/JsonLd';
 import {
   canModerate,
+  canInviteCommunity,
   canAdminister,
   roleLabel,
   viewerStanding,
@@ -31,6 +32,7 @@ import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
 import { RetryFeedButton } from '@/app/(app)/feed/RetryFeedButton';
 import { MembershipButton } from './MembershipButton';
+import { CommunityInvitePicker } from './CommunityInvitePicker';
 import { CommunityComposer } from './CommunityComposer';
 import { AnnouncementComposer } from './AnnouncementComposer';
 import { AnnouncementActions } from './AnnouncementActions';
@@ -273,6 +275,16 @@ export default async function CommunityPage({
         <p className="mt-12 text-xs text-text-subtle">
           {visibilityExplanation(community.visibility)}
         </p>
+
+        {composerAuthor && canInviteCommunity(community) ? (
+          <div className="mt-12">
+            <CommunityInvitePicker
+              key={composerAuthor + ':' + community.id}
+              communityId={community.id}
+              viewerId={composerAuthor}
+            />
+          </div>
+        ) : null}
 
         {moderator || owner ? (
           <nav

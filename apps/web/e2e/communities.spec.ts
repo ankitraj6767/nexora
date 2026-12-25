@@ -111,6 +111,9 @@ test.describe('communities', () => {
 
       // A non-member of a public community joins immediately rather than asking.
       await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+      await expect(
+        page.getByRole('main').getByRole('button', { name: 'Invite people', exact: true }),
+      ).toHaveCount(0);
     } finally {
       await context.close();
     }

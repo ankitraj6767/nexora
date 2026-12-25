@@ -132,3 +132,12 @@ export function membershipActionLabel(community: CommunityView): string | undefi
 export function memberCountLabel(count: number): string {
   return count === 1 ? '1 member' : `${count.toLocaleString()} members`;
 }
+
+/** The member invite switch does not remove moderator authority; quarantine halts growth for everyone. */
+export function canInviteCommunity(community: CommunityView): boolean {
+  return (
+    viewerStanding(community) === 'member' &&
+    !community.quarantined &&
+    (community.memberInviteEnabled === true || canModerate(community))
+  );
+}

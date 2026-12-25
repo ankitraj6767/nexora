@@ -6,6 +6,7 @@ import { befriend, tokenFor, userIdFor } from './helpers/graph';
 type Notice = { id: string; category: string; targetId?: string };
 test('private community invite notification opens the owning invitations tray, without exposing its private target', async ({
   page,
+  browser,
 }) => {
   test.slow();
   const backend = new URL(API_URL);
@@ -44,9 +45,49 @@ test('private community invite notification opens the owning invitations tray, w
   await expect(page).toHaveURL(/\/communities\/invites$/);
   await expect(main.getByText('No invitations waiting.')).toBeVisible();
 
-  await apiAs(ownerToken, 'POST', `/api/v1/communities/${community.id}/invites`, {
-    userId: recipientId,
-  });
+  // The sender uses the actual member-only web picker. Wait for the real search index to be ready.
+  await eventually(
+    async () => {
+      const result = await apiAs<{ results: { id: string }[] }>(
+        ownerToken,
+        'GET',
+        '/api/v1/search/users?q=' + encodeURIComponent(recipient.handle) + '&limit=25',
+      );
+      return result.results.find((hit) => hit.id === recipientId);
+    },
+    { timeoutMs: 30_000 },
+  );
+  const senderContext = await browser.newContext({ viewport: page.viewportSize() ?? undefined });
+  try {
+    const senderPage = await senderContext.newPage();
+    await signIn(senderPage, owner);
+    await senderPage.goto('/c/' + community.slug);
+    const senderMain = senderPage.locator('main#main');
+    await senderMain.getByRole('button', { name: 'Invite people', exact: true }).click();
+    const picker = senderPage.getByRole('dialog', { name: 'Invite people', exact: true });
+    await picker
+      .getByRole('textbox', { name: 'Search for people', exact: true })
+      .fill(recipient.handle);
+    await picker.getByRole('button', { name: 'Search', exact: true }).click();
+    const candidate = picker
+      .getByRole('listitem')
+      .filter({ has: senderPage.getByText('@' + recipient.handle, { exact: true }) });
+    await expect(candidate).toBeVisible();
+    await candidate.getByRole('button', { name: 'Send invitation', exact: true }).click();
+    await expect(candidate.getByText('Invitation sent', { exact: true })).toBeVisible();
+    const invitations = await apiAs<{ id: string; communityId: string }[]>(
+      recipientToken,
+      'GET',
+      '/api/v1/communities/invites?limit=50',
+    );
+    expect(invitations.filter((item) => item.communityId === community.id)).toHaveLength(1);
+    await expect(
+      candidate.getByRole('button', { name: 'Send invitation', exact: true }),
+    ).toHaveCount(0);
+  } finally {
+    await senderContext.close();
+  }
+
   const notice = await eventually(
     async () =>
       (

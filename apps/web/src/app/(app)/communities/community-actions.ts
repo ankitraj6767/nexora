@@ -12,6 +12,7 @@ import type {
   InviteCreated,
   JoinOutcome,
   PostView,
+  ProfileView,
 } from '@/lib/types';
 import type { ActionResult } from '../actions';
 
@@ -496,20 +497,57 @@ export async function unbanMember(
  * include the inviter. It is the anti-nag rule, and it costs something real: a member cannot invite a person
  * another member already invited.
  */
+const COMMUNITY_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function communityUuid(value: unknown): value is string {
+  return typeof value === 'string' && COMMUNITY_UUID.test(value);
+}
+const INVITE_UNCONFIRMED = { ok: false, code: 'INVITE_UNCONFIRMED' } as const;
+async function communityViewer(expectedViewerId: string): Promise<ActionResult | null> {
+  if (!communityUuid(expectedViewerId)) return { ok: false, code: 'COMMUNITY_SCOPE_CHANGED' };
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    return me?.userId === expectedViewerId ? null : { ok: false, code: 'COMMUNITY_SCOPE_CHANGED' };
+  } catch (error) {
+    return {
+      ok: false,
+      code:
+        error instanceof ApiError && [401, 403].includes(error.status)
+          ? 'COMMUNITY_SCOPE_CHANGED'
+          : 'COMMUNITY_SCOPE_UNAVAILABLE',
+    };
+  }
+}
 export async function inviteToCommunity(
   communityId: string,
-  slug: string,
   userId: string,
-): Promise<ActionResult> {
+  expectedViewerId: string,
+): Promise<ActionResult & { inviteId?: string }> {
+  if (!communityUuid(communityId) || !communityUuid(userId) || userId === expectedViewerId)
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  const scope = await communityViewer(expectedViewerId);
+  if (scope) return scope;
   try {
-    await api<InviteCreated>(`/api/v1/communities/${communityId}/invites`, {
+    const receipt = await api<InviteCreated>(`/api/v1/communities/${communityId}/invites`, {
       method: 'POST',
       body: { userId },
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    refresh(slug);
-    return { ok: true };
+    return communityUuid(receipt?.inviteId)
+      ? { ok: true, inviteId: receipt.inviteId }
+      : INVITE_UNCONFIRMED;
   } catch (error) {
-    return failure(error, 'We could not send that invitation.');
+    return error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.status !== 409
+      ? failure(error, 'We could not send that invitation.')
+      : INVITE_UNCONFIRMED;
   }
 }
 

@@ -111,6 +111,7 @@ const renderOnly = new Set([
   '@/app/(app)/PostCard',
   '@/app/(app)/feed/RetryFeedButton',
   './MembershipButton',
+  './CommunityInvitePicker',
   './CommunityComposer',
   './AnnouncementComposer',
   './AnnouncementActions',

@@ -155,6 +155,7 @@ function fixture({
         createElement('button', { type: 'button', 'data-fixture-refresh': true }, label),
     },
     './MembershipButton': { MembershipButton: inert },
+    './CommunityInvitePicker': { CommunityInvitePicker: inert },
     './CommunityComposer': { CommunityComposer: Composer },
     './AnnouncementComposer': { AnnouncementComposer: inert },
     './AnnouncementActions': { AnnouncementActions: inert },

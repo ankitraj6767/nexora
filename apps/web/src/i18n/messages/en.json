@@ -2592,7 +2592,14 @@
       "accept": "Accept and join",
       "decline": "Decline",
       "withdrawing": "Withdrawing…",
-      "withdraw": "Withdraw"
+      "withdraw": "Withdraw",
+      "invitePeople": "Invite people",
+      "inviteLead": "Search for people you can see. Invitations are sent only when you select a person.",
+      "sendInvite": "Send invitation",
+      "sendingInvite": "Sending invitation…",
+      "inviteSent": "Invitation sent",
+      "inviteUnconfirmed": "We could not confirm that invitation. Do not send it again until you know whether it was sent.",
+      "inviteAccountChanged": "Your signed-in account changed. Reopen this community with the current account."
     },
     "membership": {
       "joinError": "We could not join that community.",
