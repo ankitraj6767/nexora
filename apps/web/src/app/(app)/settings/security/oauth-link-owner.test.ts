@@ -111,10 +111,15 @@ it('withholds any link or unlink from stale own session before dispatch', async 
   expect(mocks.save).not.toHaveBeenCalled();
 });
 it('withholds unlink of a changed provider identity', async () => {
-  mocks.api.mockResolvedValueOnce(own).mockResolvedValueOnce({
-    ...status,
-    connected: [{ provider: 'GOOGLE', email: null, linkedAt: '2026-12-26T00:00:00Z' }],
-  });
+  mocks.api
+    .mockResolvedValueOnce(own)
+    .mockImplementationOnce((_path, options: { onHeaders: (headers: Headers) => void }) => {
+      options.onHeaders(new Headers({ 'content-type': 'application/json' }));
+      return Promise.resolve({
+        ...status,
+        connected: [{ provider: 'GOOGLE', email: null, linkedAt: '2026-12-26T00:00:00Z' }],
+      });
+    });
   expect(await disconnect(user, binding, 'google', 'old-link', undefined)).toEqual({
     ok: false,
     code: 'LINK_STATE_CHANGED',

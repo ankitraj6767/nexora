@@ -377,6 +377,45 @@ export async function beginConnect(
   }
 }
 
+/** The backend's conditional unlink version is its exact Instant, not a JS Date (which
+ * would round away the stored microseconds). Validate the native shape without rewriting it. */
+function exactLinkedAt(value: string): boolean {
+  return (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) &&
+    Number.isFinite(Date.parse(value)) &&
+    new Date(value).toISOString().slice(0, 19) === value.slice(0, 19)
+  );
+}
+async function readDisconnectStatus() {
+  let whole = false;
+  const status = await api<unknown>('/api/v1/auth/oauth', {
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    boundedJsonBytes: 65536,
+    onHeaders: (headers) => {
+      const media = headers.get('content-type');
+      whole =
+        !headers.has('content-range') &&
+        media !== null &&
+        !media.includes(',') &&
+        media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+    },
+  });
+  if (
+    !whole ||
+    !isConnected(status) ||
+    new Set(status.connected.map((row) => row.provider.toLowerCase())).size !==
+      status.connected.length ||
+    !status.connected.every(
+      (row) =>
+        row.provider.trim() !== '' && row.provider.length <= 64 && exactLinkedAt(row.linkedAt),
+    )
+  )
+    return null;
+  return status;
+}
+
 export async function disconnect(
   userId: string,
   binding: string,
@@ -385,29 +424,20 @@ export async function disconnect(
   currentPassword: string | undefined,
 ): Promise<ActionResult> {
   const unconfirmed = { ok: false, code: 'UNLINK_UNCONFIRMED' } as const;
+  const changed = { ok: false, code: 'LINK_STATE_CHANGED' } as const;
   if (provider !== 'google' && provider !== 'apple') return unconfirmed;
   const scope = await verifyCurrentStepUpScope(userId, binding);
   if (!scope.ok) return scope;
+  const status = await readDisconnectStatus().catch(() => null);
+  const row = status?.connected.find((row) => row.provider.toLowerCase() === provider);
+  const identity = (value: { linkedAt: string; email?: string | null }) =>
+    JSON.stringify([provider, value.linkedAt, value.email ?? null]);
+  if (!row || identity(row) !== previousLink) return changed;
+  let complete = false;
   try {
-    const status = await api<unknown>('/api/v1/auth/oauth', {
-      expectedStatus: 200,
-      noRetry: true,
-      rejectRedirect: true,
-      boundedJsonBytes: 65536,
-    });
-    if (!isConnected(status)) return { ok: false, code: 'LINK_STATE_CHANGED' };
-    const rows = status.connected.filter((row) => row.provider.toLowerCase() === provider);
-    const row = rows[0];
-    if (
-      rows.length !== 1 ||
-      !row ||
-      JSON.stringify([provider, row.linkedAt, row.email ?? null]) !== previousLink
-    )
-      return { ok: false, code: 'LINK_STATE_CHANGED' };
-    let complete = false;
     await api<void>(`/api/v1/auth/oauth/${provider}/unlink`, {
       method: 'POST',
-      body: { currentPassword: blankToUndefined(currentPassword) },
+      body: { currentPassword: blankToUndefined(currentPassword), expectedLinkedAt: row.linkedAt },
       expectedStatus: 204,
       noRetry: true,
       rejectRedirect: true,
@@ -415,9 +445,14 @@ export async function disconnect(
         complete = !headers.has('content-range');
       },
     });
-    if (!complete) return unconfirmed;
-    return { ok: true };
   } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      // Native 409 also covers the legitimate last-sign-in-method refusal. Re-read only;
+      // never silently resubmit or disconnect a newly linked account.
+      const fresh = await readDisconnectStatus().catch(() => null);
+      const current = fresh?.connected.find((row) => row.provider.toLowerCase() === provider);
+      if (!current || identity(current) !== previousLink) return changed;
+    }
     if (
       error instanceof ApiError &&
       error.status >= 400 &&
@@ -428,6 +463,13 @@ export async function disconnect(
       return phoneFailure(error, 'We could not disconnect that account.');
     return unconfirmed;
   }
+  if (!complete) return unconfirmed;
+  // Even a valid unlink 204 must not make a concurrently re-linked provider disappear in
+  // the UI. A failed read is not an empty list, and must never trigger another POST.
+  const after = await readDisconnectStatus().catch(() => null);
+  if (!after || after.connected.some((row) => row.provider.toLowerCase() === provider))
+    return unconfirmed;
+  return { ok: true };
 }
 
 // ------------------------------------------------------------------ sessions

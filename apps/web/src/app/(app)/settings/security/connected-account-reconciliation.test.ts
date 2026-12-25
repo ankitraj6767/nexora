@@ -53,6 +53,9 @@ function mount() {
       password: string | undefined,
     ) => Promise<Result>
   >(() => Promise.resolve({ ok: true }));
+  const verifyCurrentStepUpScope = vi
+    .fn<() => Promise<{ ok: boolean }>>()
+    .mockResolvedValue({ ok: true });
   const reload = vi.fn();
   const assign = vi.fn();
   const location = { reload, assign, href: 'https://fixture.test/settings/security' };
@@ -91,6 +94,7 @@ function mount() {
       ],
     },
     './security-actions': { disconnect, beginConnect: connect },
+    './step-up-actions': { verifyCurrentStepUpScope },
     './useStepUp': {
       useStepUp: () => ({ guard: (action: () => Promise<Result>) => action(), prompt: null }),
     },
@@ -147,7 +151,14 @@ function mount() {
       hasReload: () => buttons('security.totp.reloadSettings').length > 0,
     };
   }
-  return { render, disconnect, connect, assign, detach: () => cleanup?.() };
+  return {
+    render,
+    disconnect,
+    connect,
+    assign,
+    verifyCurrentStepUpScope,
+    detach: () => cleanup?.(),
+  };
 }
 it('shows only exact acknowledged unlink even when an equivalent stale server prop returns, and never hides a newer relink', async () => {
   const f = mount();
@@ -213,4 +224,16 @@ it('withholds navigation and repeated mutation after ambiguous link attempt', as
   await f.render().connectSubmit();
   expect(f.connect).toHaveBeenCalledOnce();
   expect(f.assign).not.toHaveBeenCalled();
+});
+
+it('does not hide a previous link when the client owner changes before the acknowledged readback is shown', async () => {
+  const f = mount();
+  f.verifyCurrentStepUpScope.mockResolvedValueOnce({ ok: false });
+  f.render().choose();
+  f.render().password();
+  await f.render().submit();
+  expect(f.render().google).toBe('security.connected.connectedAs');
+  expect(f.render().status).toBeUndefined();
+  expect(f.render().hasReload()).toBe(true);
+  expect(f.disconnect).toHaveBeenCalledOnce();
 });

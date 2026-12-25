@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { beginConnect, disconnect } from './security-actions';
+import { verifyCurrentStepUpScope } from './step-up-actions';
 import { useStepUp, type Factors } from './useStepUp';
 import { useT } from '@/i18n/client';
 
@@ -151,6 +152,13 @@ export function ConnectedAccountsPanel({
             retire();
             retainLock = true;
           }
+          return;
+        }
+        const live = await verifyCurrentStepUpScope(userId, binding);
+        if (!isCurrent()) return;
+        if (!live.ok) {
+          retire();
+          retainLock = true;
           return;
         }
         setUnlinked((previous) => ({ ...previous, [decision.provider]: identity(row) }));
