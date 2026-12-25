@@ -1,7 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useId, useRef, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import {
   APPROVAL_REASON_MIN,
@@ -12,7 +11,14 @@ import {
 import type { TrustLevel } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../../../Confirm';
 import { NoteAction } from '../../../NoteAction';
-import { clearTrustOverride, overrideTrust, recomputeRisk } from '../../actions';
+import {
+  clearTrustOverride,
+  overrideTrust,
+  recomputeRisk,
+  reloadRisk,
+  type RiskActionResult,
+} from '../../actions';
+import type { RiskTarget } from '../../risk-receipt';
 
 const LEVELS: { level: TrustLevel; label: string }[] = [
   { level: 'TR', label: 'TR — restricted' },
@@ -26,18 +32,82 @@ const LEVELS: { level: TrustLevel; label: string }[] = [
  * Recompute, pin and unpin an account's trust level.
  *
  * Recompute is `security:alert:triage`; pinning and unpinning are `security:trust-level:override`. The
- * server refuses changing your own level. Pinning needs an expiry — at most 90 days — because an override
+ * server refuses pinning your own level. Pinning needs an expiry — at most 90 days — because an override
  * with no end is a permanent exception nobody reviews.
  */
-export function RiskControls({ userId, hasOverride }: { userId: string; hasOverride: boolean }) {
+export function RiskControls({ target }: { target: RiskTarget | null }) {
   const id = useId();
-  const router = useRouter();
+  const [current, setCurrent] = useState(target);
   const [recomputeResult, setRecomputeResult] = useState<ActionResult | null>(null);
   const [level, setLevel] = useState<TrustLevel>('T1');
   const [expires, setExpires] = useState('');
   const [reason, setReason] = useState('');
   const [overrideResult, setOverrideResult] = useState<ActionResult | null>(null);
   const [recomputing, setRecomputing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [blocked, setBlocked] = useState(false);
+  const [review, setReview] = useState<ActionResult | null>(null);
+  const [receipt, setReceipt] = useState<RiskTarget | null>(null);
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const run = async (action: () => Promise<RiskActionResult>): Promise<RiskActionResult> => {
+    if (!current || inFlight.current || locked.current)
+      return { error: 'Read the current account risk before another action.' };
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    let result: RiskActionResult;
+    try {
+      result = await action();
+    } catch {
+      result = {
+        check: true,
+        error:
+          'The account risk action could not be confirmed. Read the current account risk before another action.',
+      };
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+    if (result.success || result.check) {
+      locked.current = true;
+      setBlocked(true);
+      if (result.success && result.risk) setReceipt(result.risk);
+    }
+    return result;
+  };
+  const readCurrent = async () => {
+    if (!current || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    const priorConfirmed = receipt;
+    try {
+      const result = await reloadRisk(priorConfirmed ?? current);
+      if (!result.risk) {
+        setReview({
+          error: result.error ?? 'The current account risk could not be confirmed. Read it again.',
+        });
+        return;
+      }
+      const fresh = result.risk;
+      setCurrent(fresh);
+      setReceipt(null);
+      setOverrideResult(null);
+      setRecomputeResult(null);
+      setBlocked(false);
+      locked.current = false;
+      setReview({
+        success: priorConfirmed
+          ? 'Current account risk read.'
+          : 'Current account risk read. The earlier action is not confirmed. Review the retained draft before deciding.',
+      });
+    } catch {
+      setReview({ error: 'The current account risk could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   const maxLocal = (() => {
     const date = new Date(Date.now() + TRUST_OVERRIDE_MAX_DAYS * 86_400_000);
@@ -45,8 +115,31 @@ export function RiskControls({ userId, hasOverride }: { userId: string; hasOverr
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
   })();
 
+  if (!current)
+    return (
+      <p className="p-16 text-sm text-text-muted">
+        The exact account risk could not be confirmed. Refresh the page before acting.
+      </p>
+    );
+  const hasOverride = Boolean(current.override);
   return (
     <div className="space-y-24 p-16">
+      <p className="text-xs text-text-muted">
+        Current level: {current.effectiveLevel} · score {current.score}
+        {current.override ? ' (pinned)' : ' (computed)'}
+      </p>
+      {receipt ? (
+        <p className="text-xs text-text-muted">
+          Confirmed receipt: {receipt.effectiveLevel} · score {receipt.score}
+          {receipt.override ? ' (pinned)' : ' (computed)'}
+        </p>
+      ) : null}
+      <Feedback result={review} />
+      {blocked ? (
+        <button type="button" className="nx-btn-secondary" disabled={busy} onClick={readCurrent}>
+          Read current account risk
+        </button>
+      ) : null}
       <section aria-labelledby={`${id}-recompute`} className="space-y-8">
         <h3 id={`${id}-recompute`} className="text-sm font-semibold text-text">
           Recompute now
@@ -59,16 +152,13 @@ export function RiskControls({ userId, hasOverride }: { userId: string; hasOverr
         <button
           type="button"
           className="nx-btn-secondary"
-          disabled={recomputing}
+          disabled={recomputing || busy || blocked}
           onClick={async () => {
             setRecomputing(true);
             setRecomputeResult(null);
-            const outcome = await recomputeRisk(userId);
+            const outcome = await run(() => recomputeRisk(current));
             setRecomputeResult(outcome);
             setRecomputing(false);
-            if (outcome.success) {
-              router.refresh();
-            }
           }}
         >
           {recomputing ? 'Recomputing…' : 'Recompute score'}
@@ -89,6 +179,7 @@ export function RiskControls({ userId, hasOverride }: { userId: string; hasOverr
               id={`${id}-level`}
               className="nx-input"
               value={level}
+              disabled={busy}
               onChange={(event) => setLevel(event.target.value as TrustLevel)}
             >
               {LEVELS.map((option) => (
@@ -108,6 +199,7 @@ export function RiskControls({ userId, hasOverride }: { userId: string; hasOverr
               className="nx-input"
               max={maxLocal}
               value={expires}
+              disabled={busy}
               onChange={(event) => setExpires(event.target.value)}
               aria-invalid={Boolean(overrideResult?.fieldErrors?.expiresAt)}
               aria-describedby={
@@ -131,6 +223,7 @@ export function RiskControls({ userId, hasOverride }: { userId: string; hasOverr
             rows={2}
             maxLength={REASON_MAX}
             value={reason}
+            disabled={busy}
             onChange={(event) => setReason(event.target.value)}
           />
         </div>
@@ -140,15 +233,15 @@ export function RiskControls({ userId, hasOverride }: { userId: string; hasOverr
           title={`Pin this account at ${level}?`}
           confirmLabel="Pin"
           pendingLabel="Pinning…"
-          disabled={!expires || reason.trim().length < APPROVAL_REASON_MIN}
+          disabled={busy || blocked || !expires || reason.trim().length < APPROVAL_REASON_MIN}
           onConfirm={async () => {
             setOverrideResult(null);
-            const at = expires ? new Date(expires).toISOString() : '';
-            const outcome = await overrideTrust(userId, level, at, reason);
+            const date = new Date(expires);
+            const at = Number.isFinite(date.getTime()) ? date.toISOString() : '';
+            const outcome = await run(() => overrideTrust(current, level, at, reason));
             setOverrideResult(outcome);
             if (outcome.success) {
               setReason('');
-              router.refresh();
             }
           }}
         >
@@ -175,8 +268,8 @@ export function RiskControls({ userId, hasOverride }: { userId: string; hasOverr
             minLength={JUSTIFICATION_MIN}
             maxLength={REASON_MAX}
             consequence={<p>The computed level applies again immediately.</p>}
-            run={(note) => clearTrustOverride(userId, note)}
-            onDone={() => router.refresh()}
+            disabled={busy || blocked}
+            run={(note) => run(() => clearTrustOverride(current, note))}
           />
         </section>
       ) : null}

@@ -12,7 +12,6 @@ import {
 } from '@/lib/limits';
 import { isUuid } from '@/lib/validate';
 import type {
-  AccountRisk,
   LinkCheckResult,
   LinkReputationEntry,
   LinkVerdict,
@@ -27,6 +26,16 @@ import {
   type SignalTarget,
   type TriageOutcome,
 } from './signal-receipt';
+import {
+  TRUST_LEVELS,
+  currentRisk,
+  exactRiskPreflight,
+  exactPin,
+  exactClear,
+  exactRecompute,
+  riskView,
+  type RiskTarget,
+} from './risk-receipt';
 
 /**
  * Security review writes: signal triage, account risk, trust overrides and the link reputation list.
@@ -36,7 +45,6 @@ import {
  */
 
 const VERDICTS: readonly LinkVerdict[] = ['BLOCKED', 'SUSPICIOUS', 'ALLOWED'];
-const TRUST_LEVELS: readonly TrustLevel[] = ['T0', 'T1', 'T2', 'T3', 'TR'];
 
 function noteProblem(note: string, min = NOTE_MIN): ActionResult | null {
   const length = note.trim().length;
@@ -126,99 +134,166 @@ export async function triageSignal(
 
 // ---------------------------------------------------------------- account risk
 
-export async function recomputeRisk(
-  userId: string,
-): Promise<ActionResult & { risk?: AccountRisk }> {
-  if (!isUuid(userId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  let risk: AccountRisk;
-  try {
-    risk = await api<AccountRisk>(
-      `/api/v1/admin/security/accounts/${encodeURIComponent(userId)}/risk/recompute`,
-      { method: 'POST' },
-    );
-  } catch (error) {
-    return describeFailure(error, 'security:alert:triage');
-  }
-  revalidatePath(`/security/accounts/${userId}`);
-  return { risk, success: `Recomputed: score ${risk.score}, level ${risk.effectiveLevel}.` };
+export type RiskActionResult = ActionResult & { risk?: RiskTarget; check?: true };
+const RISK_READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+function riskPath(target: RiskTarget) {
+  return `/api/v1/admin/security/accounts/${encodeURIComponent(target.userId)}`;
 }
-
-/** @param expiresAt ISO instant converted in the browser; required, at most 90 days out. */
+function unconfirmedRisk(written: boolean): RiskActionResult {
+  return {
+    check: true,
+    error: written
+      ? 'The account risk action could not be confirmed. Read the current account risk before another action.'
+      : 'The exact account risk or staff actor could not be confirmed. No change was attempted. Read the current account risk.',
+  };
+}
+function riskRefusal(error: unknown, permission: string, written: boolean): RiskActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  )
+    return describeFailure(error, permission);
+  return unconfirmedRisk(written);
+}
+export async function reloadRisk(displayed: RiskTarget): Promise<RiskActionResult> {
+  const target = riskView(displayed);
+  if (!target) return { error: 'That is not a valid account risk.' };
+  try {
+    const risk = currentRisk(await api<unknown>(`${riskPath(target)}/risk`, RISK_READ), target);
+    return risk
+      ? { risk }
+      : { check: true, error: 'The current account risk could not be confirmed. Read it again.' };
+  } catch (error) {
+    return riskRefusal(error, 'security:alert:read', false);
+  }
+}
+async function currentActor(target: RiskTarget): Promise<string | null> {
+  const me = await api<ProfileView>('/api/v1/users/me', RISK_READ);
+  if (!isUuid(me?.userId)) return null;
+  return exactRiskPreflight(await api<unknown>(`${riskPath(target)}/risk`, RISK_READ), target)
+    ? me.userId
+    : null;
+}
+export async function recomputeRisk(displayed: RiskTarget): Promise<RiskActionResult> {
+  const target = riskView(displayed);
+  if (!target) return { error: 'That is not a valid account risk.' };
+  const permission = 'security:alert:triage';
+  try {
+    if (!(await currentActor(target))) return unconfirmedRisk(false);
+  } catch (error) {
+    return riskRefusal(error, permission, false);
+  }
+  try {
+    const risk = exactRecompute(
+      await api<unknown>(`${riskPath(target)}/risk/recompute`, {
+        method: 'POST',
+        expectedStatus: 200,
+      }),
+      target,
+    );
+    if (risk)
+      return {
+        risk,
+        success: `Recomputed: score ${risk.score}, level ${risk.effectiveLevel}.${risk.stale ? ' Newer evidence has marked the assessment stale.' : ''}`,
+      };
+  } catch (error) {
+    return riskRefusal(error, permission, true);
+  }
+  return unconfirmedRisk(true);
+}
+/** Expiry, self-target rules and the write permission remain enforced by the server. */
 export async function overrideTrust(
-  userId: string,
+  displayed: RiskTarget,
   trustLevel: TrustLevel,
   expiresAt: string,
   reason: string,
-): Promise<ActionResult & { risk?: AccountRisk }> {
-  if (!isUuid(userId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  if (!TRUST_LEVELS.includes(trustLevel)) {
+): Promise<RiskActionResult> {
+  const target = riskView(displayed);
+  if (!target) return { error: 'That is not a valid account risk.' };
+  if (!TRUST_LEVELS.includes(trustLevel))
     return { error: 'Choose a trust level.', fieldErrors: { trustLevel: 'Choose a trust level.' } };
-  }
+  if (typeof expiresAt !== 'string') return { error: 'Choose a valid expiry.' };
   const expiry = new Date(expiresAt);
-  if (Number.isNaN(expiry.getTime())) {
+  if (Number.isNaN(expiry.getTime()))
     return {
       error: 'Choose when the override ends.',
       fieldErrors: { expiresAt: 'An override needs an expiry.' },
     };
-  }
-  if (expiry.getTime() - Date.now() > TRUST_OVERRIDE_MAX_DAYS * 86_400_000) {
+  if (expiry.getTime() - Date.now() > TRUST_OVERRIDE_MAX_DAYS * 86400000)
     return {
       error: `An override can run for at most ${TRUST_OVERRIDE_MAX_DAYS} days.`,
       fieldErrors: { expiresAt: `At most ${TRUST_OVERRIDE_MAX_DAYS} days out.` },
     };
-  }
+  if (typeof reason !== 'string') return { error: 'Write a valid reason.' };
   const invalid = noteProblem(reason, APPROVAL_REASON_MIN);
-  if (invalid) {
-    return invalid;
-  }
-  let risk: AccountRisk;
+  if (invalid) return invalid;
+  const permission = 'security:trust-level:override';
+  const trimmed = reason.trim();
+  let actor: string | null;
   try {
-    risk = await api<AccountRisk>(
-      `/api/v1/admin/security/accounts/${encodeURIComponent(userId)}/trust-level`,
-      {
+    actor = await currentActor(target);
+    if (!actor) return unconfirmedRisk(false);
+  } catch (error) {
+    return riskRefusal(error, permission, false);
+  }
+  try {
+    const risk = exactPin(
+      await api<unknown>(`${riskPath(target)}/trust-level`, {
         method: 'PUT',
-        body: { trustLevel, expiresAt: expiry.toISOString(), reason: reason.trim() },
-      },
+        expectedStatus: 200,
+        body: { trustLevel, expiresAt: expiry.toISOString(), reason: trimmed },
+      }),
+      target,
+      actor,
+      trustLevel,
+      expiry.toISOString(),
+      trimmed,
     );
+    if (risk)
+      return {
+        risk,
+        success: `Pinned at ${trustLevel} until ${expiry.toUTCString()}. The computed level applies again after that.`,
+      };
   } catch (error) {
-    return describeFailure(error, 'security:trust-level:override');
+    return riskRefusal(error, permission, true);
   }
-  revalidatePath(`/security/accounts/${userId}`);
-  return {
-    risk,
-    success: `Pinned at ${trustLevel} until ${expiry.toUTCString()}. The computed level applies again after that.`,
-  };
+  return unconfirmedRisk(true);
 }
-
 export async function clearTrustOverride(
-  userId: string,
+  displayed: RiskTarget,
   justification: string,
-): Promise<ActionResult & { risk?: AccountRisk }> {
-  if (!isUuid(userId)) {
-    return { error: 'That is not a valid id.' };
-  }
+): Promise<RiskActionResult> {
+  const target = riskView(displayed);
+  if (!target?.override) return { error: 'That is not a valid account with a current override.' };
+  if (typeof justification !== 'string') return { error: 'Write a valid reason.' };
   const invalid = noteProblem(justification, JUSTIFICATION_MIN);
-  if (invalid) {
-    return invalid;
-  }
-  let risk: AccountRisk;
+  if (invalid) return invalid;
+  const permission = 'security:trust-level:override';
   try {
-    risk = await api<AccountRisk>(
-      `/api/v1/admin/security/accounts/${encodeURIComponent(userId)}/trust-level`,
-      { method: 'DELETE', justification: justification.trim() },
-    );
+    if (!(await currentActor(target))) return unconfirmedRisk(false);
   } catch (error) {
-    return describeFailure(error, 'security:trust-level:override');
+    return riskRefusal(error, permission, false);
   }
-  revalidatePath(`/security/accounts/${userId}`);
-  return {
-    risk,
-    success: `Override removed. The computed level (${risk.effectiveLevel}) applies.`,
-  };
+  try {
+    const risk = exactClear(
+      await api<unknown>(`${riskPath(target)}/trust-level`, {
+        method: 'DELETE',
+        expectedStatus: 200,
+        justification: justification.trim(),
+      }),
+      target,
+    );
+    if (risk)
+      return {
+        risk,
+        success: `Override removed. The computed level (${risk.effectiveLevel}) applies.`,
+      };
+  } catch (error) {
+    return riskRefusal(error, permission, true);
+  }
+  return unconfirmedRisk(true);
 }
 
 // ---------------------------------------------------------------- link reputation

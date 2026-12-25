@@ -8,6 +8,7 @@ import type { AccountRisk, Page, SecuritySignal } from '@/lib/types';
 import { CursorPager, Empty, Panel, ReadFailure } from '../../../Panel';
 import { SignalList } from '../../SignalList';
 import { RiskControls } from './RiskControls';
+import { riskView } from '../../risk-receipt';
 
 export const metadata: Metadata = { title: 'Account risk' };
 
@@ -162,7 +163,7 @@ export default async function AccountRiskPage({
             description="Recompute needs security:alert:triage; pinning needs security:trust-level:override."
           >
             {risk.status === 'ok' ? (
-              <RiskControls userId={userId} hasOverride={risk.data.override !== undefined} />
+              <RiskControls target={riskView(risk.data)} />
             ) : (
               <Empty>Controls appear once the score can be read.</Empty>
             )}
