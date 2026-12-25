@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexora_mobile/src/core/api_exception.dart';
+import 'package:nexora_mobile/src/core/token_store.dart';
 import 'package:nexora_mobile/src/features/messages/conversation_screen.dart';
 import 'package:nexora_mobile/src/features/messages/message_requests_screen.dart';
 import 'package:nexora_mobile/src/features/messages/messages_screen.dart';
@@ -268,5 +271,44 @@ void main() {
     expect(find.widgetWithText(FilledButton,words.requestsAccept),findsNothing);
     expect(find.widgetWithText(OutlinedButton,words.requestsDecline),findsNothing);
   });
+
+  for (final accepting in [true,false]) {
+    testWidgets('late old-owner terminal conflict cannot replay or refresh replacement tray: $accepting', (tester) async {
+      final h=TestHarness();
+      addTearDown(h.services.dispose);
+      const list='/api/v1/message-requests';
+      final action='$list/$requestId/${accepting?'accept':'decline'}';
+      final held=Completer<Object?>();
+      var reads=0;
+      h.backend
+        ..on('GET',list,(_) => ++reads==1?[requestRow()]:<Object>[])
+        ..on('POST',action,(_) => held.future);
+      await h.boot();
+      await pumpScreen(tester,h,const MessageRequestsScreen());
+      await tester.pumpAndSettle();
+      final words=await english();
+      if(accepting) {
+        await tester.tap(find.widgetWithText(FilledButton,words.requestsAccept));
+      } else {
+        await tester.tap(find.widgetWithText(OutlinedButton,words.requestsDecline));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton,words.requestsDecline));
+      }
+      await tester.pump();
+      expect(h.backend.calls('POST',action),hasLength(1));
+      h.backend.on('GET','/api/v1/users/me',(_) => {...viewerProfile,'userId':'replacement-request-owner'});
+      await h.services.session.adoptSession(const TokenPair(
+        accessToken:'replacement-request-access',refreshToken:'replacement-request-refresh'));
+      await tester.pumpAndSettle();
+      final ownReads=h.backend.calls('GET',list).length;
+      expect(ownReads,2);
+      held.complete(FakeBackend.json({'error':{'code':'CONFLICT','message':'Synthetic terminal conflict'}},409));
+      await tester.pumpAndSettle();
+      expect(h.backend.calls('GET',list),hasLength(ownReads));
+      expect(h.backend.calls('POST',action),hasLength(1));
+      expect(find.text('Synthetic held message'),findsNothing);
+      expect(find.text('route:/messages/$conversationId'),findsNothing);
+    });
+  }
 
 }
