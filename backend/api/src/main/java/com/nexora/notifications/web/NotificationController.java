@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.notifications.api.NotificationCategory;
 import com.nexora.notifications.domain.NotificationEntity;
 import com.nexora.notifications.domain.NotificationService;
+import com.nexora.platform.pagination.Page;
 import com.nexora.platform.security.CurrentPrincipal;
 import com.nexora.platform.security.Permission;
 import com.nexora.platform.security.RequiresPermission;
@@ -81,6 +82,18 @@ public class NotificationController {
                 .toList();
     }
 
+    /** Stable, recipient-bound cursor paging; the legacy array route remains available. */
+    @GetMapping("/page")
+    @RequiresPermission(Permission.NOTIFICATIONS_READ_OWN)
+    public Page<NotificationView> notificationPage(
+            @RequestParam(name = "tab", required = false) Tab tab,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        var categories = tab == null ? Set.<NotificationCategory>of() : tab.categories();
+        return notifications.listPage(CurrentPrincipal.require(), categories, cursor, limit)
+                .map(NotificationView::of);
+    }
+
     /** Unread count for the badge. */
     @GetMapping("/unread-count")
     @RequiresPermission(Permission.NOTIFICATIONS_READ_OWN)
@@ -128,7 +141,8 @@ public class NotificationController {
      */
     public enum Tab {
         MENTIONS(Set.of(NotificationCategory.MENTION)),
-        REQUESTS(Set.of(NotificationCategory.FRIEND_REQUEST, NotificationCategory.FOLLOW_REQUEST)),
+        REQUESTS(Set.of(NotificationCategory.FRIEND_REQUEST, NotificationCategory.FOLLOW_REQUEST,
+                NotificationCategory.COMMUNITY_INVITE, NotificationCategory.COMMUNITY_JOIN_REQUEST)),
         SECURITY(Set.of(NotificationCategory.SECURITY_ALERT, NotificationCategory.ENFORCEMENT_NOTICE));
 
         private final Set<NotificationCategory> categories;

@@ -9,6 +9,9 @@ import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
+import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.Page;
+import com.nexora.platform.pagination.SignedCursor;
 import com.nexora.platform.realtime.RealtimeBus;
 import com.nexora.platform.realtime.RealtimeChannel;
 import com.nexora.platform.realtime.RealtimeNotice;
@@ -24,6 +27,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +68,8 @@ public class NotificationService {
     /** Bounded extra candidates for the legacy array endpoint after live privacy filtering. */
     private static final int READ_OVERFETCH = 4;
 
+    private static final String PAGE_ENDPOINT = "notifications.page";
+    private final SignedCursor cursors;
     private final NotificationRepository notifications;
     private final NotificationGroupStore groups;
     private final PairBudgetStore budgets;
@@ -131,7 +137,6 @@ public class NotificationService {
                 mutedKeywords, interactionLimits, textSources, events, null);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public NotificationService(NotificationRepository notifications,
                               NotificationGroupStore groups,
                               PairBudgetStore budgets,
@@ -146,6 +151,26 @@ public class NotificationService {
                               List<com.nexora.notifications.api.NotificationTextSource> textSources,
                               com.nexora.platform.event.DomainEventPublisher events,
                               com.nexora.platform.cache.CachePort cache) {
+        this(notifications, groups, budgets, preferenceCheck, socialGraph, bus, properties, clock, deliveries,
+                mutedKeywords, interactionLimits, textSources, events, cache, new SignedCursor(properties, clock));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public NotificationService(NotificationRepository notifications,
+                              NotificationGroupStore groups,
+                              PairBudgetStore budgets,
+                              com.nexora.notifications.api.NotificationPreferenceCheck preferenceCheck,
+                              SocialGraph socialGraph,
+                              RealtimeBus bus,
+                              NexoraProperties properties,
+                              Clock clock,
+                              NotificationDeliveryService deliveries,
+                              com.nexora.socialgraph.api.MutedKeywords mutedKeywords,
+                              com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                              List<com.nexora.notifications.api.NotificationTextSource> textSources,
+                              com.nexora.platform.event.DomainEventPublisher events,
+                              com.nexora.platform.cache.CachePort cache, SignedCursor cursors) {
+        this.cursors = cursors;
         this.cache = cache;
         this.events = events;
         this.mutedKeywords = mutedKeywords;
@@ -456,6 +481,54 @@ public class NotificationService {
         // The asynchronous block purge cleans old rows up, but it is never a permission check.
         // A tray fetched between the block commit and the consumer's next drain must withhold them.
         return visibleRows(viewer.userId(), rows).stream().limit(capped).toList();
+    }
+
+    /**
+     * Stable keyset page. A filtered window may be empty and still have a continuation:
+     * the cursor advances across scanned rows, not only the displayed cells.
+     */
+    @Transactional
+    public Page<NotificationEntity> listPage(NexoraPrincipal viewer, Collection<NotificationCategory> categories,
+                                               String encodedCursor, int limit) {
+        int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
+        List<NotificationCategory> selected = categories == null ? List.of()
+                : categories.stream().distinct().sorted().toList();
+        String filter = SignedCursor.filterHash(selected);
+        UUID recipientId = viewer.userId();
+        Optional<Cursor> decoded = cursors.decode(encodedCursor, recipientId, PAGE_ENDPOINT, filter);
+        int scanCap = capped * READ_OVERFETCH;
+        Limit scan = Limit.of(scanCap + 1);
+        List<NotificationEntity> rows;
+        if (decoded.isPresent()) {
+            Cursor key = decoded.get();
+            Instant before;
+            try {
+                before = Instant.parse(key.sortKey());
+            } catch (DateTimeParseException ex) {
+                throw new NexoraException(ErrorCode.INVALID_CURSOR);
+            }
+            rows = selected.isEmpty()
+                    ? notifications.findForRecipientAfterKey(recipientId, before, key.lastId(), scan)
+                    : notifications.findByCategoriesAfterKey(recipientId, selected, before, key.lastId(), scan);
+        } else {
+            rows = selected.isEmpty() ? notifications.findForRecipientFirstPage(recipientId, scan)
+                    : notifications.findByCategoriesFirstPage(recipientId, selected, scan);
+        }
+        if (rows.stream().anyMatch(row -> !recipientId.equals(row.getRecipientId()))) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        boolean rawMore = rows.size() > scanCap;
+        List<NotificationEntity> window = rawMore ? rows.subList(0, scanCap) : rows;
+        List<NotificationEntity> visible = visibleRows(recipientId, window);
+        List<NotificationEntity> result = visible.size() > capped ? visible.subList(0, capped) : visible;
+        // If there are visible rows still in the window, leave them for the next page. Otherwise advance
+        // past the whole window; no repeated scans of already-filtered rows. Preserve the exact instant,
+        // not epoch milliseconds: PostgreSQL stores timestamp precision beyond one millisecond.
+        NotificationEntity anchor = visible.size() > capped ? result.getLast()
+                : rawMore ? window.getLast() : null;
+        String next = anchor == null ? null : cursors.encode(new Cursor(anchor.getCreatedAt().toString(),
+                anchor.getId(), recipientId, PAGE_ENDPOINT, filter, clock.instant()));
+        return Page.of(result, next);
     }
 
     private List<NotificationEntity> visibleRows(UUID recipientId, List<NotificationEntity> rows) {

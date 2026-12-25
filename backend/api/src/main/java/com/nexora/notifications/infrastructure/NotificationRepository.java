@@ -43,6 +43,18 @@ public interface NotificationRepository
                                                     @Param("before") Instant before,
                                                     Limit limit);
 
+    /** Exact composite continuation; timestamps alone cannot distinguish rows created together. */
+    @Query("""
+            SELECT n FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId
+               AND (n.createdAt < :before OR (n.createdAt = :before AND n.id < :beforeId))
+             ORDER BY n.createdAt DESC, n.id DESC
+            """)
+    List<NotificationEntity> findForRecipientAfterKey(@Param("recipientId") UUID recipientId,
+                                                     @Param("before") Instant before,
+                                                     @Param("beforeId") UUID beforeId,
+                                                     Limit limit);
+
     default List<NotificationEntity> findForRecipient(UUID recipientId, Instant before, Limit limit) {
         return before == null
                 ? findForRecipientFirstPage(recipientId, limit)
@@ -73,6 +85,19 @@ public interface NotificationRepository
                                                     Collection<NotificationCategory> categories,
                                                     @Param("before") Instant before,
                                                     Limit limit);
+
+    @Query("""
+            SELECT n FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId
+               AND n.category IN :categories
+               AND (n.createdAt < :before OR (n.createdAt = :before AND n.id < :beforeId))
+             ORDER BY n.createdAt DESC, n.id DESC
+            """)
+    List<NotificationEntity> findByCategoriesAfterKey(@Param("recipientId") UUID recipientId,
+                                                     @Param("categories") Collection<NotificationCategory> categories,
+                                                     @Param("before") Instant before,
+                                                     @Param("beforeId") UUID beforeId,
+                                                     Limit limit);
 
     default List<NotificationEntity> findByCategories(UUID recipientId,
                                                       Collection<NotificationCategory> categories,
