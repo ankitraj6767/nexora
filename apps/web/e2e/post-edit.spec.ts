@@ -240,8 +240,8 @@ test.describe('post edit', () => {
         dialog.getByRole('button', { name: 'Save', exact: true }).click(),
       ]);
       expect(savedAction.ok()).toBe(true);
-      // The action's Flight stream may overlap the held read. The dialog and an independent real
-      // API read establish Save success before release without waiting for the raw stream to end.
+      // The explicit receipt and closed dialog precede the separate route read. The durable
+      // API read and visible projection establish Save success while the latter is held.
       await expect(dialog).toBeHidden({ timeout: 15_000 });
       await expect.poll(() => heldReads.size, { timeout: 15_000 }).toBeGreaterThan(0);
       expect(actions).toBe(1);
@@ -298,6 +298,10 @@ test.describe('post edit', () => {
       await expect
         .poll(() => continuedReads.has(refresh.request()), { timeout: 15_000 })
         .toBe(true);
+      // A header-level 200 is not a completed Flight read. Observe successful transport and
+      // the exact newly committed witness in its real response before asserting application.
+      expect(await finishBounded(refresh.finished(), 'The released route response')).toBeNull();
+      expect(await finishBounded(refresh.text(), 'The released Flight body')).toContain(marker);
       await expect(thread.getByText(marker, { exact: true })).toBeVisible();
       await expect(visibleText(revised)).toBeVisible();
       expect(await read()).toMatchObject({ id: post.id, isOwn: true, editedAt: saved.editedAt });

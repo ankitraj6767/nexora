@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef, useState, useTransition } from 'react';
+import { useEffect, useId, useRef, useState, useTransition } from 'react';
 import { unstable_rethrow, useRouter } from 'next/navigation';
 import type { FeelingOption, PostView } from '@/lib/types';
 import { feelingLabelKey } from '@/lib/feelings';
@@ -60,6 +60,24 @@ export function PostOwnerActions({
   const [editing, setEditing] = useState(false);
   const [editSession, setEditSession] = useState(0);
   const latestEditSession = useRef(0);
+  const [refreshReceipt, setRefreshReceipt] = useState<{ postId: string; session: number } | null>(
+    null,
+  );
+  const refreshedReceipt = useRef<typeof refreshReceipt>(null);
+  useEffect(() => {
+    if (
+      !refreshReceipt ||
+      editing ||
+      refreshReceipt.postId !== postId ||
+      refreshReceipt.session !== latestEditSession.current ||
+      refreshedReceipt.current === refreshReceipt
+    )
+      return;
+    refreshedReceipt.current = refreshReceipt;
+    // The confirmed overlay and closed dialog have committed. Keep the subsequent independent
+    // App Router read out of the edit dialog's async server-action transition.
+    router.refresh();
+  }, [refreshReceipt, editing, postId, router]);
   const [confirmedRead, setConfirmedRead] = useState<{ postId: string; session: number } | null>(
     null,
   );
@@ -230,7 +248,7 @@ export function PostOwnerActions({
             }
             projection?.accept(post);
             setEditing(false);
-            router.refresh();
+            setRefreshReceipt({ postId, session: editSession });
           }}
         />
       ) : null}
