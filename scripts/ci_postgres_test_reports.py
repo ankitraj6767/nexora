@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 # Current minimum source-declared cases by class, including nested cases. Deleting a class or tests is
 # not a green run. Discover additional opt-in classes/cases from source without editing this list.
 REQUIRED = {
+    "com.nexora.admin.domain.ApprovalCreationConcurrencyDbTest": 4,
     "com.nexora.admin.domain.StaffAccountServiceDbTest": 7,
     "com.nexora.admin.infrastructure.AdminAccountExportDbTest": 1,
     "com.nexora.analytics.domain.AnalyticsSaltRotationDbTest": 11,
@@ -24,10 +25,12 @@ REQUIRED = {
     "com.nexora.comments.domain.HiddenCommentReceiptDbTest": 1,
     "com.nexora.communities.domain.CommunityReaderPageDbTest": 2,
     "com.nexora.communities.domain.InviteDecisionDbTest": 1,
+    "com.nexora.communities.domain.InviteInboxVisibilityDbTest": 1,
     "com.nexora.communities.domain.JoinRequestDecisionDbTest": 1,
     "com.nexora.communities.infrastructure.CommunitiesAccountExportDbTest": 1,
     "com.nexora.events.domain.EventCursorPrivacyDbTest": 2,
     "com.nexora.events.infrastructure.EventsAccountExportDbTest": 1,
+    "com.nexora.featureflags.domain.RuntimeConfigCasDbTest": 4,
     "com.nexora.feed.domain.FeedConversationOutcomeDbTest": 3,
     "com.nexora.media.domain.MediaAttachmentLifecycleDbTest": 1,
     "com.nexora.messaging.domain.ConversationInboxPageDbTest": 1,
