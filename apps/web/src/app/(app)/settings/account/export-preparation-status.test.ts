@@ -32,6 +32,7 @@ const dependencies: Record<string, unknown> = {
     relativeTime: (value: string) => value,
   },
   './account-actions': { requestExport, downloadExport },
+  '../security/step-up-actions': { verifyCurrentStepUpScope: vi.fn() },
 };
 const load = compileFunction(source, ['exports', 'require']) as (
   exports: { ExportPanel: Panel },
@@ -55,7 +56,12 @@ function request(status: string, overrides: Partial<DataRequestView> = {}): Data
 }
 
 function render(requests: DataRequestView[] | null): string {
-  const markup = renderToStaticMarkup(React.createElement(outputs.ExportPanel, { requests }));
+  const markup = renderToStaticMarkup(
+    React.createElement(outputs.ExportPanel, {
+      requests,
+      scope: { userId: 'fixture-owner', binding: 'fixture-binding' },
+    }),
+  );
   expect(requestExport).not.toHaveBeenCalled();
   expect(downloadExport).not.toHaveBeenCalled();
   return markup;

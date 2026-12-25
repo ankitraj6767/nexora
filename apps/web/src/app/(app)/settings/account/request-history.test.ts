@@ -44,7 +44,8 @@ describe('account data request history', () => {
     [{ ...base, downloadable: 'false' }],
     [{ ...base, downloadable: true }],
     [{ ...base, effectiveAt: 34 }],
-    [base, { ...base, exportPartCount: 0 }],
+    [{ ...base, exportPartCount: 0 }],
+    [{ ...base, exportPartCount: 10001 }],
     [base, { ...base, requestId: base.requestId.toUpperCase() }],
   ];
   it.each(malformed.map((payload) => ({ payload })))(

@@ -1,10 +1,11 @@
 'use client';
 
-import { useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { DataRequestView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
 import { downloadExport, requestExport } from './account-actions';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 
 /** One part already handed to the browser: its manifest checksum and, when known, its size. */
 interface FetchedPart {
@@ -45,7 +46,13 @@ function formatBytes(bytes: number, locale: string): string {
  * (days). Only the second is worth telling somebody, because the first is already spent by the time they
  * read it.
  */
-export function ExportPanel({ requests }: { requests: DataRequestView[] | null }) {
+export function ExportPanel({
+  requests,
+  scope,
+}: {
+  requests: DataRequestView[] | null;
+  scope: { userId: string; binding: string } | null;
+}) {
   const { t, formatLocale } = useLocale();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -62,14 +69,26 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
   const [reportedPartCount, setReportedPartCount] = useState<number | null>(null);
   const [pendingPart, setPendingPart] = useState<number | null>(null);
   const partInFlight = useRef(false);
+  const requestInFlight = useRef(false);
+  const retired = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [scope?.userId, scope?.binding]);
   const downloadBusy = isPending || pendingPart !== null;
 
-  const partCountOf = (request: DataRequestView) =>
-    Math.max(
-      1,
-      request.exportPartCount ?? 1,
-      fetchedFor === request.requestId ? (reportedPartCount ?? 1) : 1,
-    );
+  const partCountOf = (request: DataRequestView) => request.exportPartCount ?? 1;
+
+  const retireDownload = () => {
+    retired.current = true;
+    setUnconfirmed(true);
+    setError(t('accountData.downloadUnconfirmed'));
+    setPassword('');
+    setDownloadingId(null);
+  };
 
   /**
    * Mints one part's URL and navigates to it at once, as the single-part flow always has. A multi-part export
@@ -77,29 +96,67 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
    * server-side password check. Closing the form, or finishing the last part, forgets the password.
    */
   const fetchPart = (request: DataRequestView, part: number) => {
-    if (partInFlight.current || downloadBusy || downloadingId !== request.requestId || !password) {
+    const total = partCountOf(request);
+    if (
+      !scope ||
+      !mounted.current ||
+      retired.current ||
+      requestInFlight.current ||
+      partInFlight.current ||
+      downloadBusy ||
+      downloadingId !== request.requestId ||
+      !password ||
+      !Number.isInteger(total) ||
+      total < part ||
+      total > 10000
+    )
       return;
-    }
-    // Fence synchronous callbacks as well as rendered buttons. A pending receipt must not
-    // finish against a different download form or mint another URL before this one returns.
+    const href = window.location.href;
+    const alive = () => mounted.current && href === window.location.href;
+    const selectedPassword = password;
+    const principal = scope;
     partInFlight.current = true;
     setPendingPart(part);
     startTransition(async () => {
       try {
         setError(null);
-        let result: Awaited<ReturnType<typeof downloadExport>>;
-        try {
-          result = await downloadExport(request.requestId, password, part);
-        } catch {
-          // The action response may have been lost after the server issued a part URL.
-          setError(t('accountData.downloadUnconfirmed'));
-          return;
-        }
+        const result = await downloadExport(
+          principal.userId,
+          principal.binding,
+          request.requestId,
+          selectedPassword,
+          part,
+          total,
+        );
+        if (!alive()) return;
         if (!result.ok || !result.url) {
-          setError(result.error ?? t('accountData.downloadFailed'));
+          if (!result.ok && result.code === 'INVALID_CREDENTIALS') {
+            setError(result.error ?? t('accountData.downloadFailed'));
+            setPassword('');
+          } else retireDownload();
           return;
         }
-        const total = Math.max(1, result.partCount ?? partCountOf(request));
+        // A cookie may change in another tab while the first action was running. Confirm that
+        // the current request owner/session still matches before handing a capability to the browser.
+        const live = await verifyCurrentStepUpScope(principal.userId, principal.binding);
+        if (!alive()) return;
+        if (!live.ok) {
+          retireDownload();
+          return;
+        }
+        if (
+          result.part !== part ||
+          result.partCount !== total ||
+          typeof result.urlExpiresAt !== 'string' ||
+          !Number.isFinite(Date.parse(result.urlExpiresAt)) ||
+          Date.parse(result.urlExpiresAt) <= Date.now() ||
+          typeof result.archiveExpiresAt !== 'string' ||
+          !Number.isFinite(Date.parse(result.archiveExpiresAt)) ||
+          Date.parse(result.archiveExpiresAt) <= Date.now()
+        ) {
+          retireDownload();
+          return;
+        }
         const next = {
           ...(fetchedFor === request.requestId ? fetched : {}),
           [part]: { sha256: result.manifestSha256 ?? null, bytes: result.partBytes ?? null },
@@ -114,11 +171,14 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
           setPassword('');
           setDownloadingId(null);
         }
-        // Used immediately rather than rendered. See the class comment.
+        // One explicit password-confirmed navigation, only while the initiating view and exact receipt are current.
+        setPendingPart(null);
         window.location.href = result.url;
+      } catch {
+        if (alive()) retireDownload();
       } finally {
         partInFlight.current = false;
-        setPendingPart(null);
+        if (alive()) setPendingPart(null);
       }
     });
   };
@@ -139,7 +199,60 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
 
   // Pending work is already queued. Its next step is a fresh authenticated read, not another POST.
   const checkStatus = inFlight || notice !== null || unconfirmed || requests === null;
-  const canRequest = requests !== null && !inFlight && notice === null && !unconfirmed;
+  const canRequest = !!scope && requests !== null && !inFlight && notice === null && !unconfirmed;
+  const startRequest = () => {
+    if (
+      !scope ||
+      !mounted.current ||
+      requestInFlight.current ||
+      partInFlight.current ||
+      retired.current
+    )
+      return;
+    requestInFlight.current = true;
+    const href = window.location.href;
+    const alive = () => mounted.current && window.location.href === href;
+    setError(null);
+    setNotice(null);
+    startTransition(async () => {
+      try {
+        const result = await requestExport(scope.userId, scope.binding);
+        if (!alive()) return;
+        if (!result.ok) {
+          if ('unconfirmed' in result) {
+            retired.current = true;
+            setUnconfirmed(true);
+            setError(t('accountData.exportUnconfirmed'));
+          } else {
+            setError(result.error);
+            requestInFlight.current = false;
+          }
+        } else {
+          const live = await verifyCurrentStepUpScope(scope.userId, scope.binding);
+          if (!alive()) return;
+          if (!live.ok) {
+            retired.current = true;
+            setUnconfirmed(true);
+            setError(t('accountData.exportUnconfirmed'));
+            return;
+          }
+          setNotice(
+            t(
+              result.alreadyQueued
+                ? 'accountData.exportAlreadyQueued'
+                : 'accountData.exportStarted',
+            ),
+          );
+        }
+      } catch {
+        if (alive()) {
+          retired.current = true;
+          setUnconfirmed(true);
+          setError(t('accountData.exportUnconfirmed'));
+        }
+      }
+    });
+  };
 
   return (
     <section aria-labelledby="export-heading" className="nx-card p-16">
@@ -153,27 +266,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
         <div className="mt-12">
           <button
             type="button"
-            onClick={() =>
-              startTransition(async () => {
-                setError(null);
-                setNotice(null);
-                const result = await requestExport();
-                if (!result.ok) {
-                  if ('unconfirmed' in result) {
-                    setUnconfirmed(true);
-                    setError(t('accountData.exportUnconfirmed'));
-                  } else {
-                    setError(result.error);
-                  }
-                } else if (result.alreadyQueued) {
-                  // Not an error: the server returned the export that was already queued rather than
-                  // making a second one. Saying so prevents somebody pressing it repeatedly.
-                  setNotice(t('accountData.exportAlreadyQueued'));
-                } else {
-                  setNotice(t('accountData.exportStarted'));
-                }
-              })
-            }
+            onClick={startRequest}
             disabled={isPending}
             className="nx-btn-secondary"
           >
@@ -232,11 +325,17 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                   ) : null}
                 </div>
 
-                {request.downloadable ? (
+                {scope && request.downloadable ? (
                   <button
                     type="button"
                     onClick={() => {
-                      if (partInFlight.current || downloadBusy) return;
+                      if (
+                        partInFlight.current ||
+                        downloadBusy ||
+                        requestInFlight.current ||
+                        retired.current
+                      )
+                        return;
                       setDownloadingId(request.requestId);
                       setPassword('');
                       setError(null);
@@ -246,7 +345,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                         setReportedPartCount(null);
                       }
                     }}
-                    disabled={downloadBusy}
+                    disabled={downloadBusy || unconfirmed || requestInFlight.current}
                     className="nx-btn-primary px-16 text-xs"
                   >
                     {t('settings.exportParts.get')}
@@ -265,6 +364,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     autoComplete="current-password"
+                    disabled={downloadBusy}
                     className="nx-input"
                   />
                   {partCountOf(request) > 1 ? (
@@ -298,7 +398,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                                 <button
                                   type="button"
                                   onClick={() => fetchPart(request, part)}
-                                  disabled={downloadBusy || password === ''}
+                                  disabled={downloadBusy || unconfirmed || password === ''}
                                   aria-label={t('settings.exportParts.downloadPart', { part })}
                                   className={`${done ? 'nx-btn-secondary' : 'nx-btn-primary'} px-12 text-xs`}
                                 >
@@ -339,7 +439,7 @@ export function ExportPanel({ requests }: { requests: DataRequestView[] | null }
                       <button
                         type="button"
                         onClick={() => fetchPart(request, 1)}
-                        disabled={downloadBusy || password === ''}
+                        disabled={downloadBusy || unconfirmed || password === ''}
                         className="nx-btn-primary px-12 text-xs"
                       >
                         <span aria-live="polite">

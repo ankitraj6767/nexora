@@ -50,7 +50,8 @@ export function parseRequestHistory(value: unknown): HistoryRequest[] | null {
       (exportPartCount != null &&
         (typeof exportPartCount !== 'number' ||
           !Number.isSafeInteger(exportPartCount) ||
-          exportPartCount < 1))
+          exportPartCount < 1 ||
+          exportPartCount > 10000))
     ) {
       return null;
     }

@@ -1,8 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { api } from '@/lib/api';
 import { downloadExport } from './account-actions';
 
+vi.mock('../security/step-up-actions', () => ({
+  verifyCurrentStepUpScope: vi.fn(() => Promise.resolve({ ok: true })),
+}));
+vi.mock('../security/passkey-session', () => ({
+  currentPasskeyBinding: vi.fn(() => Promise.resolve('fixture-binding')),
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/session', () => ({ clearSession: vi.fn() }));
 vi.mock('@/lib/api', async (original) => ({
@@ -16,8 +22,8 @@ const password = 'fixture-only-value';
 const receipt = {
   requestId,
   url: 'https://exports.invalid/test-archive?fixture=yes',
-  urlExpiresAt: '2099-01-01T00:01:00Z',
-  archiveExpiresAt: '2099-01-02T00:00:00Z',
+  urlExpiresAt: new Date(Date.now() + 600000).toISOString(),
+  archiveExpiresAt: new Date(Date.now() + 86400000).toISOString(),
   manifestSha256: '0'.repeat(64),
   part: 2,
   partCount: 3,
@@ -26,15 +32,30 @@ const receipt = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.stubEnv('NEXORA_EXPORT_DOWNLOAD_ORIGIN', 'https://exports.invalid');
 });
+afterEach(() => vi.unstubAllEnvs());
+const success = (value: unknown) =>
+  action.mockImplementationOnce((_path, options) => {
+    options?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
+    return Promise.resolve(value);
+  });
 
 describe('account export download acknowledgement', () => {
   it('returns the exact signed URL for only the requested part without revalidating', async () => {
-    action.mockResolvedValueOnce(receipt);
-    const result = await downloadExport(requestId, password, 2);
+    success(receipt);
+    const result = await downloadExport(
+      'fixture-owner',
+      'fixture-binding',
+      requestId,
+      password,
+      2,
+      3,
+    );
     expect(result).toEqual({
       ok: true,
       url: receipt.url,
+      urlExpiresAt: receipt.urlExpiresAt,
       archiveExpiresAt: receipt.archiveExpiresAt,
       manifestSha256: receipt.manifestSha256,
       part: 2,
@@ -44,19 +65,28 @@ describe('account export download acknowledgement', () => {
     expect(revalidatePath).not.toHaveBeenCalled();
     expect(action).toHaveBeenCalledExactlyOnceWith(
       `/api/v1/users/me/export/${requestId}/download?part=2`,
-      { method: 'POST', body: { password }, expectedStatus: 200 },
+      {
+        method: 'POST',
+        body: { password },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: action.mock.calls[0]?.[1]?.onHeaders,
+      },
     );
   });
 
   it('keeps the legacy single-part receipt with null metadata', async () => {
-    action.mockResolvedValueOnce({
+    success({
       ...receipt,
       part: 1,
       partCount: 1,
       partBytes: null,
       manifestSha256: null,
     });
-    expect(await downloadExport(requestId, password)).toMatchObject({
+    expect(
+      await downloadExport('fixture-owner', 'fixture-binding', requestId, password, 1, 1),
+    ).toMatchObject({
       ok: true,
       part: 1,
       partCount: 1,
@@ -80,10 +110,13 @@ describe('account export download acknowledgement', () => {
     { ...receipt, archiveExpiresAt: '2099-01-02' },
     { ...receipt, url: '/unbound-target.zip' },
   ])('rejects a missing or inconsistent receipt without exposing its URL', async (bad) => {
-    action.mockResolvedValueOnce(bad);
-    expect(await downloadExport(requestId, password, 2)).toEqual({
+    success(bad);
+    expect(
+      await downloadExport('fixture-owner', 'fixture-binding', requestId, password, 2, 3),
+    ).toEqual({
       ok: false,
       error: 'We could not prepare your download.',
+      code: 'EXPORT_DOWNLOAD_UNCONFIRMED',
     });
     expect(action).toHaveBeenCalledTimes(1);
     expect(revalidatePath).not.toHaveBeenCalled();
@@ -93,10 +126,13 @@ describe('account export download acknowledgement', () => {
     const now = new Date('2026-12-08T05:31:00Z');
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now.getTime());
     try {
-      action.mockResolvedValueOnce({ ...receipt, urlExpiresAt: now.toISOString() });
-      expect(await downloadExport(requestId, password, 2)).toEqual({
+      success({ ...receipt, urlExpiresAt: now.toISOString() });
+      expect(
+        await downloadExport('fixture-owner', 'fixture-binding', requestId, password, 2, 3),
+      ).toEqual({
         ok: false,
         error: 'We could not prepare your download.',
+        code: 'EXPORT_DOWNLOAD_UNCONFIRMED',
       });
       expect(action).toHaveBeenCalledTimes(1);
       expect(revalidatePath).not.toHaveBeenCalled();
@@ -106,19 +142,25 @@ describe('account export download acknowledgement', () => {
   });
 
   it('keeps an unexpired archive that expires before its link', async () => {
-    action.mockResolvedValueOnce({
+    const archiveExpiresAt = new Date(Date.now() + 300000).toISOString();
+    success({
       ...receipt,
-      urlExpiresAt: '2099-01-03T00:00:00.123456Z',
+      urlExpiresAt: new Date(Date.now() + 600000).toISOString(),
+      archiveExpiresAt,
     });
-    expect(await downloadExport(requestId, password, 2)).toMatchObject({
+    expect(
+      await downloadExport('fixture-owner', 'fixture-binding', requestId, password, 2, 3),
+    ).toMatchObject({
       ok: true,
       url: receipt.url,
-      archiveExpiresAt: receipt.archiveExpiresAt,
+      archiveExpiresAt,
     });
   });
 
   it('does not send a password when the archive ID is not a UUID', async () => {
-    expect(await downloadExport('unsupported', password, 2)).toMatchObject({ ok: false });
+    expect(
+      await downloadExport('fixture-owner', 'fixture-binding', 'unsupported', password, 2, 3),
+    ).toMatchObject({ ok: false });
     expect(action).not.toHaveBeenCalled();
   });
 });

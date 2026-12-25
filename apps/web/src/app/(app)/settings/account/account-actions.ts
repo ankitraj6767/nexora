@@ -7,23 +7,10 @@ import type { ActionResult } from '../../actions';
 import { currentPasskeyBinding } from '../security/passkey-session';
 import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 import { loadDeletionStatus } from './deletion-status';
+import { isArchiveUrl } from './export-url';
 
 const requestUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const downloadFailed = 'We could not prepare your download.';
-
-function isArchiveUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || value !== value.trim()) return false;
-  try {
-    const url = new URL(value);
-    return (
-      (url.protocol === 'https:' || url.protocol === 'http:') &&
-      url.username === '' &&
-      url.password === ''
-    );
-  } catch {
-    return false;
-  }
-}
 
 function failure(error: unknown, fallback: string): ActionResult {
   if (error instanceof ApiError) {
@@ -39,19 +26,30 @@ type ExportRequestResult =
   | { ok: false; error: string; code?: string };
 
 /** Queues a data export. Only a canonical accepted receipt confirms the result. */
-export async function requestExport(): Promise<ExportRequestResult> {
+export async function requestExport(userId: string, binding: string): Promise<ExportRequestResult> {
+  if (!(await verifyCurrentStepUpScope(userId, binding)).ok)
+    return { ok: false, unconfirmed: true };
   let response: unknown;
+  let complete = false;
   try {
     response = await api<unknown>('/api/v1/users/me/export', {
       method: 'POST',
       expectedStatus: 202,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        complete =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
     });
   } catch (error) {
     if (
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
-      error.status !== 408
+      error.status !== 408 &&
+      error.code !== 'UNKNOWN'
     ) {
       return { ok: false, error: error.message, code: error.code };
     }
@@ -59,6 +57,7 @@ export async function requestExport(): Promise<ExportRequestResult> {
   }
 
   if (
+    !complete ||
     !response ||
     typeof response !== 'object' ||
     !('requestId' in response) ||
@@ -75,7 +74,11 @@ export async function requestExport(): Promise<ExportRequestResult> {
     return { ok: false, unconfirmed: true };
   }
 
-  revalidatePath('/settings/account');
+  try {
+    revalidatePath('/settings/account');
+  } catch {
+    return { ok: false, unconfirmed: true };
+  }
   return { ok: true, alreadyQueued: !response.created };
 }
 
@@ -93,12 +96,16 @@ export async function requestExport(): Promise<ExportRequestResult> {
  * requiring it would refuse most people with an error telling them to do something impossible.
  */
 export async function downloadExport(
+  userId: string,
+  binding: string,
   requestId: string,
   password: string,
-  part = 1,
+  part: number,
+  expectedPartCount: number,
 ): Promise<
   ActionResult & {
     url?: string;
+    urlExpiresAt?: string;
     archiveExpiresAt?: string;
     manifestSha256?: string;
     part?: number;
@@ -106,24 +113,47 @@ export async function downloadExport(
     partBytes?: number | null;
   }
 > {
-  if (password === '') {
+  if (typeof password !== 'string' || password === '') {
     return { ok: false, error: 'Enter your password to confirm.' };
   }
-  if (!requestUuid.test(requestId)) {
-    return { ok: false, error: downloadFailed };
+  if (typeof requestId !== 'string' || !requestUuid.test(requestId) || password.length > 200) {
+    return { ok: false, error: downloadFailed, code: 'EXPORT_DOWNLOAD_UNCONFIRMED' };
   }
   // 1-based. Each part is its own capability and its own password check, server-side.
-  if (!Number.isInteger(part) || part < 1 || part > 10_000) {
+  if (
+    !Number.isInteger(part) ||
+    part < 1 ||
+    part > 10_000 ||
+    !Number.isInteger(expectedPartCount) ||
+    expectedPartCount < part ||
+    expectedPartCount > 10000
+  ) {
     return { ok: false, error: 'We could not prepare that part.' };
   }
 
+  if (!(await verifyCurrentStepUpScope(userId, binding)).ok)
+    return { ok: false, error: downloadFailed, code: 'EXPORT_DOWNLOAD_UNCONFIRMED' };
   try {
+    const started = Date.now();
+    let complete = false;
     const download = await api<unknown>(
       `/api/v1/users/me/export/${requestId}/download?part=${part}`,
-      { method: 'POST', body: { password }, expectedStatus: 200 },
+      {
+        method: 'POST',
+        body: { password },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          complete =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
+      },
     );
     const checkedAt = Date.now();
     if (
+      !complete ||
       !download ||
       typeof download !== 'object' ||
       !('requestId' in download) ||
@@ -134,18 +164,18 @@ export async function downloadExport(
       !('partCount' in download) ||
       typeof download.partCount !== 'number' ||
       !Number.isInteger(download.partCount) ||
-      download.partCount < part ||
-      download.partCount > 10_000 ||
+      download.partCount !== expectedPartCount ||
       !('url' in download) ||
       !isArchiveUrl(download.url) ||
       !('urlExpiresAt' in download) ||
       !isUtcInstant(download.urlExpiresAt) ||
       Date.parse(download.urlExpiresAt) <= checkedAt ||
+      Date.parse(download.urlExpiresAt) > started + 15 * 60000 + 30000 ||
       !('archiveExpiresAt' in download) ||
       !isUtcInstant(download.archiveExpiresAt) ||
       Date.parse(download.archiveExpiresAt) <= checkedAt
     ) {
-      return { ok: false, error: downloadFailed };
+      return { ok: false, error: downloadFailed, code: 'EXPORT_DOWNLOAD_UNCONFIRMED' };
     }
 
     const hash = 'manifestSha256' in download ? download.manifestSha256 : null;
@@ -154,12 +184,15 @@ export async function downloadExport(
       (hash != null && (typeof hash !== 'string' || !/^[0-9a-f]{64}$/i.test(hash))) ||
       (size != null && (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0))
     ) {
-      return { ok: false, error: downloadFailed };
+      return { ok: false, error: downloadFailed, code: 'EXPORT_DOWNLOAD_UNCONFIRMED' };
     }
+    if ((await currentPasskeyBinding(userId)) !== binding)
+      return { ok: false, error: downloadFailed, code: 'EXPORT_DOWNLOAD_UNCONFIRMED' };
     // Preserve exact signed URL bytes (no normalization or indirection).
     return {
       ok: true,
       url: download.url,
+      urlExpiresAt: download.urlExpiresAt,
       archiveExpiresAt: download.archiveExpiresAt,
       manifestSha256: hash ?? undefined,
       part,
@@ -167,10 +200,16 @@ export async function downloadExport(
       partBytes: size ?? null,
     };
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.code !== 'UNKNOWN'
+    ) {
       return failure(error, downloadFailed);
     }
-    return { ok: false, error: downloadFailed };
+    return { ok: false, error: downloadFailed, code: 'EXPORT_DOWNLOAD_UNCONFIRMED' };
   }
 }
 

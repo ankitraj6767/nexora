@@ -104,7 +104,11 @@ export default async function AccountSettingsPage({
           </section>
         ) : null}
 
-        <ExportPanel requests={exports} />
+        <ExportPanel
+          key={binding ?? 'unavailable'}
+          scope={scope}
+          requests={scope ? exports : null}
+        />
 
         <section aria-labelledby="danger" className="space-y-8">
           <h2 id="danger" className="text-base font-semibold">
