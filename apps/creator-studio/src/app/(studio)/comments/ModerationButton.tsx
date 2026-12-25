@@ -1,16 +1,41 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import type { ModerationState } from './actions';
 
-/**
- * One moderation control: a button that submits a server action with hidden fields, optionally behind a
- * two-step confirmation for the irreversible ones (delete, hide, restrict).
- *
- * The outcome is announced in a polite live region beside the button, so a screen-reader user hears "Approved"
- * without the focus moving. After success the button is replaced by that word rather than left clickable, because
- * the server component above it re-renders on revalidation and the row will usually leave the list.
- */
+type Gate = { locked: boolean; acquire: () => boolean; release: () => void };
+const RowGate = createContext<Gate | null>(null);
+/** A row can perform only one mutation at a time, and an accepted or ambiguous write requires fresh read. */
+export function ModerationGroup({
+  children,
+  className,
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  const active = useRef(false);
+  const [locked, setLocked] = useState(false);
+  return (
+    <RowGate.Provider
+      value={{
+        locked,
+        acquire: () => {
+          if (active.current) return false;
+          active.current = true;
+          setLocked(true);
+          return true;
+        },
+        release: () => {
+          active.current = false;
+          setLocked(false);
+        },
+      }}
+    >
+      <div className={className}>{children}</div>
+    </RowGate.Provider>
+  );
+}
+
 export function ModerationButton({
   action,
   fields,
@@ -23,72 +48,120 @@ export function ModerationButton({
   fields: Record<string, string>;
   label: string;
   pendingLabel: string;
-  /** When set, the first press reveals this question with Confirm and Cancel. */
   confirm?: string;
   variant?: 'ghost' | 'primary' | 'danger';
 }) {
-  const [state, formAction, pending] = useActionState<ModerationState, FormData>(action, {});
+  const [state, setState] = useState<ModerationState>({});
+  const [pending, setPending] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const ownGate = useRef(false);
+  const group = useContext(RowGate);
   const buttonClass =
     variant === 'primary'
       ? 'nx-btn-primary px-12 text-xs'
       : variant === 'danger'
         ? 'nx-btn-danger px-12 text-xs'
         : 'nx-btn-ghost px-8 text-xs';
-
-  if (state.done) {
-    return (
-      <span className="text-xs text-text-subtle" role="status">
-        {state.done}
-      </span>
-    );
+  async function run() {
+    if (ownGate.current || (group && !group.acquire())) return;
+    ownGate.current = true;
+    setPending(true);
+    setState({});
+    let result: ModerationState;
+    try {
+      const data = new FormData();
+      for (const [name, value] of Object.entries(fields)) data.set(name, value);
+      result = await action({}, data);
+    } catch {
+      result = {
+        error:
+          'The requested change could not be confirmed. Refresh to check the current state before trying again.',
+        check: true,
+      };
+    }
+    setState(result);
+    setPending(false);
+    setConfirming(false);
+    if (!result.done && !result.check) {
+      ownGate.current = false;
+      group?.release();
+    }
   }
-
-  const hidden = Object.entries(fields).map(([name, value]) => (
-    <input key={name} type="hidden" name={name} value={value} />
-  ));
-
-  if (confirm && !confirming) {
+  if (state.done || state.check) {
     return (
-      <span className="flex items-center gap-8">
-        {state.error ? (
+      <span className="flex flex-wrap items-center gap-8">
+        {state.done ? (
+          <span className="text-xs text-success" role="status">
+            {state.done}
+          </span>
+        ) : (
           <span role="alert" className="text-xs text-danger">
             {state.error}
           </span>
-        ) : null}
-        <button type="button" className={buttonClass} onClick={() => setConfirming(true)}>
+        )}
+        <button
+          type="button"
+          className="nx-btn-secondary text-xs"
+          onClick={() => window.location.reload()}
+        >
+          {state.done ? 'Refresh comments' : 'Check current state'}
+        </button>
+      </span>
+    );
+  }
+  const disabled = pending || Boolean(group?.locked);
+  if (confirm && !confirming) {
+    return (
+      <span className="flex items-center gap-8">
+        {state.error && (
+          <span role="alert" className="text-xs text-danger">
+            {state.error}
+          </span>
+        )}
+        <button
+          type="button"
+          className={buttonClass}
+          disabled={disabled}
+          onClick={() => {
+            if (!ownGate.current) setConfirming(true);
+          }}
+        >
           {label}
         </button>
       </span>
     );
   }
-
   return (
-    <form action={formAction} className="flex flex-wrap items-center gap-8">
-      {hidden}
-      {confirm ? <span className="text-xs text-text-muted">{confirm}</span> : null}
-      {state.error ? (
+    <form
+      className="flex flex-wrap items-center gap-8"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void run();
+      }}
+    >
+      {confirm && <span className="text-xs text-text-muted">{confirm}</span>}
+      {state.error && (
         <span role="alert" className="text-xs text-danger">
           {state.error}
         </span>
-      ) : null}
+      )}
       <button
         type="submit"
         className={confirm && variant !== 'primary' ? 'nx-btn-danger px-12 text-xs' : buttonClass}
-        disabled={pending}
+        disabled={disabled}
       >
         {pending ? pendingLabel : confirm ? 'Confirm' : label}
       </button>
-      {confirm ? (
+      {confirm && (
         <button
           type="button"
           className="nx-btn-ghost px-8 text-xs"
+          disabled={disabled}
           onClick={() => setConfirming(false)}
-          disabled={pending}
         >
           Cancel
         </button>
-      ) : null}
+      )}
     </form>
   );
 }

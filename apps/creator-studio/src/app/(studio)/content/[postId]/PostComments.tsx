@@ -3,7 +3,7 @@ import { api, ApiError } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
 import type { CommentView } from '@/lib/types';
 import { HeldCommentCard } from '../../comments/HeldCommentCard';
-import { ModerationButton } from '../../comments/ModerationButton';
+import { ModerationButton, ModerationGroup } from '../../comments/ModerationButton';
 import {
   deleteComment,
   hideComment,
@@ -117,7 +117,7 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
                 )}
               </p>
               {comment.canModerate ? (
-                <div className="mt-8 flex flex-wrap items-center gap-12">
+                <ModerationGroup className="mt-8 flex flex-wrap items-center gap-12">
                   {comment.depth === 0 ? (
                     <ModerationButton
                       action={setCommentPinned}
@@ -155,7 +155,7 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
                       confirm="Hold their future comments for you? They won’t be told."
                     />
                   ) : null}
-                </div>
+                </ModerationGroup>
               ) : null}
             </li>
           ))}

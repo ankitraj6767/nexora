@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { formString } from '@/lib/form';
+import { isUuid } from '../content/post-receipt';
 import type { CommentControls, PrivacyLevel } from '@/lib/types';
 
 /**
@@ -13,10 +14,9 @@ import type { CommentControls, PrivacyLevel } from '@/lib/types';
 
 export interface ModerationState {
   error?: string;
-  /** Set on success: what happened, for the live region beside the button. */
   done?: string;
+  check?: true;
 }
-
 const LEVELS: readonly PrivacyLevel[] = [
   'EVERYONE',
   'FOLLOWERS',
@@ -25,145 +25,118 @@ const LEVELS: readonly PrivacyLevel[] = [
   'CLOSE_FRIENDS',
   'NO_ONE',
 ];
-
-function failure(error: unknown, fallback: string): ModerationState {
-  if (error instanceof ApiError) {
-    if (error.status === 404) {
-      return { error: 'That comment is no longer available.' };
-    }
+const uncertain: ModerationState = {
+  error:
+    'The requested change could not be confirmed. Refresh to check the current state before trying again.',
+  check: true,
+};
+function failure(error: unknown): ModerationState {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  )
     return { error: error.readable };
-  }
-  return { error: fallback };
+  return uncertain;
 }
-
-/** Revalidates the queue and, when the form says which post, that post's page. */
-function refresh(formData: FormData) {
-  revalidatePath('/comments');
-  const postId = formString(formData, 'postId');
-  if (postId) {
-    revalidatePath(`/content/${postId}`);
-  }
+function exactComment(raw: unknown, commentId: string, postId: string, pinned?: boolean): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const value = raw as Record<string, unknown>;
+  return (
+    value.id === commentId &&
+    value.postId === postId &&
+    value.state === 'PUBLISHED' &&
+    value.canModerate === true &&
+    (pinned === undefined || value.pinned === pinned)
+  );
 }
-
 export async function approveComment(
   _previous: ModerationState,
   formData: FormData,
 ): Promise<ModerationState> {
-  const commentId = formString(formData, 'commentId');
-  if (!commentId) {
-    return { error: 'Nothing to approve.' };
-  }
+  const commentId = formString(formData, 'commentId'),
+    postId = formString(formData, 'postId');
+  if (!isUuid(commentId) || !isUuid(postId)) return { error: 'Nothing to approve.' };
   try {
-    await api(`/api/v1/comments/${encodeURIComponent(commentId)}/approve`, { method: 'POST' });
+    const raw = await api<unknown>(`/api/v1/comments/${commentId}/approve`, {
+      method: 'POST',
+      expectedStatus: 200,
+    });
+    return exactComment(raw, commentId, postId) ? { done: 'Approved' } : uncertain;
   } catch (error) {
-    return failure(error, 'We could not approve that comment. Try again.');
+    return failure(error);
   }
-  refresh(formData);
-  return { done: 'Approved' };
 }
-
+async function noContent(
+  id: string,
+  path: string,
+  method: 'POST' | 'DELETE',
+  done: string,
+): Promise<ModerationState> {
+  if (!isUuid(id)) return { error: 'The requested item could not be identified.' };
+  try {
+    await api<void>(path, { method, expectedStatus: 204 });
+    return { done };
+  } catch (error) {
+    return failure(error);
+  }
+}
 export async function deleteComment(
   _previous: ModerationState,
   formData: FormData,
 ): Promise<ModerationState> {
-  const commentId = formString(formData, 'commentId');
-  if (!commentId) {
-    return { error: 'Nothing to delete.' };
-  }
-  try {
-    await api<void>(`/api/v1/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' });
-  } catch (error) {
-    return failure(error, 'We could not delete that comment. Try again.');
-  }
-  refresh(formData);
-  return { done: 'Deleted' };
+  const id = formString(formData, 'commentId');
+  return noContent(id, `/api/v1/comments/${id}`, 'DELETE', 'Deleted');
 }
-
 export async function hideComment(
   _previous: ModerationState,
   formData: FormData,
 ): Promise<ModerationState> {
-  const commentId = formString(formData, 'commentId');
-  if (!commentId) {
-    return { error: 'Nothing to hide.' };
-  }
-  try {
-    await api<void>(`/api/v1/comments/${encodeURIComponent(commentId)}/hide`, { method: 'POST' });
-  } catch (error) {
-    return failure(error, 'We could not hide that comment. Try again.');
-  }
-  refresh(formData);
-  return { done: 'Hidden' };
+  const id = formString(formData, 'commentId');
+  return noContent(id, `/api/v1/comments/${id}/hide`, 'POST', 'Hidden');
 }
-
 export async function setCommentPinned(
   _previous: ModerationState,
   formData: FormData,
 ): Promise<ModerationState> {
-  const commentId = formString(formData, 'commentId');
-  const pinned = formString(formData, 'pinned') === 'true';
-  if (!commentId) {
-    return { error: 'Nothing to pin.' };
-  }
+  const id = formString(formData, 'commentId'),
+    postId = formString(formData, 'postId'),
+    direction = formString(formData, 'pinned');
+  if (!isUuid(id) || !isUuid(postId) || !['true', 'false'].includes(direction))
+    return { error: 'That pin change could not be identified.' };
+  const pinned = direction === 'true';
   try {
-    await api(`/api/v1/comments/${encodeURIComponent(commentId)}/pin`, {
+    const raw = await api<unknown>(`/api/v1/comments/${id}/pin`, {
       method: 'PUT',
       body: { pinned },
+      expectedStatus: 200,
     });
+    return exactComment(raw, id, postId, pinned)
+      ? { done: pinned ? 'Pinned' : 'Unpinned' }
+      : uncertain;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 409) {
-      return { error: 'Only a published comment can be pinned.' };
-    }
-    return failure(error, 'We could not change the pin. Try again.');
+    if (error instanceof ApiError && error.status === 409)
+      return {
+        error: 'Only a published comment can be pinned. Refresh to check its state.',
+        check: true,
+      };
+    return failure(error);
   }
-  refresh(formData);
-  return { done: pinned ? 'Pinned' : 'Unpinned' };
 }
-
-/**
- * Restricts an account: their future comments on your posts are held for you, silently — they are not told.
- * `POST /graph/restrictions/{id}`.
- */
 export async function restrictAccount(
   _previous: ModerationState,
   formData: FormData,
 ): Promise<ModerationState> {
-  const userId = formString(formData, 'userId');
-  if (!userId) {
-    return { error: 'Nobody to restrict.' };
-  }
-  try {
-    await api<void>(`/api/v1/graph/restrictions/${encodeURIComponent(userId)}`, { method: 'POST' });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.readable };
-    }
-    return { error: 'We could not restrict that account. Try again.' };
-  }
-  refresh(formData);
-  return { done: 'Restricted' };
+  const id = formString(formData, 'userId');
+  return noContent(id, `/api/v1/graph/restrictions/${id}`, 'POST', 'Restricted');
 }
-
 export async function unrestrictAccount(
   _previous: ModerationState,
   formData: FormData,
 ): Promise<ModerationState> {
-  const userId = formString(formData, 'userId');
-  if (!userId) {
-    return { error: 'Nobody to unrestrict.' };
-  }
-  try {
-    await api<void>(`/api/v1/graph/restrictions/${encodeURIComponent(userId)}`, {
-      method: 'DELETE',
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.readable };
-    }
-    return { error: 'We could not remove that restriction. Try again.' };
-  }
-  refresh(formData);
-  return { done: 'Restriction removed' };
+  const id = formString(formData, 'userId');
+  return noContent(id, `/api/v1/graph/restrictions/${id}`, 'DELETE', 'Restriction removed');
 }
 
 export interface ControlsState {

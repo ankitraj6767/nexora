@@ -115,7 +115,13 @@ test.describe('sections', () => {
     await expect(card.getByText(/Tell me what you think/)).toBeVisible();
 
     await card.getByRole('button', { name: 'Approve' }).click();
-    // The action revalidates the queue, so the card leaves it for the empty state.
+    await expect(card.getByRole('status')).toHaveText('Approved');
+    const heldAfter = await call(`/api/v1/posts/${postId}/comments/held`, {
+      token: creator.accessToken,
+    });
+    expect(heldAfter.status).toBe(200);
+    expect(heldAfter.json).toEqual([]);
+    await card.getByRole('button', { name: 'Refresh comments' }).click();
     await expect(page.getByRole('heading', { name: 'Nothing waiting' })).toBeVisible();
 
     // The settings form reflects the stored controls.
@@ -128,6 +134,40 @@ test.describe('sections', () => {
     await expect(published.getByText('Held for the creator to decide')).toBeVisible();
     await expect(published.getByRole('button', { name: 'Pin' })).toBeVisible();
     await expect(published.getByRole('button', { name: 'Hide' })).toBeVisible();
+    await published.getByRole('button', { name: 'Pin', exact: true }).click();
+    await expect(published.getByRole('status')).toHaveText('Pinned');
+    const ownerThread = await call(`/api/v1/posts/${postId}/comments?sort=NEWEST`, {
+      token: creator.accessToken,
+    });
+    expect(ownerThread.status).toBe(200);
+    expect(
+      (ownerThread.json as { id: string; state: string; pinned: boolean }[]).find(
+        (row) => row.id === (comment.json as { id: string }).id,
+      ),
+    ).toMatchObject({ state: 'PUBLISHED', pinned: true });
+    await published.getByRole('button', { name: 'Refresh comments' }).click();
+    await expect(published.getByRole('button', { name: 'Unpin' })).toBeVisible();
+    await published.getByRole('button', { name: 'Hide', exact: true }).click();
+    await published.getByRole('button', { name: 'Confirm', exact: true }).click();
+    await expect(published.getByRole('status')).toHaveText('Hidden');
+    await published.getByRole('button', { name: 'Refresh comments' }).click();
+    await expect(page.getByText('Held for the creator to decide')).toHaveCount(0);
+    const ownerAfterHide = await call(`/api/v1/posts/${postId}/comments?sort=NEWEST`, {
+      token: creator.accessToken,
+    });
+    expect(ownerAfterHide.status).toBe(200);
+    expect((ownerAfterHide.json as { id: string }[]).map((row) => row.id)).not.toContain(
+      (comment.json as { id: string }).id,
+    );
+    const authorAfterHide = await call(`/api/v1/posts/${postId}/comments?sort=NEWEST`, {
+      token: commenter.accessToken,
+    });
+    expect(authorAfterHide.status).toBe(200);
+    expect(
+      (authorAfterHide.json as { id: string; body: string }[]).find(
+        (row) => row.id === (comment.json as { id: string }).id,
+      ),
+    ).toMatchObject({ body: 'Held for the creator to decide' });
   });
 
   test('comment settings save and come back normalised', async ({ page }) => {

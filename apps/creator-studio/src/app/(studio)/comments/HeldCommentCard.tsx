@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { relativeTime } from '@/lib/format';
 import type { HeldReason } from '@/lib/types';
-import { ModerationButton } from './ModerationButton';
+import { ModerationButton, ModerationGroup } from './ModerationButton';
 import { approveComment, deleteComment, restrictAccount } from './actions';
 
 /** What the post author is told about why a comment is waiting. The commenter never sees these words. */
@@ -78,7 +78,7 @@ export function HeldCommentCard({
         </p>
       ) : null}
 
-      <div className="mt-12 flex flex-wrap items-center gap-12">
+      <ModerationGroup className="mt-12 flex flex-wrap items-center gap-12">
         <ModerationButton
           action={approveComment}
           fields={fields}
@@ -102,7 +102,7 @@ export function HeldCommentCard({
             confirm="Hold their future comments for you? They won’t be told."
           />
         ) : null}
-      </div>
+      </ModerationGroup>
     </article>
   );
 }
