@@ -85,23 +85,23 @@ export default async function BlockedPage() {
       {blocks && blocks.length > 0 ? (
         <>
           <ul className="nx-card divide-y divide-border">
-            {blocks.map((block) => (
-              <li key={block.userId}>
-                <PersonRow
-                  summary={people.get(block.userId)}
-                  since={block.since}
-                  sinceLabel={t('settings.blockedPage.since')}
-                  // Keyed by the id from the block list, not by anything hydration returned — so unblock
-                  // works even when the name could not be shown, which is the common case here.
-                  action={
-                    <UnblockButton
-                      targetId={block.userId}
-                      handle={people.get(block.userId)?.handle}
-                    />
-                  }
-                />
-              </li>
-            ))}
+            {blocks.map((block) => {
+              const summary = people.get(block.userId);
+              // This is the caller's own block record, not a profile-derived action. The server
+              // authorizes the removal; it must stay reachable even when hydration hides the profile.
+              const action = <UnblockButton targetId={block.userId} handle={summary?.handle} />;
+              return (
+                <li key={block.userId}>
+                  <PersonRow
+                    summary={summary}
+                    since={block.since}
+                    sinceLabel={t('settings.blockedPage.since')}
+                    action={action}
+                    unavailableAction={action}
+                  />
+                </li>
+              );
+            })}
           </ul>
 
           <p className="text-xs text-text-subtle">{t('settings.blockedPage.footer')}</p>

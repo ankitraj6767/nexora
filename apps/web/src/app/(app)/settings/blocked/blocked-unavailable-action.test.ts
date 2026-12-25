@@ -1,0 +1,127 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { createTranslator } from '@/i18n/translate';
+import en from '@/i18n/messages/en.json';
+
+type Row = typeof import('../../PersonRow').PersonRow;
+type Page = typeof import('./page').default;
+
+const translate = createTranslator('en', en);
+const blockedId = '11111111-1111-4111-8111-111111111111';
+const since = '2026-12-25T00:00:00Z';
+const read = vi.fn();
+const hydrate = vi.fn();
+const runtime = { Fragment, jsx, jsxs };
+const Link = ({ children, ...props }: { children?: ReactNode }) =>
+  createElement('a', props, children);
+
+function compile<T>(source: URL, dependencies: Record<string, unknown>) {
+  const { outputText } = ts.transpileModule(readFileSync(source, 'utf8'), {
+    fileName: 'fixture.tsx',
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exports = {} as T;
+  const load = compileFunction(outputText, ['exports', 'require']) as (
+    result: T,
+    find: (specifier: string) => unknown,
+  ) => void;
+  load(exports, (specifier) => {
+    if (!(specifier in dependencies)) throw Error(`Unexpected dependency: ${specifier}`);
+    return dependencies[specifier];
+  });
+  return exports;
+}
+
+const { PersonRow } = compile<{ PersonRow: Row }>(new URL('../../PersonRow.tsx', import.meta.url), {
+  'react/jsx-runtime': runtime,
+  'next/link': { __esModule: true, default: Link },
+  '@/lib/format': { absoluteTime: () => since, relativeTime: () => 'now' },
+  '@/i18n/client': { useT: () => translate },
+  './Avatar': {
+    Avatar: ({ displayName }: { displayName: string }) => createElement('span', null, displayName),
+  },
+});
+
+class FixtureApiError extends Error {}
+
+const { default: BlockedPage } = compile<{ default: Page }>(
+  new URL('./page.tsx', import.meta.url),
+  {
+    'react/jsx-runtime': runtime,
+    'next/link': { __esModule: true, default: Link },
+    '@/i18n/server': { getT: () => Promise.resolve(translate) },
+    '@/lib/api': { api: read, ApiError: FixtureApiError },
+    '@/lib/people': { hydratePeople: hydrate },
+    '../../PersonRow': { PersonRow },
+    './UnblockButton': {
+      UnblockButton: ({ targetId, handle }: { targetId: string; handle?: string }) =>
+        createElement(
+          'button',
+          { 'data-fixture-target': targetId, 'data-fixture-handle': handle },
+          'Unblock',
+        ),
+    },
+  },
+);
+
+beforeEach(() => {
+  read.mockReset();
+  hydrate.mockReset();
+});
+
+it('ordinary unavailable profile rows do not reveal or render their ordinary actions', () => {
+  const html = renderToStaticMarkup(
+    createElement(PersonRow, {
+      summary: undefined,
+      action: createElement('button', null, 'Ordinary contact action'),
+    }),
+  );
+  expect(html).toContain('Not available');
+  expect(html).not.toContain('Ordinary contact action');
+  expect(html).not.toContain('<a ');
+  expect(html).not.toContain('<button');
+});
+
+it('unavailable rows may render the explicit relationship-owned undo, never an ordinary action', () => {
+  const html = renderToStaticMarkup(
+    createElement(PersonRow, {
+      summary: undefined,
+      action: createElement('button', null, 'Ordinary contact action'),
+      unavailableAction: createElement('button', null, 'Permitted undo'),
+    }),
+  );
+  expect(html).toContain('Permitted undo');
+  expect(html).not.toContain('Ordinary contact action');
+  expect(html).not.toContain('<a ');
+});
+
+it('the owner can unblock the exact own block record when its profile is omitted', async () => {
+  read.mockResolvedValueOnce([{ userId: blockedId, since }]);
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = renderToStaticMarkup(await BlockedPage());
+  expect(read).toHaveBeenCalledExactlyOnceWith('/api/v1/graph/blocks?limit=100');
+  expect(hydrate).toHaveBeenCalledExactlyOnceWith([blockedId]);
+  expect(html).toContain('Not available');
+  expect(html).toContain(`data-fixture-target="${blockedId}"`);
+  expect(html).toContain('>Unblock</button>');
+  expect(html).not.toContain('data-fixture-handle');
+  expect(html).not.toContain('/u/');
+});
+
+it('does not duplicate the undo control when a visible row has both action props', async () => {
+  read.mockResolvedValueOnce([{ userId: blockedId, since }]);
+  hydrate.mockResolvedValueOnce(
+    new Map([
+      [blockedId, { userId: blockedId, handle: 'visible-fixture', displayName: 'Visible fixture' }],
+    ]),
+  );
+  const html = renderToStaticMarkup(await BlockedPage());
+  expect(html.match(/>Unblock<\/button>/g)).toHaveLength(1);
+  expect(html).toContain('data-fixture-handle="visible-fixture"');
+  expect(html).toContain('href="/u/visible-fixture"');
+});

@@ -22,6 +22,9 @@ import { Avatar } from './Avatar';
  *
  * The one thing it must not do is link anywhere. There is no handle to link to, and a link built from
  * the raw id would 404 while also putting an identifier in the URL bar.
+ *
+ * Ordinary actions also require a reachable account. A caller may explicitly supply an unavailable
+ * action only when the authenticated caller owns the relationship being undone (such as an unblock).
  */
 export function PersonRow({
   summary,
@@ -30,11 +33,14 @@ export function PersonRow({
   sinceLabel,
   /** Rendered on the right: follow buttons, accept/decline, unblock. */
   action,
+  unavailableAction,
 }: {
   summary: ProfileSummary | undefined;
   since?: string;
   sinceLabel?: string;
   action?: React.ReactNode;
+  /** Only for an authorized owner of a relationship record; never a control needing a profile read. */
+  unavailableAction?: React.ReactNode;
 }) {
   const t = useT();
   if (!summary) {
@@ -45,7 +51,8 @@ export function PersonRow({
           <p className="text-sm font-medium text-text-muted">{t('people.unavailable')}</p>
           <p className="text-xs text-text-subtle">{t('people.unavailableBody')}</p>
         </div>
-        {/* No action. Every control would need an account this viewer cannot address. */}
+        {/* Never reuse ordinary actions or links. Only the caller's explicit relationship-owned undo. */}
+        {unavailableAction ? <div className="shrink-0">{unavailableAction}</div> : null}
       </div>
     );
   }
