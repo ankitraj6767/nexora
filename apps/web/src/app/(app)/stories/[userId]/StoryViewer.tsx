@@ -195,7 +195,12 @@ export function StoryViewer({
         ) : null}
 
         {/* After the tap zones and above them, so a mention or a poll answer is pressable. */}
-        <StoryStickers key={`stickers-${frame.id}`} storyId={frame.id} stickers={frame.stickers} />
+        <StoryStickers
+          key={`stickers-${frame.id}`}
+          storyId={frame.id}
+          authorId={frame.authorId}
+          stickers={frame.stickers}
+        />
       </div>
 
       {/*

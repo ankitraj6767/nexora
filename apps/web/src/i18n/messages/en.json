@@ -1217,7 +1217,9 @@
       },
       "closed": "This poll has closed.",
       "alreadyVoted": "You have already voted in this poll.",
-      "voteFailed": "We could not record your vote. Try again."
+      "voteFailed": "We could not record your vote. Try again.",
+      "voteUnconfirmed": "We couldn’t confirm your vote. Review this story before voting again.",
+      "resultsUnavailable": "Poll results are unavailable. Check the story again."
     },
     "stickers": {
       "title": "Stickers",

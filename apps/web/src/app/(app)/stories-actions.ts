@@ -15,6 +15,7 @@ import type {
 } from '@/lib/types';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
+import { confirmedStoryPollVote, validStoryPollOptions } from '@/lib/story-poll-receipt';
 
 /**
  * Story creation and view-tracking.
@@ -350,18 +351,52 @@ export async function voteStoryPoll(
   storyId: string,
   stickerId: string,
   optionIndex: number,
+  expectedViewerId: string,
+  expectedOptions: string[],
 ): Promise<Result<{ poll: StoryPollResults }>> {
-  if (!UUID.test(storyId) || !UUID.test(stickerId) || !Number.isInteger(optionIndex)) {
-    return { ok: false, error: (await getT())('stories.poll.voteFailed') };
-  }
+  const t = await getT();
+  if (
+    typeof storyId !== 'string' ||
+    !UUID.test(storyId) ||
+    typeof stickerId !== 'string' ||
+    !UUID.test(stickerId) ||
+    !validStoryPollOptions(expectedOptions) ||
+    !Number.isInteger(optionIndex) ||
+    optionIndex < 0 ||
+    optionIndex >= expectedOptions.length ||
+    !(await currentStoryAuthor(expectedViewerId))
+  )
+    return { ok: false, error: t('stories.poll.voteFailed') };
+  const unknown = {
+    ok: false,
+    code: 'STORY_POLL_UNCONFIRMED',
+    error: t('stories.poll.voteUnconfirmed'),
+  };
   try {
-    const poll = await api<StoryPollResults>(`/api/v1/stories/${storyId}/polls/${stickerId}/vote`, {
+    const raw = await api<StoryPollResults>(`/api/v1/stories/${storyId}/polls/${stickerId}/vote`, {
       method: 'PUT',
       body: { optionIndex },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
     });
-    return { ok: true, poll };
+    const poll = confirmedStoryPollVote(raw, expectedOptions, optionIndex);
+    return poll ? { ok: true, poll } : unknown;
   } catch (error) {
-    return failure(error, 'stories.poll.voteFailed');
+    // A known one-vote/expiry refusal must not fabricate a selection. The viewer checks their poll.
+    if (
+      error instanceof ApiError &&
+      ['POLL_ALREADY_VOTED', 'STORY_EXPIRED', 'POLL_CLOSED'].includes(error.code)
+    )
+      return failure(error, 'stories.poll.voteFailed');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    )
+      return failure(error, 'stories.poll.voteFailed');
+    return unknown;
   }
 }
 

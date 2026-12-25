@@ -1,10 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useTransition, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, useTransition, type ReactNode } from 'react';
 import { useLocale } from '@/i18n/client';
 import type { StoryPollResults, StoryStickerView } from '@/lib/types';
 import { voteStoryPoll } from '../../stories-actions';
+import { readStoryPoll, validStoryPollOptions } from '@/lib/story-poll-receipt';
+import { useReactionViewer } from '../../../_post/reactions';
 
 /**
  * A story poll: answer buttons while the viewer may vote, then the tally the server disclosed.
@@ -13,35 +15,114 @@ import { voteStoryPoll } from '../../stories-actions';
  * never computes or hides one itself. A closed poll (the story expired, seen through a highlight) with no tally
  * for this viewer lists the answers and says it is closed, rather than offering buttons that would fail.
  */
-function PollSticker({ storyId, sticker }: { storyId: string; sticker: StoryStickerView }) {
+function PollSticker({
+  storyId,
+  authorId,
+  sticker,
+}: {
+  storyId: string;
+  authorId: string;
+  sticker: StoryStickerView;
+}) {
+  const viewerId = useReactionViewer();
+  return (
+    <PollStickerScope
+      key={`${viewerId ?? 'unavailable'}:${storyId}:${sticker.id}`}
+      viewerId={viewerId}
+      storyId={storyId}
+      authorId={authorId}
+      sticker={sticker}
+    />
+  );
+}
+
+function PollStickerScope({
+  storyId,
+  authorId,
+  sticker,
+  viewerId,
+}: {
+  storyId: string;
+  authorId: string;
+  sticker: StoryStickerView;
+  viewerId?: string;
+}) {
   const { t } = useLocale();
-  const [poll, setPoll] = useState<StoryPollResults | null | undefined>(sticker.poll);
+  const expectedOptions = validStoryPollOptions(sticker.payload.options)
+    ? sticker.payload.options
+    : [];
+  const incoming = viewerId
+    ? readStoryPoll(sticker.poll, expectedOptions, viewerId === authorId)
+    : null;
+  const fingerprint = JSON.stringify(incoming);
+  const [projection, setProjection] = useState<{ source: string; poll: StoryPollResults | null }>({
+    source: fingerprint,
+    poll: incoming,
+  });
+  if (projection.source !== fingerprint) {
+    // Story votes are one-way. An old pre-vote snapshot must not erase a confirmed vote;
+    // a genuinely unreadable projection, however, must not keep showing a private tally.
+    const staleBeforeVote = projection.poll?.viewerVote != null && incoming?.canVote === true;
+    setProjection({ source: fingerprint, poll: staleBeforeVote ? projection.poll : incoming });
+  }
+  const poll = projection.poll;
   const [error, setError] = useState<string | null>(null);
+  const [unknown, setUnknown] = useState(false);
+  const [closed, setClosed] = useState(false);
   const [pending, startTransition] = useTransition();
+  const lock = useRef(false);
+  const generation = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      generation.current += 1;
+    },
+    [],
+  );
   const question = sticker.payload.question ?? '';
-  const options = poll?.options ?? sticker.payload.options ?? [];
+  const options = poll?.options ?? expectedOptions;
 
   const vote = (index: number) => {
+    if (lock.current || pending || !viewerId || !poll?.canVote || closed || unknown) return;
+    lock.current = true;
+    const visit = generation.current;
     setError(null);
     startTransition(async () => {
-      const result = await voteStoryPoll(storyId, sticker.id, index);
-      if (!result.ok || !result.poll) {
-        setError(
-          result.code === 'POLL_ALREADY_VOTED'
-            ? t('stories.poll.alreadyVoted')
-            : result.code === 'STORY_EXPIRED' || result.code === 'POLL_CLOSED'
-              ? t('stories.poll.closed')
-              : (result.error ?? t('stories.poll.voteFailed')),
-        );
-        return;
+      try {
+        const result = await voteStoryPoll(storyId, sticker.id, index, viewerId, expectedOptions);
+        if (generation.current !== visit) return;
+        if (result.ok && result.poll) {
+          setProjection({ source: fingerprint, poll: result.poll });
+          return;
+        }
+        if (result.code === 'STORY_EXPIRED' || result.code === 'POLL_CLOSED') {
+          setClosed(true);
+          return;
+        }
+        if (
+          result.code === 'POLL_ALREADY_VOTED' ||
+          result.code === 'STORY_POLL_UNCONFIRMED' ||
+          result.ok
+        ) {
+          setUnknown(true);
+          setError(
+            result.code === 'POLL_ALREADY_VOTED'
+              ? t('stories.poll.alreadyVoted')
+              : t('stories.poll.voteUnconfirmed'),
+          );
+          return;
+        }
+        lock.current = false;
+        setError(result.error ?? t('stories.poll.voteFailed'));
+      } catch {
+        if (generation.current !== visit) return;
+        setUnknown(true);
+        setError(t('stories.poll.voteUnconfirmed'));
       }
-      setPoll(result.poll);
     });
   };
 
   const counts = poll?.counts ?? null;
-  const total = poll?.totalVotes ?? 0;
-
+  const total = poll?.totalVotes ?? null;
   return (
     <div
       role="group"
@@ -49,13 +130,13 @@ function PollSticker({ storyId, sticker }: { storyId: string; sticker: StoryStic
       className="w-[240px] max-w-full space-y-6 rounded-lg bg-surface/95 p-12 text-start shadow-md"
     >
       <p className="text-sm font-semibold text-text">{question}</p>
-      {poll?.canVote ? (
+      {poll?.canVote && !closed ? (
         <ul className="space-y-4">
           {options.map((option, index) => (
             <li key={`${sticker.id}-${index}`}>
               <button
                 type="button"
-                disabled={pending}
+                disabled={pending || unknown}
                 onClick={() => vote(index)}
                 className="nx-btn-secondary w-full justify-start text-sm"
               >
@@ -64,10 +145,12 @@ function PollSticker({ storyId, sticker }: { storyId: string; sticker: StoryStic
             </li>
           ))}
         </ul>
-      ) : counts ? (
+      ) : counts && total !== null ? (
         <ul className="space-y-4" aria-label={t('stories.poll.results')}>
           {options.map((option, index) => {
-            const count = counts[index] ?? 0;
+            // The validated projection proves every answer has exactly one count.
+            const count = counts[index];
+            if (count === undefined) return null;
             const percent = total > 0 ? Math.round((count / total) * 100) : 0;
             const mine = poll?.viewerVote === index;
             return (
@@ -100,12 +183,24 @@ function PollSticker({ storyId, sticker }: { storyId: string; sticker: StoryStic
               <li key={`${sticker.id}-${index}`}>{option}</li>
             ))}
           </ul>
-          <p className="text-2xs text-text-muted">{t('stories.poll.closed')}</p>
+          <p className="text-2xs text-text-muted">
+            {poll || closed ? t('stories.poll.closed') : t('stories.poll.resultsUnavailable')}
+          </p>
         </>
       )}
       {error ? (
         <p role="alert" className="text-2xs text-danger">
-          {error}
+          {error}{' '}
+          {unknown ? (
+            <a
+              href={`/stories/${encodeURIComponent(authorId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="nx-focusable underline"
+            >
+              {t('stories.checkSharedStory')}
+            </a>
+          ) : null}
         </p>
       ) : null}
     </div>
@@ -118,9 +213,11 @@ function PollSticker({ storyId, sticker }: { storyId: string; sticker: StoryStic
  */
 export function StoryStickers({
   storyId,
+  authorId,
   stickers,
 }: {
   storyId: string;
+  authorId: string;
   stickers: StoryStickerView[] | undefined;
 }) {
   const { t } = useLocale();
@@ -138,7 +235,7 @@ export function StoryStickers({
         };
         let content: ReactNode = null;
         if (sticker.kind === 'POLL') {
-          content = <PollSticker storyId={storyId} sticker={sticker} />;
+          content = <PollSticker storyId={storyId} authorId={authorId} sticker={sticker} />;
         } else if (sticker.kind === 'MENTION' && sticker.payload.handle) {
           content = (
             <Link
