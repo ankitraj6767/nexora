@@ -285,3 +285,34 @@ it('offers explicit chat links only for own message rows with a canonical conver
   expect(read.mock.calls).toEqual([['/api/v1/notifications?limit=30'], [countApi]]);
   expect(markAllNotificationsRead).not.toHaveBeenCalled();
 });
+
+it('links friend and follow request notifications only to the authenticated own Requests tray', async () => {
+  const withheldTarget = '0191bedb-95c0-7000-8000-000000000055';
+  const notice = (id: string, category: string) => ({
+    ...row,
+    id,
+    read: false,
+    category,
+    actorId: withheldTarget,
+    targetType: 'USER',
+    targetId: withheldTarget,
+  });
+  read.mockResolvedValueOnce([
+    notice(ownUnread, 'FRIEND_REQUEST'),
+    notice(ownRead, 'FOLLOW_REQUEST'),
+    notice(outOfTab, 'FOLLOW'),
+  ]);
+  const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'requests' }) });
+  const html = renderToStaticMarkup(page);
+  for (const id of [ownUnread, ownRead]) {
+    const anchor = new RegExp(
+      `<a[^>]*href="/requests"[^>]*aria-describedby="notification-description-${id}"[^>]*>`,
+    ).exec(html)?.[0];
+    expect(anchor).toContain('data-fixture-no-prefetch="true"');
+  }
+  expect(html.match(/href="\/requests"/g)).toHaveLength(2);
+  expect(html).not.toContain(`/u/${withheldTarget}`);
+  expect(html).not.toContain(`/requests/${withheldTarget}`);
+  expect(read.mock.calls).toEqual([['/api/v1/notifications?limit=30&tab=REQUESTS'], [countApi]]);
+  expect(markAllNotificationsRead).not.toHaveBeenCalled();
+});

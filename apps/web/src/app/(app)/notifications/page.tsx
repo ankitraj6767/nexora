@@ -341,6 +341,15 @@ export default async function NotificationsPage({
                   <Link href="/settings/security/sessions" className="nx-btn-ghost px-12 text-sm">
                     {t('notifications.review')}
                   </Link>
+                ) : notification.category === 'FRIEND_REQUEST' ||
+                  notification.category === 'FOLLOW_REQUEST' ? (
+                  // The request lives in the current viewer's own tray. Do not derive a profile
+                  // route or a mutation from the notification's potentially stale actor/target ids.
+                  <NotificationTargetLink
+                    href="/requests"
+                    label={t('notifications.review')}
+                    describedBy={`notification-description-${notification.id}`}
+                  />
                 ) : notification.category === 'INVITE_ACCEPTED' ? (
                   <ProfileLink
                     handle={
