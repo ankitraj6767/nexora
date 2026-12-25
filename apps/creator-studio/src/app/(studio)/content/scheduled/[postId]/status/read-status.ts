@@ -1,12 +1,21 @@
 import { api, ApiError } from '@/lib/api';
 import { canonicalScheduledPostId } from '../../status-copy';
+import { validScheduledInstant } from '../../scheduled-receipt';
 
 type ScheduleStatus = 'scheduled' | 'published' | 'unavailable' | 'unconfirmed';
+export type ScheduleStatusDetail =
+  | { status: 'scheduled'; scheduledFor: string }
+  | { status: Exclude<ScheduleStatus, 'scheduled'> };
 
 /** Check one current owner view, without exposing body, identifiers or another viewer’s post. */
 export async function readScheduledStatus(postId: string): Promise<ScheduleStatus> {
+  return (await readScheduledStatusDetail(postId)).status;
+}
+
+/** Owner-only status plus an authoritative instant for a scheduled post, never a caption or identity. */
+export async function readScheduledStatusDetail(postId: string): Promise<ScheduleStatusDetail> {
   const id = canonicalScheduledPostId(postId);
-  if (!id) return 'unavailable';
+  if (!id) return { status: 'unavailable' };
 
   try {
     const post = await api<{
@@ -24,18 +33,17 @@ export async function readScheduledStatus(postId: string): Promise<ScheduleStatu
       post.id.toLowerCase() !== id ||
       post.isOwn !== true
     ) {
-      return 'unavailable';
+      return { status: 'unavailable' };
     }
 
+    const scheduledFor = validScheduledInstant(post.scheduledFor);
     if (
       post.state === 'SCHEDULED' &&
       (post.archivedAt === undefined || post.archivedAt === null) &&
       post.pendingApproval === false &&
-      typeof post.scheduledFor === 'string' &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(post.scheduledFor) &&
-      Number.isFinite(Date.parse(post.scheduledFor))
+      scheduledFor
     ) {
-      return 'scheduled';
+      return { status: 'scheduled', scheduledFor };
     }
     if (
       post.state === 'PUBLISHED' &&
@@ -43,13 +51,13 @@ export async function readScheduledStatus(postId: string): Promise<ScheduleStatu
       post.pendingApproval === false &&
       (post.scheduledFor === undefined || post.scheduledFor === null)
     ) {
-      return 'published';
+      return { status: 'published' };
     }
-    return 'unconfirmed';
+    return { status: 'unconfirmed' };
   } catch (error) {
     if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-      return 'unavailable';
+      return { status: 'unavailable' };
     }
-    return 'unconfirmed';
+    return { status: 'unconfirmed' };
   }
 }

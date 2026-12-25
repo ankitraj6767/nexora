@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useId, useRef, useState, useTransition } from 'react';
 import { scheduledStatusHref } from './status-copy';
+import type { ScheduledMutationReceipt } from './scheduled-receipt';
 import {
   SCHEDULE_MAX_LEAD_DAYS,
   SCHEDULE_MIN_LEAD_MINUTES,
@@ -26,9 +27,11 @@ type Confirming = 'publish' | 'delete' | null;
 export function ScheduledPostControls({
   postId,
   scheduledFor,
+  onReceipt,
 }: {
   postId: string;
   scheduledFor: string;
+  onReceipt?: (receipt: ScheduledMutationReceipt) => void;
 }) {
   const id = useId();
   const [when, setWhen] = useState(() => toLocalInput(new Date(scheduledFor)));
@@ -38,6 +41,8 @@ export function ScheduledPostControls({
   const [gone, setGone] = useState<string | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const recoveryRef = useRef<HTMLAnchorElement>(null);
+  // A synchronous gate covers rapid clicks before React has committed the disabled pending UI.
+  const writeGate = useRef(false);
 
   /*
    * The button that opened the confirmation is replaced by it, so focus would otherwise fall to the body.
@@ -58,12 +63,27 @@ export function ScheduledPostControls({
   const min = toLocalInput(new Date(now.getTime() + SCHEDULE_MIN_LEAD_MINUTES * 60_000));
   const max = toLocalInput(new Date(now.getTime() + SCHEDULE_MAX_LEAD_DAYS * 86_400_000));
 
-  const run = (action: () => Promise<ScheduleActionResult>, removes: boolean) => {
+  const run = (
+    action: () => Promise<ScheduleActionResult>,
+    removes: boolean,
+    transportFailure: ScheduleActionResult,
+  ) => {
+    if (writeGate.current) return;
+    writeGate.current = true;
     setResult(null);
     startTransition(async () => {
-      const outcome = await action();
+      // A browser-to-Server-Action failure can occur after the API has committed. Do not replay it.
+      let outcome: ScheduleActionResult;
+      try {
+        outcome = await action();
+      } catch {
+        outcome = transportFailure;
+      }
       setResult(outcome);
       setConfirming(null);
+      // A terminal or uncertain outcome keeps the gate closed until a fresh read/navigation.
+      if (!outcome.checkStatus && !(outcome.success && removes)) writeGate.current = false;
+      if (outcome.success && outcome.receipt) onReceipt?.(outcome.receipt);
       if (outcome.success && removes) {
         setGone(outcome.success);
       }
@@ -83,11 +103,41 @@ export function ScheduledPostControls({
     }
   }
 
+  function movePost() {
+    const requestedFor = localToInstant(when);
+    run(() => reschedulePost(postId, requestedFor), false, {
+      error:
+        'We could not confirm the new scheduled time. Check this post’s status before trying again.',
+      checkStatus: true,
+      recoveryKind: 'move',
+      ...(requestedFor ? { requestedFor } : {}),
+    });
+  }
+
+  function publishPost() {
+    run(() => publishNow(postId), true, {
+      error: 'We could not confirm publication. Check this post’s status before trying again.',
+      checkStatus: true,
+      recoveryKind: 'publish',
+    });
+  }
+
   if (gone) {
     return (
-      <p role="status" className="text-sm text-success">
-        {gone}
-      </p>
+      <div className="space-y-8">
+        <p role="status" className="text-sm text-success">
+          {gone}
+        </p>
+        {result?.receipt?.state === 'PUBLISHED' ? (
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            Refresh scheduled list
+          </button>
+        ) : null}
+      </div>
     );
   }
 
@@ -97,9 +147,26 @@ export function ScheduledPostControls({
         <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
           {result?.error}
         </p>
-        <Link href={recoveryHref} prefetch={false} className="nx-btn-secondary" ref={recoveryRef}>
+        {result?.requestedFor ? (
+          <p className="text-sm text-text-muted">
+            Requested time (UTC): <time dateTime={result.requestedFor}>{result.requestedFor}</time>
+          </p>
+        ) : null}
+        <Link
+          href={recoveryHref}
+          prefetch={false}
+          className="nx-btn-secondary"
+          ref={recoveryRef}
+          {...(result?.recoveryKind ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+        >
           Check this post’s status
         </Link>
+        {result?.recoveryKind ? (
+          <p className="text-xs text-text-subtle">
+            Check the current status in a new tab. If it is still scheduled, return to Scheduled
+            posts from that check before making another change.
+          </p>
+        ) : null}
       </div>
     );
   }
@@ -112,16 +179,27 @@ export function ScheduledPostControls({
         </p>
       ) : null}
       {result?.success ? (
-        <p role="status" className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success">
-          {result.success}
-        </p>
+        <div className="space-y-8">
+          <p role="status" className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success">
+            {result.success}
+          </p>
+          {result.receipt?.state === 'SCHEDULED' ? (
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              onClick={() => window.location.reload()}
+            >
+              Refresh scheduled list
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       <form
         className="flex flex-wrap items-end gap-8"
         onSubmit={(event) => {
           event.preventDefault();
-          run(() => reschedulePost(postId, localToInstant(when)), false);
+          movePost();
         }}
       >
         <div>
@@ -133,6 +211,7 @@ export function ScheduledPostControls({
             type="datetime-local"
             className="nx-input w-auto"
             value={when}
+            disabled={pending}
             min={min}
             max={max}
             onChange={(event) => setWhen(event.target.value)}
@@ -144,7 +223,11 @@ export function ScheduledPostControls({
             suppressHydrationWarning
           />
         </div>
-        <button type="submit" className="nx-btn-secondary" disabled={pending || !when}>
+        <button
+          type="submit"
+          className="nx-btn-secondary"
+          disabled={pending || !localToInstant(when)}
+        >
           {pending && confirming === null ? 'Moving…' : 'Move'}
         </button>
         <p id={`${id}-when-hint`} className="w-full text-xs text-text-subtle">
@@ -185,7 +268,7 @@ export function ScheduledPostControls({
         >
           <p id={`${id}-confirm`} className="text-sm text-text">
             {confirming === 'publish'
-              ? 'Publish this now? It goes to your followers immediately and is dated now, not at its scheduled time.'
+              ? 'Publish this now? It will be available to the selected audience immediately and dated now, not at its scheduled time.'
               : 'Delete this scheduled post? It will not be published and cannot be recovered.'}
           </p>
           <button
@@ -193,7 +276,12 @@ export function ScheduledPostControls({
             className={confirming === 'publish' ? 'nx-btn-primary' : 'nx-btn-danger'}
             disabled={pending}
             onClick={() =>
-              confirming === 'publish' ? run(() => publishNow(postId), true) : run(cancelPost, true)
+              confirming === 'publish'
+                ? publishPost()
+                : run(cancelPost, true, {
+                    error: 'We could not confirm that the scheduled post was cancelled.',
+                    checkStatus: true,
+                  })
             }
           >
             {pending ? 'Working…' : confirming === 'publish' ? 'Publish now' : 'Delete'}

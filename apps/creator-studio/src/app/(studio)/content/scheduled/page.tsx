@@ -3,18 +3,9 @@ import Link from 'next/link';
 import { api, ApiError } from '@/lib/api';
 import { PageHeader, EmptyState, ErrorNote } from '@/components/ui';
 import type { Page, PostView } from '@/lib/types';
-import { ScheduledPostControls } from './ScheduledPostControls';
+import { ScheduledPostCard } from './ScheduledPostCard';
 
 export const metadata: Metadata = { title: 'Scheduled posts' };
-
-const AUDIENCE_LABEL: Record<string, string> = {
-  PUBLIC: 'Public',
-  FOLLOWERS: 'Followers',
-  FRIENDS: 'Friends',
-  CLOSE_FRIENDS: 'Close friends',
-  PRIVATE: 'Only me',
-  CUSTOM: 'Custom',
-};
 
 const PAGE_SIZE = 20;
 
@@ -49,12 +40,6 @@ export default async function ScheduledPostsPage({
         ? `${error.readable}${error.requestId ? ` (request ${error.requestId})` : ''}`
         : 'We could not reach the API. Try again.';
   }
-
-  const formatter = new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-    timeZone: 'UTC',
-  });
 
   return (
     <>
@@ -93,24 +78,13 @@ export default async function ScheduledPostsPage({
         <>
           <ul className="space-y-12" aria-label="Scheduled posts">
             {page.items.map((post) => (
-              <li key={post.id} className="nx-card p-16">
-                <div className="mb-8 flex flex-wrap items-center gap-8 text-xs text-text-subtle">
-                  <span className="nx-pill-warning">Scheduled</span>
-                  {post.scheduledFor ? (
-                    <time dateTime={post.scheduledFor}>
-                      {formatter.format(new Date(post.scheduledFor))} UTC
-                    </time>
-                  ) : null}
-                  <span aria-hidden>·</span>
-                  <span>{AUDIENCE_LABEL[post.audience] ?? post.audience}</span>
-                </div>
-                <p className="mb-12 whitespace-pre-wrap break-words text-base text-text">
-                  {post.body || <span className="text-text-subtle">(media post, no caption)</span>}
-                </p>
-                {post.scheduledFor ? (
-                  <ScheduledPostControls postId={post.id} scheduledFor={post.scheduledFor} />
-                ) : null}
-              </li>
+              <ScheduledPostCard
+                key={post.id}
+                postId={post.id}
+                audience={post.audience}
+                body={post.body}
+                scheduledFor={post.scheduledFor}
+              />
             ))}
           </ul>
           <nav aria-label="Pagination" className="mt-16 flex items-center gap-8">

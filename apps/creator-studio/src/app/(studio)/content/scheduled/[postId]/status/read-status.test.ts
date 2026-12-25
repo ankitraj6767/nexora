@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api';
-import { readScheduledStatus } from './read-status';
+import { readScheduledStatus, readScheduledStatusDetail } from './read-status';
 
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
@@ -31,6 +31,21 @@ it('recognises a still-scheduled exact owner result', async () => {
     scheduledFor: '2040-12-13T10:00:00Z',
   });
   expect(await readScheduledStatus(id)).toBe('scheduled');
+  expect(api).toHaveBeenCalledExactlyOnceWith(...exact);
+});
+
+it('provides the current authoritative scheduled instant for comparison with a requested move', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    ...own,
+    state: 'SCHEDULED',
+    scheduledFor: '2040-12-13T10:00:00.123456Z',
+    body: 'Synthetic private text',
+    authorId: 'hidden',
+  });
+  expect(await readScheduledStatusDetail(id)).toEqual({
+    status: 'scheduled',
+    scheduledFor: '2040-12-13T10:00:00.123456Z',
+  });
   expect(api).toHaveBeenCalledExactlyOnceWith(...exact);
 });
 

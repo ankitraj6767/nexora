@@ -2,7 +2,14 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { PostView } from '@/lib/types';
+import { ownAuthorId } from '../post-receipt';
+import {
+  absoluteInstant,
+  currentOwnedSchedule,
+  checkedScheduledMutation,
+  type OwnedScheduledPost,
+  type ScheduledMutationReceipt,
+} from './scheduled-receipt';
 import { SCHEDULE_FORBIDDEN } from '../schedule-copy';
 
 /**
@@ -24,9 +31,11 @@ export interface ScheduleActionResult {
   success?: string;
   /** The field-level message for the time input, e.g. "Schedule at least 5 minutes ahead". */
   timeError?: string;
-  post?: PostView;
-  /** The exact cancellation outcome was not confirmed; offer a separate read-only check. */
+  receipt?: ScheduledMutationReceipt;
+  /** The exact current/outcome state was not confirmed; offer a separate read-only check. */
   checkStatus?: true;
+  recoveryKind?: 'move' | 'publish';
+  requestedFor?: string;
 }
 
 function describe(error: unknown): ScheduleActionResult {
@@ -53,6 +62,97 @@ function refresh() {
   revalidatePath('/content');
 }
 
+type Preparation = { current: OwnedScheduledPost } | { refusal: ScheduleActionResult };
+
+function uncertain(kind: 'move' | 'publish', requestedFor?: string): ScheduleActionResult {
+  return {
+    error:
+      kind === 'move'
+        ? 'We could not confirm the new scheduled time. Check this post’s current status before trying again.'
+        : 'We could not confirm publication. Check this post’s current status before trying again.',
+    checkStatus: true,
+    recoveryKind: kind,
+    ...(requestedFor ? { requestedFor } : {}),
+  };
+}
+
+async function prepare(
+  postId: string,
+  kind: 'move' | 'publish',
+  requestedFor?: string,
+): Promise<Preparation> {
+  // Reads happen before the mutation: no write is attempted on a failed own-identity check.
+  try {
+    const authorId = ownAuthorId(
+      await api<unknown>('/api/v1/users/me', {
+        method: 'GET',
+        expectedStatus: 200,
+        cache: 'no-store',
+      }),
+    );
+    if (!authorId) {
+      return {
+        refusal: {
+          error: 'We could not confirm your publishing identity. No change was attempted.',
+        },
+      };
+    }
+    const current = currentOwnedSchedule(
+      await api<unknown>(`/api/v1/posts/${encodeURIComponent(postId)}`, {
+        method: 'GET',
+        expectedStatus: 200,
+        cache: 'no-store',
+      }),
+      postId,
+      authorId,
+    );
+    if (!current) {
+      return {
+        refusal: {
+          ...uncertain(kind, requestedFor),
+          error:
+            'We could not confirm that this post is still scheduled under your account. No change was attempted.',
+        },
+      };
+    }
+    return { current };
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      return {
+        refusal: {
+          ...uncertain(kind, requestedFor),
+          error: 'This post is no longer available as a scheduled post. No change was attempted.',
+        },
+      };
+    }
+    return {
+      refusal: {
+        error:
+          'We could not check the current scheduled post. No change was attempted. Try again when available.',
+      },
+    };
+  }
+}
+
+function writeFailure(
+  error: unknown,
+  kind: 'move' | 'publish',
+  requestedFor?: string,
+): ScheduleActionResult {
+  if (
+    !(error instanceof ApiError) ||
+    error.status === 408 ||
+    error.status >= 500 ||
+    (error.status >= 200 && error.status < 300)
+  ) {
+    return uncertain(kind, requestedFor);
+  }
+  if (error.status === 404 || error.status === 409) {
+    return { ...uncertain(kind, requestedFor), error: describe(error).error };
+  }
+  return describe(error);
+}
+
 /** @param scheduledFor an ISO instant, converted in the browser from its local time. */
 export async function reschedulePost(
   postId: string,
@@ -61,37 +161,48 @@ export async function reschedulePost(
   if (!UUID.test(postId)) {
     return { error: 'That is not a post.' };
   }
-  const when = new Date(scheduledFor);
-  if (Number.isNaN(when.getTime())) {
+  const requestedFor = absoluteInstant(scheduledFor);
+  if (!requestedFor) {
     return { error: 'Choose a date and time.', timeError: 'Choose a date and time.' };
   }
-  let post: PostView;
+  const preparation = await prepare(postId, 'move', requestedFor);
+  if ('refusal' in preparation) return preparation.refusal;
+  let raw: unknown;
   try {
-    post = await api<PostView>(`/api/v1/posts/${encodeURIComponent(postId)}/schedule`, {
+    raw = await api<unknown>(`/api/v1/posts/${encodeURIComponent(postId)}/schedule`, {
       method: 'PATCH',
-      body: { scheduledFor: when.toISOString() },
+      body: { scheduledFor: requestedFor },
+      expectedStatus: 200,
     });
   } catch (error) {
-    return describe(error);
+    return writeFailure(error, 'move', requestedFor);
   }
-  refresh();
-  return { post, success: 'Moved.' };
+  const receipt = checkedScheduledMutation(raw, preparation.current, requestedFor);
+  if (!receipt) return uncertain('move', requestedFor);
+  // The client applies this exact receipt locally. Immediate Flight revalidation can replace the
+  // row before the Server Action acknowledgement is displayed; the next explicit refresh reads it fresh.
+  return { receipt, success: 'Moved.' };
 }
 
 export async function publishNow(postId: string): Promise<ScheduleActionResult> {
   if (!UUID.test(postId)) {
     return { error: 'That is not a post.' };
   }
-  let post: PostView;
+  const preparation = await prepare(postId, 'publish');
+  if ('refusal' in preparation) return preparation.refusal;
+  let raw: unknown;
   try {
-    post = await api<PostView>(`/api/v1/posts/${encodeURIComponent(postId)}/publish-now`, {
+    raw = await api<unknown>(`/api/v1/posts/${encodeURIComponent(postId)}/publish-now`, {
       method: 'POST',
+      expectedStatus: 200,
     });
   } catch (error) {
-    return describe(error);
+    return writeFailure(error, 'publish');
   }
-  refresh();
-  return { post, success: 'Published. It is live now, dated now.' };
+  const receipt = checkedScheduledMutation(raw, preparation.current);
+  if (!receipt) return uncertain('publish');
+  // Keep the acknowledged row visible until the creator chooses to refresh the scheduled list.
+  return { receipt, success: 'Published to the selected audience.' };
 }
 
 export async function deleteScheduled(postId: string): Promise<ScheduleActionResult> {
