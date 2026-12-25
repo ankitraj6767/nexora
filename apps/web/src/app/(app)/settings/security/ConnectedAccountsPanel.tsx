@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { beginConnect, disconnect } from './security-actions';
 import { useStepUp, type Factors } from './useStepUp';
 import { useT } from '@/i18n/client';
@@ -24,10 +24,14 @@ const NAMES: Record<Provider, string> = { google: 'Google', apple: 'Apple' };
  * confirmation (password, or a step-up for an account with a second factor) is collected before leaving.
  */
 export function ConnectedAccountsPanel({
+  userId,
+  binding,
   status,
   factors,
   notice: initialNotice,
 }: {
+  userId: string;
+  binding: string;
   status: ConnectedAccountsStatus;
   factors: Factors;
   notice: string | null;
@@ -39,8 +43,15 @@ export function ConnectedAccountsPanel({
     previousLink?: string;
   } | null>(null);
   const [unlinked, setUnlinked] = useState<Partial<Record<Provider, string>>>({});
-  const [uncertain, setUncertain] = useState<Provider | null>(null);
+  const [uncertain, setUncertain] = useState<'connect' | 'disconnect' | null>(null);
   const lock = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [userId, binding]);
   const identity = (row: ConnectedAccountsStatus['connected'][number]) =>
     JSON.stringify([row.provider.toLowerCase(), row.linkedAt, row.email ?? null]);
   const [password, setPassword] = useState('');
@@ -69,46 +80,87 @@ export function ConnectedAccountsPanel({
   };
 
   const run = () => {
-    if (!active || lock.current || uncertain === active.provider) return;
+    if (!active || lock.current || uncertain !== null || !mounted.current) return;
     const decision = active;
+    const secret = needsPassword ? password : undefined;
+    const href = window.location.href;
+    const isCurrent = () => mounted.current && window.location.href === href;
     lock.current = true;
     setError(null);
+    const retire = () => {
+      setUncertain(decision.action);
+      setPassword('');
+      setActive(null);
+    };
     startTransition(async () => {
       let retainLock = false;
       try {
-        const secret = needsPassword ? password : undefined;
         if (decision.action === 'connect') {
-          const result = await guard(() => beginConnect(decision.provider, secret));
+          const result = await guard(() =>
+            beginConnect(userId, binding, decision.provider, secret),
+          );
+          if (!isCurrent()) return;
           if (!result.ok || !result.url) {
-            setError(result.error ?? t('security.connected.startError'));
+            if (
+              result.code &&
+              [
+                'INVALID_CREDENTIALS',
+                'STEP_UP_CANCELLED',
+                'STEP_UP_BUSY',
+                'CONTACT_NOT_ACCEPTED',
+                'CONFLICT',
+                'VALIDATION_FAILED',
+              ].includes(result.code)
+            )
+              setError(result.error ?? t('security.connected.startError'));
+            else {
+              retire();
+              retainLock = true;
+            }
             return;
           }
+          retainLock = true;
+          setPassword('');
           window.location.assign(result.url);
           return;
         }
         const row = connectedFor(decision.provider);
         if (!row || identity(row) !== decision.previousLink) {
-          setError(t('security.connected.disconnectError'));
+          retire();
+          retainLock = true;
           return;
         }
-        const result = await guard(() => disconnect(decision.provider, secret));
+        const result = await guard(() =>
+          disconnect(userId, binding, decision.provider, identity(row), secret),
+        );
+        if (!isCurrent()) return;
         if (!result.ok) {
-          if (result.code === 'UNLINK_UNCONFIRMED') {
-            setUncertain(decision.provider);
+          if (
+            result.code &&
+            [
+              'INVALID_CREDENTIALS',
+              'STEP_UP_CANCELLED',
+              'STEP_UP_BUSY',
+              'CONTACT_NOT_ACCEPTED',
+              'CONFLICT',
+              'VALIDATION_FAILED',
+            ].includes(result.code)
+          )
+            setError(result.error ?? t('security.connected.disconnectError'));
+          else {
+            retire();
             retainLock = true;
-          } else setError(result.error ?? t('security.connected.disconnectError'));
+          }
           return;
         }
-        // The receipt covers this exact old provider/link, not a newly relinked identity.
-        // An equivalent stale server snapshot cannot undo the known unlink.
         setUnlinked((previous) => ({ ...previous, [decision.provider]: identity(row) }));
         reset();
         setNotice(t('security.connected.disconnected', { provider: NAMES[decision.provider] }));
       } catch {
-        if (decision.action === 'disconnect') {
-          setUncertain(decision.provider);
+        if (isCurrent()) {
+          retire();
           retainLock = true;
-        } else setError(t('security.connected.startError'));
+        }
       } finally {
         if (!retainLock) lock.current = false;
       }
@@ -187,7 +239,13 @@ export function ConnectedAccountsPanel({
 
       {uncertain !== null ? (
         <div role="alert" className="mt-12 space-y-8 text-sm text-danger">
-          <p>{t('security.connected.disconnectUnconfirmed')}</p>
+          <p>
+            {t(
+              uncertain === 'connect'
+                ? 'security.connected.connectUnconfirmed'
+                : 'security.connected.disconnectUnconfirmed',
+            )}
+          </p>
           <button
             type="button"
             onClick={() => window.location.reload()}

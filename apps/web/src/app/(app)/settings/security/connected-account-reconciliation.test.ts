@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { ConnectedAccountsStatus } from './ConnectedAccountsPanel';
 
-type Result = { ok: boolean; code?: string; error?: string };
+type Result = { ok: boolean; code?: string; error?: string; url?: string };
 type Props = {
   children?: ReactNode;
   onClick?: () => void;
@@ -44,10 +44,20 @@ function mount() {
   const slots: unknown[] = [];
   let cursor = 0;
   let pending: Promise<void> | undefined;
-  const disconnect = vi.fn<(provider: string, password: string | undefined) => Promise<Result>>(
-    () => Promise.resolve({ ok: true }),
-  );
+  const disconnect = vi.fn<
+    (
+      userId: string,
+      binding: string,
+      provider: string,
+      previousLink: string,
+      password: string | undefined,
+    ) => Promise<Result>
+  >(() => Promise.resolve({ ok: true }));
   const reload = vi.fn();
+  const assign = vi.fn();
+  const location = { reload, assign, href: 'https://fixture.test/settings/security' };
+  const connect = vi.fn<(...args: string[]) => Promise<Result>>();
+  let cleanup: (() => void) | undefined;
   const exports = {} as typeof import('./ConnectedAccountsPanel');
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -68,6 +78,9 @@ function mount() {
         if (!(i in slots)) slots[i] = { current: initialValue };
         return slots[i];
       },
+      useEffect: (effect: () => () => void) => {
+        cleanup ??= effect();
+      },
       useTransition: () => [
         Boolean(pending),
         (action: () => Promise<void>) => {
@@ -77,7 +90,7 @@ function mount() {
         },
       ],
     },
-    './security-actions': { disconnect, beginConnect: vi.fn() },
+    './security-actions': { disconnect, beginConnect: connect },
     './useStepUp': {
       useStepUp: () => ({ guard: (action: () => Promise<Result>) => action(), prompt: null }),
     },
@@ -94,12 +107,14 @@ function mount() {
       if (!(id in deps)) throw new Error('Unexpected dependency ' + id);
       return deps[id];
     },
-    { location: { reload } },
+    { location },
   );
   function render(status = initial) {
     cursor = 0;
     const tree = nodes(
       exports.ConnectedAccountsPanel({
+        userId: 'fixture-owner',
+        binding: 'fixture-binding',
         status,
         factors: { code: false, passkey: false },
         notice: null,
@@ -116,6 +131,11 @@ function mount() {
       apple: tree.find((n) => n.props['data-testid'] === 'connected-apple')?.props.children,
       status: tree.find((n) => n.props.role === 'status')?.props.children,
       choose: () => buttons('security.connected.disconnect')[0]?.props.onClick?.(),
+      chooseConnect: () => buttons('security.connected.connect')[0]?.props.onClick?.(),
+      connectSubmit: async () => {
+        buttons('security.connected.continueTo').at(-1)?.props.onClick?.();
+        await pending;
+      },
       password: () =>
         tree
           .find((n) => n.props.id === 'connected-password')
@@ -127,7 +147,7 @@ function mount() {
       hasReload: () => buttons('security.totp.reloadSettings').length > 0,
     };
   }
-  return { render, disconnect };
+  return { render, disconnect, connect, assign, detach: () => cleanup?.() };
 }
 it('shows only exact acknowledged unlink even when an equivalent stale server prop returns, and never hides a newer relink', async () => {
   const f = mount();
@@ -135,7 +155,13 @@ it('shows only exact acknowledged unlink even when an equivalent stale server pr
   f.render().choose();
   f.render().password();
   await f.render().submit();
-  expect(f.disconnect).toHaveBeenCalledExactlyOnceWith('google', 'fixture-password');
+  expect(f.disconnect).toHaveBeenCalledExactlyOnceWith(
+    'fixture-owner',
+    'fixture-binding',
+    'google',
+    JSON.stringify(['google', initial.connected[0]!.linkedAt, initial.connected[0]!.email]),
+    'fixture-password',
+  );
   expect(
     f.render({ ...initial, connected: initial.connected.map((row) => ({ ...row })) }).google,
   ).toBe('security.connected.notConnected');
@@ -158,4 +184,33 @@ it('an uncertain unlink retains the previous row, offers a fresh settings read, 
   expect(f.render().hasReload()).toBe(true);
   await f.render().submit();
   expect(f.disconnect).toHaveBeenCalledTimes(1);
+});
+
+it('retires a late link response and never navigates from a detached settings panel', async () => {
+  const f = mount();
+  let settle!: (result: Result) => void;
+  f.connect.mockReturnValue(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
+  f.render().chooseConnect();
+  f.render().password();
+  const result = f.render().connectSubmit();
+  f.detach();
+  settle({ ok: true, url: 'https://fixture.invalid/never-open' });
+  await result;
+  expect(f.connect).toHaveBeenCalledOnce();
+  expect(f.assign).not.toHaveBeenCalled();
+});
+it('withholds navigation and repeated mutation after ambiguous link attempt', async () => {
+  const f = mount();
+  f.connect.mockResolvedValue({ ok: false, code: 'LINK_BEGIN_UNCONFIRMED' });
+  f.render().chooseConnect();
+  f.render().password();
+  await f.render().connectSubmit();
+  expect(f.render().hasReload()).toBe(true);
+  await f.render().connectSubmit();
+  expect(f.connect).toHaveBeenCalledOnce();
+  expect(f.assign).not.toHaveBeenCalled();
 });

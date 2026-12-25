@@ -22,6 +22,7 @@ export interface OAuthAttempt {
   state: string;
   verifier: string;
   nonce: string;
+  linkOwner?: { userId: string; binding: string };
 }
 
 const ATTEMPT_COOKIE = 'nx_oauth';

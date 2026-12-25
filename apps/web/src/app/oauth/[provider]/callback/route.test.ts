@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OAuthAttempt } from '@/lib/oauth';
 import { GET } from './route';
+import { passkeyBinding } from '@/app/(app)/settings/security/passkey-session';
 
 const doubles = vi.hoisted(() => ({
   exchange: vi.fn<(path: string, options: unknown) => Promise<unknown>>(),
@@ -199,3 +200,60 @@ describe('OAuth callback completion', () => {
     },
   );
 });
+
+const linkUser = '0195cbb9-ec7a-7501-b234-2ed90fd4c210';
+const other = '0195cbb9-ec7a-7501-b234-2ed90fd4c211';
+const linkSid = '0195cbb9-ec7a-7501-b234-2ed90fd4c212';
+const access = (sid = linkSid) =>
+  'fixture.' +
+  Buffer.from(JSON.stringify({ sub: linkUser, sid })).toString('base64url') +
+  '.fixture';
+const linkAttempt = {
+  ...attempt,
+  intent: 'link',
+  linkOwner: { userId: linkUser, binding: passkeyBinding(access(), linkUser)! },
+} satisfies OAuthAttempt;
+
+it('does not exchange link callback after a replacement session', async () => {
+  jar.set('nx_oauth', JSON.stringify(linkAttempt));
+  jar.set('nx_at', access(other));
+  const result = await callback({ state: attempt.state, code: 'fixture-code' });
+  expect(result.headers.get('location')).toBe(origin + '/settings/security?oauth=OAUTH_FAILED');
+  expectAttemptCleared();
+  expect(doubles.exchange).not.toHaveBeenCalled();
+});
+it.each([true, false])(
+  'requires the exact own linked provider receipt (valid %s)',
+  async (valid) => {
+    jar.set('nx_oauth', JSON.stringify(linkAttempt));
+    jar.set('nx_at', access());
+    doubles.exchange
+      .mockResolvedValueOnce({ isSelf: true, userId: linkUser })
+      .mockImplementationOnce((_path, options) => {
+        const expected = options as { onHeaders: (headers: Headers) => void };
+        expected.onHeaders(new Headers({ 'content-type': 'application/json' }));
+        return Promise.resolve({
+          provider: valid ? 'GOOGLE' : 'APPLE',
+          linkedAt: '2026-12-26T00:00:00Z',
+          email: null,
+        });
+      });
+    const result = await callback({ state: attempt.state, code: 'fixture-code' });
+    expect(result.headers.get('location')).toBe(
+      origin +
+        (valid ? '/settings/security?connected=google' : '/settings/security?oauth=OAUTH_FAILED'),
+    );
+    expectAttemptCleared();
+    expect(doubles.exchange).toHaveBeenNthCalledWith(
+      2,
+      '/api/v1/auth/oauth/google/link',
+      expect.objectContaining({
+        method: 'POST',
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+      }),
+    );
+    expect(doubles.exchange).toHaveBeenCalledTimes(2);
+  },
+);

@@ -96,7 +96,7 @@ function isPhone(value: unknown): value is PhoneStatus {
   );
 }
 
-function isConnected(value: unknown): value is ConnectedAccountsStatus {
+export function isConnected(value: unknown): value is ConnectedAccountsStatus {
   return (
     record(value) &&
     confirmation(value.confirmWith) &&

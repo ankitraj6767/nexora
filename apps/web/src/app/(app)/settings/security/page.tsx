@@ -77,7 +77,7 @@ async function SecurityPanels({
     <StepUpScopeProvider key={passkeyBinding ?? 'unavailable'} scope={scope}>
       {scope ? (
         <TotpPanel
-          key={scope.binding}
+          key={'totp:' + scope.binding}
           userId={scope.userId}
           binding={scope.binding}
           enrolled={mfa.totpEnrolled}
@@ -92,7 +92,7 @@ async function SecurityPanels({
       typeof viewer.me.userId === 'string' &&
       passkeyBinding ? (
         <PasskeysPanel
-          key={passkeyBinding}
+          key={'passkey:' + passkeyBinding}
           userId={viewer.me.userId}
           binding={passkeyBinding}
           passkeys={passkeys.value}
@@ -111,7 +111,7 @@ async function SecurityPanels({
         </section>
       )}
       {viewer?.kind === 'signed-in' && typeof viewer.me.userId === 'string' ? (
-        <EmailPanel key={viewer.me.userId} userId={viewer.me.userId} factors={factors} />
+        <EmailPanel key={'email:' + viewer.me.userId} userId={viewer.me.userId} factors={factors} />
       ) : (
         <Unavailable title={t('security.email.heading')} description={sectionError} retry={retry} />
       )}
@@ -119,7 +119,7 @@ async function SecurityPanels({
       viewer?.kind === 'signed-in' &&
       typeof viewer.me.userId === 'string' ? (
         <PhonePanel
-          key={viewer.me.userId}
+          key={'phone:' + viewer.me.userId}
           userId={viewer.me.userId}
           status={phone.value}
           factors={factors}
@@ -131,15 +131,16 @@ async function SecurityPanels({
           retry={retry}
         />
       )}
-      {connected.kind === 'ready' &&
-      viewer?.kind === 'signed-in' &&
-      typeof viewer.me.userId === 'string' ? (
+      {connected.kind === 'ready' && scope ? (
         <ConnectedAccountsPanel
-          key={viewer.me.userId}
+          key={'connected:' + scope.binding}
+          userId={scope.userId}
+          binding={scope.binding}
           status={connected.value}
           factors={factors}
           notice={
-            justConnected === 'google' || justConnected === 'apple'
+            (justConnected === 'google' || justConnected === 'apple') &&
+            connected.value.connected.some((row) => row.provider === justConnected.toUpperCase())
               ? t('security.connected.justConnected', {
                   provider: justConnected === 'google' ? 'Google' : 'Apple',
                 })

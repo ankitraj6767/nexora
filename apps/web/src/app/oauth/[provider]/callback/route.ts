@@ -12,6 +12,8 @@ import {
   type OAuthProviderSlug,
 } from '@/lib/oauth';
 import type { LoginResponse } from '@/lib/types';
+import { confirmedLink } from '@/lib/oauth-link-receipts';
+import { verifyCurrentStepUpScope } from '@/app/(app)/settings/security/step-up-actions';
 
 /**
  * The provider's return leg, for both intents.
@@ -146,8 +148,23 @@ async function complete(
   const redirect = redirectUri(origin, provider);
   if (attempt.intent === 'link') {
     try {
-      await api(`/api/v1/auth/oauth/${provider}/link`, {
+      // A callback can survive a browser re-sign-in. Never exchange on behalf of the replacement session.
+      if (
+        !attempt.linkOwner ||
+        !(await verifyCurrentStepUpScope(attempt.linkOwner.userId, attempt.linkOwner.binding)).ok
+      )
+        return failTo('OAUTH_FAILED');
+      let completeJson = false;
+      const linked = await api<unknown>(`/api/v1/auth/oauth/${provider}/link`, {
         method: 'POST',
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          completeJson =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
         body: {
           code: received.code,
           codeVerifier: attempt.verifier,
@@ -155,7 +172,9 @@ async function complete(
           nonce: attempt.nonce,
         },
       });
-      return go(`/settings/security?connected=${provider}`);
+      return completeJson && confirmedLink(linked, provider)
+        ? go(`/settings/security?connected=${provider}`)
+        : failTo('OAUTH_FAILED');
     } catch (error) {
       return failTo(error instanceof ApiError ? error.code : 'OAUTH_FAILED');
     }

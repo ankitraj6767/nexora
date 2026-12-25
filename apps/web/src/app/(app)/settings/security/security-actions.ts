@@ -10,6 +10,8 @@ import { emailUuid, matchesEmailOwner } from './email-receipts';
 import { bindingShape } from './passkey-receipts';
 import { readTotpEnrolment, type TotpEnrolment } from './totp-receipt';
 import { verifyCurrentStepUpScope } from './step-up-actions';
+import { isConnected } from './security-read';
+import { readLinkAuthorization } from '@/lib/oauth-link-receipts';
 
 /**
  * Security settings, as Server Actions: password, second factors, passkeys, email, sessions.
@@ -296,66 +298,131 @@ function phoneFailure(error: unknown, fallback: string): ActionResult {
  * attempt secrets go into an httpOnly cookie that the callback reads.
  */
 export async function beginConnect(
+  userId: string,
+  binding: string,
   provider: 'google' | 'apple',
   currentPassword: string | undefined,
 ): Promise<ActionResult & { url?: string }> {
+  const unconfirmed = { ok: false, code: 'LINK_BEGIN_UNCONFIRMED' } as const;
+  if (provider !== 'google' && provider !== 'apple') return unconfirmed;
+  const scope = await verifyCurrentStepUpScope(userId, binding);
+  if (!scope.ok) return scope;
   const { headers } = await import('next/headers');
   const { newAttemptSecrets, redirectUri, saveAttempt, webOrigin } = await import('@/lib/oauth');
-  const requestHeaders = await headers();
-  const host =
-    requestHeaders.get('x-forwarded-host') ?? requestHeaders.get('host') ?? 'localhost:3000';
-  const proto = requestHeaders.get('x-forwarded-proto') ?? 'http';
-  const origin = webOrigin(`${proto}://${host}`);
-  const secrets = newAttemptSecrets();
+  const exact = { expectedStatus: 200, noRetry: true, rejectRedirect: true } as const;
   try {
-    const authorization = await api<{ authorizationUrl: string; nonce: string }>(
-      `/api/v1/auth/oauth/${provider}/link/authorize`,
-      {
-        method: 'POST',
-        body: {
-          redirectUri: redirectUri(origin, provider),
-          state: secrets.state,
-          codeChallenge: secrets.challenge,
-          currentPassword: blankToUndefined(currentPassword),
-        },
+    const status = await api<unknown>('/api/v1/auth/oauth', { ...exact, boundedJsonBytes: 65536 });
+    if (
+      !isConnected(status) ||
+      !status.providers.includes(provider.toUpperCase()) ||
+      status.connected.some((row) => row.provider === provider.toUpperCase())
+    )
+      return { ok: false, code: 'LINK_STATE_CHANGED' };
+    const requestHeaders = await headers();
+    const host =
+      requestHeaders.get('x-forwarded-host') ?? requestHeaders.get('host') ?? 'localhost:3000';
+    const proto = requestHeaders.get('x-forwarded-proto') ?? 'http';
+    const origin = webOrigin(`${proto}://${host}`);
+    const redirect = redirectUri(origin, provider);
+    const secrets = newAttemptSecrets();
+    let completeJson = false;
+    const started = Date.now();
+    const authorization = await api<unknown>(`/api/v1/auth/oauth/${provider}/link/authorize`, {
+      ...exact,
+      method: 'POST',
+      body: {
+        redirectUri: redirect,
+        state: secrets.state,
+        codeChallenge: secrets.challenge,
+        currentPassword: blankToUndefined(currentPassword),
       },
-    );
+      onHeaders: (headers) => {
+        completeJson =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
+    });
+    const receipt = completeJson
+      ? readLinkAuthorization(
+          authorization,
+          provider,
+          redirect,
+          secrets.state,
+          secrets.challenge,
+          started,
+          Date.now(),
+        )
+      : null;
+    if (!receipt) return unconfirmed;
     await saveAttempt({
       provider,
       intent: 'link',
       state: secrets.state,
       verifier: secrets.verifier,
-      nonce: authorization.nonce,
+      nonce: receipt.nonce,
+      linkOwner: { userId, binding },
     });
-    return { ok: true, url: authorization.authorizationUrl };
+    return { ok: true, url: receipt.authorizationUrl };
   } catch (error) {
-    return phoneFailure(error, 'We could not start connecting that account.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.code !== 'UNKNOWN'
+    )
+      return phoneFailure(error, 'We could not start connecting that account.');
+    return unconfirmed;
   }
 }
 
 export async function disconnect(
+  userId: string,
+  binding: string,
   provider: 'google' | 'apple',
+  previousLink: string,
   currentPassword: string | undefined,
 ): Promise<ActionResult> {
   const unconfirmed = { ok: false, code: 'UNLINK_UNCONFIRMED' } as const;
   if (provider !== 'google' && provider !== 'apple') return unconfirmed;
+  const scope = await verifyCurrentStepUpScope(userId, binding);
+  if (!scope.ok) return scope;
   try {
+    const status = await api<unknown>('/api/v1/auth/oauth', {
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      boundedJsonBytes: 65536,
+    });
+    if (!isConnected(status)) return { ok: false, code: 'LINK_STATE_CHANGED' };
+    const rows = status.connected.filter((row) => row.provider.toLowerCase() === provider);
+    const row = rows[0];
+    if (
+      rows.length !== 1 ||
+      !row ||
+      JSON.stringify([provider, row.linkedAt, row.email ?? null]) !== previousLink
+    )
+      return { ok: false, code: 'LINK_STATE_CHANGED' };
+    let complete = false;
     await api<void>(`/api/v1/auth/oauth/${provider}/unlink`, {
       method: 'POST',
       body: { currentPassword: blankToUndefined(currentPassword) },
       expectedStatus: 204,
       noRetry: true,
       rejectRedirect: true,
+      onHeaders: (headers) => {
+        complete = !headers.has('content-range');
+      },
     });
-    // Exact native no-content receipt. The panel applies its scoped confirmed projection;
-    // later ordinary reads are no-store, so no competing Flight invalidation is required.
+    if (!complete) return unconfirmed;
     return { ok: true };
   } catch (error) {
     if (
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
-      error.status !== 408
+      error.status !== 408 &&
+      error.code !== 'UNKNOWN'
     )
       return phoneFailure(error, 'We could not disconnect that account.');
     return unconfirmed;
