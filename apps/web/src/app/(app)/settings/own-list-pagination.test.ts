@@ -5,7 +5,7 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import type { OwnListCursor, OwnListPage, OwnListRow } from './own-lists';
+import type { OwnListCursor, OwnListKind, OwnListPage, OwnListRow } from './own-lists';
 
 type Component = typeof import('./OwnListRows').OwnListRows;
 type Result = { ok: true; page: OwnListPage } | { ok: false; error: string };
@@ -43,7 +43,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function mount() {
+function mount(initialRows = [one], kind: OwnListKind = 'muted') {
   const slots: unknown[] = [];
   const effects = new Map<number, unknown[]>();
   const pendingEffects: (() => void)[] = [];
@@ -62,6 +62,7 @@ function mount() {
   type Props = {
     children?: ReactNode;
     action?: ReactNode;
+    unavailableAction?: ReactNode;
     summary?: OwnListRow['summary'];
     onClick?: () => void;
     'aria-label'?: string;
@@ -72,7 +73,9 @@ function mount() {
     return [
       node,
       ...Children.toArray(node.props.children).flatMap(elements),
-      ...Children.toArray(node.props.action).flatMap(elements),
+      ...Children.toArray(
+        node.props.summary ? node.props.action : node.props.unavailableAction,
+      ).flatMap(elements),
     ];
   }
   const dependencies: Record<string, unknown> = {
@@ -119,8 +122,8 @@ function mount() {
       removeCloseFriend: nonMuteActions,
     },
     '../PersonRow': {
-      PersonRow: ({ summary, action }: Props) =>
-        jsx('div', { children: [summary?.displayName, action] }),
+      PersonRow: ({ summary, action, unavailableAction }: Props) =>
+        jsx('div', { children: [summary?.displayName, summary ? action : unavailableAction] }),
     },
     './own-list-actions': { loadOwnListPage: read },
   };
@@ -142,8 +145,8 @@ function mount() {
   function render() {
     index = 0;
     const tree = exports.OwnListRows({
-      kind: 'muted',
-      initialRows: [one],
+      kind,
+      initialRows,
       initialNext: cursor(one.userId),
     });
     const nodes = elements(tree);
@@ -178,6 +181,15 @@ function mount() {
         (props) =>
           props['aria-label'] === undefined && props.children === 'settings.mutedPage.unmute',
       );
+    },
+    undoUnavailable: () => {
+      const label = {
+        muted: 'settings.mutedPage.unmute',
+        restricted: 'settings.restrictedPage.unrestrict',
+        closeFriends: 'settings.closeFriendsPage.remove',
+      }[kind];
+      click((props) => props['aria-label'] === `${label}: settings.ownLists.thisAccount`);
+      click((props) => props['aria-label'] === undefined && props.children === label);
     },
     loaded: () => loading,
   };
@@ -248,3 +260,18 @@ it('does not change the current rows or focus when the read endpoint refuses', a
   expect(test.focused).toEqual([two.userId]);
   expect(test.undo).not.toHaveBeenCalled();
 });
+
+it.each(['muted', 'restricted', 'closeFriends'] as const)(
+  'keeps the exact %s undo available when the owned row has no profile summary',
+  async (kind) => {
+    const withheld = { userId: 'withheld-relationship-fixture', since: when };
+    const test = mount([withheld], kind);
+    const handler = kind === 'muted' ? test.undo : test.nonMuteActions;
+    handler.mockResolvedValueOnce({ ok: true });
+    expect(test.html()).toContain('settings.ownLists.thisAccount');
+    expect(test.html()).not.toContain(withheld.userId);
+    test.undoUnavailable();
+    await Promise.resolve();
+    expect(handler).toHaveBeenCalledExactlyOnceWith(withheld.userId, undefined);
+  },
+);

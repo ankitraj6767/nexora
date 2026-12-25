@@ -195,61 +195,67 @@ export function OwnListRows({
 
       {rows.length > 0 ? (
         <ul ref={listRef} className="nx-card divide-y divide-border">
-          {rows.map((row) => (
-            <li key={row.userId} tabIndex={-1} className="nx-focusable">
-              <PersonRow
-                summary={row.summary}
-                since={row.since}
-                sinceLabel={t(copy.since)}
-                action={
-                  <div className="flex flex-col items-end gap-4">
-                    {kind === 'muted' && row.scope ? (
-                      <p className="text-end text-2xs text-text-muted">
-                        {t(SCOPE_LABEL[row.scope])}
-                        <span aria-hidden="true"> · </span>
-                        {row.expiresAt
-                          ? t('settings.mutedPage.until', { date: absoluteTime(row.expiresAt) })
-                          : t('settings.mutedPage.indefinite')}
-                      </p>
-                    ) : null}
-                    {confirming === row.userId ? (
-                      <>
-                        <p aria-live="polite" className="max-w-56 text-end text-xs text-text">
-                          {t(copy.confirm, { name: nameOf(row) })}
-                        </p>
-                        <div className="flex items-center gap-4">
-                          <button
-                            type="button"
-                            onClick={() => setConfirming(null)}
-                            className="nx-btn-ghost px-12 text-xs"
-                          >
-                            {t(copy.keep)}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void undo(row)}
-                            disabled={removing.has(row.userId)}
-                            className="nx-btn-secondary px-12 text-xs"
-                          >
-                            {removing.has(row.userId) ? t(copy.undoing) : t(copy.undo)}
-                          </button>
-                        </div>
-                      </>
-                    ) : (
+          {rows.map((row) => {
+            // Every row in this list is an authenticated, caller-owned relationship record.
+            // Its undo remains available even when the profile was not disclosed.
+            const action = (
+              <div className="flex flex-col items-end gap-4">
+                {kind === 'muted' && row.scope ? (
+                  <p className="text-end text-2xs text-text-muted">
+                    {t(SCOPE_LABEL[row.scope])}
+                    <span aria-hidden="true"> · </span>
+                    {row.expiresAt
+                      ? t('settings.mutedPage.until', { date: absoluteTime(row.expiresAt) })
+                      : t('settings.mutedPage.indefinite')}
+                  </p>
+                ) : null}
+                {confirming === row.userId ? (
+                  <>
+                    <p aria-live="polite" className="max-w-56 text-end text-xs text-text">
+                      {t(copy.confirm, { name: nameOf(row) })}
+                    </p>
+                    <div className="flex items-center gap-4">
                       <button
                         type="button"
-                        onClick={() => setConfirming(row.userId)}
-                        aria-label={`${t(copy.undo)}: ${nameOf(row)}`}
+                        onClick={() => setConfirming(null)}
+                        className="nx-btn-ghost px-12 text-xs"
+                      >
+                        {t(copy.keep)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void undo(row)}
+                        disabled={removing.has(row.userId)}
                         className="nx-btn-secondary px-12 text-xs"
                       >
-                        {t(copy.undo)}
+                        {removing.has(row.userId) ? t(copy.undoing) : t(copy.undo)}
                       </button>
-                    )}
-                  </div>
-                }
-              />
-            </li>
-          ))}
+                    </div>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirming(row.userId)}
+                    aria-label={`${t(copy.undo)}: ${nameOf(row)}`}
+                    className="nx-btn-secondary px-12 text-xs"
+                  >
+                    {t(copy.undo)}
+                  </button>
+                )}
+              </div>
+            );
+            return (
+              <li key={row.userId} tabIndex={-1} className="nx-focusable">
+                <PersonRow
+                  summary={row.summary}
+                  since={row.since}
+                  sinceLabel={t(copy.since)}
+                  action={action}
+                  unavailableAction={action}
+                />
+              </li>
+            );
+          })}
         </ul>
       ) : null}
 
