@@ -3,7 +3,7 @@ import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { apiAs } from './helpers/api';
 import { tokenFor, userIdFor } from './helpers/graph';
 
-type Relationship = { viewerFollowsTarget: boolean };
+type Relationship = { following: boolean };
 type FollowingFeed = { items: { id: string }[] };
 
 test('Following shows a followers-only post after following and removes access on unfollow', async ({
@@ -33,7 +33,7 @@ test('Following shows a followers-only post after following and removes access o
   await expect(main.getByRole('button', { name: 'Following', exact: true })).toBeVisible();
   const relationship = () =>
     apiAs<Relationship>(viewerToken, 'GET', `/api/v1/graph/relationship/${authorId}`);
-  await expect.poll(async () => (await relationship()).viewerFollowsTarget).toBe(true);
+  await expect.poll(async () => (await relationship()).following).toBe(true);
 
   // Publish fixtures only after the real UI follow has committed; the feed must fan these rows out
   // using the same real backend and visibility evaluator as a normal post.
@@ -70,7 +70,7 @@ test('Following shows a followers-only post after following and removes access o
   await page.goto(`/u/${author.handle}`);
   await main.getByRole('button', { name: 'Following', exact: true }).click();
   await expect(main.getByRole('button', { name: 'Follow', exact: true })).toBeVisible();
-  await expect.poll(async () => (await relationship()).viewerFollowsTarget).toBe(false);
+  await expect.poll(async () => (await relationship()).following).toBe(false);
   expect((await feed()).items.map(({ id }) => id)).not.toContain(followed.id);
 
   await page.goto('/feed');

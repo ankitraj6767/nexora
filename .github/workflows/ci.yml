@@ -2123,9 +2123,28 @@ jobs:
         # or critical findings) both run here, because testDir is ./e2e.
         env:
           NEXORA_BROWSER_PROJECT: ${{ matrix.project }}
+          # Only this job's disposable PostgreSQL service may be used by synthetic fixtures.
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
           # A missing gateway must fail mandatory CI, never silently skip its browser journey.
           NEXORA_REQUIRE_REALTIME: '1'
-        run: pnpm --filter @nexora/web test:e2e --project="$NEXORA_BROWSER_PROJECT"
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTIONS:-}" != true || -n "${PLAYWRIGHT_BASE_URL:-}" ||
+                "$NEXORA_API_URL" != http://localhost:8080 ||
+                "$SPRING_DATASOURCE_URL" != jdbc:postgresql://localhost:5432/nexora ||
+                "$SPRING_DATASOURCE_USERNAME" != nexora || "$SPRING_DATASOURCE_PASSWORD" != nexora_ci_only ||
+                ! "$NEXORA_PG_CONTAINER" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::expected the isolated browser PostgreSQL fixture"
+            exit 1
+          fi
+          mapped="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$NEXORA_PG_CONTAINER")"
+          identity="$(docker exec "$NEXORA_PG_CONTAINER" psql -U nexora -d nexora -XAtq \
+            -c "SELECT current_database() || ':' || current_user")"
+          if [[ "$mapped" != 5432 || "$identity" != nexora:nexora ]]; then
+            echo "::error::browser PostgreSQL fixture identity did not match"
+            exit 1
+          fi
+          pnpm --filter @nexora/web test:e2e --project="$NEXORA_BROWSER_PROJECT"
 
       - name: Verify candidate comment recovery on disposable loopback
         if: >-

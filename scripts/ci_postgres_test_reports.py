@@ -15,14 +15,18 @@ REQUIRED = {
     "com.nexora.analytics.domain.FeedCompositionAndVideoMetricsDbTest": 2,
     "com.nexora.feed.domain.FeedConversationOutcomeDbTest": 3,
     "com.nexora.messaging.domain.ConversationProjectionPrivacyDbTest": 2,
+    "com.nexora.moderation.infrastructure.AppealLifecycleDbTest": 1,
     "com.nexora.moderation.infrastructure.ModerationQueueOrderDbTest": 2,
     "com.nexora.notifications.domain.NotificationPreferenceDeliveryDbTest": 1,
+    "com.nexora.notifications.infrastructure.NotificationCursorDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationGroupOrphanDbTest": 1,
     "com.nexora.posts.infrastructure.DuplicateClusterStoreDbTest": 3,
+    "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.security.domain.AuditArchiveDbTest": 10,
     "com.nexora.socialgraph.infrastructure.SocialGraphCountersDbTest": 8,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,
     "com.nexora.users.infrastructure.DataRequestDeletionLockDbTest": 2,
+    "com.nexora.users.infrastructure.OnboardingStateDbTest": 3,
 }
 CONDITIONAL = re.compile(
     r'^\s*@EnabledIfEnvironmentVariable\s*\(\s*named\s*=\s*'

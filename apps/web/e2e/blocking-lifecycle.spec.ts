@@ -3,7 +3,7 @@ import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { apiAs } from './helpers/api';
 import { tokenFor, userIdFor } from './helpers/graph';
 
-type Relationship = { viewerFollowsTarget: boolean; targetFollowsViewer: boolean };
+type Relationship = { following: boolean; followedBy: boolean };
 type Candidate = { candidateId: string };
 type Block = { userId: string };
 
@@ -65,7 +65,7 @@ test('blocking hides both profiles and recommendations, and an unavailable block
     .poll(
       async () =>
         (await apiAs<Relationship>(otherToken, 'GET', `/api/v1/graph/relationship/${ownerId}`))
-          .viewerFollowsTarget,
+          .following,
     )
     .toBe(true);
 
@@ -153,7 +153,7 @@ test('blocking hides both profiles and recommendations, and an unavailable block
     'GET',
     `/api/v1/graph/relationship/${otherId}`,
   );
-  expect(after).toMatchObject({ viewerFollowsTarget: false, targetFollowsViewer: false });
+  expect(after).toMatchObject({ following: false, followedBy: false });
   expect(await readStatus(otherToken, `/api/v1/posts/${ownerPost.id}`)).toBe(200);
   expect(await readStatus(ownerToken, `/api/v1/posts/${otherPost.id}`)).toBe(200);
   await page.goto(`/p/${otherPost.id}`);
