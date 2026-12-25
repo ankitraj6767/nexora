@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -139,6 +140,7 @@ class BlockedReshareAndModeratorTest {
                 "held", Audience.PUBLIC, PostEntity.ReplySettings.EVERYONE, true, "en", null, COMMUNITY, true, NOW);
         when(communities.canReadContent(COMMUNITY, VIEWER)).thenReturn(true);
         when(communities.roleOf(COMMUNITY, VIEWER)).thenReturn(Optional.of(CommunityRole.MODERATOR));
+        when(posts.lockCommunityPost(COMMUNITY, held.getId())).thenReturn(List.of(held.getId()));
         when(posts.findLive(held.getId())).thenReturn(Optional.of(held));
         when(socialGraph.blockedEitherWay(VIEWER, BLOCKED_AUTHOR)).thenReturn(true);
 
@@ -146,6 +148,7 @@ class BlockedReshareAndModeratorTest {
                 .isInstanceOf(NexoraException.class);
         assertThatThrownBy(() -> service.rejectCommunityPost(principal(), COMMUNITY, held.getId()))
                 .isInstanceOf(NexoraException.class);
+        verify(socialGraph, times(2)).blockedEitherWay(VIEWER, BLOCKED_AUTHOR);
         verify(posts, never()).save(any());
         assertThat(held.isPendingApproval()).isTrue();
     }

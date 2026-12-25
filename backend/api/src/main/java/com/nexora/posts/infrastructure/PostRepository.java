@@ -28,6 +28,28 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
     @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.deletedAt IS NULL")
     Optional<PostEntity> findLive(@Param("id") UUID id);
 
+    /** Serializes a community moderator's held-post decision with every competing decision on that row.
+     * Scope the lock by community, and exclude deleted rows, so a moderator cannot lock another queue's post.
+     * The following entity read is made only after the lock, with the committed state visible in this transaction.
+     */
+    @Query(value = """
+            SELECT id FROM posts_post
+             WHERE id = :id AND community_id = :communityId AND deleted_at IS NULL
+               FOR UPDATE
+            """, nativeQuery = true)
+    List<UUID> lockCommunityPost(@Param("communityId") UUID communityId, @Param("id") UUID id);
+
+    /** The original author's normal delete can also withdraw a held community post. Take the same row lock
+     * before loading the entity, scoped to the caller's community post; other posts and authors are untouched.
+     */
+    @Query(value = """
+            SELECT id FROM posts_post
+             WHERE id = :id AND author_id = :authorId AND community_id IS NOT NULL AND deleted_at IS NULL
+               FOR UPDATE
+            """, nativeQuery = true)
+    List<UUID> lockOwnedCommunityPostForDelete(@Param("authorId") UUID authorId, @Param("id") UUID id);
+
+
     /**
      * Id and body of live posts, for keyword matching ({@code MutedKeywordFilter}). A projection: the filter needs
      * two columns, and a feed page of entities would hydrate every other one for nothing.

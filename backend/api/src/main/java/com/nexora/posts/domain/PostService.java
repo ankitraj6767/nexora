@@ -745,14 +745,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     public void approveCommunityPost(NexoraPrincipal moderator, UUID communityId, UUID postId) {
         requireCommunityModerator(moderator, communityId);
 
-        PostEntity post = posts.findLive(postId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
-
-        // The community is part of the lookup rather than compared afterwards, so a moderator of one community
-        // cannot approve another's post by id. Same reasoning as `requirePendingInCommunity` in `communities`.
-        if (!communityId.equals(post.getCommunityId())) {
-            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
-        }
+        PostEntity post = lockedCommunityPost(communityId, postId);
         requireNotBlockedWithAuthor(moderator, post);
 
         if (!post.approve()) {
@@ -799,11 +792,9 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     public void rejectCommunityPost(NexoraPrincipal moderator, UUID communityId, UUID postId) {
         requireCommunityModerator(moderator, communityId);
 
-        PostEntity post = posts.findLive(postId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
-        if (!communityId.equals(post.getCommunityId()) || !post.isPendingApproval()) {
-            // Not in this community, or already decided. 404 either way rather than distinguishing them, which
-            // would let a moderator of one community probe another's queue for post ids.
+        PostEntity post = lockedCommunityPost(communityId, postId);
+        if (!post.isPendingApproval()) {
+            // Already decided: 404, just like a wrong community, rather than exposing the terminal state.
             throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
         }
         requireNotBlockedWithAuthor(moderator, post);
@@ -813,6 +804,19 @@ public class PostService implements com.nexora.posts.api.PostComposition,
 
         // No counter change: a held post was never counted, so rejecting it has nothing to decrement.
         log.info("Post {} in community {} rejected by {}", postId, communityId, moderator.userId());
+    }
+
+    /** The exact community's live row is locked before the entity is first loaded. PostgreSQL rechecks the
+     * predicate after a competing transaction commits; a rejected/withdrawn row therefore cannot be approved
+     * from a stale pending snapshot. A committed approval is still an idempotent success on the approve route.
+     */
+    private PostEntity lockedCommunityPost(UUID communityId, UUID postId) {
+        if (posts.lockCommunityPost(communityId, postId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+        return posts.findLive(postId)
+                .filter(post -> communityId.equals(post.getCommunityId()))
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
     }
 
     /**
@@ -1879,6 +1883,10 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      */
     @Transactional
     public void delete(NexoraPrincipal author, UUID postId) {
+        // A held community post can be withdrawn by this author using the normal delete route.
+        // Acquire the review row lock before loading it; the query cannot lock somebody else's or a
+        // non-community post. This preserves the existing delete authorization and side effects.
+        posts.lockOwnedCommunityPostForDelete(author.userId(), postId);
         PostEntity post = posts.findLive(postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         requireAuthorOrPageAdmin(author, post);
