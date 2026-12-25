@@ -7,6 +7,8 @@
 > For uploads, clients call `POST /api/v1/media/tickets` and use the URL, method and headers
 > from the response. The optional local filesystem ticket destination is still available in
 > local/test environments but is not a separate operation in the generated client contract.
+> The generated inventory is source-level evidence, not confirmation of deployed availability or external
+> provider configuration. The operator must verify those environments and credentials during manual deployment.
 
 ---
 
@@ -492,6 +494,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | PUT    | `/api/v1/notifications/devices`                                         | `notifications:write:own`                                            |
 | POST   | `/api/v1/notifications/devices/unregister`                              | `notifications:write:own`                                            |
 | GET    | `/api/v1/notifications/groups/{groupId}`                                | `notifications:read:own`                                             |
+| GET    | `/api/v1/notifications/page`                                            | `notifications:read:own`                                             |
 | POST   | `/api/v1/notifications/read-all`                                        | `notifications:write:own`                                            |
 | GET    | `/api/v1/notifications/unread-count`                                    | `notifications:read:own`                                             |
 | POST   | `/api/v1/notifications/{notificationId}/read`                           | `notifications:write:own`                                            |
@@ -705,10 +708,14 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/users/me/export/{requestId}/download`                          | `users:account:export:own`                                           |
 | GET    | `/api/v1/users/me/notification-preferences`                             | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/notification-preferences`                             | `users:notification-prefs:write:own`                                 |
+| GET    | `/api/v1/users/me/onboarding`                                           | `users:account:read:own`                                             |
+| POST   | `/api/v1/users/me/onboarding/complete`                                  | `users:profile:write:own`                                            |
+| POST   | `/api/v1/users/me/onboarding/start`                                     | `users:profile:write:own`                                            |
+| POST   | `/api/v1/users/me/onboarding/steps/{step}`                              | `users:profile:write:own`                                            |
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**488 routes.** Regenerate with `scripts/list-routes.sh`.
+**493 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -799,30 +806,31 @@ completed (the inviter is followed) in the same transaction; email registration 
 
 ### 2.2 `/api/v1/users`, `/api/v1/profiles`
 
-| Method | Path                                                                                                     | Auth | Perm                                                                                                                  |
-| ------ | -------------------------------------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------- |
-| GET    | `/users/me`                                                                                              | U    | `users:account:read:own` — `ProfileView` now carries `canSchedulePosts` (self-reads only; absent on others' profiles) |
-| PATCH  | `/users/me`                                                                                              | U    | `users:profile:write:own`                                                                                             |
-| PATCH  | `/users/me/profile` — optional `displayName`                                                             | U    | `users:profile:write:own` — see below                                                                                 |
-| GET    | `/users/handle-available?handle=`                                                                        | U    | — (rate limited 30/h)                                                                                                 |
-| GET    | `/users/{handle}`                                                                                        | —    | `users:profile:read:public`                                                                                           |
-| GET    | `/users/{userId}/posts`                                                                                  | —    | `posts:post:read`                                                                                                     |
-| GET    | `/users/{userId}/media` · `/tagged`                                                                      | —    | `posts:post:read`                                                                                                     |
-| GET    | `/users/{userId}/followers` · `/following` · `/friends`                                                  | —    | `users:followerslist:read` etc.                                                                                       |
-| GET    | `/users/{userId}/mutual-friends`                                                                         | U    | —                                                                                                                     |
-| GET    | `/users/me/privacy` · PUT · PATCH                                                                        | U    | `users:privacy:read/write:own`                                                                                        |
-| GET    | `/users/me/notification-preferences` · PUT                                                               | U    | `users:notification-prefs:write:own`                                                                                  |
-| GET    | `/users/me/onboarding` · POST `/users/me/onboarding/steps/{step}` · POST `/users/me/onboarding/complete` | U    | —                                                                                                                     |
-| GET    | `/users/me/blocks` · POST `/users/{userId}/block` · DELETE                                               | U    | `users:block:*:own`                                                                                                   |
-| POST   | `/users/{userId}/mute` · DELETE · POST `/users/{userId}/restrict` · DELETE                               | U    | `users:mute/restrict:write:own`                                                                                       |
-| GET    | `/users/me/account-status`                                                                               | U    | — (active strikes, expiry dates, appeal state — no hidden score)                                                      |
-| POST   | `/users/me/data/exports` · GET `/users/me/data/exports/{id}`                                             | U    | `users:account:export:own`                                                                                            |
-| POST   | `/users/me/deactivate`                                                                                   | U    | `users:account:deactivate:own`                                                                                        |
-| DELETE | `/users/me`                                                                                              | U    | `users:account:delete:own`                                                                                            |
-| POST   | `/users/me/deletion/cancel`                                                                              | —    | — (deletion token from the verified contact)                                                                          |
-| POST   | `/users/me/contacts/email` · `/phone`                                                                    | U    | `users:contact:change:own`                                                                                            |
-| POST   | `/identity/contacts/discover`                                                                            | U    | `users:discovery:contacts` (hashed contacts only)                                                                     |
-| GET    | `/users/me/audit`                                                                                        | U    | `audit:log:read:own-actions`                                                                                          |
+| Method | Path                                                                       | Auth | Perm                                                                                                                  |
+| ------ | -------------------------------------------------------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------- |
+| GET    | `/users/me`                                                                | U    | `users:account:read:own` — `ProfileView` now carries `canSchedulePosts` (self-reads only; absent on others' profiles) |
+| PATCH  | `/users/me`                                                                | U    | `users:profile:write:own`                                                                                             |
+| PATCH  | `/users/me/profile` — optional `displayName`                               | U    | `users:profile:write:own` — see below                                                                                 |
+| GET    | `/users/handle-available?handle=`                                          | U    | — (rate limited 30/h)                                                                                                 |
+| GET    | `/users/{handle}`                                                          | —    | `users:profile:read:public`                                                                                           |
+| GET    | `/users/{userId}/posts`                                                    | —    | `posts:post:read`                                                                                                     |
+| GET    | `/users/{userId}/media` · `/tagged`                                        | —    | `posts:post:read`                                                                                                     |
+| GET    | `/users/{userId}/followers` · `/following` · `/friends`                    | —    | `users:followerslist:read` etc.                                                                                       |
+| GET    | `/users/{userId}/mutual-friends`                                           | U    | —                                                                                                                     |
+| GET    | `/users/me/privacy` · PUT · PATCH                                          | U    | `users:privacy:read/write:own`                                                                                        |
+| GET    | `/users/me/notification-preferences` · PUT                                 | U    | `users:notification-prefs:write:own`                                                                                  |
+| GET    | `/users/me/onboarding`                                                     | U    | `users:account:read:own`                                                                                              |
+| POST   | `/users/me/onboarding/start` · `/steps/{step}` · `/complete`               | U    | `users:profile:write:own`                                                                                             |
+| GET    | `/users/me/blocks` · POST `/users/{userId}/block` · DELETE                 | U    | `users:block:*:own`                                                                                                   |
+| POST   | `/users/{userId}/mute` · DELETE · POST `/users/{userId}/restrict` · DELETE | U    | `users:mute/restrict:write:own`                                                                                       |
+| GET    | `/users/me/account-status`                                                 | U    | — (active strikes, expiry dates, appeal state — no hidden score)                                                      |
+| POST   | `/users/me/data/exports` · GET `/users/me/data/exports/{id}`               | U    | `users:account:export:own`                                                                                            |
+| POST   | `/users/me/deactivate`                                                     | U    | `users:account:deactivate:own`                                                                                        |
+| DELETE | `/users/me`                                                                | U    | `users:account:delete:own`                                                                                            |
+| POST   | `/users/me/deletion/cancel`                                                | —    | — (deletion token from the verified contact)                                                                          |
+| POST   | `/users/me/contacts/email` · `/phone`                                      | U    | `users:contact:change:own`                                                                                            |
+| POST   | `/identity/contacts/discover`                                              | U    | `users:discovery:contacts` (hashed contacts only)                                                                     |
+| GET    | `/users/me/audit`                                                          | U    | `audit:log:read:own-actions`                                                                                          |
 
 **`PATCH /users/me/profile` — `displayName`.** Optional; absent leaves the name alone, and there is no "clear".
 Stripped, then refused with a `displayName` field error when blank (`BLANK`), longer than
@@ -854,6 +862,15 @@ primary subtag and repeats dropped; `contentLanguages` `UNSUPPORTED` · `TOO_MAN
 `translateAutomatically` (boolean, stored for clients; the server does not translate). Discover
 (`GET /feed/discover`, `rankingVersion` 2) ranks posts whose `language` is one of these higher; nothing is ever
 excluded for its language. Both are in the data export's account record.
+
+**Optional onboarding receipts.** `GET /users/me/onboarding` reads only the caller's guide state, without
+starting it. `POST /users/me/onboarding/start`, `POST /users/me/onboarding/steps/{step}` with
+`{skipped: boolean}`, and `POST /users/me/onboarding/complete` return
+`{state, currentStep, completedSteps, skippedSteps, startedAt, completedAt, newlyCompleted}`.
+States are `NOT_STARTED`, `IN_PROGRESS`, and `COMPLETED`. Stable guide step numbers are 1 and 4–15;
+signup and verification (2–3) remain separate. The guide is optional and not an authorization, consent, or
+verification gate. Explicit finish is idempotent; `newlyCompleted` is true only on the first completion,
+and missing step receipts are not manufactured.
 
 **Own deletion status.** `GET /users/me/deletion-status` uses the existing own-account read permission.
 It returns private, non-cacheable `{state: "NONE"}` or
@@ -992,10 +1009,16 @@ flaky connection must not create two reactions or need an `Idempotency-Key`.
 
 **Who reacted, paged.** `GET /reactions/{type}/{id}/actors/page?type=&cursor=&limit=` (`posts:post:read`) →
 `{items: [{userId, reactionType, reactedAt}], nextCursor, totalCount}`, newest first, keyset on
-`(created_at, actor_id)` with a signed cursor bound to the caller, the target and the `type` filter. `totalCount` is
-filled on the first page only. A new path rather than a flag on `/actors`, so every route keeps a single response
-schema; `GET /reactions/{type}/{id}/actors` still returns the bare id array for existing clients. The gate is
-identical on both: the target's own privacy resolver, with ids hydrated through the profile endpoint's gate.
+`(created_at, actor_id)`. Both this route and the legacy bare-array `GET /reactions/{type}/{id}/actors`
+apply the target gate and the batched profile privacy gate **before** returning actor identities.
+`totalCount` remains null; aggregate totals and type breakdown stay on the reaction-state endpoint.
+The cursor is bound to the caller, target and filter and uses a returned visible actor as its boundary.
+A bounded visibility scan can produce a short or terminal empty page.
+
+**Comment reader visibility.** Thread views, direct reply targets, reaction targets, reporting and translation use
+the same ordinary-reader rules for comment state, bidirectional blocks, safety labels and visible ancestors,
+after the post audience gate. An unreadable target is not found. Privileged post-owner review controls and
+a comment author's own deletion remain separate; held comments visible to their author are not reactable.
 
 #### Post insights — `GET /posts/{postId}/insights`
 
@@ -1184,21 +1207,34 @@ url, expiresAt, createdAt}`. Both assets must be the caller's (`404 MEDIA_NOT_FO
 
 ### 2.7 `/api/v1/messaging`
 
-| Method        | Path                                                                | Perm                                                                                                     |
-| ------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| GET           | `/messaging/conversations?filter=all\|unread\|requests`             | `messaging:conversation:list:own`                                                                        |
-| POST          | `/messaging/conversations`                                          | `messaging:conversation:create` — idempotent for `DIRECT` via `direct_key`                               |
-| GET · PATCH   | `/messaging/conversations/{id}`                                     | `messaging:conversation:read:member` / `group:manage:admin`                                              |
-| GET           | `/messaging/conversations/{id}/messages`                            | `messaging:message:read:member`                                                                          |
-| POST          | `/messaging/conversations/{id}/messages`                            | `messaging:message:send:member`                                                                          |
-| DELETE        | `/messaging/conversations/{id}/messages/{mid}?scope=self\|everyone` | `messaging:message:delete:own/for-self`                                                                  |
-| PUT           | `/messaging/conversations/{id}/messages/{mid}/reactions`            | `messaging:message:send:member`                                                                          |
-| POST          | `/messaging/conversations/{id}/read`                                | `messaging:receipt:write:own`                                                                            |
-| POST          | `/messaging/conversations/{id}/typing`                              | `messaging:typing:write:own` (prefer the WebSocket frame)                                                |
-| POST          | `/messaging/conversations/{id}/leave` · `/mute`                     | `messaging:conversation:leave/mute:member`                                                               |
-| POST · DELETE | `/messaging/conversations/{id}/participants` (`/{userId}`)          | `messaging:group:manage:admin`                                                                           |
-| POST          | `/messaging/requests/{id}/accept` · `/decline` · `/decline-all`     | `messaging:request:manage:own`                                                                           |
-| POST          | `/messaging/conversations/{id}/report`                              | `messaging:conversation:report:member` — the **only** path that can ever expose message content to staff |
+| Method              | Actual path under `/api/v1`                                                       | Permission                                                        |
+| ------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| GET                 | `/conversations?before=&limit=` · `/conversations/unread-count`                   | `messaging:conversation:list:own`                                 |
+| POST                | `/conversations/direct` · `/conversations/group`                                  | `messaging:conversation:create`                                   |
+| GET                 | `/conversations/{id}`                                                             | `messaging:conversation:read:member`                              |
+| PATCH               | `/conversations/{id}`                                                             | `messaging:group:manage:admin`                                    |
+| GET · POST          | `/conversations/{id}/messages`                                                    | `messaging:message:read:member` / `messaging:message:send:member` |
+| PATCH · DELETE      | `/conversations/{id}/messages/{mid}`                                              | `messaging:message:delete:own`                                    |
+| POST                | `/conversations/{id}/messages/{mid}/hide`                                         | `messaging:message:delete:for-self`                               |
+| POST                | `/conversations/{id}/read` · `/messages/{mid}/delivered` (under the conversation) | `messaging:receipt:write:own`                                     |
+| GET · POST · DELETE | `/conversations/{id}/typing`                                                      | read member / `messaging:typing:write:own`                        |
+| POST                | `/conversations/{id}/leave`                                                       | `messaging:conversation:leave:member`                             |
+| PATCH               | `/conversations/{id}/mute` · `/notification-level`                                | `messaging:conversation:mute:member`                              |
+| POST · DELETE       | `/conversations/{id}/members` (`/{memberId}`)                                     | `messaging:group:manage:admin`                                    |
+| GET                 | `/message-requests` · `/message-requests/count`                                   | `messaging:request:manage:own`                                    |
+| POST                | `/message-requests/{requestId}/accept` · `/decline`                               | `messaging:request:manage:own`                                    |
+
+Inbox and message history are bare arrays; use `before` and `limit`, with the last returned row's
+`lastMessageAt` (or `createdAt` when absent) for inbox and `sentAt` for history.
+`/conversations/unread-count` is `{conversations}`; `/message-requests/count` is `{pending}`.
+The incoming request list returns `ConversationView` with nested `request: {requestId, state, incoming}`.
+Accept uses **requestId**, not the conversation ID, returns the conversation with the recipient's accepted
+receipt; decline is silent and returns 204. The request metadata is recipient-only, and the sender does
+not receive the decline state. The inbox may carry incoming pending requests; clients route them to the
+requests surface. Message histories, previews, unread counts and reply targets respect the viewer's
+current join boundary; a per-viewer hidden tail is not rendered. Reply target identifiers are included
+only with an authorized reply preview. A reported message follows the report route in §2.12 and the
+separate audited staff evidence gate, not a staff override of conversation membership.
 
 **Restrict and interaction limits in messaging.** No new route or field. A direct message from an account the
 recipient restricts goes to the recipient's message requests — a request the recipient had accepted is reopened, and
@@ -1213,13 +1249,25 @@ the restrictor's presence channel, including on a subscription made before the r
 
 ### 2.8 `/api/v1/notifications`
 
-| Method        | Path                                                                |
-| ------------- | ------------------------------------------------------------------- |
-| GET           | `/notifications?category=all\|mentions\|requests\|security&cursor=` |
-| GET           | `/notifications/unread-count`                                       |
-| POST          | `/notifications/read` (bulk by id) · `/notifications/read-all`      |
-| POST          | `/notifications/{id}/open` (CTR analytics)                          |
-| POST · DELETE | `/notifications/device-tokens` (`/{token}`)                         |
+| Method    | Actual path                               | Response / purpose              |
+| --------- | ----------------------------------------- | ------------------------------- |
+| GET       | `/notifications?tab=&before=&limit=`      | Legacy bare array               |
+| GET       | `/notifications/page?tab=&cursor=&limit=` | `Page<NotificationView>`        |
+| GET       | `/notifications/unread-count`             | `{unread}`                      |
+| POST      | `/notifications/{notificationId}/read`    | 204; mark owned row read/opened |
+| POST      | `/notifications/read-all`                 | `{marked}`                      |
+| GET       | `/notifications/groups/{groupId}`         | Recipient-scoped group detail   |
+| GET · PUT | `/notifications/devices`                  | Own device tokens               |
+| POST      | `/notifications/devices/unregister`       | Own token removal               |
+
+Omit `tab` for all; accepted tab values are `MENTIONS`, `REQUESTS`, `SECURITY`.
+`REQUESTS` covers friend/follow requests and community invites/join requests. The paged endpoint
+uses a signed recipient- and tab-bound timestamp/ID cursor and bounded privacy filtering.
+The tray, unread aggregate, and mark-all exclude blocked actors in both directions; actorless
+notifications remain eligible. Unread and mark-all require an exact current block snapshot
+(bounded at 500 distinct peers); if it is unavailable or exceeds that bound, they return
+`DEPENDENCY_UNAVAILABLE`, not an inaccurate number or a bulk mutation. This is not a limit on blocking.
+Individual notification reads remain available.
 
 `DATA_REQUEST_READY` is written when a data export finishes (target `DATA_REQUEST`, opens `/settings/account`). It
 queues no generic activity email: `users` sends the dedicated `users.export-ready` mail from the same
@@ -1255,7 +1303,9 @@ never suppressed.
 
 Filters and paging (V1065). All filters narrow the index candidate set only; every candidate still passes the
 same privacy/block/searchability gate as an unfiltered search. Invalid values are `400 VALIDATION_FAILED` with the
-parameter as the field.
+parameter as the field. The search index supplies candidates, not authoritative disclosure facts:
+current post/profile facts are rechecked before projecting hits, and stale indexed body or identity/bio data that
+no longer matches the live records is withheld.
 
 - `GET /search/posts` and `GET /search/videos`: `q`, `limit`, `cursor`, `since`, `until` (a `YYYY-MM-DD` UTC day —
   `until` inclusive of that day — or an ISO-8601 instant; `until` must be after `since`), `hasMedia=true|false`
@@ -1276,6 +1326,9 @@ parameter as the field.
   never returned. Each event passes `EventGate` (host audience, blocks, community read rule, invite list), so
   community and invite-only events appear only to viewers entitled to them. `q` under 2 characters returns an
   empty page. Returns `Page<EventView>`; cursor bound to caller, query and `upcoming`.
+  Event discovery, search and host/co-host attendee roster continuations use only visible returned rows.
+  Search retains its millisecond/ID ordering and discovery/roster retain full timestamp precision; legacy
+  numeric timestamp cursors are accepted. Bounded filtering can yield a short or terminal empty page.
 
 ### 2.10 `/api/v1/communities`, `/pages`, `/events`
 
@@ -1307,6 +1360,12 @@ parameter as the field.
 | GET · POST                  | `/events/{id}/discussion` (`Page<PostView>`, newest first)                                                                                                                                                                                                                                                                                                                                                                           | — / `posts:post:create`                             |
 | DELETE                      | `/events/{id}/discussion/{postId}`                                                                                                                                                                                                                                                                                                                                                                                                   | `events:event:update:host`                          |
 
+- Community member rosters and moderator join-request queues filter blocks and unresolved visibility before
+  projecting identities; cursors use returned visible rows and full timestamp precision. Their aggregate counts
+  remain contextual totals, not counts of rows visible to this caller. Explicit private profile settings alone
+  do not suppress the minimal membership/application identity in that authorized context. Known suspended,
+  deactivated or banned members remain manageable by moderators under the existing authority rules; unresolved
+  or failed reachability decisions are refused. Applicant own pending requests remain readable by the applicant.
 - Moderation log paging: `GET /communities/{id}/moderation-log?limit=&before=&beforeId=` stays a bare array,
   newest first; `before` (the last entry's `createdAt`) and `beforeId` (its `id`) are sent together for the next
   page, and either alone reads the first page. A full page means there may be more. Actions include
@@ -1466,6 +1525,12 @@ list every highlight once. Highlights and poll votes are in the account export a
 | GET · POST | `/moderation/appeals` (`/{id}/decision`)                                           | `appeals:appeal:*`                                                          |
 | GET · PUT  | `/moderation/policy`                                                               | `moderation:policy:write`                                                   |
 | POST       | `/moderation/wellbeing/opt-outs`                                                   | `moderation:wellbeing:optout:own`                                           |
+
+**Independent appeal queue.** `GET /moderation/appeals?limit=` requires `appeals:appeal:read:any` and is audited.
+Rows carry `canAssign`, `canDecide` and nullable `originalDecision` context
+(`{caseId, action, policyRule, durationSeconds}`). Reviewers cannot assign or decide their own or their own
+original decision; severe decisions require the severe-appeal permission. Only a reviewer eligible to decide
+receives the original decision context. Assignment and decision routes still recheck authorization on write.
 
 #### Staff browse, lookup and intake (implemented)
 
@@ -1687,9 +1752,13 @@ need `admin:incident:write` (`OPERATIONS_ADMIN`, `ADMIN`, `SUPER_ADMIN`) and are
 | ←         | `RECEIPT`       | `{ "t":"RECEIPT", "ch":"...", "d":{ messageId, userId, state } }`             |
 | ↔        | `TYPING`        | `{ "t":"TYPING", "ch":"...", "d":{ userId } }`                                |
 | ←         | `PRESENCE`      | `{ "t":"PRESENCE", "ch":"presence:...", "d":{ online, lastSeenAt? } }`        |
-| ←         | `NOTIFICATION`  | `{ "t":"NOTIFICATION", "d":{ id, category, unreadCount } }`                   |
+| ←         | `NOTIFICATION`  | `{ "t":"NOTIFICATION", "d":{ id, category, unreadCount? } }`                  |
 | ↔        | `PING` / `PONG` | Keepalive, 30 s                                                               |
 | ←         | `ERROR`         | `{ "t":"ERROR", "code":"...", "message":"..." }`                              |
+
+Notification realtime receipts are rechecked against the current recipient-owned row and block gate. The
+optional `unreadCount` field is omitted when an exact badge cannot be calculated; clients must not treat its
+absence as zero.
 
 Close codes: `4401` unauthenticated or token revoked · `4403` subscription not permitted ·
 `4429` frame-rate exceeded, and also the per-account and per-address connection caps, because a
