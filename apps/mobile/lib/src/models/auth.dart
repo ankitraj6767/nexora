@@ -126,17 +126,35 @@ class PhoneStatus {
 
 /// One Google or Apple identity linked to this account.
 class ConnectedAccount {
-  const ConnectedAccount({required this.provider, this.email, this.linkedAt});
+  const ConnectedAccount({required this.provider, this.email, this.linkedAt, this.linkedAtReceipt});
 
   /// `GOOGLE` | `APPLE`.
   final String provider;
   final String? email;
   final DateTime? linkedAt;
 
+  /// Original server timestamp, kept verbatim (including sub-microsecond
+  /// precision) for a conditional disconnect of exactly this linkage.
+  final String? linkedAtReceipt;
+
+  static final _linkedInstant = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+
+  static String? exactLinkedAt(Object? raw) {
+    if (raw is! String || _linkedInstant.matchAsPrefix(raw)?.end != raw.length) return null;
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null || !parsed.isUtc ||
+        parsed.toIso8601String().substring(0, 19) != raw.substring(0, 19)) {
+      return null;
+    }
+    return raw;
+  }
+
+
   factory ConnectedAccount.fromJson(Map<String, dynamic> json) => ConnectedAccount(
         provider: json['provider'] as String? ?? '',
         email: json['email'] as String?,
-        linkedAt: DateTime.tryParse(json['linkedAt'] as String? ?? ''),
+        linkedAt: DateTime.tryParse(exactLinkedAt(json['linkedAt']) ?? ''),
+        linkedAtReceipt: exactLinkedAt(json['linkedAt']),
       );
 }
 

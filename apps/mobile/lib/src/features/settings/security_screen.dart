@@ -736,7 +736,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
               ),
               trailing: linked != null
                   ? TextButton(
-                      onPressed: () => _unlink(provider, accounts),
+                      onPressed: linked.linkedAtReceipt == null ? null : () => _unlink(provider, accounts),
                       style: TextButton.styleFrom(foregroundColor: colors.danger),
                       child: Text(l10n.securityScreenDisconnect),
                     )
@@ -792,6 +792,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
         !identical(_connected, accounts)) {
       return;
     }
+    final linkedAt = accounts.linked(provider)?.linkedAtReceipt;
+    if (linkedAt == null) return;
     final l10n = L10n.of(context);
     final name = _providerNames[provider] ?? provider;
     String? password;
@@ -812,17 +814,28 @@ class _SecurityScreenState extends State<SecurityScreen> {
       );
       if (!ok) return;
     }
-    if (!mounted || !scope.current) return;
+    if (!mounted || !scope.current || !identical(_connected, accounts)) return;
     try {
       final done = await withStepUp(context, () async {
-        await NexoraScope.of(context).account.unlink(provider.toLowerCase(), currentPassword: password);
+        if (!mounted || !scope.current || !identical(_connected, accounts)) return false;
+        await scope.services.account.unlink(provider.toLowerCase(), expectedLinkedAt: linkedAt,
+            currentPassword: password);
         return true;
       });
       if (done != true || !scope.current || !mounted) return;
       await _load();
-      if (mounted && scope.current) showMessage(context, l10n.securityScreenProviderDisconnected(name));
+      if (mounted && scope.current && _connected?.linked(provider) == null && _connected != null) {
+        showMessage(context, l10n.securityScreenProviderDisconnected(name));
+      }
     } catch (error) {
-      if (mounted && scope.current) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
+      if (!mounted || !scope.current) return;
+      // A conflicting or otherwise unconfirmed receipt must be reviewed
+      // from a fresh own status, never replayed against a replacement link.
+      if (error is ApiException && (error.status == 409 || error.code == 'UNCONFIRMED')) {
+        await _load();
+        if (!mounted || !scope.current) return;
+      }
+      showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
     }
   }
 
@@ -837,7 +850,6 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final scope = SensitiveActionScope(_totpServices);
     if (!scope.current) return null;
     final l10n = L10n.of(context);
-    final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
       builder: (context) => ScopedSensitiveContent(
@@ -845,33 +857,10 @@ class _SecurityScreenState extends State<SecurityScreen> {
         retired: AlertDialog(actions: [
           TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
         ]),
-        child: AlertDialog(
-        title: Text(title),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(message, style: const TextStyle(fontSize: 13, height: 1.4)),
-            const SizedBox(height: Space.x12),
-            TextField(
-              controller: controller,
-              obscureText: true,
-              autofocus: true,
-              autofillHints: const [AutofillHints.password],
-              decoration: InputDecoration(labelText: l10n.securityScreenCurrentPassword),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
-          TextButton(
-            onPressed: () { if (scope.current) Navigator.of(context).pop(controller.text); },
-            child: Text(confirmLabel),
-          ),
-        ],
-        ),
+        child: _SecurityPasswordDialog(scope: scope, title: title,
+            message: message, confirmLabel: confirmLabel),
       ),
     );
-    controller.dispose();
     return !scope.current || password == null || password.isEmpty ? null : password;
   }
 
@@ -1350,6 +1339,62 @@ class _PhoneSheetState extends State<_PhoneSheet> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Owns its controller until the dialog's outgoing animation actually
+/// unmounts it. Retiring the scope removes this subtree and its secret.
+class _SecurityPasswordDialog extends StatefulWidget {
+  const _SecurityPasswordDialog({
+    required this.scope, required this.title, required this.message,
+    required this.confirmLabel,
+  });
+
+  final SensitiveActionScope scope;
+  final String title;
+  final String message;
+  final String confirmLabel;
+
+  @override
+  State<_SecurityPasswordDialog> createState() => _SecurityPasswordDialogState();
+}
+
+class _SecurityPasswordDialogState extends State<_SecurityPasswordDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(widget.message, style: const TextStyle(fontSize: 13, height: 1.4)),
+          const SizedBox(height: Space.x12),
+          TextField(
+            controller: _controller, obscureText: true, autofocus: true,
+            autofillHints: const [AutofillHints.password],
+            decoration: InputDecoration(labelText: l10n.securityScreenCurrentPassword),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
+        TextButton(
+          onPressed: () {
+            if (widget.scope.current) Navigator.of(context).pop(_controller.text);
+          },
+          child: Text(widget.confirmLabel),
+        ),
+      ],
     );
   }
 }

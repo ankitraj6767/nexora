@@ -244,6 +244,15 @@ class NexoraApiClient {
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
 
+  /// One authenticated POST requiring an exact empty 204 response.
+  Future<bool> postExactSessionNoContent(String path, {Object? body}) async {
+    final epoch = _credentialEpoch;
+    if (!hasSession) return false;
+    await _send('POST', path, body: body, expectedStatus: 204,
+        retrying: true, exactSession: true, requireEmptySuccess: true);
+    return hasSession && epoch == _credentialEpoch;
+  }
+
   /// One private DELETE with an exact no-content receipt, without redirect or auth replay.
   Future<bool> deleteExactSessionNoContent(String path) async {
     final epoch = _credentialEpoch;
@@ -475,6 +484,7 @@ class NexoraApiClient {
     void Function(Map<String, String> headers)? onErrorHeaders,
     void Function(Map<String, String> headers)? onHeaders,
     PostResponseObservation? observation,
+    bool requireEmptySuccess = false,
   }) async {
     final uri = Uri.parse('${Environment.apiBaseUrl}$path');
     final observedEpoch = observation == null ? null : _credentialEpoch;
@@ -573,6 +583,12 @@ class NexoraApiClient {
           code: 'UNCONFIRMED',
           message: 'Request outcome could not be confirmed.',
         );
+      }
+      if (requireEmptySuccess && (response.bodyBytes.isNotEmpty ||
+          response.headers.containsKey('content-range') ||
+          (response.headers['content-length'] != null && response.headers['content-length'] != '0'))) {
+        throw ApiException(status: response.statusCode, code: 'UNCONFIRMED',
+            message: 'Request outcome could not be confirmed.');
       }
       onHeaders?.call(response.headers);
       if (response.statusCode == 204 || response.body.isEmpty) return null;

@@ -419,6 +419,13 @@ class AccountService {
         !const ['password', 'step-up'].contains(json['confirmWith'])) {
       throw _sensitiveUnconfirmed();
     }
+    final connected = <String>{};
+    for (final row in json['connected'] as List) {
+      if (row is! Map<String,dynamic> || !const ['GOOGLE', 'APPLE'].contains(row['provider']) ||
+          !connected.add(row['provider'] as String) || (row['email'] != null && row['email'] is! String)) {
+        throw _sensitiveUnconfirmed();
+      }
+    }
     return ConnectedAccounts.fromJson(json);
   }
 
@@ -436,10 +443,21 @@ class AccountService {
       _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/link',
           body: {'idToken': idToken, 'nonce': nonce});
 
-  Future<void> unlink(String provider, {String? currentPassword}) =>
-      _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/unlink', body: {
+  Future<void> unlink(String provider, {required String expectedLinkedAt, String? currentPassword}) async {
+    if (!const ['google', 'apple'].contains(provider) ||
+        ConnectedAccount.exactLinkedAt(expectedLinkedAt) == null) {
+      throw _sensitiveUnconfirmed();
+    }
+    if (!await _api.postExactSessionNoContent(
+      '/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/unlink',
+      body: {
+        'expectedLinkedAt': expectedLinkedAt,
         if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
-      });
+      },
+    )) {
+      throw _sensitiveUnconfirmed();
+    }
+  }
 
   // ----------------------------------------------------------------- privacy
 
