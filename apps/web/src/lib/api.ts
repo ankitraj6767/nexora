@@ -1,11 +1,5 @@
-import {
-  getAccessToken,
-  getRefreshToken,
-  setSession,
-  clearSession,
-  toSessionTokens,
-} from './session';
-import type { TokenResponse } from './types';
+import { getAccessToken, getRefreshToken, setSession, clearSession } from './session';
+import { readRefreshOutcome } from './refresh-outcome';
 import { cookies, headers as requestHeaders } from 'next/headers';
 import { DEVICE_COOKIE, edgeHeadersFrom } from './edge-core';
 
@@ -146,7 +140,8 @@ interface RequestOptions {
  * result. This path remains for Server Actions, where a 401 can occur after middleware has already
  * passed the request through.
  */
-const refreshInFlight = new Map<string, Promise<boolean>>();
+type SessionRefreshResult = 'refreshed' | 'revoked' | 'unavailable' | 'missing';
+const refreshInFlight = new Map<string, Promise<SessionRefreshResult>>();
 
 /**
  * 401s that are about what the user typed, not about the session: a wrong or expired one-time code, a wrong
@@ -164,10 +159,10 @@ async function isCredentialRejection(response: Response): Promise<boolean> {
   }
 }
 
-async function refreshSession(): Promise<boolean> {
+async function refreshSession(): Promise<SessionRefreshResult> {
   const refreshToken = await getRefreshToken();
   if (!refreshToken) {
-    return false;
+    return 'missing';
   }
 
   const existing = refreshInFlight.get(refreshToken);
@@ -175,7 +170,7 @@ async function refreshSession(): Promise<boolean> {
     return existing;
   }
 
-  const attempt = (async (): Promise<boolean> => {
+  const attempt = (async (): Promise<SessionRefreshResult> => {
     try {
       const response = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
         method: 'POST',
@@ -186,33 +181,23 @@ async function refreshSession(): Promise<boolean> {
         },
         body: JSON.stringify({ refreshToken }),
         cache: 'no-store',
+        redirect: 'error',
       });
+      const outcome = await readRefreshOutcome(response);
 
-      if (!response.ok) {
-        // The refresh token is spent, expired, or its family was revoked. Clearing locally is
-        // the honest response: there is nothing left to authenticate with.
+      if (outcome.kind === 'revoked') {
+        // The server has explicitly refused the refresh credential.
         await clearSession();
-        return false;
+        return 'revoked';
       }
+      if (outcome.kind === 'unavailable') return 'unavailable';
 
-      // Narrowed rather than asserted. `POST /auth/refresh` returns the flat envelope, but that is a
-      // fact about the server, and asserting it with `as` is how the login response came to be typed
-      // wrongly in the first place.
-      const tokens = toSessionTokens((await response.json()) as TokenResponse);
-      if (!tokens) {
-        return false;
-      }
-
-      // The rotation only counts if it was persisted. During a Server Component render Next.js
-      // refuses cookie writes, and reporting success there would be a lie with teeth: the server
-      // has already rotated the family, so the retry would reuse a token the server now treats as
-      // replayed. Reporting failure lets the caller surface a 401 and the user re-authenticate once,
-      // instead of every subsequent request failing against a spent token.
-      return await setSession(tokens);
+      // A rotation only counts if cookies were persisted. Do not retry the original protected
+      // call on a server-component render that could not store the replacement credential.
+      return (await setSession(outcome.tokens)) ? 'refreshed' : 'unavailable';
     } catch {
-      // A network failure is not a revoked session, so the cookies are left alone — the next
-      // request may well succeed, and clearing here would sign users out during a blip.
-      return false;
+      // A transport failure is not evidence the session was revoked.
+      return 'unavailable';
     } finally {
       refreshInFlight.delete(refreshToken);
     }
@@ -301,8 +286,23 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     !(await isCredentialRejection(response))
   ) {
     // The access token is short-lived, so a 401 mid-session is expected rather than exceptional.
-    if (await refreshSession()) {
+    const refreshed = await refreshSession();
+    if (refreshed === 'refreshed') {
       return api<T>(path, { ...options, noRetry: true });
+    }
+    if (refreshed === 'unavailable') {
+      // getViewer interprets 401 as a dead session and routes through cookie-clearing sign-out.
+      // Preserve the retryable failure instead of reporting the original (expired access) 401.
+      throw new ApiError(
+        503,
+        {
+          error: {
+            code: 'DEPENDENCY_UNAVAILABLE',
+            message: 'Could not refresh your session. Try again.',
+          },
+        },
+        'Could not refresh your session. Try again.',
+      );
     }
   }
 
