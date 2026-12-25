@@ -3371,6 +3371,13 @@
       "confirm": "Confirm change"
     },
     "passkeys": {
+      "ownerStale": "Your account or sign-in session has changed. Reload security settings before continuing.",
+      "beginUnconfirmed": "We could not confirm that the passkey request started. Reload before trying again.",
+      "saveUnconfirmed": "We could not confirm whether your passkey was saved. Reload and check your registered passkeys before trying again.",
+      "removeUnconfirmed": "We could not confirm whether the passkey was removed. Reload and check the list before trying again.",
+      "reload": "Reload security settings",
+      "removeConsequence": "Removing this passkey takes away that way of signing in to your account.",
+      "confirmRemove": "Confirm removal",
       "heading": "Passkeys",
       "startError": "We could not start adding a passkey.",
       "saveError": "That passkey could not be saved.",

@@ -5,7 +5,7 @@ import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { clearSession } from '@/lib/session';
 import type { ActionResult } from '../../actions';
-import type { AssertionOptionsJSON, RegistrationOptionsJSON } from '@/lib/webauthn-client';
+import type { AssertionOptionsJSON } from '@/lib/webauthn-client';
 
 /**
  * Security settings, as Server Actions: password, second factors, passkeys, email, sessions.
@@ -233,50 +233,6 @@ export async function regenerateRecoveryCodes(): Promise<ActionResult & { codes?
       return failure(error, unconfirmed);
     }
     return { ok: false, error: unconfirmed };
-  }
-}
-
-// ------------------------------------------------------------------ passkeys
-
-export async function beginPasskeyEnrolment(): Promise<
-  ActionResult & { options?: RegistrationOptionsJSON }
-> {
-  try {
-    const options = await api<RegistrationOptionsJSON>(
-      '/api/v1/auth/webauthn/registration/options',
-      { method: 'POST' },
-    );
-    return { ok: true, options };
-  } catch (error) {
-    return failure(error, 'We could not start adding a passkey.');
-  }
-}
-
-export async function finishPasskeyEnrolment(
-  response: string,
-  label: string,
-): Promise<ActionResult> {
-  try {
-    await api<unknown>('/api/v1/auth/webauthn/registration', {
-      method: 'POST',
-      body: { response, label: label.trim().slice(0, 120) || undefined },
-    });
-    revalidatePath(PATH);
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'That passkey could not be saved.');
-  }
-}
-
-export async function removePasskey(credentialId: string): Promise<ActionResult> {
-  try {
-    await api<void>(`/api/v1/auth/webauthn/credentials/${encodeURIComponent(credentialId)}`, {
-      method: 'DELETE',
-    });
-    revalidatePath(PATH);
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'We could not remove that passkey.');
   }
 }
 

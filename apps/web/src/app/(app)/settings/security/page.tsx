@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import { PasswordPanel } from './PasswordPanel';
 import { TotpPanel } from './TotpPanel';
 import { PasskeysPanel } from './PasskeysPanel';
+import { currentPasskeyBinding } from './passkey-session';
 import { EmailPanel } from './EmailPanel';
 import { PhonePanel } from './PhonePanel';
 import { ConnectedAccountsPanel } from './ConnectedAccountsPanel';
@@ -63,6 +64,10 @@ async function SecurityPanels({
   }
 
   const { mfa, factors, passkeys, phone, connected } = settings;
+  const passkeyBinding =
+    viewer?.kind === 'signed-in' && typeof viewer.me.userId === 'string'
+      ? await currentPasskeyBinding(viewer.me.userId)
+      : null;
   return (
     <>
       <TotpPanel
@@ -70,9 +75,18 @@ async function SecurityPanels({
         recoveryCodesRemaining={mfa.recoveryCodesRemaining}
         factors={factors}
       />
-      {passkeys.kind === 'ready' ? (
-        <PasskeysPanel passkeys={passkeys.value} factors={factors} />
-      ) : passkeys.kind === 'unavailable' ? (
+      {passkeys.kind === 'ready' &&
+      viewer?.kind === 'signed-in' &&
+      typeof viewer.me.userId === 'string' &&
+      passkeyBinding ? (
+        <PasskeysPanel
+          key={passkeyBinding}
+          userId={viewer.me.userId}
+          binding={passkeyBinding}
+          passkeys={passkeys.value}
+          factors={factors}
+        />
+      ) : passkeys.kind === 'unavailable' || passkeys.kind === 'ready' ? (
         <Unavailable
           title={t('security.passkeys.heading')}
           description={sectionError}

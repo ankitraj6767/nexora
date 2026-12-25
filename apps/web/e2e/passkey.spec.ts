@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import {
   createVerifiedAccount,
+  signIn,
   clearRateLimits,
   API_URL,
   type TestAccount,
@@ -22,10 +23,10 @@ import {
  * verification is wrong, this test fails.
  *
  * <h2>What this test is not</h2>
- * It is not a test of the web app's UI. `apps/web` has no passkey screen, and this file does not
- * pretend otherwise: the page is used purely as a same-origin host for `navigator.credentials`,
+ * Most tests here exercise the API directly and use the page as a same-origin host for
+ * `navigator.credentials`; the security-settings test exercises the actual web UI,
  * because a ceremony is bound to an origin and `http://localhost:3100` is one of the origins the API
- * is configured to accept. The HTTP calls are made from the test process rather than from the page,
+ * is configured to accept. The API-only HTTP calls are made from the test process rather than from the page,
  * which keeps CORS out of it entirely — the browser does the cryptography, Node does the transport.
  *
  * <h2>The assertion that matters</h2>
@@ -288,6 +289,29 @@ async function getAssertion(page: Page, options: AssertionOptions): Promise<stri
 // ---------------------------------------------------------------- tests
 
 test.describe('WebAuthn ceremony', () => {
+  test('security settings add and remove a passkey with a synthetic virtual authenticator', async ({
+    page,
+  }) => {
+    const account = await createVerifiedAccount('pkui');
+    await signIn(page, account);
+    await page.goto('/settings/security');
+    await addVirtualAuthenticator(page);
+    const section = page.getByRole('region', { name: 'Passkeys' });
+    const name = section.getByLabel(/^Name/);
+    const label = 'Synthetic virtual authenticator';
+    await name.fill(label);
+    await section.getByRole('button', { name: 'Add a passkey' }).click();
+    await expect(section.getByRole('status')).toContainText('Passkey added.');
+    await expect(section.getByText(label, { exact: true })).toBeVisible();
+    await section.getByRole('button', { name: `Remove ${label}` }).click();
+    await expect(
+      section.getByText('Removing this passkey takes away that way of signing in to your account.'),
+    ).toBeVisible();
+    await section.getByRole('button', { name: 'Confirm removal' }).click();
+    await expect(section.getByRole('status')).toContainText('Passkey removed.');
+    await expect(section.getByText(label, { exact: true })).toHaveCount(0);
+  });
+
   test('enrols a passkey and signs in with it, putting webauthn into amr', async ({ page }) => {
     const deviceId = `pk-${Date.now()}`;
     const account = await createVerifiedAccount('pk');
