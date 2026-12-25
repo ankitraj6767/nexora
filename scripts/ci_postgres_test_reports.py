@@ -56,6 +56,7 @@ REQUIRED = {
     "com.nexora.notifications.infrastructure.NotificationGroupOrphanDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationUnreadBadgeDbTest": 2,
     "com.nexora.pages.domain.PageVerificationConcurrencyDbTest": 1,
+    "com.nexora.posts.domain.BookmarkPreserveDbTest": 2,
     "com.nexora.posts.domain.CommunityHeldDecisionDbTest": 1,
     "com.nexora.posts.domain.ScheduledCaptionReceiptDbTest": 1,
     "com.nexora.posts.infrastructure.DuplicateClusterStoreDbTest": 3,
