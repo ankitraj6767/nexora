@@ -90,11 +90,25 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
                               Limit limit);
 
     /**
+     * Serializes case creation for one canonical target even when no case row exists yet. A row lock
+     * cannot lock absence. Call this in the same transaction, before checking for duplicate reports or
+     * finding/creating the open case. Both user reports and staff-raised cases use this exact namespace.
+     *
+     * <p>The keyed transaction-scoped lock releases automatically on commit/rollback. A hash collision
+     * can only serialize unrelated targets, never make their lookup or case identities equal.
+     */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:moderation-case-target:v1:', :targetType, ':',
+                                        CAST(:targetId AS text)), 0))
+            """, nativeQuery = true)
+    int lockTargetCase(@Param("targetType") String targetType, @Param("targetId") UUID targetId);
+
+    /**
      * An existing open case for the same target, so reports join rather than multiply.
      *
-     * <p>Locked, because two reports arriving simultaneously would otherwise both find nothing and both create
-     * a case — producing exactly the duplicate this method exists to prevent, and only under the concurrency
-     * that makes it likely.
+     * <p>The caller acquires {@link #lockTargetCase} first to serialize the missing-row case. The row lock
+     * below then protects a present case's owner, status and triage state against claim/decision writes.
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""

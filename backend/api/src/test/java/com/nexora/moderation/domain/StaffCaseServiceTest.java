@@ -101,6 +101,9 @@ class StaffCaseServiceTest {
             StaffCaseService.Opened opened = service.open(moderator(), command("SPAM", null));
 
             assertThat(opened.created()).isTrue();
+            var targetLockOrder = Mockito.inOrder(cases);
+            targetLockOrder.verify(cases).lockTargetCase("POST", POST_ID);
+            targetLockOrder.verify(cases).findOpenForTarget("POST", POST_ID);
             ArgumentCaptor<CaseEntity> saved = ArgumentCaptor.forClass(CaseEntity.class);
             verify(cases).saveAndFlush(saved.capture());
             CaseEntity created = saved.getValue();

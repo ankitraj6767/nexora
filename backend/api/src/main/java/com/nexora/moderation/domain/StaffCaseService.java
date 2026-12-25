@@ -113,7 +113,10 @@ public class StaffCaseService {
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         Instant now = clock.instant();
 
-        Optional<CaseEntity> existing = cases.findOpenForTarget(type, target.id());
+        // Same resolved target namespace as ReportService, including aliases such as USER/PROFILE.
+        // A first staff case and a first user report must converge even when no case exists yet.
+        cases.lockTargetCase(target.type(), target.id());
+        Optional<CaseEntity> existing = cases.findOpenForTarget(target.type(), target.id());
         if (existing.isPresent()) {
             return joinExisting(actor, existing.get(), reason, note, now);
         }
@@ -131,7 +134,7 @@ public class StaffCaseService {
                 reasonPolicy,
                 CaseEntity.SourceType.STAFF_RAISED,
                 target.ownerId(),
-                type,
+                target.type(),
                 target.id(),
                 reasonPolicy.severity() >= 5 ? "SENIOR_MODERATOR" : "MODERATOR",
                 policy.version(),

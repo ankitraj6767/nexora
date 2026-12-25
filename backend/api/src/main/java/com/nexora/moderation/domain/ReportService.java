@@ -142,6 +142,10 @@ public class ReportService {
                     "You can delete your own content instead of reporting it.");
         }
 
+        // First serialize the canonical target, including the case where no row has been created yet.
+        // The duplicate check must also happen after this lock so a simultaneous same-reporter retry
+        // sees the first committed report instead of becoming a uniqueness violation/500.
+        cases.lockTargetCase(target.type(), target.id());
         Optional<ReportEntity> existing = reports.findByReporterAndTarget(
                 reporter.userId(), target.type(), target.id());
         if (existing.isPresent()) {
