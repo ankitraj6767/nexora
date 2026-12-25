@@ -86,6 +86,7 @@ def count_attribute(suite, name):
 def verify(reports, selected):
     actual = dict.fromkeys(selected, 0)
     seen = set()
+    case_ids = set()
     for path in sorted(reports.glob("TEST-*.xml")):
         require(path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_XML_BYTES,
                 "missing, unsafe or oversized Surefire report")
@@ -101,7 +102,12 @@ def verify(reports, selected):
         cases = suite.findall("testcase")
         require(len(cases) == count, "Surefire report does not account for every test case")
         for case in cases:
-            require(owner(case.get("classname", ""), selected) == selected_class
+            classname, case_name = case.get("classname", ""), case.get("name", "")
+            identity = (classname, case_name)
+            require(bool(case_name.strip()) and identity not in case_ids,
+                    "duplicate or unnamed PostgreSQL testcase")
+            case_ids.add(identity)
+            require(owner(classname, selected) == selected_class
                     and all(case.find(kind) is None for kind in ("skipped", "failure", "error")),
                     "unexpected or nonpassing PostgreSQL testcase")
         actual[selected_class] += count

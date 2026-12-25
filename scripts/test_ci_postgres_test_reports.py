@@ -75,8 +75,24 @@ class PostgresEvidenceTests(unittest.TestCase):
                 with self.assertRaises(EvidenceError):
                     verify(self.directory, {CLASS: 1})
 
+    def test_duplicate_or_unnamed_testcases_fail_even_when_counts_match(self):
+        duplicate = f'<testcase classname="{CLASS}" name="same"/>'
+        for content, count in (
+            (duplicate + duplicate, 2),
+            (f'<testcase classname="{CLASS}"/>', 1),
+            (f'<testcase classname="{CLASS}" name=" "/>', 1),
+        ):
+            with self.subTest(content=content):
+                self.xml("one", report(CLASS, tests=count, body=content))
+                with self.assertRaises(EvidenceError):
+                    verify(self.directory, {CLASS: count})
+        self.xml("one", report(CLASS, body=duplicate))
+        self.xml("two", report(CLASS + "$Nested", body=duplicate))
+        with self.assertRaises(EvidenceError):
+            verify(self.directory, {CLASS: 2})
+
     def test_case_cannot_be_attributed_to_wrong_class(self):
-        self.xml("wrong-case", report(CLASS, body=f'<testcase classname="{OTHER}"/>'))
+        self.xml("wrong-case", report(CLASS, body=f'<testcase classname="{OTHER}" name="case0"/>'))
         with self.assertRaises(EvidenceError):
             verify(self.directory, {CLASS: 1, OTHER: 1})
 
