@@ -91,6 +91,36 @@ public interface MessageRepository extends JpaRepository<MessageEntity, MessageE
                                          @Param("before") Instant before,
                                          Limit limit);
 
+    /** Visible message history, ahead of pagination. The partition-local hidden lookup is exact. */
+    @Query(value = """
+            SELECT m.* FROM messaging_message m
+             WHERE m.conversation_id = :conversationId AND m.created_at >= :joinedAt
+               AND NOT EXISTS (SELECT 1 FROM messaging_message_hidden h
+                                WHERE h.conversation_id = m.conversation_id
+                                  AND h.message_id = m.id AND h.user_id = :viewerId)
+             ORDER BY m.created_at DESC, m.id DESC LIMIT :pageLimit
+            """, nativeQuery = true)
+    List<MessageEntity> findVisibleHistoryFirst(@Param("conversationId") UUID conversationId,
+                                                @Param("viewerId") UUID viewerId,
+                                                @Param("joinedAt") Instant joinedAt,
+                                                @Param("pageLimit") int pageLimit);
+
+    @Query(value = """
+            SELECT m.* FROM messaging_message m
+             WHERE m.conversation_id = :conversationId AND m.created_at >= :joinedAt
+               AND (m.created_at, m.id) < (:before, :beforeId)
+               AND NOT EXISTS (SELECT 1 FROM messaging_message_hidden h
+                                WHERE h.conversation_id = m.conversation_id
+                                  AND h.message_id = m.id AND h.user_id = :viewerId)
+             ORDER BY m.created_at DESC, m.id DESC LIMIT :pageLimit
+            """, nativeQuery = true)
+    List<MessageEntity> findVisibleHistoryAfter(@Param("conversationId") UUID conversationId,
+                                                @Param("viewerId") UUID viewerId,
+                                                @Param("joinedAt") Instant joinedAt,
+                                                @Param("before") Instant before,
+                                                @Param("beforeId") UUID beforeId,
+                                                @Param("pageLimit") int pageLimit);
+
     /** Dispatches on the cursor so callers do not repeat the branch. */
     default List<MessageEntity> findHistory(UUID conversationId, Instant joinedAt, Instant before,
                                             Limit limit) {

@@ -79,6 +79,16 @@ public class MessageController {
         return messages.history(CurrentPrincipal.require(), conversationId, before, limit);
     }
 
+    /** Stable history pagination; the existing timestamp array endpoint remains supported. */
+    @GetMapping("/conversations/{conversationId}/messages/page")
+    @RequiresPermission(Permission.MESSAGING_MESSAGE_READ_MEMBER)
+    public com.nexora.platform.pagination.Page<MessageView> historyPage(
+            @PathVariable UUID conversationId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "30") int limit) {
+        return messages.historyPage(CurrentPrincipal.require(), conversationId, cursor, limit);
+    }
+
     // ------------------------------------------------------------------ write
 
     @PostMapping("/conversations/{conversationId}/messages")

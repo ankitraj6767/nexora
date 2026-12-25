@@ -855,6 +855,42 @@ public class MessageService {
         return projector.projectMessages(actor, conversationId, visible, hiddenIds);
     }
 
+    private static final String HISTORY_ENDPOINT = "messaging.history";
+
+    /**
+     * Cursor-based counterpart to the legacy timestamp history, with exact hidden exclusion
+     * and an independent last-mile membership and visibility check.
+     */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<MessageView> historyPage(NexoraPrincipal actor,
+            UUID conversationId, String encodedCursor, int limit) {
+        ParticipantEntity self = membership.require(actor, conversationId);
+        int capped = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        Instant joinedAt = self.getJoinedAt();
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(conversationId, joinedAt);
+        var after = cursors.decode(encodedCursor, actor.userId(), HISTORY_ENDPOINT, filter);
+        List<MessageEntity> fetched = after.isEmpty()
+                ? messages.findVisibleHistoryFirst(conversationId, actor.userId(), joinedAt, capped + 1)
+                : messages.findVisibleHistoryAfter(conversationId, actor.userId(), joinedAt,
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), capped + 1);
+        boolean more = fetched.size() > capped;
+        List<MessageEntity> rows = more ? fetched.subList(0, capped) : fetched;
+        // The exact hidden check also covers nested replies. It does not need the legacy bounded hidden scan.
+        List<MessageView> items = projector.projectMessages(actor, conversationId, rows, Set.of());
+        if (!items.stream().map(MessageView::id).toList().equals(rows.stream().map(MessageEntity::getId).toList())) {
+            // Do not encode an unprojected row or assert end-of-history on an inconsistent read.
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        String next = null;
+        if (more) {
+            MessageEntity last = rows.getLast();
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getCreatedAt().toString(),
+                    last.getId(), actor.userId(), HISTORY_ENDPOINT, filter, clock.instant()));
+        }
+        return com.nexora.platform.pagination.Page.of(items, next);
+    }
+
     /**
      * One message, as a specific caller may see it.
      *

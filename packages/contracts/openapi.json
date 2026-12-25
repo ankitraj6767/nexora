@@ -18236,6 +18236,55 @@
         ]
       }
     },
+    "/api/v1/conversations/{conversationId}/messages/page": {
+      "get": {
+        "operationId": "historyPage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversationId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageMessageView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "message-controller"
+        ]
+      }
+    },
     "/api/v1/conversations/{conversationId}/messages/{messageId}": {
       "delete": {
         "operationId": "deleteForEveryone",
