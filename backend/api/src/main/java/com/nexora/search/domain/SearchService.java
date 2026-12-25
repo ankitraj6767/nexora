@@ -7,6 +7,7 @@ import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
+import com.nexora.posts.api.PostAccess;
 import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacyLevel;
@@ -106,6 +107,7 @@ public class SearchService {
     private final AccountDirectory accounts;
     private final SocialGraph socialGraph;
     private final com.nexora.moderation.api.ContentSafety contentSafety;
+    private final PostAccess posts;
     private final RateLimiter rateLimiter;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
@@ -133,12 +135,13 @@ public class SearchService {
                          AccountDirectory accounts,
                          SocialGraph socialGraph,
                          com.nexora.moderation.api.ContentSafety contentSafety,
+                         PostAccess posts,
                          RateLimiter rateLimiter,
                          Clock clock,
                          NexoraProperties properties,
                          SignedCursor cursors) {
         this(documents, recentQueries, queryLog, trending, privacy, evaluator, accounts, socialGraph, contentSafety,
-                rateLimiter, clock, properties, cursors, null, null, null);
+                posts, rateLimiter, clock, properties, cursors, null, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -151,6 +154,7 @@ public class SearchService {
                          AccountDirectory accounts,
                          SocialGraph socialGraph,
                          com.nexora.moderation.api.ContentSafety contentSafety,
+                         PostAccess posts,
                          RateLimiter rateLimiter,
                          Clock clock,
                          NexoraProperties properties,
@@ -175,6 +179,7 @@ public class SearchService {
         this.accounts = accounts;
         this.socialGraph = socialGraph;
         this.contentSafety = contentSafety;
+        this.posts = posts;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
         this.limits = properties.limits();
@@ -699,14 +704,10 @@ public class SearchService {
     }
 
     /**
-     * Applies the content gate to post candidates.
-     *
-     * <p>Reuses {@link VisibilityEvaluator#evaluateContent} with {@code customMember = false}. That denies
-     * rather than allows, so a {@code CUSTOM}-audience post is never returned by search even to somebody on
-     * its list. Under-inclusive and safe, and stated rather than hidden: resolving custom membership would
-     * mean a per-post lookup into {@code posts}' own table from this module, which the boundary rules
-     * forbid — and a {@code CUSTOM} post is by definition addressed to specific people rather than offered
-     * for discovery.
+     * Applies the content gate to the current facts of post candidates. A stale document may still
+     * describe a now-private, deleted, archived, container-scoped or page-authored post, or match
+     * words removed by an edit. Resolve the bounded candidate page from the owning module first.
+     * Candidate order and the cursor remain index-based; stale rows are simply withheld.
      */
     private List<SearchResults.Hit> gatePosts(NexoraPrincipal viewer,
                                               List<SearchDocumentEntity> candidates,
@@ -716,9 +717,22 @@ public class SearchService {
             return List.of();
         }
 
-        Set<UUID> authorIds = candidates.stream()
-                .map(SearchDocumentEntity::getOwnerId)
-                .filter(java.util.Objects::nonNull)
+        Map<UUID, PostAccess.SearchCandidate> live = posts.currentSearchCandidates(
+                candidates.stream().map(SearchDocumentEntity::getEntityId).toList());
+        // Body equality also prevents a removed phrase from remaining discoverable by a stale index
+        // match even if the replacement body is still public. Fail closed when the source row is absent.
+        List<SearchDocumentEntity> current = candidates.stream().filter(document -> {
+            PostAccess.SearchCandidate source = live.get(document.getEntityId());
+            return source != null && document.getEntityId().equals(source.postId())
+                    && source.authorId() != null && source.authorId().equals(document.getOwnerId())
+                    && java.util.Objects.equals(source.body(), document.getBody());
+        }).toList();
+        if (current.isEmpty()) {
+            return List.of();
+        }
+
+        Set<UUID> authorIds = current.stream()
+                .map(document -> live.get(document.getEntityId()).authorId())
                 .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
 
         Map<UUID, AccountDirectory.Account> authors = accounts.findAllById(authorIds).stream()
@@ -733,26 +747,27 @@ public class SearchService {
         // candidate set, not an authorization decision" property applied to moderation rather than to privacy.
         Map<UUID, com.nexora.moderation.api.ContentSafety.Label> labels = contentSafety.labelsFor(
                 com.nexora.moderation.api.ContentSafety.ContentType.POST,
-                candidates.stream().map(SearchDocumentEntity::getEntityId).toList());
+                current.stream().map(SearchDocumentEntity::getEntityId).toList());
 
         // Off the principal, so this gate cannot disagree with the post, story or comment gate about the same
         // viewer. Null for an anonymous searcher, which withholds any geo-restricted result.
         String viewerCountry =
                 viewer == null || viewer.isAnonymous() ? null : viewer.countryCode();
 
-        List<SearchResults.Hit> hits = new ArrayList<>(Math.min(wanted, candidates.size()));
-        for (SearchDocumentEntity document : candidates) {
+        List<SearchResults.Hit> hits = new ArrayList<>(Math.min(wanted, current.size()));
+        for (SearchDocumentEntity document : current) {
             if (hits.size() >= wanted) {
                 break;
             }
 
-            UUID authorId = document.getOwnerId();
+            PostAccess.SearchCandidate source = live.get(document.getEntityId());
+            UUID authorId = source.authorId();
             AccountDirectory.Account author = authors.get(authorId);
             if (author == null) {
                 continue;
             }
 
-            com.nexora.privacy.api.Audience audience = parseAudience(document.getAudience());
+            com.nexora.privacy.api.Audience audience = parseAudience(source.audience());
             if (audience == null) {
                 continue;
             }
@@ -785,7 +800,7 @@ public class SearchService {
                     document.getEntityId(),
                     author.handle(),
                     null,
-                    snippet(document.getBody()),
+                    snippet(source.body()),
                     List.of(term),
                     false,
                     (long) document.getPopularity(),

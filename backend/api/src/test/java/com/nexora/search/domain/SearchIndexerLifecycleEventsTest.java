@@ -123,6 +123,36 @@ class SearchIndexerLifecycleEventsTest {
     }
 
     @Test
+    @DisplayName("page operators and event discussions cannot be indexed as ordinary account posts")
+    void constrainedAuthorOrContainerRemovesOldDocument() {
+        when(posts.searchSnapshot(POST)).thenReturn(Optional.of(new PostAccess.PostSearchSnapshot(
+                POST, USER, "fixture event discussion", "PUBLIC", null, "en", List.of(), 0, NOW,
+                null, UUID.randomUUID(), null, true)));
+        indexer.indexPost(POST, null);
+        when(posts.searchSnapshot(POST)).thenReturn(Optional.of(new PostAccess.PostSearchSnapshot(
+                POST, USER, "fixture page", "PUBLIC", null, "en", List.of(), 0, NOW,
+                null, null, UUID.randomUUID(), true)));
+        indexer.indexPost(POST, null);
+
+        verify(documents, Mockito.times(2)).remove(POST_TYPE, POST);
+        verify(documents, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("a friends-only post remains indexed without populating public hashtag autocomplete")
+    void nonPublicPostDoesNotPublishHashtagDocument() {
+        when(posts.searchSnapshot(POST)).thenReturn(Optional.of(new PostAccess.PostSearchSnapshot(
+                POST, USER, "fixture friends note", "FRIENDS", null, "en", List.of("fixture-private-tag"),
+                0, NOW, null)));
+        indexer.indexPost(POST, null);
+
+        var stored = org.mockito.ArgumentCaptor.forClass(SearchDocumentEntity.class);
+        verify(documents).save(stored.capture());
+        assertThat(stored.getValue().getEntityType()).isEqualTo(SearchDocumentEntity.EntityType.POST);
+        verify(documents, never()).find("HASHTAG", SearchIndexer.hashtagId("fixture-private-tag"));
+    }
+
+    @Test
     @DisplayName("EnforcementApplied removes a post only for a CONTENT_REMOVAL")
     void enforcementRemoval() {
         deliver(enforcement("CONTENT_LABEL_SENSITIVE", "POST"));

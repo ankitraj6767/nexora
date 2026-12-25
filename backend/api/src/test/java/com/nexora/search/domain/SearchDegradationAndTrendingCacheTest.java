@@ -12,6 +12,7 @@ import com.nexora.platform.pagination.SignedCursor;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.HashtagInsights;
+import com.nexora.posts.api.PostAccess;
 import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacyLevel;
@@ -80,7 +81,7 @@ class SearchDegradationAndTrendingCacheTest {
     private SearchService service(CachePort cache) {
         return new SearchService(documents, Mockito.mock(RecentQueryRepository.class),
                 Mockito.mock(QueryLogRepository.class), trending, privacy, evaluator, accounts, socialGraph,
-                Mockito.mock(ContentSafety.class), Mockito.mock(RateLimiter.class), CLOCK,
+                Mockito.mock(ContentSafety.class), Mockito.mock(PostAccess.class), Mockito.mock(RateLimiter.class), CLOCK,
                 PropertiesFixture.defaults(), Mockito.mock(SignedCursor.class), health, cache, transactions);
     }
 

@@ -3,6 +3,8 @@ package com.nexora.posts.api;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.domain.PostEntity;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -62,6 +64,31 @@ public interface PostAccess {
      *         transient failure
      */
     Optional<PostSearchSnapshot> searchSnapshot(UUID postId);
+
+    /**
+     * Current global-search candidate facts, for the index's bounded candidate page. A candidate
+     * absent from this map is not globally searchable now. This is not authorization: the caller
+     * must still apply the viewer's live relationships, account settings and safety labels.
+     *
+     * <p>Never use the indexed audience or indexed body as proof of current eligibility. An edit,
+     * archive, deletion or audience change can precede its asynchronous index update.
+     */
+    Map<UUID, SearchCandidate> currentSearchCandidates(Collection<UUID> postIds);
+
+    /** Global discovery currently covers only ordinary account-authored PUBLIC/FOLLOWERS/FRIENDS posts. */
+    static boolean globalSearchScope(String audience, UUID communityId, UUID eventId, UUID authorPageId,
+                                     boolean published) {
+        return published && communityId == null && eventId == null && authorPageId == null
+                && ("PUBLIC".equals(audience) || "FOLLOWERS".equals(audience) || "FRIENDS".equals(audience));
+    }
+
+    /** Live body and audience are deliberately not carried in a search event or trusted from its index. */
+    record SearchCandidate(UUID postId, UUID authorId, String body, String audience) {
+        @Override
+        public String toString() {
+            return "SearchCandidate[postId=%s, audience=%s]".formatted(postId, audience);
+        }
+    }
 
     /**
      * The post's current engagement counts, read <b>without</b> a privacy gate.
@@ -130,8 +157,23 @@ public interface PostAccess {
             java.util.List<String> hashtags,
             int engagement,
             java.time.Instant createdAt,
-            String mediaKind
+            String mediaKind,
+            UUID eventId,
+            UUID authorPageId,
+            boolean published
     ) {
+        /** Retains the original constructor for ordinary published snapshots used by existing callers. */
+        public PostSearchSnapshot(UUID postId, UUID authorId, String body, String audience,
+                                  UUID communityId, String language, java.util.List<String> hashtags,
+                                  int engagement, java.time.Instant createdAt, String mediaKind) {
+            this(postId, authorId, body, audience, communityId, language, hashtags, engagement, createdAt,
+                    mediaKind, null, null, true);
+        }
+
+        public boolean globallySearchable() {
+            return globalSearchScope(audience, communityId, eventId, authorPageId, published);
+        }
+
         /** Never prints the body: it is user content and this can reach a log line. */
         @Override
         public String toString() {

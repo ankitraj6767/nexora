@@ -7,6 +7,8 @@ import com.nexora.posts.infrastructure.PostRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -120,7 +122,28 @@ public class PostAccessService implements PostAccess {
                         .toList(),
                 post.getReactionCount() + post.getCommentCount(),
                 post.getCreatedAt(),
-                mediaKindOf(post)));
+                mediaKindOf(post),
+                post.getEventId(),
+                post.getAuthorPageId(),
+                post.isPublished()));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, SearchCandidate> currentSearchCandidates(Collection<UUID> postIds) {
+        if (postIds == null || postIds.isEmpty()) {
+            return Map.of();
+        }
+        // One authoritative posts read per bounded index page. Never index a page's operator as its
+        // author, and never admit event/community, pending/scheduled, archived or deleted content to
+        // global discovery merely because a stale document describes it as public.
+        return posts.findAllLiveByIdIn(postIds).stream()
+                .filter(post -> !post.isDeleted() && !post.isArchived()
+                        && PostAccess.globalSearchScope(post.getAudience().name(), post.getCommunityId(),
+                                post.getEventId(), post.getAuthorPageId(), post.isPublished()))
+                .collect(java.util.stream.Collectors.toUnmodifiableMap(PostEntity::getId,
+                        post -> new SearchCandidate(post.getId(), post.getAuthorId(), post.getBody(),
+                                post.getAudience().name())));
     }
 
     /**

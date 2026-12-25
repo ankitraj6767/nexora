@@ -363,6 +363,113 @@ hits_contain "$POST_FRIENDS" && bad "  anonymous sees a FRIENDS post" \
                              || ok "  anonymous does not see the FRIENDS post"
 echo
 
+# --- stale search projection ------------------------------------------------
+#
+# Direct, scoped SQL simulates the gap before an outbox consumer re-indexes a post.
+# This exercises the live gate while its exact old index document still exists.
+# Never run this on local/shared databases.
+strict_post_presence() {
+  python3 -c "
+import json,sys
+try:
+    d=json.load(sys.stdin)
+    hits=d['results']
+    if not isinstance(hits,list) or not all(isinstance(x,dict) and isinstance(x.get('id'),str) for x in hits):
+        raise ValueError
+    print('yes' if any(x['id']==sys.argv[1] for x in hits) else 'no')
+except (ValueError,TypeError,KeyError): print('invalid')" "$POST_PUBLIC" < /tmp/nexora-search-body.json
+}
+
+stale_index_count() {
+  nexora_psql_raw -v ON_ERROR_STOP=1 -tAq -c "SELECT count(*) FROM search_document
+     WHERE entity_type='POST' AND entity_id='$POST_PUBLIC' AND owner_id='$ID_A'
+       AND audience='PUBLIC' AND body='A public note about $POST_TOKEN indexing.'" |
+    tr -d '[:space:]'
+}
+
+change_fixture_post() {
+  # Only the already verified synthetic fixture row can be modified. Both SQL fragments at
+  # each call site are constants or include the validated, generated ASCII token below.
+  local changes="$1" old_state="$2" changed
+  changed="$(nexora_psql_raw -v ON_ERROR_STOP=1 -tAq -c "
+    WITH changed AS (
+      UPDATE posts_post SET $changes
+      WHERE id='$POST_PUBLIC' AND author_id='$ID_A' AND state='PUBLISHED'
+        AND author_page_id IS NULL AND community_id IS NULL AND ($old_state)
+      RETURNING id
+    ) SELECT count(*) FROM changed" | tr -d '[:space:]')"
+  [[ "$changed" == 1 ]]
+}
+
+stale_search() {
+  local viewer="$1" expected="$2" label="$3" response
+  response="$(request GET "/api/v1/search/posts?q=$POST_TOKEN" '' "$viewer")"
+  check "$label HTTP status" 200 "$response"
+  check "$label" "$expected" "$(strict_post_presence)"
+  check "$label still reads stale index" 1 "$(stale_index_count)"
+}
+
+run_stale_fixture() {
+  # GitHub Actions' ordinary verify job is disposable and uses these exact synthetic services.
+  if [[ "$BASE" != http://localhost:8080 || "$NEXORA_PG_MODE" != direct ||
+        "$NEXORA_PG_HOST" != localhost || "$NEXORA_PG_PORT" != 5432 ||
+        "$NEXORA_PG_DB" != nexora || "$NEXORA_PG_USER" != nexora ||
+        "$NEXORA_PG_PASSWORD" != nexora_ci_only ]]; then
+    bad "refused stale-index SQL outside the disposable CI fixture"
+    return
+  fi
+  if [[ ! "$POST_PUBLIC" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ||
+        ! "$ID_A" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ||
+        ! "$POST_TOKEN" =~ ^pstqzqxwv[0-9]+$ ]]; then
+    bad "refused stale-index SQL without exact synthetic fixture identity"
+    return
+  fi
+  if [[ "$(stale_index_count)" != 1 ]]; then
+    bad "expected the fixture's exact PUBLIC index document before SQL mutation"
+    return
+  fi
+
+  echo "stale search projection"
+  stale_search "$TOKEN_C" yes "baseline public hit reaches unrelated viewer"
+  local original="audience='PUBLIC' AND body='A public note about $POST_TOKEN indexing.' AND deleted_at IS NULL"
+  local edited="audience='PUBLIC' AND body='An edited fixture without the old search token.' AND deleted_at IS NULL"
+  local private="audience='PRIVATE' AND body='A public note about $POST_TOKEN indexing.' AND deleted_at IS NULL"
+
+  if ! change_fixture_post "body='An edited fixture without the old search token.'" "$original"; then
+    bad "could not change the fixture body alone"
+    return
+  fi
+  stale_search "$TOKEN_C" no "edited-away text is not returned from stale search"
+  stale_search "" no "edited-away text is not returned to an anonymous viewer"
+
+  if ! change_fixture_post "body='A public note about $POST_TOKEN indexing.', audience='PRIVATE'" "$edited"; then
+    bad "could not model the changed live PRIVATE audience"
+    return
+  fi
+  stale_search "$TOKEN_C" no "live PRIVATE audience defeats stale PUBLIC search"
+  stale_search "$TOKEN_B" no "even a friend cannot find the live PRIVATE post"
+  stale_search "" no "anonymous cannot find the live PRIVATE post"
+
+  if ! change_fixture_post "audience='PUBLIC', deleted_at=now()" "$private"; then
+    bad "could not model the soft-deleted fixture"
+    return
+  fi
+  stale_search "$TOKEN_C" no "soft-deleted live post defeats stale PUBLIC search"
+  stale_search "" no "anonymous cannot find the soft-deleted live post"
+
+  if ! change_fixture_post "deleted_at=NULL" "audience='PUBLIC' AND body='A public note about $POST_TOKEN indexing.' AND deleted_at IS NOT NULL"; then
+    bad "could not restore the exact disposable fixture"
+    return
+  fi
+  stale_search "$TOKEN_C" yes "unchanged public index hit returns after fixture restore"
+  echo
+}
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  run_stale_fixture
+else
+  echo "stale index SQL fixture: skipped outside disposable GitHub Actions verification"
+fi
+
 # --- hashtags -------------------------------------------------------------
 
 echo "hashtags"
@@ -419,14 +526,17 @@ echo
 # --- recent searches ------------------------------------------------------
 
 echo "recent searches"
-request GET "/api/v1/search/users?q=$TOKEN" '' "$TOKEN_B" >/dev/null
+# A term only B submits provides a positive cross-account isolation witness.
+HISTORY_ONLY="historyq${SUFFIX}"
+code="$(request GET "/api/v1/search/users?q=$HISTORY_ONLY" '' "$TOKEN_B")"
+check "B submits the private history witness" 200 "$code" "$(body)"
 code="$(request GET /api/v1/search/recent '' "$TOKEN_B")"
 check "own recent searches readable" 200 "$code" "$(body)"
 python3 -c "
 import json,sys
 d=json.load(sys.stdin)
-sys.exit(0 if any(r['query']=='$TOKEN' for r in d) else 1)" < /tmp/nexora-search-body.json \
-  && ok "  the query was recorded" || bad "  the query was not recorded"
+sys.exit(0 if any(r['query']==sys.argv[1] for r in d) else 1)" "$HISTORY_ONLY" < /tmp/nexora-search-body.json \
+  && ok "  B's exclusive query was recorded" || bad "  the query was not recorded"
 
 # Autocomplete must not pollute the history: it fires per keystroke.
 request GET "/api/v1/search/users/suggest?q=srch${TOKEN}" '' "$TOKEN_B" >/dev/null
@@ -444,8 +554,10 @@ check "another account's history is its own" 200 "$code" "$(body)"
 python3 -c "
 import json,sys
 d=json.load(sys.stdin)
-sys.exit(0 if not any(r['query']=='$TOKEN' and False for r in d) else 1)" \
-  < /tmp/nexora-search-body.json && ok "  histories are per-account" || bad "  history leaked"
+queries=[r['query'] for r in d]
+sys.exit(0 if sys.argv[1] in queries and sys.argv[2] not in queries else 1)" "$TOKEN" "$HISTORY_ONLY" \
+  < /tmp/nexora-search-body.json \
+  && ok "  C sees own query but not B's exclusive query" || bad "  history leaked or C's own query was missing"
 
 code="$(request DELETE /api/v1/search/recent '' "$TOKEN_B")"
 check "history can be cleared" 204 "$code" "$(body)"
