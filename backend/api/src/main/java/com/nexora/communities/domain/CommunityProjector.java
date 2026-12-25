@@ -294,6 +294,17 @@ public class CommunityProjector {
 
     @Transactional(readOnly = true)
     public List<CommunityAnnouncementView> projectAnnouncements(List<AnnouncementEntity> rows) {
+        return projectAnnouncements(rows, false);
+    }
+
+    /** Ordinary reader projection also withholds an author who disappeared after the reader gate. */
+    @Transactional(readOnly = true)
+    public List<CommunityAnnouncementView> projectReadableAnnouncements(List<AnnouncementEntity> rows) {
+        return projectAnnouncements(rows, true);
+    }
+
+    private List<CommunityAnnouncementView> projectAnnouncements(List<AnnouncementEntity> rows,
+                                                                 boolean requireReadableAuthor) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -303,6 +314,9 @@ public class CommunityProjector {
         List<CommunityAnnouncementView> views = new ArrayList<>(rows.size());
         for (AnnouncementEntity row : rows) {
             AccountDirectory.Account author = byId.get(row.getCreatedBy());
+            if (requireReadableAuthor && !CommunityReaderPage.renderAccount(author, false)) {
+                continue;
+            }
             views.add(new CommunityAnnouncementView(
                     row.getId(),
                     row.getCommunityId(),

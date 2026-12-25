@@ -9,7 +9,6 @@ import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
-import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -190,17 +189,13 @@ public class CommunityContentService {
         resolved.requireContentAccess();
 
         int size = Math.min(limit == null || limit <= 0 ? 20 : limit, AnnouncementEntity.MAX_PER_COMMUNITY);
-        List<AnnouncementEntity> rows = announcements.findForCommunity(communityId, null, null, Limit.of(size));
-        if (actor != null && !actor.isAnonymous() && !rows.isEmpty()) {
-            java.util.Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(actor,
-                    rows.stream().map(AnnouncementEntity::getCreatedBy).toList());
-            rows = rows.stream().filter(row -> {
-                PrivacyDecision decision = decisions.get(row.getCreatedBy());
-                return decision == null || decision.isAllowed()
-                        || decision.rule() != PrivacyDecision.Rule.BLOCK;
-            }).toList();
-        }
-        return projector.projectAnnouncements(rows);
+        // The collection is capped at twenty by construction. Apply the ordinary reader gate before taking
+        // the requested page, so hidden announcements cannot crowd all readable notices out of a short list.
+        List<AnnouncementEntity> rows = announcements.findForCommunity(communityId, null, null,
+                Limit.of(AnnouncementEntity.MAX_PER_COMMUNITY));
+        List<AnnouncementEntity> visible = CommunityReaderPage.contextualRows(actor, rows, false,
+                AnnouncementEntity::getCreatedBy, privacy);
+        return projector.projectReadableAnnouncements(visible).stream().limit(size).toList();
     }
 
     /**
