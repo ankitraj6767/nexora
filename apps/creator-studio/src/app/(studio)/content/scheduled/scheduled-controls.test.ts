@@ -252,18 +252,24 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
     },
   ).outputText;
   const exports = {} as { ScheduledPostCard: Card };
-  let receipt: ScheduledMutationReceipt | null = null;
+  const hooks: unknown[] = [];
+  let hookAt = 0;
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
-      useState: () => [
-        receipt,
-        (value: ScheduledMutationReceipt) => {
-          receipt = value;
-        },
-      ],
+      useState: (initial: unknown) => {
+        const slot = hookAt++;
+        if (!(slot in hooks)) hooks[slot] = initial;
+        return [
+          hooks[slot],
+          (value: unknown) => {
+            hooks[slot] = value;
+          },
+        ];
+      },
     },
     './ScheduledPostControls': { ScheduledPostControls: 'fixture-controls' },
+    './ScheduledCaptionEditor': { ScheduledCaptionEditor: 'fixture-caption' },
   };
   const compile = compileFunction(js, ['exports', 'require']) as (
     output: typeof exports,
@@ -273,8 +279,9 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
     if (!(name in dependencies)) throw new Error(`Unexpected dependency: ${name}`);
     return dependencies[name];
   });
-  const render = () =>
-    elements(
+  const render = () => {
+    hookAt = 0;
+    return elements(
       exports.ScheduledPostCard({
         postId: POST,
         body: 'Synthetic body',
@@ -282,6 +289,7 @@ it('updates the real scheduled card locally from the exact move/publish receipt 
         scheduledFor: BEFORE,
       }),
     );
+  };
   const current = render();
   expect(current.find(({ type }) => type === 'time')?.props.dateTime).toBe(BEFORE);
   const moved = '2040-12-13T12:00:00.000Z';

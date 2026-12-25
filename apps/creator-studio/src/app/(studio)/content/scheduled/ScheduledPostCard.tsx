@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import type { ScheduledMutationReceipt } from './scheduled-receipt';
 import { ScheduledPostControls } from './ScheduledPostControls';
+import { ScheduledCaptionEditor } from './ScheduledCaptionEditor';
 
 const AUDIENCE_LABEL: Record<string, string> = {
   PUBLIC: 'Public',
@@ -31,6 +32,8 @@ export function ScheduledPostCard({
   audience: string;
   scheduledFor?: string;
 }) {
+  const [caption, setCaption] = useState(body);
+  const [editing, setEditing] = useState(false);
   const [receipt, setReceipt] = useState<ScheduledMutationReceipt | null>(null);
   const published = receipt?.state === 'PUBLISHED';
   const currentTime = receipt?.state === 'SCHEDULED' ? receipt.scheduledFor : scheduledFor;
@@ -49,10 +52,21 @@ export function ScheduledPostCard({
         <span>{AUDIENCE_LABEL[currentAudience] ?? currentAudience}</span>
       </div>
       <p className="mb-12 whitespace-pre-wrap break-words text-base text-text">
-        {body || <span className="text-text-subtle">(media post, no caption)</span>}
+        {caption || <span className="text-text-subtle">(media post, no caption)</span>}
       </p>
-      {currentTime ? (
-        <ScheduledPostControls postId={postId} scheduledFor={currentTime} onReceipt={setReceipt} />
+      {editing && !published ? (
+        <ScheduledCaptionEditor
+          postId={postId}
+          onSaved={setCaption}
+          onClose={() => setEditing(false)}
+        />
+      ) : currentTime ? (
+        <ScheduledPostControls
+          postId={postId}
+          scheduledFor={currentTime}
+          onReceipt={setReceipt}
+          onEditCaption={() => setEditing(true)}
+        />
       ) : null}
     </li>
   );

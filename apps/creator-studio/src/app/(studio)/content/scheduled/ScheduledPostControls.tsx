@@ -28,10 +28,12 @@ export function ScheduledPostControls({
   postId,
   scheduledFor,
   onReceipt,
+  onEditCaption,
 }: {
   postId: string;
   scheduledFor: string;
   onReceipt?: (receipt: ScheduledMutationReceipt) => void;
+  onEditCaption?: () => void;
 }) {
   const id = useId();
   const [when, setWhen] = useState(() => toLocalInput(new Date(scheduledFor)));
@@ -243,6 +245,21 @@ export function ScheduledPostControls({
 
       {confirming === null ? (
         <div className="flex flex-wrap gap-8">
+          {onEditCaption ? (
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={pending}
+              onClick={() => {
+                if (!writeGate.current) {
+                  writeGate.current = true;
+                  onEditCaption();
+                }
+              }}
+            >
+              Edit caption
+            </button>
+          ) : null}
           <button
             type="button"
             className="nx-btn-primary"
