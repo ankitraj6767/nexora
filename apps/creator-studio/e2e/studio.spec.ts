@@ -179,10 +179,17 @@ test.describe('sections', () => {
     await page.getByLabel('Hold comments containing').fill('Spoiler\nspoiler\nBuy Now');
     await page.getByRole('button', { name: 'Save comment settings' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+    await expect(page.getByLabel('Hold comments containing')).toHaveValue('spoiler\nbuy now');
+    const current = await call('/api/v1/comments/controls', { token: creator.accessToken });
+    expect(current.status).toBe(200);
+    expect(current.json).toMatchObject({
+      whoCanComment: 'FOLLOWERS',
+      blockedKeywords: ['spoiler', 'buy now'],
+    });
 
     await page.reload();
     await expect(page.getByLabel('Who can comment')).toHaveValue('FOLLOWERS');
-    await expect(page.getByLabel('Hold comments containing')).toHaveValue(/spoiler/);
+    await expect(page.getByLabel('Hold comments containing')).toHaveValue('spoiler\nbuy now');
   });
 
   test('library, profile and monetization render from real data', async ({ page }) => {

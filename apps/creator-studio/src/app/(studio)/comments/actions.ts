@@ -1,10 +1,15 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import { formString } from '@/lib/form';
+import { formString, formStringRaw } from '@/lib/form';
 import { isUuid } from '../content/post-receipt';
-import type { CommentControls, PrivacyLevel } from '@/lib/types';
+import type { CommentControls } from '@/lib/types';
+import {
+  exactControls,
+  normalizedKeywords,
+  privacyLevel,
+  sameControls,
+} from './comment-settings-receipt';
 
 /**
  * Comment moderation from the studio: approve, hide, pin, delete, restrict — each a thin call to the existing
@@ -17,14 +22,6 @@ export interface ModerationState {
   done?: string;
   check?: true;
 }
-const LEVELS: readonly PrivacyLevel[] = [
-  'EVERYONE',
-  'FOLLOWERS',
-  'FRIENDS',
-  'FRIENDS_OF_FRIENDS',
-  'CLOSE_FRIENDS',
-  'NO_ONE',
-];
 const uncertain: ModerationState = {
   error:
     'The requested change could not be confirmed. Refresh to check the current state before trying again.',
@@ -142,39 +139,57 @@ export async function unrestrictAccount(
 export interface ControlsState {
   error?: string;
   saved?: CommentControls;
+  check?: true;
 }
-
-/**
- * `PATCH /comments/controls`. The keyword list replaces the stored one whole, one keyword per line; the server
- * lower-cases, de-duplicates and caps it, and its answer is what the form shows afterwards.
- */
 export async function updateCommentControls(
   _previous: ControlsState,
   formData: FormData,
 ): Promise<ControlsState> {
-  const who = formString(formData, 'whoCanComment');
-  const hold = formString(formData, 'holdForReviewFrom');
-  if (
-    !(LEVELS as readonly string[]).includes(who) ||
-    !(LEVELS as readonly string[]).includes(hold)
-  ) {
+  const who = formString(formData, 'whoCanComment'),
+    hold = formString(formData, 'holdForReviewFrom');
+  if (!privacyLevel(who) || !privacyLevel(hold))
     return { error: 'Choose an option for both settings.' };
+  if (typeof formData.get('blockedKeywords') !== 'string') {
+    return { error: 'The keyword list is missing. No settings were changed.' };
   }
-  const blockedKeywords = formString(formData, 'blockedKeywords')
-    .split('\n')
-    .map((keyword) => keyword.trim())
-    .filter((keyword) => keyword.length > 0);
+  const blockedKeywords = normalizedKeywords(formStringRaw(formData, 'blockedKeywords'));
+  if (blockedKeywords.length > 100)
+    return { error: 'Keep at most 100 distinct keywords. No settings were changed.' };
+  const requested = { whoCanComment: who, holdForReviewFrom: hold, blockedKeywords };
   try {
-    const saved = await api<CommentControls>('/api/v1/comments/controls', {
+    const raw = await api<unknown>('/api/v1/comments/controls', {
       method: 'PATCH',
-      body: { whoCanComment: who, holdForReviewFrom: hold, blockedKeywords },
+      body: requested,
+      expectedStatus: 200,
     });
-    revalidatePath('/comments');
-    return { saved };
+    const saved = exactControls(raw);
+    if (saved && sameControls(saved, requested)) return { saved };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    )
       return { error: error.readable };
-    }
-    return { error: 'We could not save your comment settings. Try again.' };
   }
+  return {
+    error: 'The settings change could not be confirmed. Check current settings before retrying.',
+    check: true,
+  };
+}
+export async function readCommentControls(): Promise<ControlsState> {
+  try {
+    const saved = exactControls(
+      await api<unknown>('/api/v1/comments/controls', {
+        method: 'GET',
+        expectedStatus: 200,
+        cache: 'no-store',
+      }),
+    );
+    if (saved) return { saved };
+  } catch {
+    /* preserve draft rather than treating failure as default settings */
+  }
+  return { error: 'Current settings could not be confirmed. Check again before retrying.' };
 }
