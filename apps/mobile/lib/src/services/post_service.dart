@@ -285,28 +285,80 @@ class PostService {
   Future<CursorPage<Post>> scheduled({String? cursor, int limit = 20}) =>
       _page('/api/v1/posts/scheduled', cursor: cursor, limit: limit);
 
-  /// Moves a scheduled post. The same bounds as scheduling: at least five minutes, at most 90 days ahead.
-  Future<Post> reschedule(String postId, DateTime scheduledFor) async {
-    final json = await _api.patch(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
-      body: {'scheduledFor': scheduledFor.toUtc().toIso8601String()},
-    );
-    return Post.fromJson(json as Map<String, dynamic>);
+  static bool _wholeScheduledJson(Map<String, String> headers) {
+    final type = headers['content-type'];
+    return !headers.containsKey('content-range') && type != null &&
+        !type.contains(',') && type.split(';').first.trim().toLowerCase() == 'application/json';
   }
 
-  /// Publishes a scheduled post now; it then behaves exactly as if it had been posted at this moment.
-  Future<Post> publishNow(String postId) async {
-    final json = await _api.post(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}/publish-now',
-    );
-    return Post.fromJson(json as Map<String, dynamic>);
-  }
-
-  /// Cancels only a still-scheduled post. Never fall back to the ordinary delete route.
-  Future<void> cancelScheduled(String postId) => _api.delete(
-    '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
-    expectedStatus: 204,
+  static ApiException _unconfirmedSchedule() => ApiException(
+    status: 0, code: 'SCHEDULED_MUTATION_UNCONFIRMED',
+    message: 'The scheduled post change could not be confirmed.',
   );
+
+  static Post _scheduledMutationReceipt(Object? raw, bool complete, String id,
+      String owner, {DateTime? scheduledFor}) {
+    if (!complete || raw is! Map<String, dynamic> ||
+        raw['id'] != id || raw['authorId'] != owner || raw['isOwn'] != true ||
+        raw['pendingApproval'] != false || raw['archivedAt'] != null) {
+      throw _unconfirmedSchedule();
+    }
+    final time = raw['scheduledFor'];
+    if (scheduledFor == null) {
+      if (raw['state'] != 'PUBLISHED' || time != null) throw _unconfirmedSchedule();
+    } else {
+      if (raw['state'] != 'SCHEDULED' || time is! String ||
+          !_scheduledInstant.hasMatch(time) || DateTime.tryParse(time) != scheduledFor.toUtc()) {
+        throw _unconfirmedSchedule();
+      }
+    }
+    return Post.fromJson(raw);
+  }
+
+  /// Moves a scheduled post. Exactly one authenticated mutation with a
+  /// matching own post, state and scheduled time in the HTTP 200 receipt.
+  Future<Post> reschedule(String postId, DateTime scheduledFor, {required String owner}) async {
+    try {
+      var complete = false;
+      final json = await _api.patchExactSession(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
+        body: {'scheduledFor': scheduledFor.toUtc().toIso8601String()},
+        onHeaders: (h) => complete = _wholeScheduledJson(h),
+      );
+      return _scheduledMutationReceipt(json, complete, postId, owner, scheduledFor: scheduledFor);
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw _unconfirmedSchedule();
+    }
+  }
+
+  /// Publishes a scheduled post only on an exact matching HTTP 200 receipt.
+  Future<Post> publishNow(String postId, {required String owner}) async {
+    try {
+      var complete = false;
+      final json = await _api.postExactSession(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}/publish-now',
+        expectedStatus: 200,
+        onHeaders: (h) => complete = _wholeScheduledJson(h),
+      );
+      return _scheduledMutationReceipt(json, complete, postId, owner);
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw _unconfirmedSchedule();
+    }
+  }
+
+  /// Cancels only a still-scheduled post. Never fall back to ordinary delete
+  /// or refresh/replay a mutation carrying a retired credential.
+  Future<void> cancelScheduled(String postId) async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule', requireEmptyBody: true,
+    )) {
+      throw _unconfirmedSchedule();
+    }
+  }
 
   static final _scheduledId = RegExp(
     r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',

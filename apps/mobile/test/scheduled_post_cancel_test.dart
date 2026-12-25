@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/features/home/scheduled_posts_screen.dart';
 
 import 'support/harness.dart';
@@ -22,7 +23,7 @@ void main() {
               'items': [
                 {
                   'id': _id,
-                  'authorId': 'own-fixture',
+                  'authorId': 'u-me',
                   'body': _text,
                   'audience': 'PUBLIC',
                   'createdAt': '2026-10-01T01:00:00Z',
@@ -37,7 +38,7 @@ void main() {
           ..on(
             'DELETE',
             '$_post/schedule',
-            (_) => FakeBackend.json(
+            (_) => status == 204 ? http.Response('',204) : FakeBackend.json(
               status < 300
                   ? null
                   : {
@@ -55,7 +56,8 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(find.text(l10n.actionDelete));
-        await tester.pumpAndSettle();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
         expect(harness.backend.calls('DELETE', '$_post/schedule'), isEmpty);
         await tester.tap(
           find.descendant(

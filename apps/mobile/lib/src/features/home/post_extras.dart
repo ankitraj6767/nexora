@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../l10n/generated/app_localizations.dart';
@@ -255,12 +256,27 @@ const Duration kScheduleMaxLead = Duration(days: 90);
 ///
 /// A time too soon is moved up to the earliest allowed rather than refused, with a message, because the
 /// most common "too soon" is a person choosing the current minute.
-Future<DateTime?> pickScheduleTime(BuildContext context, {DateTime? initial}) async {
+Future<DateTime?> pickScheduleTime(BuildContext context, {
+  DateTime? initial,
+  ValueListenable<bool>? retired,
+}) async {
+  if (retired?.value == true) return null;
   final l10n = L10n.of(context);
   final now = DateTime.now();
   final earliest = now.add(kScheduleMinLead + const Duration(minutes: 1));
   final latest = now.add(kScheduleMaxLead - const Duration(minutes: 1));
   final start = initial != null && initial.isAfter(earliest) ? initial.toLocal() : earliest.add(const Duration(hours: 1));
+
+  Widget scopedPicker(BuildContext context, Widget? child) {
+    if (retired == null) return child!;
+    return ValueListenableBuilder<bool>(
+      valueListenable: retired,
+      builder: (context, isRetired, _) => isRetired ? AlertDialog(
+        content: Text(l10n.deleteAccountScreenSessionChanged),
+        actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionClose))],
+      ) : child!,
+    );
+  }
 
   final day = await showDatePicker(
     context: context,
@@ -268,10 +284,11 @@ Future<DateTime?> pickScheduleTime(BuildContext context, {DateTime? initial}) as
     firstDate: DateTime(earliest.year, earliest.month, earliest.day),
     lastDate: latest,
     helpText: l10n.composerScheduleTitle,
+    builder: scopedPicker,
   );
-  if (day == null || !context.mounted) return null;
-  final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(start));
-  if (time == null || !context.mounted) return null;
+  if (day == null || !context.mounted || retired?.value == true) return null;
+  final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(start), builder: scopedPicker);
+  if (time == null || !context.mounted || retired?.value == true) return null;
 
   var chosen = DateTime(day.year, day.month, day.day, time.hour, time.minute);
   if (chosen.isBefore(earliest)) {

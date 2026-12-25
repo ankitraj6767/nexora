@@ -47,7 +47,8 @@ TestHarness _fixture({int cancelStatus = 404}) {
 
 Future<void> _attempt(WidgetTester tester, String delete) async {
   await tester.tap(find.text(delete));
-  await tester.pumpAndSettle();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
   await tester.tap(
     find.descendant(of: find.byType(AlertDialog), matching: find.text(delete)),
   );
@@ -145,4 +146,71 @@ void main() {
       expect(h.backend.calls('DELETE', _path), isEmpty);
     });
   }
+  testWidgets('old scheduled list and pending publish confirmation immediately retire', (tester) async {
+    final h = _fixture();
+    await h.boot();
+    final words = await english();
+    await pumpScreen(tester, h, const ScheduledPostsScreen());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(words.scheduledPublishNow));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds:400));
+    await h.services.api.setTokens(const TokenPair(accessToken:'new-scheduled-owner',refreshToken:'new-scheduled-refresh'));
+    await tester.pumpAndSettle();
+    expect(find.text(_message), findsNothing);
+    expect(find.text(words.scheduledPublishNow), findsNothing);
+    expect(find.text(words.deleteAccountScreenSessionChanged), findsWidgets);
+    expect(h.backend.calls('POST','$_path/publish-now'),isEmpty);
+    expect(h.backend.calls('PATCH','$_path/schedule'),isEmpty);
+    expect(h.backend.calls('DELETE','$_path/schedule'),isEmpty);
+  });
+
+  testWidgets('wrong publish receipt is read only, exact 200 publishes once', (tester) async {
+    final h = _fixture();
+    h.backend.on('POST','$_path/publish-now', (_) => FakeBackend.json({
+      ..._known,'state':'PUBLISHED','scheduledFor':null,'authorId':'other',
+    },200));
+    await h.boot();
+    final words = await english();
+    await pumpScreen(tester,h,const ScheduledPostsScreen());
+    await tester.pumpAndSettle();
+    Future<void> publish() async {
+      await tester.tap(find.text(words.scheduledPublishNow));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds:400));
+      await tester.tap(find.descendant(of:find.byType(AlertDialog),matching:find.text(words.scheduledPublishNow)));
+      await tester.pumpAndSettle();
+    }
+    await publish();
+    expect(find.text(words.scheduledPublished), findsNothing);
+    expect(find.text(words.scheduledCheckStatus), findsOneWidget);
+    expect(find.text(_message), findsOneWidget);
+    expect(h.backend.calls('POST','$_path/publish-now'),hasLength(1));
+    h.backend.on('GET',_path,(_) => _known);
+    await tester.tap(find.text(words.scheduledCheckStatus));
+    await tester.pumpAndSettle();
+    expect(find.text(words.scheduledReadStillScheduled), findsOneWidget);
+    h.backend.on('POST','$_path/publish-now',(_) => {..._known,'state':'PUBLISHED','scheduledFor':null});
+    await publish();
+    expect(h.backend.calls('POST','$_path/publish-now'),hasLength(2));
+    expect(find.text(_message), findsNothing);
+    // First unconfirmed snackbar may precede the later confirmed snackbar.
+    await tester.pump(const Duration(seconds:5));
+    await tester.pumpAndSettle();
+    expect(find.text(words.scheduledPublished), findsOneWidget);
+  });
+
+  test('reschedule exact 200 must match owner, state, and requested time', () async {
+    final h = TestHarness();
+    await h.boot();
+    addTearDown(h.services.dispose);
+    final time = DateTime.utc(2027,1,1,1);
+    h.backend.on('PATCH','$_path/schedule',(_) => {..._known,'scheduledFor':'2027-01-01T02:00:00Z'});
+    await expectLater(h.services.posts.reschedule(_id,time,owner:'u-me'),throwsA(anything));
+    h.backend.on('PATCH','$_path/schedule',(_) => {..._known,'scheduledFor':time.toIso8601String()});
+    final post = await h.services.posts.reschedule(_id,time,owner:'u-me');
+    expect(post.scheduledFor,time);
+    expect(h.backend.calls('PATCH','$_path/schedule').every((r)=>!r.followRedirects),isTrue);
+  });
+
 }

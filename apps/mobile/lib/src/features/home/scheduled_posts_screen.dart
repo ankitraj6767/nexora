@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -34,16 +36,88 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
   final Set<String> _busy = {};
   final Map<String, _Recovery> _recoveries = {};
 
-  Services get _services => NexoraScope.of(context);
+  late final Services _services;
+  late final _RecoveryScope? _origin;
+  final _retired = ValueNotifier(false);
+  StreamSubscription<void>? _credentials;
+
+  bool get _ownsScope => mounted && !_retired.value && _origin != null && _origin == _statusScope();
+  bool _selected(Post post) => _ownsScope && post.isOwn &&
+      post.authorId == _origin?.userId &&
+      (_listKey.currentState?.items.any((item) => identical(item, post)) ?? false);
+
+  void _scopeChanged() {
+    if (!mounted || _retired.value || _ownsScope) return;
+    _retired.value = true;
+    setState(() {
+      _busy.clear();
+      _recoveries.clear();
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _origin = _statusScope();
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _scopeChanged());
+    if (!_ownsScope) _scopeChanged();
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
+    _retired.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _confirm(Post post, String title, String message, String confirmLabel) async {
+    if (!_selected(post)) return false;
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: _retired,
+        builder: (context, retired, _) {
+          final l10n = L10n.of(context);
+          if (retired || !_selected(post)) {
+            return AlertDialog(
+              content: Text(l10n.deleteAccountScreenSessionChanged),
+              actions: [TextButton(onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(l10n.actionClose))],
+            );
+          }
+          return AlertDialog(title: Text(title), content: Text(message), actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.actionCancel)),
+            TextButton(onPressed: () => Navigator.of(context).pop(_selected(post)),
+                style: TextButton.styleFrom(foregroundColor: context.colors.danger),
+                child: Text(confirmLabel)),
+          ]);
+        },
+      ),
+    );
+    return result == true && _selected(post);
+  }
+
+  bool _canMutate(Post post) {
+    if (!_selected(post)) return false;
+    final recovery = _recoveries[post.id];
+    return recovery == null || recovery.status == ScheduledPostStatus.scheduled;
+  }
+
+  bool _ambiguous(ApiException error) => error.isNetwork || error.isNotFound ||
+      error.status == 409 || error.status == 408 || error.status >= 500 ||
+      (error.status >= 200 && error.status < 300);
 
   _RecoveryScope? _statusScope() {
     final services = _services;
     final session = services.session;
-    final userId = session.me?.userId;
+    final userId = session.profileCacheOwner;
     if (session.status != AuthStatus.signedIn ||
         !session.isValidated ||
         !services.api.hasSession ||
-        userId == null ||
+        userId == null || session.me?.userId != userId ||
         userId.isEmpty) {
       return null;
     }
@@ -55,19 +129,19 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
   }
 
   void _offerStatus(Post post, _RecoveryScope? scope) {
-    if (mounted && post.isOwn && scope != null && scope == _statusScope()) {
+    if (_selected(post) && scope != null && scope == _statusScope()) {
       setState(() => _recoveries[post.id] = (scope: scope, status: null));
     }
   }
 
   Future<void> _checkStatus(Post post) async {
     final recovery = _recoveries[post.id];
-    if (recovery == null || recovery.scope != _statusScope() || _busy.contains(post.id)) {
+    if (!_selected(post) || recovery == null || recovery.scope != _statusScope() || _busy.contains(post.id)) {
       return;
     }
     await _run(post, () async {
       final status = await _services.posts.checkScheduledStatus(post.id);
-      if (!mounted || recovery.scope != _statusScope() || _recoveries[post.id] != recovery) {
+      if (!_ownsScope || recovery.scope != _statusScope() || _recoveries[post.id] != recovery) {
         return;
       }
       setState(() => _recoveries[post.id] = (scope: recovery.scope, status: status));
@@ -83,86 +157,84 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
       };
 
   Future<void> _run(Post post, Future<void> Function() action) async {
-    if (_busy.contains(post.id)) return;
+    if (!_selected(post) || _busy.contains(post.id)) return;
     setState(() => _busy.add(post.id));
     try {
       await action();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsScope) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _busy.remove(post.id));
+      if (_ownsScope) setState(() => _busy.remove(post.id));
     }
   }
 
   Future<void> _publishNow(Post post) async {
+    if (!_canMutate(post)) return;
     final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.scheduledPublishNowTitle,
-      message: l10n.scheduledPublishNowBody,
-      confirmLabel: l10n.scheduledPublishNow,
-    );
-    if (!ok || !mounted) return;
+    final scope = _origin;
     await _run(post, () async {
+      final ok = await _confirm(post, l10n.scheduledPublishNowTitle,
+          l10n.scheduledPublishNowBody, l10n.scheduledPublishNow);
+      if (!ok || !_selected(post)) return;
       setState(() => _recoveries.remove(post.id));
-      await _services.posts.publishNow(post.id);
-      if (!mounted) return;
+      try {
+        await _services.posts.publishNow(post.id, owner: scope!.userId);
+      } on ApiException catch (error) {
+        if (!_ambiguous(error)) rethrow;
+        _offerStatus(post, scope);
+        if (mounted && _ownsScope) showMessage(context, l10n.scheduledReadUnconfirmed, isError: true);
+        return;
+      }
+      if (!mounted || !_ownsScope) return;
       _listKey.currentState?.removeWhere((item) => item.id == post.id);
       showMessage(context, l10n.scheduledPublished);
     });
   }
 
   Future<void> _reschedule(Post post) async {
+    if (!_canMutate(post)) return;
     final l10n = L10n.of(context);
-    final when = await pickScheduleTime(context, initial: post.scheduledFor);
-    if (when == null || !mounted) return;
+    final scope = _origin;
     await _run(post, () async {
+      final when = await pickScheduleTime(context, initial: post.scheduledFor, retired: _retired);
+      if (when == null || !_selected(post)) return;
       setState(() => _recoveries.remove(post.id));
-      final updated = await _services.posts.reschedule(post.id, when);
-      if (!mounted) return;
+      final Post updated;
+      try {
+        updated = await _services.posts.reschedule(post.id, when, owner: scope!.userId);
+      } on ApiException catch (error) {
+        if (!_ambiguous(error)) rethrow;
+        _offerStatus(post, scope);
+        if (mounted && _ownsScope) showMessage(context, l10n.scheduledReadUnconfirmed, isError: true);
+        return;
+      }
+      if (!mounted || !_ownsScope) return;
       _listKey.currentState?.replaceWhere((item) => item.id == post.id, updated);
-      // Soonest first: a moved post may now belong elsewhere in the list.
       await _listKey.currentState?.refresh();
-      if (!mounted) return;
-      showMessage(context, l10n.composerScheduledFor(dateTimeOf(context, updated.scheduledFor ?? when)));
+      if (!mounted || !_ownsScope) return;
+      showMessage(context, l10n.composerScheduledFor(dateTimeOf(context, updated.scheduledFor!)));
     });
   }
 
   Future<void> _delete(Post post) async {
+    if (!_canMutate(post)) return;
     final l10n = L10n.of(context);
-    final scope = _statusScope();
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.postDeleteTitle,
-      message: l10n.scheduledDeleteBody,
-      confirmLabel: l10n.actionDelete,
-    );
-    if (!ok || !mounted) return;
+    final scope = _origin;
     await _run(post, () async {
+      final ok = await _confirm(post, l10n.postDeleteTitle, l10n.scheduledDeleteBody, l10n.actionDelete);
+      if (!ok || !_selected(post)) return;
       setState(() => _recoveries.remove(post.id));
       try {
         await _services.posts.cancelScheduled(post.id);
       } on ApiException catch (error) {
-        if (error.isNotFound) {
-          _offerStatus(post, scope);
-          if (mounted) {
-            showMessage(context, l10n.postUnavailableTitle, isError: true);
-          }
-          return;
+        if (!_ambiguous(error)) rethrow;
+        _offerStatus(post, scope);
+        if (mounted && _ownsScope) {
+          showMessage(context, error.isNotFound ? l10n.postUnavailableTitle : l10n.scheduledCancelUnconfirmed, isError: true);
         }
-        if (error.isNetwork ||
-            error.status == 408 ||
-            error.status >= 500 ||
-            (error.status >= 200 && error.status < 300)) {
-          _offerStatus(post, scope);
-          if (mounted) {
-            showMessage(context, l10n.scheduledCancelUnconfirmed, isError: true);
-          }
-          return;
-        }
-        rethrow;
+        return;
       }
-      if (!mounted) return;
+      if (!mounted || !_ownsScope) return;
       _listKey.currentState?.removeWhere((item) => item.id == post.id);
       showMessage(context, l10n.postDeleted);
     });
@@ -173,19 +245,24 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
     final l10n = L10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l10n.scheduledPostsTitle)),
-      body: ListenableBuilder(
-        listenable: _services.session,
-        builder: (context, _) => PagedListView<Post>(
+      body: !_ownsScope
+        ? Padding(padding: const EdgeInsets.all(Space.x16), child: Text(l10n.deleteAccountScreenSessionChanged))
+        : PagedListView<Post>(
           key: _listKey,
           loader: (cursor) async {
+            if (!_ownsScope) throw StateError('Retired scheduled list');
             final page = await _services.posts.scheduled(cursor: cursor as String?);
+            if (!_ownsScope || page.items.any((post) => !post.isOwn ||
+                post.authorId != _origin!.userId || !post.isScheduled || post.scheduledFor == null)) {
+              throw StateError('Unconfirmed scheduled list');
+            }
             return PageResult(page.items, nextCursor: page.nextCursor);
           },
           emptyTitle: l10n.scheduledPostsEmptyTitle,
           emptyMessage: l10n.scheduledPostsEmptyBody,
           emptyIcon: Icons.schedule,
           emptyAction: FilledButton(
-            onPressed: () => context.push('/compose'),
+            onPressed: () { if (_ownsScope) context.push('/compose'); },
             style: FilledButton.styleFrom(minimumSize: const Size(48, 48)),
             child: Text(l10n.actionPost),
           ),
@@ -195,6 +272,8 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
             return _ScheduledRow(
               post: post,
               busy: _busy.contains(post.id),
+              canMutate: _canMutate(post),
+              onOpen: () { if (_selected(post)) context.push('/p/${post.id}'); },
               onPublishNow: () => _publishNow(post),
               onReschedule: () => _reschedule(post),
               onDelete: () => _delete(post),
@@ -202,7 +281,6 @@ class _ScheduledPostsScreenState extends State<ScheduledPostsScreen> {
               checkStatusText: _statusText(l10n, recovery?.status),
             );
           },
-        ),
       ),
     );
   }
@@ -212,6 +290,8 @@ class _ScheduledRow extends StatelessWidget {
   const _ScheduledRow({
     required this.post,
     required this.busy,
+    required this.canMutate,
+    required this.onOpen,
     required this.onPublishNow,
     required this.onReschedule,
     required this.onDelete,
@@ -221,6 +301,8 @@ class _ScheduledRow extends StatelessWidget {
 
   final Post post;
   final bool busy;
+  final bool canMutate;
+  final VoidCallback onOpen;
   final VoidCallback onPublishNow;
   final VoidCallback onReschedule;
   final VoidCallback onDelete;
@@ -256,7 +338,7 @@ class _ScheduledRow extends StatelessWidget {
           ),
           const SizedBox(height: Space.x8),
           InkWell(
-            onTap: () => context.push('/p/${post.id}'),
+            onTap: onOpen,
             child: Text(
               post.body.isEmpty ? l10n.postPhotoCount(post.media.length) : post.body,
               maxLines: 4,
@@ -272,19 +354,19 @@ class _ScheduledRow extends StatelessWidget {
             spacing: Space.x4,
             children: [
               TextButton.icon(
-                onPressed: busy ? null : onPublishNow,
+                onPressed: busy || !canMutate ? null : onPublishNow,
                 icon: const Icon(Icons.send_outlined, size: 16),
                 label: Text(l10n.scheduledPublishNow),
                 style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
               ),
               TextButton.icon(
-                onPressed: busy ? null : onReschedule,
+                onPressed: busy || !canMutate ? null : onReschedule,
                 icon: const Icon(Icons.edit_calendar_outlined, size: 16),
                 label: Text(l10n.scheduledReschedule),
                 style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
               ),
               TextButton.icon(
-                onPressed: busy ? null : onDelete,
+                onPressed: busy || !canMutate ? null : onDelete,
                 icon: Icon(Icons.delete_outline, size: 16, color: colors.danger),
                 label: Text(l10n.actionDelete, style: TextStyle(color: colors.danger)),
                 style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
