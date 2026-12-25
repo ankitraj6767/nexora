@@ -59,7 +59,7 @@ class EscalationRankTest {
 
     /** The ORDER BY clause of a repository query, lower-cased with property/column spelling normalised. */
     private static String orderBy(String method) throws NoSuchMethodException {
-        String jpql = CaseRepository.class.getMethod(method, String.class, java.util.Collection.class,
+        String jpql = CaseRepository.class.getMethod(method, String.class, java.util.UUID.class, java.util.Collection.class,
                 org.springframework.data.domain.Limit.class).getAnnotation(Query.class).value();
         String clause = jpql.substring(jpql.indexOf("ORDER BY") + "ORDER BY".length()).strip();
         return clause.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
