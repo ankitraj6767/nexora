@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { leaveConversation, setMuted, setNotificationLevel } from '../../messaging-actions';
 import { absoluteTime } from '@/lib/format';
 import { useT } from '@/i18n/client';
+import { GroupReceiptLink } from './GroupReceiptLink';
 import type { MessageKey } from '@/i18n/translate';
 
 const LEVELS: readonly {
@@ -58,6 +59,9 @@ export function ConversationSettings({
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
   const levelInFlight = useRef(false);
+  const leaveStarted = useRef(false);
+  const [leaveDecision, setLeaveDecision] = useState<'confirmed' | 'unknown' | null>(null);
+  const inboxHref = '/messages';
 
   function run(action: () => Promise<{ ok: boolean; error?: string }>) {
     setError(null);
@@ -67,6 +71,29 @@ export function ConversationSettings({
         router.refresh();
       } else {
         setError(result.error ?? t('messages.actionFailed'));
+      }
+    });
+  }
+
+  function leave() {
+    if (leaveStarted.current || isPending) return;
+    leaveStarted.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = await leaveConversation(conversationId);
+        if (result.ok) {
+          setLeaveDecision('confirmed');
+          return;
+        }
+        if (result.code === 'GROUP_MUTATION_UNCONFIRMED') {
+          setLeaveDecision('unknown');
+          return;
+        }
+        leaveStarted.current = false;
+        setError(result.error ?? t('messages.actionFailed'));
+      } catch {
+        setLeaveDecision('unknown');
       }
     });
   }
@@ -105,6 +132,25 @@ export function ConversationSettings({
     target.focus();
     chooseLevel(option.value);
   }
+
+  if (leaveDecision)
+    return (
+      <section aria-labelledby="settings-heading" className="nx-card space-y-8 p-16">
+        <h2 id="settings-heading" className="text-base font-semibold text-text">
+          {t('messages.yourSettings')}
+        </h2>
+        {leaveDecision === 'unknown' ? (
+          <p role="alert" className="text-xs text-danger">
+            {t('messages.leaveUnconfirmed')}
+          </p>
+        ) : null}
+        <GroupReceiptLink
+          href={inboxHref}
+          label={t('messages.reviewInbox')}
+          auto={leaveDecision === 'confirmed'}
+        />
+      </section>
+    );
 
   return (
     <section aria-labelledby="settings-heading" className="space-y-16">
@@ -219,10 +265,10 @@ export function ConversationSettings({
                   <>{t('messages.removeConversationHint')}</>
                 )}
               </p>
-              <div className="flex items-center gap-8">
+              <div className="flex flex-wrap items-center gap-8">
                 <button
                   type="button"
-                  onClick={() => run(() => leaveConversation(conversationId))}
+                  onClick={leave}
                   disabled={isPending}
                   className="nx-btn-danger px-12 text-xs"
                 >

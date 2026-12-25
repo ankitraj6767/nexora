@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRef, useState, useTransition } from 'react';
+import { GroupReceiptLink } from './GroupReceiptLink';
 import { useT } from '@/i18n/client';
 import { renameConversation } from '../../messaging-actions';
 
@@ -24,25 +24,55 @@ export function GroupRename({
   const t = useT();
   const [title, setTitle] = useState(currentTitle);
   const [saved, setSaved] = useState(false);
+  const [needsReview, setNeedsReview] = useState(false);
+  const started = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
+  const detailsHref = `/messages/${encodeURIComponent(conversationId)}/details`;
 
   const unchanged = title.trim() === currentTitle.trim();
+  if (saved || needsReview)
+    return (
+      <div className="nx-card space-y-8 p-16">
+        {saved ? (
+          <p aria-live="polite" className="text-xs text-text-muted">
+            {t('common.saved')}
+          </p>
+        ) : (
+          <p role="alert" className="text-xs text-danger">
+            {t('messages.groupMutationUnconfirmed')}
+          </p>
+        )}
+        <GroupReceiptLink
+          href={detailsHref}
+          label={t('messages.reviewGroupDetails')}
+          auto={saved}
+        />
+      </div>
+    );
 
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        if (started.current || isPending || unchanged || !title.trim()) return;
+        started.current = true;
         setError(null);
-        setSaved(false);
         startTransition(async () => {
-          const result = await renameConversation(conversationId, title);
-          if (result.ok) {
-            setSaved(true);
-            router.refresh();
-          } else {
+          try {
+            const result = await renameConversation(conversationId, title);
+            if (result.ok) {
+              setSaved(true);
+              return;
+            }
+            if (result.code === 'GROUP_MUTATION_UNCONFIRMED') {
+              setNeedsReview(true);
+              return;
+            }
+            started.current = false;
             setError(result.error ?? t('messages.renameFailed'));
+          } catch {
+            setNeedsReview(true);
           }
         });
       }}
@@ -55,10 +85,10 @@ export function GroupRename({
         id="group-name"
         value={title}
         onChange={(event) => {
-          setTitle(event.target.value);
-          setSaved(false);
+          if (!started.current) setTitle(event.target.value);
         }}
         maxLength={120}
+        disabled={isPending}
         aria-describedby="group-name-hint"
         className="nx-input"
       />
@@ -74,16 +104,6 @@ export function GroupRename({
         >
           {isPending ? t('common.saving') : t('messages.saveName')}
         </button>
-
-        {/*
-          aria-live so the confirmation is announced. A silent success on a form whose only visible
-          change is a button returning to its resting state is indistinguishable from nothing happening.
-        */}
-        {saved ? (
-          <p aria-live="polite" className="text-xs text-text-muted">
-            {t('common.saved')}
-          </p>
-        ) : null}
       </div>
 
       {error ? (

@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRef, useState, useTransition } from 'react';
+import { GroupReceiptLink } from './GroupReceiptLink';
 import { useT } from '@/i18n/client';
 import { promoteMember, removeMember } from '../../messaging-actions';
 
@@ -19,7 +19,7 @@ import { promoteMember, removeMember } from '../../messaging-actions';
  * server offers none, so a "demote" button would be invented functionality.
  *
  * <h2>Why this is never rendered for an admin or for yourself</h2>
- * The server refuses both, and refuses them as `404`. The caller's own row uses "Leave" instead, which
+ * The server refuses both: removing an admin is forbidden, and the caller's own row uses "Leave" instead, which
  * lives in the settings block with its own explanation of what happens to the group afterwards.
  */
 export function MemberActions({
@@ -35,28 +35,56 @@ export function MemberActions({
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
+  const started = useRef(false);
+  const [decision, setDecision] = useState<'confirmed' | 'unknown' | null>(null);
+  const detailsHref = `/messages/${encodeURIComponent(conversationId)}/details`;
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>) {
+  function run(action: () => Promise<{ ok: boolean; error?: string; code?: string }>) {
+    if (started.current || isPending) return;
+    started.current = true;
     setError(null);
     startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        setConfirming(false);
-        router.refresh();
-      } else {
+      try {
+        const result = await action();
+        if (result.ok) {
+          setDecision('confirmed');
+          return;
+        }
+        if (result.code === 'GROUP_MUTATION_UNCONFIRMED') {
+          setDecision('unknown');
+          return;
+        }
+        started.current = false;
         setError(result.error ?? t('messages.actionFailed'));
+      } catch {
+        setDecision('unknown');
       }
     });
   }
 
+  if (decision)
+    return (
+      <div className="w-full min-w-0 space-y-4 sm:w-auto sm:max-w-[60%]">
+        {decision === 'unknown' ? (
+          <p role="alert" className="text-xs text-danger">
+            {t('messages.groupMutationUnconfirmed')}
+          </p>
+        ) : null}
+        <GroupReceiptLink
+          href={detailsHref}
+          label={t('messages.reviewGroupDetails')}
+          auto={decision === 'confirmed'}
+        />
+      </div>
+    );
+
   if (confirming) {
     return (
-      <div className="shrink-0 space-y-4 rounded-md border border-danger p-8">
+      <div className="w-full min-w-0 space-y-4 rounded-md border border-danger p-8 sm:w-auto sm:max-w-[60%]">
         <p className="text-2xs text-text">
           {t('messages.removeMemberConfirm', { name: memberName })}
         </p>
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           <button
             type="button"
             onClick={() => run(() => removeMember(conversationId, memberId))}
@@ -84,7 +112,7 @@ export function MemberActions({
   }
 
   return (
-    <div className="flex shrink-0 items-center gap-4">
+    <div className="flex w-full min-w-0 flex-wrap items-center gap-4 sm:w-auto sm:max-w-[60%]">
       <button
         type="button"
         onClick={() => run(() => promoteMember(conversationId, memberId))}

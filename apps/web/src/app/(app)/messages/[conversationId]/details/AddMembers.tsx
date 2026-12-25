@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRef, useState, useTransition } from 'react';
+import { GroupReceiptLink } from './GroupReceiptLink';
 import { useT } from '@/i18n/client';
 import { addMembers } from '../../messaging-actions';
 import { Avatar } from '../../../Avatar';
@@ -11,10 +11,10 @@ import { Avatar } from '../../../Avatar';
  *
  * <h2>Partial success is the normal outcome, not an error</h2>
  * `POST /members` returns `omittedMembers`, a count of the people who could not be added because their
- * settings do not permit it. That is a **success** response: the ones who could be added were. So this
- * component reports "added 3, 1 could not be added" rather than treating a non-zero omission as a
- * failure — and it never names the omitted accounts, because naming them would report their privacy
- * setting back to the person it was set against.
+ * settings do not permit it. That is a confirmed response, not a generic failure. The server may
+ * also skip somebody already present, and its roster is capped, so subtracting the omitted count
+ * from the selection would not prove how many new memberships were created. Report only the exact
+ * omission count and reopen the authorized roster, never the omitted identities.
  *
  * This is also why the count is worth surfacing at all rather than quietly ignoring: an admin who
  * selected four people and sees three in the roster will otherwise assume the product is broken.
@@ -35,12 +35,15 @@ export function AddMembers({
 }) {
   const t = useT();
   const [selected, setSelected] = useState<string[]>([]);
-  const [outcome, setOutcome] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<{ omitted: number } | null>(null);
+  const [needsReview, setNeedsReview] = useState(false);
+  const started = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
+  const detailsHref = `/messages/${encodeURIComponent(conversationId)}/details`;
 
   function toggle(userId: string) {
+    if (started.current) return;
     setOutcome(null);
     setError(null);
     setSelected((previous) =>
@@ -51,33 +54,64 @@ export function AddMembers({
   }
 
   function submit() {
-    if (selected.length === 0 || isPending) {
-      return;
-    }
+    if (selected.length === 0 || isPending || started.current) return;
+    started.current = true;
     setError(null);
-    setOutcome(null);
-
     startTransition(async () => {
-      const attempted = selected.length;
-      const result = await addMembers(conversationId, selected);
-
-      if (!result.ok) {
+      try {
+        const attempted = selected.length;
+        const result = await addMembers(conversationId, selected);
+        if (
+          result.ok &&
+          typeof result.omittedMembers === 'number' &&
+          Number.isSafeInteger(result.omittedMembers) &&
+          result.omittedMembers >= 0 &&
+          result.omittedMembers <= attempted
+        ) {
+          setOutcome({ omitted: result.omittedMembers });
+          return;
+        }
+        if (result.ok || result.code === 'GROUP_MUTATION_UNCONFIRMED') {
+          setNeedsReview(true);
+          return;
+        }
+        started.current = false;
         setError(result.error ?? t('messages.addFailed'));
-        return;
+      } catch {
+        setNeedsReview(true);
       }
-
-      const omitted = result.omittedMembers ?? 0;
-      const added = attempted - omitted;
-
-      setOutcome(
-        omitted === 0
-          ? t('messages.addedCount', { count: added })
-          : `${t('messages.addedCount', { count: added })} ${t('messages.addOmitted', { count: omitted })}`,
-      );
-      setSelected([]);
-      router.refresh();
     });
   }
+
+  if (outcome)
+    return (
+      <div className="space-y-8">
+        <p aria-live="polite" className="text-xs text-text-muted">
+          {t('messages.groupAddConfirmed')}
+          {outcome.omitted > 0 ? (
+            <> {t('messages.addOmitted', { count: outcome.omitted })}</>
+          ) : null}
+        </p>
+        <GroupReceiptLink
+          href={detailsHref}
+          label={t('messages.reviewGroupDetails')}
+          auto={outcome.omitted === 0}
+        />
+      </div>
+    );
+  if (needsReview)
+    return (
+      <div className="space-y-8">
+        <p role="alert" className="text-xs text-danger">
+          {t('messages.groupMutationUnconfirmed')}
+        </p>
+        <GroupReceiptLink
+          href={detailsHref}
+          label={t('messages.reviewGroupDetails')}
+          auto={false}
+        />
+      </div>
+    );
 
   if (candidates.length === 0) {
     return <p className="text-xs text-text-muted">{t('messages.addNobody')}</p>;
@@ -94,6 +128,7 @@ export function AddMembers({
                 <input
                   type="checkbox"
                   checked={selected.includes(candidate.userId)}
+                  disabled={isPending}
                   onChange={() => toggle(candidate.userId)}
                   className="nx-focusable size-16 shrink-0 rounded-sm border-border accent-accent"
                 />
@@ -124,12 +159,6 @@ export function AddMembers({
               : t('messages.addCount', { count: selected.length })}
         </button>
       </div>
-
-      {outcome ? (
-        <p aria-live="polite" className="text-xs text-text-muted">
-          {outcome}
-        </p>
-      ) : null}
 
       {error ? (
         <p role="alert" className="text-xs text-danger">

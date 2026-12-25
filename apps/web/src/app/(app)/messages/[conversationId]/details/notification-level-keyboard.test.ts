@@ -94,6 +94,7 @@ function setup() {
     'next/navigation': { useRouter: () => ({ refresh }) },
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/lib/format': { absoluteTime: () => 'Not used by this fixture' },
+    './GroupReceiptLink': { GroupReceiptLink: () => null },
     '../../messaging-actions': { leaveConversation, setMuted, setNotificationLevel },
   };
   const compiled = {} as { ConversationSettings: Settings };

@@ -120,9 +120,17 @@ export default async function ConversationDetailsPage({
           {conversation.participants.map((participant) => {
             const name = participantName(participant);
             const isSelf = participant.userId === viewerId;
+            const canAct = isGroup && isAdmin && !isSelf && !participant.admin && !participant.left;
 
             return (
-              <li key={participant.userId} className="flex items-center gap-12 p-12">
+              <li
+                key={participant.userId}
+                className={
+                  canAct
+                    ? 'flex flex-wrap items-center gap-12 p-12 sm:flex-nowrap'
+                    : 'flex items-center gap-12 p-12'
+                }
+              >
                 {participant.handle ? (
                   <Link
                     href={`/u/${participant.handle}`}
@@ -187,9 +195,9 @@ export default async function ConversationDetailsPage({
                 {/*
                   Admin controls, and never on yourself: leaving is the action for that and it lives
                   below, with its own explanation of what happens to the group. Also never on another
-                  admin — the server refuses it, so offering it would produce a 404 on a visible row.
+                  admin — the server forbids that removal; the row must not offer the action.
                 */}
-                {isGroup && isAdmin && !isSelf && !participant.admin && !participant.left ? (
+                {canAct ? (
                   <MemberActions
                     conversationId={conversation.id}
                     memberId={participant.userId}
@@ -250,8 +258,8 @@ export default async function ConversationDetailsPage({
                 .filter(
                   (hit) =>
                     hit.type === 'USER' &&
-                    // Already in the group. Offering them would produce a confusing partial success:
-                    // the server counts an existing member as omitted rather than failing the call.
+                    // Already shown in the group. The server skips an active member, even if the
+                    // capped roster or a concurrent write means this filter could not detect them.
                     !conversation.participants.some((participant) => participant.userId === hit.id),
                 )
                 .map((hit) => ({

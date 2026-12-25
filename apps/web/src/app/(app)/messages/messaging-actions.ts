@@ -358,47 +358,81 @@ export async function createGroup(
 
 // ------------------------------------------------------------------ group management
 
+const GROUP_MUTATION_UNCONFIRMED = { ok: false, code: 'GROUP_MUTATION_UNCONFIRMED' } as const;
+function isMessageUuid(value: unknown): value is string {
+  return typeof value === 'string' && MESSAGE_UUID.test(value);
+}
+function groupMutationFailure(error: unknown, fallback: string): ActionResult {
+  return error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+    ? failure(error, fallback)
+    : GROUP_MUTATION_UNCONFIRMED;
+}
+function ownGroupReceipt(value: ConversationView | undefined, conversationId: string): boolean {
+  return (
+    typeof value?.id === 'string' &&
+    value.id.toLowerCase() === conversationId.toLowerCase() &&
+    value.type === 'GROUP' &&
+    value.ownRole === 'ADMIN'
+  );
+}
+
 export async function addMembers(
   conversationId: string,
   memberIds: string[],
 ): Promise<ActionResult & { omittedMembers?: number }> {
-  if (memberIds.length === 0) {
-    return { ok: false, error: 'Choose at least one person to add.' };
+  if (
+    !isMessageUuid(conversationId) ||
+    !Array.isArray(memberIds) ||
+    memberIds.length === 0 ||
+    memberIds.some((id) => !isMessageUuid(id)) ||
+    new Set(memberIds.map((id) => id.toLowerCase())).size !== memberIds.length
+  ) {
+    return { ok: false, error: 'Choose valid people to add to this group.' };
   }
 
   try {
     const result = await api<GroupCreated>(`/api/v1/conversations/${conversationId}/members`, {
       method: 'POST',
       body: { memberIds },
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    refresh(conversationId);
-    revalidatePath(`/messages/${conversationId}/details`);
+    if (
+      !ownGroupReceipt(result?.conversation, conversationId) ||
+      !Number.isSafeInteger(result.omittedMembers) ||
+      result.omittedMembers < 0 ||
+      result.omittedMembers > memberIds.length
+    ) {
+      return GROUP_MUTATION_UNCONFIRMED;
+    }
+    // The authorized omission count is the only result exposed. Do not identify omitted people
+    // or rely on a revalidated Flight tree after an acknowledged member write.
     return { ok: true, omittedMembers: result.omittedMembers };
   } catch (error) {
-    return failure(error, 'We could not add anybody to that group.');
+    return groupMutationFailure(error, 'We could not add anybody to that group.');
   }
 }
 
-/**
- * Removes a member. Admins only, and never another admin.
- *
- * That second rule is the server's and it matters: without it two admins can remove each other and
- * whoever taps first owns the group, and one compromised admin account could evict everybody able to
- * undo the damage.
- */
+/** Removes a member. Admins only, and never another admin. */
 export async function removeMember(
   conversationId: string,
   memberId: string,
 ): Promise<ActionResult> {
+  if (!isMessageUuid(conversationId) || !isMessageUuid(memberId)) return { ok: false };
   try {
     await api<void>(`/api/v1/conversations/${conversationId}/members/${memberId}`, {
       method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    refresh(conversationId);
-    revalidatePath(`/messages/${conversationId}/details`);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not remove that member.');
+    return groupMutationFailure(error, 'We could not remove that member.');
   }
 }
 
@@ -407,15 +441,17 @@ export async function promoteMember(
   conversationId: string,
   memberId: string,
 ): Promise<ActionResult> {
+  if (!isMessageUuid(conversationId) || !isMessageUuid(memberId)) return { ok: false };
   try {
     await api<void>(`/api/v1/conversations/${conversationId}/members/${memberId}/promote`, {
       method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    refresh(conversationId);
-    revalidatePath(`/messages/${conversationId}/details`);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not promote that member.');
+    return groupMutationFailure(error, 'We could not promote that member.');
   }
 }
 
@@ -423,40 +459,41 @@ export async function renameConversation(
   conversationId: string,
   title: string,
 ): Promise<ActionResult> {
-  const trimmed = title.trim();
-  if (trimmed === '') {
-    return { ok: false, error: 'A group needs a name.' };
+  const trimmed = typeof title === 'string' ? title.trim() : '';
+  if (!isMessageUuid(conversationId) || trimmed === '' || trimmed.length > 120) {
+    return { ok: false, error: 'A group needs a valid name.' };
   }
-
   try {
-    await api<ConversationView>(`/api/v1/conversations/${conversationId}`, {
+    const result = await api<ConversationView>(`/api/v1/conversations/${conversationId}`, {
       method: 'PATCH',
       body: { title: trimmed },
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    refresh(conversationId);
-    revalidatePath(`/messages/${conversationId}/details`);
+    if (!ownGroupReceipt(result, conversationId) || result.title !== trimmed) {
+      return GROUP_MUTATION_UNCONFIRMED;
+    }
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not rename that group.');
+    return groupMutationFailure(error, 'We could not rename that group.');
   }
 }
 
-/**
- * Leaves a conversation, then returns to the inbox.
- *
- * Valid on a direct conversation too, where it means "remove this from my inbox". When the last admin
- * of a group leaves, the server promotes the longest-standing remaining member, because a group with
- * no admin cannot add anybody, be renamed, or remove a bad actor.
- */
+/** Exact confirmed leave/remove from inbox. The caller opens a fresh inbox only after 204. */
 export async function leaveConversation(conversationId: string): Promise<ActionResult> {
+  if (!isMessageUuid(conversationId)) return { ok: false };
   try {
-    await api<void>(`/api/v1/conversations/${conversationId}/leave`, { method: 'POST' });
+    await api<void>(`/api/v1/conversations/${conversationId}/leave`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not leave that conversation.');
+    return groupMutationFailure(error, 'We could not leave that conversation.');
   }
-
-  revalidatePath('/messages');
-  redirect('/messages');
 }
 
 // ------------------------------------------------------------------ per-member settings
