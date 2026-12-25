@@ -62,6 +62,7 @@ REQUIRED = {
     "com.nexora.privacy.domain.PrivacySettingsWriteDbTest": 2,
     "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.security.domain.AuditArchiveDbTest": 10,
+    "com.nexora.security.domain.LinkReputationConcurrencyDbTest": 3,
     "com.nexora.security.domain.SecurityTriageConcurrencyDbTest": 3,
     "com.nexora.security.domain.TrustOverrideConcurrencyDbTest": 5,
     "com.nexora.socialgraph.domain.MutedKeywordWriteDbTest": 2,
