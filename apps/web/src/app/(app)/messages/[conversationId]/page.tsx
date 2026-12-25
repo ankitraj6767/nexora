@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { ConversationView, MessageView, ProfileView, TypingState } from '@/lib/types';
+import type { ConversationView, ProfileView, TypingState } from '@/lib/types';
 import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
 import {
   canonicalInboxBefore,
@@ -15,6 +15,7 @@ import {
   messageSearchConversationId,
 } from '@/lib/conversation-search';
 import { getMetaConfig } from '@/lib/meta';
+import { loadMessageHistory, messageHistoryHref, type HistoryPage } from '@/lib/message-history';
 import { Avatar } from '../../Avatar';
 import { MessageBubble } from './MessageBubble';
 import { MessageComposer } from './MessageComposer';
@@ -55,20 +56,20 @@ export default async function ConversationPage({
   searchParams,
 }: {
   params: Promise<{ conversationId: string }>;
-  searchParams: Promise<{ before?: string; omitted?: string; inboxBefore?: string | string[] }>;
+  searchParams: Promise<{
+    before?: string | string[];
+    cursor?: string | string[];
+    omitted?: string;
+    inboxBefore?: string | string[];
+  }>;
 }) {
   const { conversationId } = await params;
-  const { before, omitted, inboxBefore } = await searchParams;
+  const { before, cursor, omitted, inboxBefore } = await searchParams;
   const originCursor = canonicalInboxBefore(inboxBefore);
   const t = await getT();
 
-  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
-  if (before) {
-    query.set('before', before);
-  }
-
   let conversation: ConversationView;
-  let history: MessageView[];
+  let historyPage: HistoryPage;
   let typing: TypingState;
   let me: ProfileView;
 
@@ -76,9 +77,9 @@ export default async function ConversationPage({
     // The conversation read is what enforces membership, so everything else is fetched alongside it
     // rather than after it: if the caller is not a member, all four fail the same way and the page
     // 404s regardless of which one the server answered first.
-    [conversation, history, typing, me] = await Promise.all([
+    [conversation, historyPage, typing, me] = await Promise.all([
       api<ConversationView>(`/api/v1/conversations/${conversationId}`),
-      api<MessageView[]>(`/api/v1/conversations/${conversationId}/messages?${query}`),
+      loadMessageHistory(conversationId, before, cursor, PAGE_SIZE),
       // Typing degrades to empty. It is the least important thing on the page and the only one that is
       // expected to be momentarily wrong, so a failure here must not cost the conversation.
       api<TypingState>(`/api/v1/conversations/${conversationId}/typing`).catch(() => ({
@@ -93,6 +94,27 @@ export default async function ConversationPage({
     throw error;
   }
 
+  if (!historyPage.ok) {
+    return (
+      <section className="space-y-16">
+        <h1 className="text-xl font-bold text-text">{t('messages.conversationTitle')}</h1>
+        <div role="alert" className="nx-card space-y-12 p-24 text-center">
+          <p>{t('messages.invalidHistoryCursor')}</p>
+          <Link
+            href={conversationFromInboxHref(conversation.id, originCursor)}
+            prefetch={false}
+            className="nx-btn-secondary"
+          >
+            {t('messages.backToLatest')}
+          </Link>
+        </div>
+      </section>
+    );
+  }
+  const history = historyPage.items;
+  const olderPage = historyPage.older;
+  const olderPosition = historyPage.next;
+
   // Voice-note limits and types. Fails soft: without them the recorder is simply not offered.
   const meta = await getMetaConfig();
   const viewerId = me.userId ?? '';
@@ -101,11 +123,6 @@ export default async function ConversationPage({
 
   // Oldest at the bottom, which is how a conversation reads.
   const ordered = [...history].reverse();
-
-  // The oldest message on this page is the cursor for the page before it. A short array means there is
-  // no more history — never inferred from comparing against PAGE_SIZE, because the server clamps an
-  // oversized limit silently and a full page can still be the last.
-  const olderCursor = history.length === PAGE_SIZE ? history.at(-1)?.sentAt : undefined;
 
   // The newest message, used to mark the conversation read. Taken from the server's array before the
   // reverse, so it is the newest regardless of which end display order puts it at.
@@ -224,12 +241,12 @@ export default async function ConversationPage({
         </p>
       ) : null}
 
-      {before || olderCursor ? (
+      {olderPage || olderPosition ? (
         <nav
-          aria-label={t(before ? 'messages.pagination' : 'messages.olderMessages')}
-          className={before ? 'flex flex-wrap justify-center gap-8' : 'flex justify-center'}
+          aria-label={t(olderPage ? 'messages.pagination' : 'messages.olderMessages')}
+          className={olderPage ? 'flex flex-wrap justify-center gap-8' : 'flex justify-center'}
         >
-          {before ? (
+          {olderPage ? (
             <Link
               href={conversationFromInboxHref(conversation.id, originCursor)}
               prefetch={false}
@@ -238,10 +255,10 @@ export default async function ConversationPage({
               {t('messages.backToLatest')}
             </Link>
           ) : null}
-          {olderCursor ? (
+          {olderPosition ? (
             <Link
-              href={conversationFromInboxHref(conversation.id, originCursor, olderCursor)}
-              prefetch={originCursor ? false : undefined}
+              href={messageHistoryHref(conversation.id, originCursor, olderPosition)}
+              prefetch={false}
               className="nx-btn-secondary"
             >
               {t('messages.olderMessages')}
@@ -253,11 +270,17 @@ export default async function ConversationPage({
       {ordered.length === 0 ? (
         <div className="nx-card p-24 text-center">
           <p className="text-sm font-medium text-text">
-            {before ? t('messages.noOlderMessages') : t('messages.noMessages')}
+            {olderPosition
+              ? t('messages.emptyHistoryPage')
+              : olderPage
+                ? t('messages.noOlderMessages')
+                : t('messages.noMessages')}
           </p>
-          <p className="mt-4 text-xs text-text-muted">
-            {before ? t('messages.startOfConversation') : t('messages.noMessagesHint')}
-          </p>
+          {!olderPosition ? (
+            <p className="mt-4 text-xs text-text-muted">
+              {olderPage ? t('messages.startOfConversation') : t('messages.noMessagesHint')}
+            </p>
+          ) : null}
         </div>
       ) : (
         /*

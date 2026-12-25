@@ -1420,6 +1420,8 @@
     "olderMessages": "Older messages",
     "backToLatest": "Back to latest messages",
     "noOlderMessages": "No older messages.",
+    "emptyHistoryPage": "No visible messages on this page. Older messages may still be available.",
+    "invalidHistoryCursor": "This message history link has expired or is not available. Return to the latest messages.",
     "noMessages": "No messages yet.",
     "startOfConversation": "You have reached the beginning of this conversation.",
     "noMessagesHint": "Say something to get started.",

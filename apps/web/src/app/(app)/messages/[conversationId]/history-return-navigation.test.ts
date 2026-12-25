@@ -59,8 +59,20 @@ const load = compileFunction(transpiled.outputText, ['exports', 'require']) as (
   require: (path: string) => unknown,
 ) => void;
 
+const historySource = ts.transpileModule(
+  readFileSync(new URL('../../../../lib/message-history.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+);
+const loadHistory = compileFunction(historySource.outputText, ['exports', 'require']) as (
+  target: typeof import('@/lib/message-history'),
+  require: (path: string) => unknown,
+) => void;
+
 function fixture({
   before,
+  cursor,
+  nextCursor = null,
+  expired = false,
   locale = 'en',
   rows = [],
   readOnly = false,
@@ -68,6 +80,9 @@ function fixture({
   firstContact,
 }: {
   before?: string;
+  cursor?: string;
+  nextCursor?: string | null;
+  expired?: boolean;
   locale?: 'en' | 'hi';
   rows?: MessageView[];
   readOnly?: boolean;
@@ -77,7 +92,9 @@ function fixture({
   const notFound = vi.fn((): never => {
     throw new Error('Synthetic not found');
   });
-  const historyPath = `${endpoint}/messages?limit=30${before ? '&before=' + encodeURIComponent(before) : ''}`;
+  const historyPath = before
+    ? `${endpoint}/messages?limit=30&before=${encodeURIComponent(before)}`
+    : `${endpoint}/messages/page?limit=30${cursor ? '&cursor=' + encodeURIComponent(cursor) : ''}`;
   const api = vi.fn((path: string): Promise<unknown> => {
     switch (path) {
       case endpoint:
@@ -85,7 +102,15 @@ function fixture({
           ? Promise.reject(notAvailable)
           : Promise.resolve({ ...base, readOnly, request: firstContact });
       case historyPath:
-        return Promise.resolve(rows);
+        if (expired)
+          return Promise.reject(
+            new ApiError(
+              400,
+              { error: { code: 'INVALID_CURSOR', message: 'Invalid cursor' } },
+              'Invalid',
+            ),
+          );
+        return Promise.resolve(before ? rows : { items: rows, nextCursor, totalCount: null });
       case endpoint + '/typing':
         return Promise.resolve({ userIds: [] });
       case profile:
@@ -93,6 +118,12 @@ function fixture({
       default:
         throw new Error('Unexpected synthetic route read');
     }
+  });
+  const historyModule = {} as typeof import('@/lib/message-history');
+  loadHistory(historyModule, (path) => {
+    if (path === '@/lib/api') return { api, ApiError };
+    if (path === '@/lib/inbox-navigation') return inboxNavigation;
+    throw new Error('Unexpected history fixture dependency');
   });
   const t = createTranslator(locale, locale === 'en' ? en : hi);
   const deps: Record<string, unknown> = {
@@ -104,6 +135,7 @@ function fixture({
     },
     'next/navigation': { notFound },
     '@/lib/inbox-navigation': inboxNavigation,
+    '@/lib/message-history': historyModule,
     '@/lib/conversation-search': conversationSearch,
     '@/lib/api': { api, ApiError },
     '@/lib/conversations': { conversationTitle, otherParticipants, participantName },
@@ -130,7 +162,7 @@ function fixture({
     renderToStaticMarkup(
       await page.default({
         params: Promise.resolve({ conversationId: id }),
-        searchParams: Promise.resolve({ before }),
+        searchParams: Promise.resolve({ before, cursor }),
       }),
     );
   const expectedReads = [[endpoint], [historyPath], [endpoint + '/typing'], [profile]];
@@ -207,3 +239,23 @@ it.each([true, false])(
     expect(f.api.mock.calls).toEqual(f.expectedReads);
   },
 );
+
+it('renders an opaque continuation even with zero visible rows; never claims end of history', async () => {
+  const f = fixture({ cursor: 'cursor_current', nextCursor: 'cursor_next' });
+  const html = await f.render();
+  expect(html).toContain('href="' + canonical + '?cursor=cursor_next"');
+  expect(html).toContain(f.t('messages.emptyHistoryPage'));
+  expect(html).not.toContain(f.t('messages.noOlderMessages'));
+  expect(html).not.toContain(f.t('messages.startOfConversation'));
+  expect(html).toContain('Back to latest messages');
+  expect(f.api.mock.calls).toEqual(f.expectedReads);
+});
+
+it('shows authorized expired-cursor recovery without restarting history or enabling composer', async () => {
+  const f = fixture({ cursor: 'cursor_expired', expired: true });
+  const html = await f.render();
+  expect(html).toContain(f.t('messages.invalidHistoryCursor'));
+  expect(html).toContain('href="' + canonical + '"');
+  expect(html).not.toContain('fixture-composer');
+  expect(f.api.mock.calls).toEqual(f.expectedReads);
+});
