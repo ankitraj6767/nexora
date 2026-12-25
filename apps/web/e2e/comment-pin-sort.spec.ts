@@ -27,6 +27,8 @@ function observeNewestNavigation(page: Page, postPath: string) {
     sequence: number;
     kind: 'document' | 'fetch';
     newest: boolean;
+    flight: boolean;
+    prefetch: boolean;
   };
   const events: (Entry & { phase: Phase; ms: number; status?: number })[] = [];
   const requests = new WeakMap<Request, Entry>();
@@ -68,10 +70,15 @@ function observeNewestNavigation(page: Page, postPath: string) {
       eventLimitReached = true;
       return;
     }
+    const headers = request.headers();
     requests.set(request, {
       sequence: ++sequence,
       kind,
       newest: url?.searchParams.get('sort') === 'NEWEST',
+      flight: headers.rsc === '1',
+      prefetch:
+        headers['next-router-prefetch'] !== undefined ||
+        headers['next-router-segment-prefetch'] !== undefined,
     });
     note(request, 'start');
   }
@@ -111,6 +118,8 @@ function observeNewestNavigation(page: Page, postPath: string) {
     waited: () => {
       waitResolved = true;
     },
+    documentControl: () =>
+      clickResolved && !waitResolved ? readNewestDocumentControl(page, origin, postPath) : null,
     stop() {
       page.off('request', requestStarted);
       page.off('response', responseHeaders);
@@ -133,6 +142,62 @@ function observeNewestNavigation(page: Page, postPath: string) {
       };
     },
   };
+}
+
+/**
+ * Independent same-session document GET only after the existing Link click fails.
+ * This does not recover or retry the click, change the original page or count as a pass.
+ */
+async function readNewestDocumentControl(page: Page, origin: string, postPath: string) {
+  const base = URL.parse(origin);
+  const target = URL.parse(`${origin}${postPath}?sort=NEWEST`);
+  if (
+    process.env.PLAYWRIGHT_BASE_URL ||
+    base?.protocol !== 'http:' ||
+    !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname) ||
+    !/^\/p\/[A-Za-z0-9-]+$/.test(postPath) ||
+    target?.origin !== origin
+  ) {
+    return { outcome: 'not-local-fixture' } as const;
+  }
+
+  let control: Page | undefined;
+  try {
+    control = await page.context().newPage();
+    const response = await control.goto(target.href, {
+      waitUntil: 'domcontentloaded',
+      timeout: 2_500,
+    });
+    const request = response?.request();
+    const status = response?.status() ?? null;
+    const document =
+      request?.isNavigationRequest() === true && request.resourceType() === 'document';
+    const exactUrl = control.url() === target.href;
+    const redirected = request?.redirectedFrom() != null;
+    if (status !== 200 || !document || !exactUrl || redirected) {
+      return { outcome: 'not-exact-document', status, document, exactUrl, redirected } as const;
+    }
+    const rendered = await commentThread(control).evaluate(
+      (section) => {
+        const active = section.querySelector(
+          'nav[aria-label="Sort comments"] a[aria-current="true"]',
+        );
+        const first = section.querySelector('article p.whitespace-pre-wrap');
+        return {
+          newestSelected: active?.textContent?.trim() === 'Newest' && active.checkVisibility(),
+          expectedFirst:
+            first?.textContent?.trim() === 'The second comment' && first.checkVisibility(),
+        };
+      },
+      null,
+      { timeout: 750 },
+    );
+    return { outcome: 'observed', status, document, exactUrl, redirected, ...rendered } as const;
+  } catch {
+    return { outcome: 'unavailable' } as const;
+  } finally {
+    await control?.close().catch(() => {});
+  }
 }
 
 async function visibleNewestSnapshot(page: Page) {
@@ -172,9 +237,12 @@ test.describe('comments: sort and pin', () => {
     try {
       const state = observation.state();
       const dom = await visibleNewestSnapshot(page).catch(() => null);
+      const documentControl = await observation.documentControl();
       // CI uses list and GitHub reporters. Save the evidence under test-results so the artifact contains it.
       const evidence = testInfo.outputPath('newest-comment-navigation.json');
-      await writeFile(evidence, JSON.stringify({ ...state, dom }), 'utf8');
+      await writeFile(evidence, JSON.stringify({ ...state, dom, documentControl }), {
+        mode: 0o600,
+      });
       await testInfo.attach('newest-comment-navigation', {
         path: evidence,
         contentType: 'application/json',
