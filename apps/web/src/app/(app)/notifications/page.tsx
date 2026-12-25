@@ -264,7 +264,9 @@ export default async function NotificationsPage({
         {TABS.map((candidate) => {
           const isActive = candidate.key === active.key;
           return (
-            <Link
+            // Paging and category changes deliberately do a fresh document read. A concurrent
+            // realtime/receipt refresh must not cancel a requested signed-page navigation.
+            <a
               key={candidate.key}
               href={notificationHref(candidate.key)}
               aria-current={isActive ? 'page' : undefined}
@@ -275,7 +277,7 @@ export default async function NotificationsPage({
               }`}
             >
               {t(candidate.label)}
-            </Link>
+            </a>
           );
         })}
       </nav>
@@ -433,18 +435,14 @@ export default async function NotificationsPage({
       {rawCursor !== undefined || nextCursor ? (
         <nav aria-label={t('notifications.pagination')} className="flex flex-wrap gap-8">
           {rawCursor !== undefined ? (
-            <Link href={notificationHref(active.key)} prefetch={false} className="nx-btn-secondary">
+            <a href={notificationHref(active.key)} className="nx-btn-secondary">
               {t('notifications.latest')}
-            </Link>
+            </a>
           ) : null}
           {!error && nextCursor ? (
-            <Link
-              href={notificationHref(active.key, nextCursor)}
-              prefetch={false}
-              className="nx-btn-secondary"
-            >
+            <a href={notificationHref(active.key, nextCursor)} className="nx-btn-secondary">
               {t('notifications.older')}
-            </Link>
+            </a>
           ) : null}
         </nav>
       ) : null}

@@ -44,7 +44,11 @@ const dependencies: Record<string, unknown> = {
     default: ({ children, prefetch, ...props }: { children?: ReactNode; prefetch?: boolean }) =>
       createElement(
         'a',
-        { ...props, 'data-fixture-no-prefetch': prefetch === false || undefined },
+        {
+          ...props,
+          'data-fixture-next-link': true,
+          'data-fixture-no-prefetch': prefetch === false || undefined,
+        },
         children,
       ),
   },
@@ -341,6 +345,17 @@ it('continues across an empty filtered window and returns to the same category l
   expect(html).not.toContain(en.notifications.emptySecurityBody);
   expect(html).toContain('href="/notifications?tab=security&amp;cursor=older_token"');
   expect(html).toContain('href="/notifications?tab=security"');
+  for (const href of [
+    '/notifications?tab=security',
+    '/notifications?tab=security&amp;cursor=older_token',
+    '/notifications?tab=mentions',
+  ]) {
+    const anchor = new RegExp('<a[^>]*href="' + href.replace(/\?/g, '\\?') + '"[^>]*>').exec(
+      html,
+    )?.[0];
+    expect(anchor).toBeDefined();
+    expect(anchor).not.toContain('data-fixture-next-link');
+  }
   expect(read.mock.calls).toEqual([[listApi + '&cursor=prior_token'], [countApi]]);
 });
 

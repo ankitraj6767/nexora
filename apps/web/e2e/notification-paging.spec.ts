@@ -39,9 +39,9 @@ test('notification pages traverse exact timestamp ties without mixing categories
   const requestId = randomUUID();
   const values = [
     ...ids.map(
-      (id) => `('${id}','${recipient}','SECURITY_ALERT',CURRENT_TIMESTAMP + interval '1 minute')`,
+      (id) => `('${id}','${recipient}','SECURITY_ALERT',CURRENT_TIMESTAMP + interval '1 hour')`,
     ),
-    `('${requestId}','${recipient}','COMMUNITY_INVITE',CURRENT_TIMESTAMP + interval '1 minute')`,
+    `('${requestId}','${recipient}','COMMUNITY_INVITE',CURRENT_TIMESTAMP + interval '1 hour')`,
   ].join(',');
   execFileSync(
     'docker',
@@ -73,8 +73,24 @@ test('notification pages traverse exact timestamp ties without mixing categories
   expect(first.items.map(({ id }) => id)).toEqual(ids.slice(0, 20));
   expect(new Set(first.items.map(({ createdAt }) => createdAt)).size).toBe(1);
   expect(first.nextCursor).toBeTruthy();
+  const fixtureIds = new Set<string>(ids);
+  const tiedAt = first.items[0]!.createdAt;
+  const seededIds = (all: string[]) => all.filter((id) => fixtureIds.has(id));
+  function verifyOlderSnapshot(snapshot: NoticePage) {
+    const all = snapshot.items.map(({ id }) => id);
+    expect(seededIds(all)).toEqual(ids.slice(20));
+    expect(new Set(all).size).toBe(all.length);
+    expect(snapshot.items.every((notice) => notice.category === 'SECURITY_ALERT')).toBe(true);
+    expect(all).not.toContain(requestId);
+    // The verified account may receive its own ordinary login/security alert asynchronously.
+    // It must be an older real security row; it must never change or replace the seeded tie rows.
+    for (const notice of snapshot.items.filter(({ id }) => !fixtureIds.has(id))) {
+      expect(Date.parse(notice.createdAt)).toBeLessThan(Date.parse(tiedAt));
+    }
+    return all;
+  }
   const second = await getPage(first.nextCursor!);
-  expect(second.items.slice(0, 2).map(({ id }) => id)).toEqual(ids.slice(20));
+  const baseline = verifyOlderSnapshot(second);
 
   await page.goto('/notifications?tab=security');
   const main = page.getByRole('main');
@@ -90,11 +106,25 @@ test('notification pages traverse exact timestamp ties without mixing categories
   expect(href).toMatch(/^\/notifications\?tab=security&cursor=[A-Za-z0-9_-]+$/);
   const actualCursor = new URL(href!, page.url()).searchParams.get('cursor');
   expect(actualCursor).toBeTruthy();
-  expect((await getPage(actualCursor!)).items.map(({ id }) => id)).toEqual(
-    second.items.map(({ id }) => id),
-  );
+  const beforeNavigation = verifyOlderSnapshot(await getPage(actualCursor!));
+  expect(beforeNavigation).toEqual(expect.arrayContaining(baseline));
   await older.click();
-  await expect.poll(actualIds).toEqual(second.items.map(({ id }) => id));
+  await expect(page).toHaveURL(new URL(href!, page.url()).href);
+  await expect
+    .poll(async () => seededIds((await actualIds()).filter((id): id is string => id !== null)))
+    .toEqual(ids.slice(20));
+  const displayed = (await actualIds()).filter((id): id is string => id !== null);
+  expect(new Set(displayed).size).toBe(displayed.length);
+  expect(displayed).toEqual(expect.arrayContaining(beforeNavigation));
+  const afterNavigation = verifyOlderSnapshot(await getPage(actualCursor!));
+  // Every displayed row comes from this exact authenticated signed page, in API order.
+  // Later legitimate older alerts may have arrived after the document read.
+  expect(afterNavigation.filter((id) => displayed.includes(id))).toEqual(displayed);
+  expect(
+    await rows.evaluateAll((items) =>
+      items.every((item) => item.getAttribute('data-track-category') === 'SECURITY_ALERT'),
+    ),
+  ).toBe(true);
   const row = main.locator(`li[data-track-id="${ids[20]}"]`);
   await row.getByRole('button', { name: 'Mark as read', exact: true }).click();
   await expect(page).toHaveURL(
@@ -107,6 +137,9 @@ test('notification pages traverse exact timestamp ties without mixing categories
   await latest.click();
   await expect.poll(actualIds).toEqual(first.items.map(({ id }) => id));
   await older.click();
+  await expect
+    .poll(async () => seededIds((await actualIds()).filter((id): id is string => id !== null)))
+    .toEqual(ids.slice(20));
   await main
     .getByRole('navigation', { name: 'Notification categories' })
     .getByRole('link', { name: 'Requests', exact: true })
