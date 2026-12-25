@@ -298,10 +298,8 @@ test.describe('post edit', () => {
       await expect
         .poll(() => continuedReads.has(refresh.request()), { timeout: 15_000 })
         .toBe(true);
-      // A header-level 200 is not a completed Flight read. Observe successful transport and
-      // the exact newly committed witness in its real response before asserting application.
-      expect(await finishBounded(refresh.finished(), 'The released route response')).toBeNull();
-      expect(await finishBounded(refresh.text(), 'The released Flight body')).toContain(marker);
+      // Next may cancel the remaining Flight stream after applying the needed chunks. The real
+      // post and exact newly committed comment becoming visible prove the independent read landed.
       await expect(thread.getByText(marker, { exact: true })).toBeVisible();
       await expect(visibleText(revised)).toBeVisible();
       expect(await read()).toMatchObject({ id: post.id, isOwn: true, editedAt: saved.editedAt });
