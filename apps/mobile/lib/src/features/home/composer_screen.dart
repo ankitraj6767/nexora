@@ -196,6 +196,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   bool _submitting = false;
   bool _pollEnabled = false;
   Timer? _draftTimer;
+  late final String? _editorOwner;
 
   /// A key from `GET /meta/feelings`, a typed place name, and a publication time — each optional.
   String? _feeling;
@@ -226,14 +227,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
   bool get _gifAllowed => _config.allowedImageTypes.contains('image/gif');
 
   /// The existing single draft slot belongs to the ordinary composer. A quote
-  /// or community composer has no saved slot for its subject/audience, and must
+  /// community or page composer has no saved slot for its subject/audience, and must
   /// not read, overwrite or clear this unrelated draft.
   bool get _usesOrdinaryDraft =>
-      widget.quotePostId == null && widget.communityId == null;
+      widget.quotePostId == null && widget.communityId == null && widget.authorPageId == null;
 
   @override
   void initState() {
     super.initState();
+    _editorOwner = NexoraScope.of(context).session.profileCacheOwner;
     _body.addListener(_scheduleDraftSave);
     _body.addListener(_onBodyChanged);
     _restoreDraft();
@@ -267,9 +269,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
     final services = NexoraScope.of(context);
     final sameOwner = _sameValidatedDraftOwner(services);
     final validScope = _draftReadScope(services);
-    if (!validScope()) return;
+    final owner = _editorOwner;
+    if (owner == null || !validScope()) return;
     _restoring = true;
-    final draft = await services.store.readDraft();
+    final draft = await services.store.readDraft(viewerId: owner);
     if (!mounted || !sameOwner()) return;
     if (draft == null) {
       setState(() => _restoring = false);
@@ -334,7 +337,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   }
 
   bool Function() _sameValidatedDraftOwner(Services services) {
-    final userId = services.session.me?.userId;
+    final userId = _editorOwner;
     return () =>
         mounted &&
         identical(services, NexoraScope.of(context)) &&
@@ -342,7 +345,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
         services.session.status == AuthStatus.signedIn &&
         services.session.isValidated &&
         userId != null &&
-        userId == services.session.me?.userId;
+        userId == services.session.profileCacheOwner;
   }
 
   _Attachment _verifiedDraftAttachment(
@@ -370,7 +373,15 @@ class _ComposerScreenState extends State<ComposerScreen> {
     if (!validScope()) return;
     setState(() => row.checkingDraftAsset = true);
     final asset = await services.media.readDraftAttachment(assetId);
-    if (!mounted || !sameOwner()) return;
+    if (!mounted) return;
+    if (!sameOwner()) {
+      // Revalidation may restore the original owner, but an unconfirmed
+      // replacement must never adopt this receipt or leave retry locked.
+      if (_attachments.contains(row)) {
+        setState(() => row.checkingDraftAsset = false);
+      }
+      return;
+    }
     // Reordering is allowed during the read; removal is final.
     final index = _attachments.indexOf(row);
     if (index < 0) return;
@@ -406,8 +417,10 @@ class _ComposerScreenState extends State<ComposerScreen> {
     _draftTimer?.cancel();
     final services = NexoraScope.of(context);
     final validScope = _draftReadScope(services);
+    final owner = _editorOwner;
+    final generation = services.store.privatePageGeneration;
     _draftTimer = Timer(const Duration(milliseconds: 600), () {
-      if (!validScope()) return;
+      if (owner == null || !validScope()) return;
       final text = _body.text;
       final store = services.store;
       final attachments = [
@@ -418,7 +431,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
             attachment.toDraft(),
       ];
       if (text.trim().isEmpty && attachments.isEmpty) {
-        store.writeDraft(null);
+        store.writeDraft(null, viewerId: owner, generation: generation);
       } else {
         store.writeDraft({
           'body': text,
@@ -428,7 +441,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
             'customAudience': [
               for (final member in _customAudience) member.toJson(),
             ],
-        });
+        }, viewerId: owner, generation: generation);
       }
     });
     setState(() {});
@@ -808,6 +821,12 @@ class _ComposerScreenState extends State<ComposerScreen> {
     setState(() => _submitting = true);
 
     final services = NexoraScope.of(context);
+    final clearDraft = _captureDraftClear(services);
+    final submitSession = services.api.sessionGeneration;
+    if (_editorOwner == null || _editorOwner != services.session.profileCacheOwner) {
+      setState(() => _submitting = false);
+      return;
+    }
     final mediaIds = _attachments
         .where((a) => a.isUsable)
         .map((a) => a.assetId!)
@@ -851,7 +870,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
         scheduledFor: _canSchedule ? _scheduledFor : null,
         attachmentObservation: attachmentObservation,
       );
-      if (_usesOrdinaryDraft) await services.store.writeDraft(null);
+      await clearDraft();
       // A scheduled post is not created until it publishes, which does not happen on this device. The shape of
       // the post only: lengths and counts, never its text (`EVENT_SCHEMA.md` §3.3).
       if (!created.isScheduled) {
@@ -913,6 +932,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
       // Nor is a custom-audience post: the outbox carries no member list, and draining it as anything wider
       // than the people chosen would show it to somebody who was not.
       if (error.isNetwork &&
+          submitSession == services.api.sessionGeneration &&
+          _editorOwner == services.session.profileCacheOwner &&
           mediaIds.isEmpty &&
           poll == null &&
           widget.authorPageId == null &&
@@ -948,6 +969,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
   /// Hands the post to the outbox, which retries it with a server-deduplicated idempotency key.
   Future<void> _queueForLater() async {
     final services = NexoraScope.of(context);
+    final clearDraft = _captureDraftClear(services);
+    if (_editorOwner == null || _editorOwner != services.session.profileCacheOwner) return;
     try {
       await services.outbox.enqueue(
         body: _body.text.trim(),
@@ -960,7 +983,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
       );
       // Clear only a draft owned by this composer; context posts have no saved
       // draft slot, even when their existing outbox entry is durable.
-      if (_usesOrdinaryDraft) await services.store.writeDraft(null);
+      await clearDraft();
       if (!mounted) return;
       Navigator.of(context).pop();
       showMessage(context, L10n.of(context).composerQueuedOffline);
@@ -1048,11 +1071,28 @@ class _ComposerScreenState extends State<ComposerScreen> {
     );
   }
 
+  Future<void> Function() _captureDraftClear(Services services) {
+    final owner = _editorOwner;
+    final session = services.api.sessionGeneration;
+    final generation = services.store.privatePageGeneration;
+    return () async {
+      if (!_usesOrdinaryDraft || owner == null ||
+          owner != services.session.profileCacheOwner ||
+          session != services.api.sessionGeneration ||
+          generation != services.store.privatePageGeneration) {
+        return;
+      }
+      await services.store.writeDraft(null, viewerId: owner, generation: generation);
+    };
+  }
+
   Future<bool> _confirmDiscard() async {
     if (_body.text.trim().isEmpty && _attachments.isEmpty) return true;
     // Context composers can cancel the close or deliberately discard in-memory
     // text. Only the ordinary composer can offer to leave its saved draft.
-    final store = _usesOrdinaryDraft ? NexoraScope.of(context).store : null;
+    final services = NexoraScope.of(context);
+    final store = _usesOrdinaryDraft ? services.store : null;
+    final clearDraft = _captureDraftClear(services);
     final l10n = L10n.of(context);
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -1083,7 +1123,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     );
     if (action == null) return false;
     if (action == 'discard' && store != null) {
-      await store.writeDraft(null);
+      await clearDraft();
     }
     return true;
   }

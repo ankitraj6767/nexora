@@ -9,10 +9,11 @@ import '../models/search.dart';
 
 /// Search, trending and recommendations — everything on the Discover surface.
 class DiscoveryService {
-  DiscoveryService(this._api, this._store);
+  DiscoveryService(this._api, this._store, this._viewerId);
 
   final NexoraApiClient _api;
   final LocalStore _store;
+  final String? Function() _viewerId;
 
   // ------------------------------------------------------------------ search
 
@@ -109,8 +110,15 @@ class DiscoveryService {
   /// Mirrored into [LocalStore] so the search screen has something to show instantly and offline. The
   /// server copy stays authoritative — clearing it clears both.
   Future<List<String>> recentSearches() async {
+    final viewer = _viewerId();
+    if (viewer == null) return const [];
+    final session = _api.sessionGeneration;
+    final generation = _store.privatePageGeneration;
+    bool current() => _viewerId() == viewer && _api.sessionGeneration == session &&
+        _store.privatePageGeneration == generation;
     try {
       final json = await _api.get('/api/v1/search/recent');
+      if (!current()) return const [];
       final items = json is List
           ? json
           : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
@@ -120,15 +128,25 @@ class DiscoveryService {
               entry is Map<String, dynamic> ? ((entry['query'] ?? entry['term']) as String? ?? '') : '$entry')
           .where((term) => term.isNotEmpty)
           .toList(growable: false);
-      await _store.writeRecentSearches(terms);
-      return terms;
+      await _store.writeRecentSearches(terms, viewerId: viewer, generation: generation);
+      return current() ? terms : const [];
     } catch (_) {
-      return _store.readRecentSearches();
+      if (!current()) return const [];
+      final terms = await _store.readRecentSearches(viewerId: viewer);
+      return current() ? terms : const [];
     }
   }
 
   Future<void> clearRecentSearches() async {
-    await _store.writeRecentSearches(const []);
+    final viewer = _viewerId();
+    if (viewer == null) return;
+    final session = _api.sessionGeneration;
+    final generation = _store.privatePageGeneration;
+    await _store.writeRecentSearches(const [], viewerId: viewer, generation: generation);
+    if (_viewerId() != viewer || _api.sessionGeneration != session ||
+        _store.privatePageGeneration != generation) {
+      return;
+    }
     try {
       await _api.delete('/api/v1/search/recent');
     } catch (_) {

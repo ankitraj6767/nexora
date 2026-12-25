@@ -55,14 +55,14 @@ Future<TestHarness> _ready(
     storage: {
       'nx_access_token': 'fictional-compose-access',
       'nx_refresh_token': 'fictional-compose-refresh',
-      'nx_composer_draft': jsonEncode({
+      'nx_composer_draft': jsonEncode({'viewerId': 'u-me', 'data': {
         'body': _body,
         'audience': 'PRIVATE',
         'attachments': [
           {'assetId': _one, 'contentType': 'image/jpeg', 'name': 'one.jpg'},
           {'assetId': _two, 'contentType': 'image/jpeg', 'name': 'two.jpg'},
         ],
-      }),
+      }}),
     },
   );
   h.backend

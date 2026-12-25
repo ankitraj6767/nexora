@@ -11,7 +11,7 @@ import 'support/harness.dart';
 const _draftKey = 'nx_composer_draft';
 const _normalBody = 'Fictional separate ordinary draft';
 const _ordinaryDraft =
-    '{"audience":"PRIVATE","body":"Fictional separate ordinary draft"}';
+    '{"viewerId":"u-me","data":{"audience":"PRIVATE","body":"Fictional separate ordinary draft"}}';
 const _contextualBody = 'Fictional text for only this editor';
 const _posts = '/api/v1/posts';
 const _communityId = 'f833ff47-4ffe-4f90-9ee7-000000000002';
@@ -142,6 +142,43 @@ void main() {
     );
   }
 
+  testWidgets('page composer never restores, overwrites or publishes ordinary private draft', (tester) async {
+    final h = TestHarness(storage: _storage());
+    const pageId = 'f833ff47-4ffe-4f90-9ee7-000000000007';
+    const page = <String, dynamic>{'authorPageId': pageId, 'authorPageName': 'Synthetic public page'};
+    h.backend.on('POST', _posts, (_) => FakeBackend.json({
+      'id': _createdId, 'body': _contextualBody, 'authorId': 'u-me', 'authorPageId': pageId,
+      'state': 'PUBLISHED', 'audience': 'PUBLIC', 'isOwn': true,
+    }, 201));
+    await bootApp(tester, h);
+    final closed = _open(tester, extra: page);
+    await tester.pumpAndSettle();
+    expect(_input(tester), isEmpty);
+    expect(find.text(_normalBody), findsNothing);
+    await tester.enterText(_body(), _contextualBody);
+    await tester.pump(const Duration(milliseconds: 650));
+    await tester.pumpAndSettle();
+    expect(h.storage[_draftKey], _ordinaryDraft);
+    final words = await english();
+    await tester.tap(find.byTooltip(words.actionClose));
+    await tester.pumpAndSettle();
+    expect(_sheetText(words.composerKeepDraft), findsNothing);
+    await tester.tap(_sheetText(words.actionCancel));
+    await tester.pumpAndSettle();
+    expect(_input(tester), _contextualBody);
+    await tester.tap(find.widgetWithText(FilledButton, words.actionPost));
+    await tester.pumpAndSettle();
+    expect(await closed, _createdId);
+    final request = h.backend.calls('POST', _posts).single;
+    expect(jsonDecode(request.body), {
+      'body': _contextualBody, 'authorPageId': pageId, 'replySettings': 'EVERYONE',
+    });
+    expect(h.storage[_draftKey], _ordinaryDraft);
+    _open(tester);
+    await tester.pumpAndSettle();
+    expect(_input(tester), _normalBody);
+  });
+
   testWidgets('ordinary autosave and Keep still restore the ordinary draft', (
     tester,
   ) async {
@@ -154,7 +191,7 @@ void main() {
     await tester.enterText(_body(), _normalBody);
     await tester.pump(const Duration(milliseconds: 650));
     await tester.pumpAndSettle();
-    expect(jsonDecode(h.storage[_draftKey]!)['body'], _normalBody);
+    expect(jsonDecode(h.storage[_draftKey]!)['data']['body'], _normalBody);
 
     await tester.tap(find.byTooltip(words.actionClose));
     await tester.pumpAndSettle();

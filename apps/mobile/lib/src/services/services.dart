@@ -294,7 +294,7 @@ class Services {
       communities: CommunityService(api),
       events: EventService(api),
       pages: PageService(api),
-      discovery: DiscoveryService(api, store),
+      discovery: DiscoveryService(api, store, () => session.profileCacheOwner),
       bookmarks: BookmarkService(api),
       account: AccountService(api),
       moderation: ModerationService(api),

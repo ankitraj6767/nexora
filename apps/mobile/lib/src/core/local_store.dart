@@ -158,28 +158,32 @@ class LocalStore {
 
   // ---------------------------------------------------------------- drafts
 
-  Future<Map<String, dynamic>?> readDraft() => _readJsonObject(_draftKey);
+  Future<Map<String, dynamic>?> readDraft({required String viewerId}) async {
+    final data = await _readPrivatePage(_draftKey, viewerId);
+    return data is Map<String, dynamic> ? data : null;
+  }
 
-  Future<void> writeDraft(Map<String, dynamic>? draft) => draft == null
-      ? _storage.delete(key: _draftKey)
-      : _storage.write(key: _draftKey, value: jsonEncode(draft));
+  Future<void> writeDraft(Map<String, dynamic>? draft, {
+    required String viewerId,
+    required int generation,
+  }) => draft == null
+      ? _serialPrivatePages(() async {
+          if (generation != _privatePageGeneration || viewerId.isEmpty) return;
+          await _storage.delete(key: _draftKey);
+        })
+      : _writePrivatePage(_draftKey, viewerId, draft, generation);
 
   // -------------------------------------------------------- recent searches
 
-  Future<List<String>> readRecentSearches() async {
-    final raw = await _read(_recentSearchKey);
-    if (raw == null) return const [];
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return const [];
-      return decoded.whereType<String>().toList(growable: false);
-    } catch (_) {
-      return const [];
-    }
+  Future<List<String>> readRecentSearches({required String viewerId}) async {
+    final data = await _readPrivatePage(_recentSearchKey, viewerId);
+    return data is List ? data.whereType<String>().toList(growable: false) : const [];
   }
 
-  Future<void> writeRecentSearches(List<String> queries) =>
-      _storage.write(key: _recentSearchKey, value: jsonEncode(queries));
+  Future<void> writeRecentSearches(List<String> queries, {
+    required String viewerId,
+    required int generation,
+  }) => _writePrivatePage(_recentSearchKey, viewerId, queries, generation);
 
   // ------------------------------------------------ inbox and notifications
 
@@ -239,7 +243,7 @@ class LocalStore {
     return _serialPrivatePages(() async {
       _privatePagesReadable = false;
       var cleared = true;
-      for (final key in [_inboxKey, _notificationsKey]) {
+      for (final key in [_inboxKey, _notificationsKey, _draftKey, _recentSearchKey]) {
         try {
           await _storage.delete(key: key);
         } catch (_) {
@@ -409,8 +413,6 @@ class LocalStore {
     await Future.wait([clearCachedProfiles(), clearCachedPrivatePages(), clearPendingOnboarding().catchError((Object _) {})]);
     await _storage.delete(key: _profileKey);
     await _storage.delete(key: _queueKey);
-    await _storage.delete(key: _draftKey);
-    await _storage.delete(key: _recentSearchKey);
   }
 
   Future<String?> _read(String key) async {

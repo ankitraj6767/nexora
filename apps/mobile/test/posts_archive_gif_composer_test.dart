@@ -218,7 +218,7 @@ void main() {
           {'assetId': 'gone', 'contentType': 'image/jpeg', 'name': 'reaped.jpg'},
           {'assetId': 'a2', 'contentType': 'image/jpeg', 'name': 'second.jpg'},
         ],
-      });
+      }, viewerId: 'u-me', generation: harness.services.store.privatePageGeneration);
       final l10n = await english();
 
       await pushOverHome(tester, harness, const ComposerScreen());
@@ -281,7 +281,7 @@ void main() {
               'altText': 'Kept locally',
             },
           ],
-        });
+        }, viewerId: 'u-me', generation: harness.services.store.privatePageGeneration);
         await pushOverHome(tester, harness, const ComposerScreen());
         final action = find.widgetWithText(FilledButton, l10n.actionPost);
         expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsOneWidget);
@@ -290,7 +290,7 @@ void main() {
         expect(count, 1);
         await tester.enterText(find.byType(TextField).first, 'New text');
         await tester.pump(const Duration(milliseconds: 700));
-        final draft = await harness.services.store.readDraft();
+        final draft = await harness.services.store.readDraft(viewerId: 'u-me');
         final saved = draft!['attachments'] as List<dynamic>;
         expect(saved.map((entry) => entry['assetId']).toList(), ['clear', 'uncertain']);
         expect(saved.last['altText'], 'Kept locally');
@@ -326,7 +326,7 @@ void main() {
         'attachments': [
           {'assetId': 'unverified', 'contentType': 'image/jpeg'},
         ],
-      });
+      }, viewerId: 'u-me', generation: harness.services.store.privatePageGeneration);
       await pushOverHome(tester, harness, const ComposerScreen());
       final remove = find.byKey(const Key('composer-remove-unverified-1'));
       await tester.ensureVisible(remove);
@@ -334,7 +334,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       expect(harness.backend.calls('GET', '/api/v1/media/unverified'), hasLength(1));
       expect(harness.backend.calls('DELETE', '/api/v1/media/*'), isEmpty);
-      expect((await harness.services.store.readDraft())?['attachments'], isNull);
+      expect((await harness.services.store.readDraft(viewerId: 'u-me'))?['attachments'], isNull);
       expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsNothing);
       expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, l10n.actionPost)).onPressed,
           isNotNull);
@@ -357,7 +357,7 @@ void main() {
           'attachments': [
             {'assetId': 'unverified', 'contentType': 'image/jpeg', 'name': 'must-not-appear.jpg'},
           ],
-        });
+        }, viewerId: 'u-me', generation: harness.services.store.privatePageGeneration);
         await pushOverHome(tester, harness, const ComposerScreen());
         await tester.tap(find.text(l10n.actionRetry));
         await tester.pump();
@@ -375,7 +375,7 @@ void main() {
         expect(find.text('must-not-appear.jpg'), findsNothing);
         expect(harness.backend.calls('DELETE', '/api/v1/media/*'), isEmpty);
         expect(harness.backend.calls('POST', '/api/v1/posts'), isEmpty);
-        final stored = await harness.services.store.readDraft();
+        final stored = await harness.services.store.readDraft(viewerId: 'u-me');
         expect(stored?['body'], retire ? 'Original text' : 'Latest text');
         expect(stored?['attachments'], retire ? isNotNull : isNull);
       });
@@ -401,7 +401,7 @@ void main() {
         'attachments': [
           {'assetId': 'unverified', 'contentType': 'image/jpeg', 'name': 'now-verified.jpg'},
         ],
-      });
+      }, viewerId: 'u-me', generation: harness.services.store.privatePageGeneration);
       await pushOverHome(tester, harness, const ComposerScreen());
       final again = find.text(l10n.actionRetry);
       await tester.tap(again);
@@ -415,6 +415,13 @@ void main() {
       expect(find.text('now-verified.jpg'), findsNothing);
       expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsOneWidget);
       expect(again, findsOneWidget);
+      // A token swap alone is not proof of identity. Don't use the
+      // replacement credentials for this private asset before /users/me.
+      await tester.tap(again);
+      await tester.pumpAndSettle();
+      expect(reads, 2);
+      await harness.services.session.refreshProfile();
+      await tester.pumpAndSettle();
       await tester.tap(again);
       await tester.pumpAndSettle();
       expect(reads, 3);
