@@ -331,7 +331,7 @@ public class PageService implements PageAccess {
      */
     @Transactional
     public PageView update(NexoraPrincipal actor, UUID pageId, UpdateCommand command) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = lockedAdminPage(actor, pageId);
         PageEntity page = resolved.page();
 
         if (command.name() != null) {
@@ -457,7 +457,7 @@ public class PageService implements PageAccess {
      */
     @Transactional
     public PageView setState(NexoraPrincipal actor, UUID pageId, PageState next) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = lockedAdminPage(actor, pageId);
         PageEntity page = resolved.page();
         PageState previous = page.getState();
         if (previous == next) {
@@ -496,7 +496,7 @@ public class PageService implements PageAccess {
      */
     @Transactional
     public void delete(NexoraPrincipal actor, UUID pageId) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = lockedAdminPage(actor, pageId);
         PageEntity page = resolved.page();
         if (page.isDeleted()) {
             return;
@@ -599,7 +599,7 @@ public class PageService implements PageAccess {
      */
     @Transactional
     public PageView transferOwnership(NexoraPrincipal actor, UUID pageId, UUID newOwnerId) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = lockedAdminPage(actor, pageId);
         PageEntity page = resolved.page();
         if (!page.getOwnerUserId().equals(actor.userId())) {
             throw new NexoraException(ErrorCode.FORBIDDEN);
@@ -685,7 +685,7 @@ public class PageService implements PageAccess {
     @Transactional
     public VerificationRequestView requestVerification(NexoraPrincipal actor, UUID pageId,
                                                        List<String> evidence) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = lockedAdminPage(actor, pageId);
         PageEntity page = resolved.page();
 
         if (!page.getState().isPublic()) {
@@ -733,6 +733,14 @@ public class PageService implements PageAccess {
     @Transactional
     public VerificationRequestView decideVerification(NexoraPrincipal staff, UUID requestId,
                                                       boolean approve, String note) {
+        // The page is always locked before a verification row. Intake and public state changes take
+        // that same page lock; terminal request state is read only after both locks are held.
+        UUID pageId = verifications.findPageId(requestId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        lockStaffPage(pageId);
+        if (verifications.lockRequest(requestId, pageId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
         VerificationRequestEntity request = verifications.findById(requestId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         if (!request.isPending()) {
@@ -765,12 +773,36 @@ public class PageService implements PageAccess {
     /** Revokes a badge. Staff only, and separate from a rejection because it acts on a page rather than a request. */
     @Transactional
     public PageView revokeVerification(NexoraPrincipal staff, UUID pageId) {
+        lockStaffPage(pageId);
         PageEntity page = pages.findAnyById(pageId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND));
         page.setVerified(false);
         pages.save(page);
         log.info("Verification revoked for page {} by {}", pageId, staff.userId());
         return projector.project(staff, new PageAuthority.Resolved(page, null));
+    }
+
+    /**
+     * Lock before the PageEntity is loaded. Hibernate writes the full entity on save, so even an
+     * unrelated admin text edit could otherwise restore an old publication state or verification badge.
+     * Recheck the same authority gate after locking; a role changed while waiting cannot authorize
+     * a stale mutation. A role-less caller never acquires the lock.
+     */
+    private PageAuthority.Resolved lockedAdminPage(NexoraPrincipal actor, UUID pageId) {
+        if (pages.lockAdminPage(pageId, actor.userId()).isEmpty()) {
+            // Preserve the existing 404 (not visible) versus 403 (visible but insufficient role).
+            authority.requireAdmin(actor, pageId);
+            // If a role was granted between these two statements, retry explicitly instead of
+            // performing the mutation without having obtained the lock.
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
+        return authority.requireAdmin(actor, pageId);
+    }
+
+    private void lockStaffPage(UUID pageId) {
+        if (pages.lockAnyPage(pageId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
+        }
     }
 
     // ------------------------------------------------------------------ PageAccess

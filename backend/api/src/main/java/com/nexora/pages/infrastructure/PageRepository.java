@@ -28,6 +28,23 @@ public interface PageRepository extends JpaRepository<PageEntity, UUID> {
     @Query("SELECT p FROM PageEntity p WHERE p.id = :id")
     Optional<PageEntity> findAnyById(@Param("id") UUID id);
 
+    /** Scoped page row lock before an admin's entity read. A caller without the role cannot lock the page;
+     * the service separately applies the ordinary authority gate to preserve its 404/403 distinction.
+     */
+    @Query(value = """
+            SELECT p.id FROM pages_page p
+             WHERE p.id = :id AND p.deleted_at IS NULL
+               AND EXISTS (SELECT 1 FROM pages_role r
+                            WHERE r.page_id = p.id AND r.user_id = :actorId AND r.role = 'ADMIN')
+               FOR UPDATE OF p
+            """, nativeQuery = true)
+    List<UUID> lockAdminPage(@Param("id") UUID id, @Param("actorId") UUID actorId);
+
+    /** Staff badge decisions and revocation share the page lock, including historical deleted pages as before. */
+    @Query(value = "SELECT id FROM pages_page WHERE id = :id FOR UPDATE", nativeQuery = true)
+    List<UUID> lockAnyPage(@Param("id") UUID id);
+
+
     /** Includes soft-deleted rows, because a deleted page keeps its slug and must not lose a creation race. */
     @Query("SELECT p FROM PageEntity p WHERE p.slug = :slug")
     Optional<PageEntity> findBySlug(@Param("slug") String slug);

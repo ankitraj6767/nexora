@@ -15,6 +15,19 @@ import java.util.UUID;
 public interface VerificationRequestRepository
         extends JpaRepository<VerificationRequestEntity, UUID> {
 
+    /** Locate the page without hydrating a possibly stale request before acquiring the page's row lock. */
+    @Query("SELECT v.pageId FROM VerificationRequestEntity v WHERE v.id = :id")
+    Optional<UUID> findPageId(@Param("id") UUID id);
+
+    /** All verification changes take the page lock first, then this exact request lock. */
+    @Query(value = """
+            SELECT id FROM pages_verification_request
+             WHERE id = :id AND page_id = :pageId
+               FOR UPDATE
+            """, nativeQuery = true)
+    List<UUID> lockRequest(@Param("id") UUID id, @Param("pageId") UUID pageId);
+
+
     @Query("SELECT v FROM VerificationRequestEntity v "
             + "WHERE v.pageId = :pageId AND v.state = 'PENDING'")
     Optional<VerificationRequestEntity> findPending(@Param("pageId") UUID pageId);
