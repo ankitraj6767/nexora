@@ -224,6 +224,26 @@ class NexoraApiClient {
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
 
+  /// One authenticated HTTP 200 PUT without redirect or credential refresh/replay.
+  Future<dynamic> putExactSession(
+    String path, {
+    required Object body,
+    void Function(Map<String, String> headers)? onHeaders,
+  }) async {
+    final epoch = _credentialEpoch;
+    if (!hasSession) return null;
+    final result = await _send(
+      'PUT',
+      path,
+      body: body,
+      expectedStatus: 200,
+      retrying: true,
+      exactSession: true,
+      onHeaders: onHeaders,
+    );
+    return hasSession && epoch == _credentialEpoch ? result : null;
+  }
+
   /// One private DELETE with an exact no-content receipt, without redirect or auth replay.
   Future<bool> deleteExactSessionNoContent(String path) async {
     final epoch = _credentialEpoch;

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../config/environment.dart';
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 
 /// A device push token and who delivers to it.
 class PushToken {
@@ -113,67 +114,182 @@ class FirebasePushPlatform implements PushPlatform {
 /// sign-out, so a shared or handed-down phone stops receiving the previous account's notifications. What
 /// is sent, and when, is the server's decision — preferences, quiet hours and the category rules all run
 /// there.
+typedef _PushScope = ({int session, String? actor});
+
 class PushService {
-  PushService({required NexoraApiClient api, PushPlatform? platform})
+  PushService({required NexoraApiClient api, PushPlatform? platform, String? Function()? viewerId})
       // ignore: prefer_initializing_formals — the field is private but the parameter is public.
       : _api = api,
-        _platform = platform ?? FirebasePushPlatform();
+        // ignore: prefer_initializing_formals
+        _viewerId = viewerId,
+        _platform = platform ?? FirebasePushPlatform() {
+    _epochChanges = _api.credentialEpochChanges.listen((_) => retireIfScopeChanged());
+  }
 
   final NexoraApiClient _api;
   final PushPlatform _platform;
-
+  final String? Function()? _viewerId;
+  late final StreamSubscription<void> _epochChanges;
+  _PushScope? _activeScope;
   PushToken? _registered;
+  final _pendingTokens = <String>{};
   StreamSubscription<PushToken>? _refresh;
   StreamSubscription<String?>? _taps;
+  Future<void> _writeTail = Future.value();
+  int _operation = 0;
+  bool _disposed = false;
 
-  /// The route a tapped notification should open. Set once by the app, which owns the router.
+  /// The route a tapped notification should open. Set once by the app.
   void Function(String route)? onOpen;
 
-  /// The token this device registered, if any.
-  PushToken? get registered => _registered;
+  _PushScope? _scope() {
+    if (_disposed || !_api.hasSession) return null;
+    final actor = _viewerId?.call();
+    if (_viewerId != null && actor == null) return null;
+    return (session: _api.sessionGeneration, actor: actor);
+  }
 
-  /// Registers this device. Safe to call on every sign-in; a failure leaves the app without push rather
-  /// than failing anything else. Returns whether a token was registered.
-  ///
-  /// [prompt] is false on sign-in, so an already-allowed device re-registers silently and nobody is asked
-  /// cold. Onboarding's notifications step and Settings pass true, after saying what will be sent.
+  bool _current(_PushScope scope, int operation) =>
+      !_disposed && _activeScope == scope && _scope() == scope && _operation == operation;
+
+  /// A device receipt belongs only to the session and known viewer that registered it.
+  PushToken? get registered => _activeScope != null && _activeScope == _scope() ? _registered : null;
+
+  /// Owner/session replacement cancels old callbacks immediately, without
+  /// trying to unregister an old owner's token under replacement credentials.
+  void retireIfScopeChanged() {
+    if (_activeScope == null || _activeScope == _scope()) return;
+    ++_operation;
+    unawaited(_refresh?.cancel());
+    _refresh = null;
+    _activeScope = null;
+    _registered = null;
+    _pendingTokens.clear();
+  }
+
+  Future<T> _serialize<T>(Future<T> Function() write) {
+    final result = _writeTail.then((_) => write());
+    _writeTail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  /// [prompt] is false on sign-in. A permission sheet is shown only after
+  /// an explicit opt-in; its eventual result cannot register another session.
   Future<bool> register({bool prompt = false}) async {
-    _taps ??= _platform.openedPaths.listen((path) => onOpen?.call(pushTargetRoute(path)));
+    final scope = _scope();
+    if (scope == null) return false;
+    retireIfScopeChanged();
+    _activeScope = scope;
+    final operation = ++_operation;
+    _taps ??= _platform.openedPaths.listen((path) {
+      if (_activeScope != null && _activeScope == _scope()) onOpen?.call(pushTargetRoute(path));
+    });
+    final previous = _refresh;
+    _refresh = null;
     try {
+      await previous?.cancel();
+      if (!_current(scope, operation)) return false;
       final token = await _platform.obtainToken(prompt: prompt);
-      if (token == null) return false;
-      await _put(token);
-      await _refresh?.cancel();
-      _refresh = _platform.tokenRefreshes.listen((next) => _put(next).catchError((_) {}));
+      if (!_current(scope, operation)) return false;
+      if (token == null) {
+        // An explicit declined opt-in must not keep a known earlier device
+        // registration for this same owner. No token means no new PUT.
+        if (prompt && (_registered != null || _pendingTokens.isNotEmpty)) {
+          await unregister();
+        }
+        return false;
+      }
+      final confirmed = await _serialize(() => _put(scope, operation, token));
+      if (!confirmed || !_current(scope, operation)) return false;
+      _refresh = _platform.tokenRefreshes.listen((next) {
+        if (_current(scope, operation)) {
+          unawaited(_serialize(() => _put(scope, operation, next)).then<void>((_) {},
+              onError: (Object _, StackTrace _) {}));
+        }
+      });
       return true;
-    } catch (error) {
-      debugPrint('Push registration skipped: $error');
+    } catch (_) {
+      // Provider or API errors may carry sensitive material. Never log it.
+      debugPrint('Push registration skipped.');
       return false;
     }
   }
 
-  Future<void> _put(PushToken token) async {
-    await _api.put('/api/v1/notifications/devices', body: {
+  static final _deviceId = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
+  Future<bool> _put(_PushScope scope, int operation, PushToken token) async {
+    if (!_current(scope, operation)) return false;
+    _pendingTokens.add(token.token);
+    var whole = false;
+    final response = await _api.putExactSession('/api/v1/notifications/devices', body: {
       'token': token.token,
       'provider': token.provider,
       'platform': token.platform,
+    }, onHeaders: (headers) {
+      final type = headers['content-type'];
+      whole = type != null && !type.contains(',') &&
+          type.split(';').first.trim().toLowerCase() == 'application/json' &&
+          !headers.containsKey('content-range');
     });
+    if (!_current(scope, operation) || !whole || response is! Map<String,dynamic> ||
+        response['id'] is! String || !_deviceId.hasMatch(response['id'] as String) ||
+        !const ['FCM','APNS'].contains(response['provider']) ||
+        !const ['android','ios'].contains(response['platform']) ||
+        response['provider'] != token.provider.trim().toUpperCase() ||
+        response['platform'] != token.platform.trim().toLowerCase()) {
+      return false;
+    }
+    _pendingTokens.remove(token.token);
     _registered = token;
+    return true;
   }
 
-  /// Unregisters this device. Called while the session is still valid.
+  /// Unregister while the original session is valid. Serialize behind any
+  /// already-dispatched device write so a late registration cannot follow
+  /// this opt-out with the same owner's credentials.
   Future<void> unregister() async {
-    await _refresh?.cancel();
+    retireIfScopeChanged();
+    final scope = _activeScope;
+    final tokens = <String>{..._pendingTokens, if (_registered != null) _registered!.token};
+    ++_operation;
+    final previous = _refresh;
     _refresh = null;
-    final token = _registered;
-    if (token == null) return;
     _registered = null;
-    await _api.post('/api/v1/notifications/devices/unregister', body: {'token': token.token});
+    _activeScope = null;
+    _pendingTokens.clear();
+    if (scope == null || tokens.isEmpty) {
+      await previous?.cancel();
+      return;
+    }
+    final removal = _serialize(() async {
+      if (_scope() != scope) return;
+      Object? failure;
+      for (final token in tokens) {
+        if (_scope() != scope) return;
+        try {
+          await _api.postExactSession('/api/v1/notifications/devices/unregister',
+              expectedStatus: 204, body: {'token': token});
+        } on ApiException catch (error) {
+          if (!error.isNotFound) failure ??= error;
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      if (failure != null) throw failure;
+    });
+    await previous?.cancel();
+    await removal;
   }
 
   void dispose() {
+    _disposed = true;
+    ++_operation;
+    _epochChanges.cancel();
     _refresh?.cancel();
     _taps?.cancel();
+    _activeScope = null;
+    _registered = null;
+    _pendingTokens.clear();
   }
 }
 

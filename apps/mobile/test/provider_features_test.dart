@@ -81,7 +81,10 @@ void main() {
       final api = _client((request) async {
         calls.add('${request.method} ${request.url.path}');
         bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
-        return request.method == 'PUT' ? _json({'id': 'd1'}) : http.Response('', 204);
+        return request.method == 'PUT' ? _json({
+          'id': '00000000-0000-4000-8000-000000000801',
+          'provider': 'FCM', 'platform': 'android',
+        }) : http.Response('', 204);
       });
       final platform = _FakePushPlatform(
           const PushToken(token: 'fcm-token', provider: 'FCM', platform: 'android'));

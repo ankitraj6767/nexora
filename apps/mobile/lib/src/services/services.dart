@@ -173,7 +173,9 @@ class Services {
     );
     final presence =
         PresenceService(messages: messages, realtime: realtime, heartbeat: presenceHeartbeat);
-    final push = PushService(api: api, platform: pushPlatform);
+    final push = PushService(api: api, platform: pushPlatform,
+        viewerId: () => session.status == AuthStatus.signedIn && session.isValidated
+            ? session.profileCacheOwner : null);
     final network = NetworkStatus();
     final settings = SettingsController(store);
     final dataSaver = DataSaver(settings: settings, network: network);
@@ -195,7 +197,9 @@ class Services {
     // reconnects on every navigation.
     var previous = session.status;
     var badgeOwner = session.me?.userId;
+    ({String actor, int generation})? pushSession;
     session.addListener(() {
+      push.retireIfScopeChanged();
       final nextBadgeOwner = session.me?.userId;
       if (badgeOwner != null && nextBadgeOwner != null && badgeOwner != nextBadgeOwner) {
         // A direct replacement also retires the previous account's queue,
@@ -220,13 +224,23 @@ class Services {
         // re-registers a device whose owner already allowed notifications. The OS permission prompt is
         // shown from onboarding's notifications step or Settings, *after* the app has said what it will
         // send; a cold prompt at sign-in is the one most people refuse, and a refusal is permanent on iOS.
-        if (enteredSignedIn) push.register(prompt: false);
+        final pushOwner = session.isValidated ? session.profileCacheOwner : null;
+        if (pushOwner != null) {
+          final currentPushSession = (actor: pushOwner, generation: api.sessionGeneration);
+          if (pushSession != currentPushSession) {
+            pushSession = currentPushSession;
+            push.register(prompt: false);
+          }
+        } else {
+          pushSession = null;
+        }
         // Reads the account's analytics consent; until it answers, nothing is sent.
         if (enteredSignedIn) analytics.onSignedIn();
         // Anything composed offline goes out as soon as there is a validated session. Deliberately not
         // awaited: a queued post must not delay the first frame of the feed.
         outbox.drain();
       } else {
+        pushSession = null;
         realtime.stop();
         presence.setSignedIn(false);
         // Only on a real sign-out. `unreachable` also lands here in status terms but must keep the queue:
