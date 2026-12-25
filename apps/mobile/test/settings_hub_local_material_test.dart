@@ -24,7 +24,10 @@ Future<void> _open(WidgetTester tester, TestHarness h) async {
 
 Future<void> _tapHubRow(WidgetTester tester, String label) async {
   final hub = find.byType(SettingsScreen);
-  final list = find.descendant(of: hub, matching: find.byType(Scrollable));
+  final list = find.descendant(
+    of: find.byKey(const Key('settings-hub-list')),
+    matching: find.byType(Scrollable),
+  );
   final text = find.descendant(of: hub, matching: find.text(label));
   final position = tester.state<ScrollableState>(list).position;
   for (var n = 0; n < 28 && text.hitTestable().evaluate().isEmpty; n++) {

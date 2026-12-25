@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -24,21 +26,82 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   AccountStatus? _status;
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  late final Services _services;
+  String? _scopeOwner;
+  late int _scopeSession;
+  int _statusSequence = 0;
+  StreamSubscription<void>? _credentials;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeSession = _services.api.sessionGeneration;
+    _services.session.addListener(_syncScope);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _loadStatus();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentials?.cancel();
+    _search.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  void _syncScope() {
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    if (!mounted || (owner == _scopeOwner && session == _scopeSession)) return;
+    _scopeOwner = owner;
+    _scopeSession = session;
+    _statusSequence++;
+    _search.clear();
+    setState(() => _status = null);
+    if (owner != null) _loadStatus();
+  }
+
   Future<void> _loadStatus() async {
+    if (!_ownsScope) return;
+    final sequence = ++_statusSequence;
     try {
-      final status = await NexoraScope.of(context).account.status();
-      if (!mounted) return;
+      final status = await _services.account.status();
+      if (!mounted || !_ownsScope || sequence != _statusSequence) return;
       setState(() => _status = status);
     } catch (_) {
-      // Not fatal: the rest of settings works without it, and an error strip at the top of Settings
-      // would imply the settings themselves failed to load.
+      // The rest of settings works without the standing receipt.
+    }
+  }
+
+  void _clearSearch() {
+    _search.clear();
+    setState(() {});
+    _searchFocus.requestFocus();
+  }
+
+  Future<void> _signOut() async {
+    if (!_ownsScope) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final words = L10n.of(context);
+    final ok = await confirmDestructive(
+      context,
+      title: words.settingsHubSignOutTitle,
+      message: words.settingsHubSignOutBody,
+      confirmLabel: words.actionSignOut,
+      cancelLabel: words.actionCancel,
+    );
+    if (ok && mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession) {
+      await _services.session.signOut();
     }
   }
 
@@ -46,17 +109,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final services = NexoraScope.of(context);
-    final me = services.session.me;
-    final status = _status;
-
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.settingsTitle)),
-      body: ListView(
-        children: [
-          if (status != null && !status.inGoodStanding)
-            _StandingCard(status: status),
+    final me = _ownsScope ? _services.session.me : null;
+    final status = _ownsScope ? _status : null;
+    final query = _search.text.trim().toLowerCase();
+    final sections = <_HubSection>[
           _HubSection(
+            searchTerms: [l10n.settingsHubEditProfile, l10n.settingsAccount],
             children: [
               ListTile(
                 onTap: () => context.push('/profile/edit'),
@@ -222,16 +280,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _HubSection(
             children: [
               ListTile(
-                onTap: () async {
-                  final ok = await confirmDestructive(
-                    context,
-                    title: l10n.settingsHubSignOutTitle,
-                    message: l10n.settingsHubSignOutBody,
-                    confirmLabel: l10n.actionSignOut,
-                    cancelLabel: l10n.actionCancel,
-                  );
-                  if (ok) await services.session.signOut();
-                },
+                onTap: _ownsScope ? _signOut : null,
                 leading: Icon(Icons.logout, color: colors.text),
                 title: Text(l10n.actionSignOut),
               ),
@@ -245,20 +294,91 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
-          const SizedBox(height: Space.x32),
+    ];
+    final matching = <Widget>[
+      if (status != null && !status.inGoodStanding &&
+          _matches(query, [l10n.standingTitle, l10n.standingRowSubtitle]))
+        _StandingCard(status: status),
+      for (final section in sections)
+        if (section.matching(query).isNotEmpty)
+          _HubSection(title: section.title, children: section.matching(query)),
+    ];
+
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.settingsTitle)),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x8, Space.x16, Space.x8),
+            child: TextField(
+              key: const Key('settings-hub-search'),
+              controller: _search,
+              focusNode: _searchFocus,
+              textInputAction: TextInputAction.search,
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _searchFocus.unfocus(),
+              decoration: InputDecoration(
+                labelText: l10n.settingsSearchLabel,
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: _search.text.isEmpty ? null : IconButton(
+                  key: const Key('settings-hub-clear-search'),
+                  tooltip: l10n.settingsSearchClear,
+                  onPressed: _clearSearch,
+                  icon: const Icon(Icons.close),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: matching.isEmpty
+                ? EmptyStateView(
+                    title: l10n.settingsSearchEmptyTitle,
+                    message: l10n.settingsSearchEmptyBody,
+                    icon: Icons.search_off,
+                    action: TextButton(
+                      onPressed: _clearSearch,
+                      child: Text(l10n.settingsSearchClear),
+                    ),
+                  )
+                : ListView(
+                    key: const Key('settings-hub-list'),
+                    children: [...matching, const SizedBox(height: Space.x32)],
+                  ),
+          ),
         ],
       ),
     );
   }
 }
 
+bool _matches(String query, List<String?> terms) {
+  if (query.isEmpty) return true;
+  final haystack = terms.whereType<String>().join(' ').toLowerCase();
+  return query.split(RegExp(r'\s+')).every(haystack.contains);
+}
+
 /// Keep the existing painted SettingsSection; its hub rows need an ink
 /// surface inside that decoration, not the Scaffold behind it.
 class _HubSection extends StatelessWidget {
-  const _HubSection({this.title, required this.children});
+  const _HubSection({this.title, required this.children, this.searchTerms = const []});
 
   final String? title;
   final List<Widget> children;
+  final List<String> searchTerms;
+
+  List<Widget> matching(String query) => [
+    for (final child in children)
+      if (_matches(query, [
+        title,
+        ...searchTerms,
+        if (child is _Row) ...[child.label, child.subtitle],
+        if (child is ListTile) ...[
+          if (child.title is Text) (child.title as Text).data,
+          if (child.subtitle is Text) (child.subtitle as Text).data,
+        ],
+      ]))
+        child,
+  ];
 
   @override
   Widget build(BuildContext context) => SettingsSection(
