@@ -415,6 +415,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/conversations`                                                 | `messaging:conversation:list:own`                                    |
 | POST   | `/api/v1/conversations/direct`                                          | `messaging:conversation:create`                                      |
 | POST   | `/api/v1/conversations/group`                                           | `messaging:conversation:create`                                      |
+| GET    | `/api/v1/conversations/page`                                            | `messaging:conversation:list:own`                                    |
 | GET    | `/api/v1/conversations/unread-count`                                    | `messaging:conversation:list:own`                                    |
 | GET    | `/api/v1/conversations/{conversationId}`                                | `messaging:conversation:read:member`                                 |
 | PATCH  | `/api/v1/conversations/{conversationId}`                                | `messaging:group:manage:admin`                                       |
@@ -424,6 +425,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/conversations/{conversationId}/members/{memberId}/promote`     | `messaging:group:manage:admin`                                       |
 | GET    | `/api/v1/conversations/{conversationId}/messages`                       | `messaging:message:read:member`                                      |
 | POST   | `/api/v1/conversations/{conversationId}/messages`                       | `messaging:message:send:member`                                      |
+| GET    | `/api/v1/conversations/{conversationId}/messages/page`                  | `messaging:message:read:member`                                      |
 | DELETE | `/api/v1/conversations/{conversationId}/messages/{messageId}`           | `messaging:message:delete:own`                                       |
 | PATCH  | `/api/v1/conversations/{conversationId}/messages/{messageId}`           | `messaging:message:delete:own`                                       |
 | POST   | `/api/v1/conversations/{conversationId}/messages/{messageId}/delivered` | `messaging:receipt:write:own`                                        |
@@ -566,6 +568,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/posts/{postId}/publish-now`                                    | `posts:schedule:write:own`                                           |
 | DELETE | `/api/v1/posts/{postId}/schedule`                                       | `posts:post:delete:own`                                              |
 | PATCH  | `/api/v1/posts/{postId}/schedule`                                       | `posts:schedule:write:own`                                           |
+| PATCH  | `/api/v1/posts/{postId}/scheduled-caption`                              | `posts:post:update:own`                                              |
 | DELETE | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
 | POST   | `/api/v1/posts/{postId}/share`                                          | `posts:share:write`                                                  |
 | GET    | `/api/v1/users/me/hashtags`                                             | `posts:hashtag:follow:own`                                           |
@@ -715,7 +718,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**493 routes.** Regenerate with `scripts/list-routes.sh`.
+**496 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
