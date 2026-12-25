@@ -7,7 +7,7 @@ export interface CategoryPreference {
 
 export interface NotificationPreferencesView {
   categories: CategoryPreference[];
-  previewMode: string;
+  previewMode: PreviewMode;
   quietHoursStart?: number | null;
   quietHoursEnd?: number | null;
   pushAvailable: boolean;
@@ -15,7 +15,7 @@ export interface NotificationPreferencesView {
   customised: boolean;
 }
 
-function hour(value: unknown): value is number {
+export function hour(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 23;
 }
 
@@ -65,4 +65,38 @@ export function isWholePreferenceJson(headers: Headers): boolean {
     !media.includes(',') &&
     media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
   );
+}
+
+export function sameChannels(
+  left: Pick<CategoryPreference, 'inApp' | 'push' | 'email'>,
+  right: Pick<CategoryPreference, 'inApp' | 'push' | 'email'>,
+): boolean {
+  return left.inApp === right.inApp && left.push === right.push && left.email === right.email;
+}
+
+export type PreviewMode = 'FULL' | 'SENDER_ONLY' | 'GENERIC';
+export type QuietHours = { start: number | null; end: number | null };
+export type DeliveryChange =
+  | { kind: 'preview'; before: PreviewMode; value: PreviewMode }
+  | { kind: 'quiet'; before: QuietHours; value: QuietHours };
+export function previewMode(value: unknown): value is PreviewMode {
+  return value === 'FULL' || value === 'SENDER_ONLY' || value === 'GENERIC';
+}
+export function quietPair(value: unknown): value is QuietHours {
+  if (!value || typeof value !== 'object' || !('start' in value) || !('end' in value)) return false;
+  return (value.start === null && value.end === null) || (hour(value.start) && hour(value.end));
+}
+export function quietHours(view: NotificationPreferencesView): QuietHours {
+  return { start: view.quietHoursStart ?? null, end: view.quietHoursEnd ?? null };
+}
+export function sameQuiet(left: QuietHours, right: QuietHours): boolean {
+  return left.start === right.start && left.end === right.end;
+}
+export function deliveryMatches(
+  view: NotificationPreferencesView,
+  change: DeliveryChange,
+): boolean {
+  return change.kind === 'preview'
+    ? view.previewMode === change.value
+    : sameQuiet(quietHours(view), change.value);
 }

@@ -43,31 +43,69 @@ function failure(error: unknown, fallback: string): ActionResult {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REACTION_KEY = /^[A-Z_]{1,24}$/;
 
-/**
- * Sets, changes or removes the viewer's reaction. `null` removes it.
- *
- * `PUT` is idempotent server-side, and switching type does not change the total — which is what lets the
- * client be optimistic here and reconcile with the returned state rather than guess.
- */
+/** Exact own target-bound reaction receipt. No automatic replay or optimistic count inference. */
 export async function setReaction(
   postId: string,
   reactionType: string | null,
+  expectedViewerId: string,
 ): Promise<ActionResult & { state?: ReactionState }> {
-  if (!UUID.test(postId) || (reactionType !== null && !REACTION_KEY.test(reactionType))) {
-    return { ok: false, error: (await getT())('post.errors.reactionFailed') };
+  if (
+    typeof postId !== 'string' ||
+    !UUID.test(postId) ||
+    !UUID.test(expectedViewerId) ||
+    (reactionType !== null &&
+      (typeof reactionType !== 'string' || !REACTION_KEY.test(reactionType)))
+  )
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (me?.userId !== expectedViewerId) return { ok: false, code: 'POST_REACTION_SCOPE_CHANGED' };
+  } catch {
+    return { ok: false, code: 'POST_REACTION_SCOPE_CHANGED' };
   }
   try {
-    const state =
-      reactionType === null
-        ? await api<ReactionState>(`/api/v1/reactions/POST/${postId}`, { method: 'DELETE' })
-        : await api<ReactionState>(`/api/v1/reactions/POST/${postId}`, {
-            method: 'PUT',
-            body: { reactionType },
-          });
-    revalidatePath('/feed');
-    return { ok: true, state };
+    const state = await api<ReactionState>(`/api/v1/reactions/POST/${postId}`, {
+      method: reactionType === null ? 'DELETE' : 'PUT',
+      ...(reactionType !== null ? { body: { reactionType } } : {}),
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    if (
+      !state ||
+      !Number.isSafeInteger(state.total) ||
+      state.total < 0 ||
+      !state.breakdown ||
+      typeof state.breakdown !== 'object' ||
+      Array.isArray(state.breakdown) ||
+      Object.values(state.breakdown).some((n) => !Number.isSafeInteger(n) || n <= 0) ||
+      Object.values(state.breakdown).reduce((sum, n) => sum + n, 0) !== state.total ||
+      (state.ownReaction ?? null) !== reactionType ||
+      (reactionType !== null &&
+        (!Number.isSafeInteger(state.breakdown[reactionType]) ||
+          (state.breakdown[reactionType] ?? 0) < 1))
+    ) {
+      return { ok: false, code: 'POST_REACTION_UNCONFIRMED' };
+    }
+    // The confirmed widget updates locally; avoid competing feed Flight revalidation.
+    return {
+      ok: true,
+      state: {
+        total: state.total,
+        breakdown: state.breakdown,
+        ...(reactionType !== null ? { ownReaction: reactionType } : {}),
+      },
+    };
   } catch (error) {
-    return failure(error, (await getT())('post.errors.reactionFailed'));
+    return error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+      ? failure(error, (await getT())('post.errors.reactionFailed'))
+      : { ok: false, code: 'POST_REACTION_UNCONFIRMED' };
   }
 }
 

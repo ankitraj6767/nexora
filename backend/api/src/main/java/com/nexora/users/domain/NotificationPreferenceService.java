@@ -177,6 +177,10 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
     @Transactional(readOnly = true)
     public View read(NexoraPrincipal actor) {
         NotificationPreferences preferences = store.load(actor.userId());
+        return viewOf(preferences, store.lastUpdated(actor.userId()).isPresent());
+    }
+
+    private View viewOf(NotificationPreferences preferences, boolean customised) {
         return new View(
                 NotificationPreferences.configurableCategories().stream()
                         .map(category -> new CategoryView(
@@ -192,7 +196,7 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
                 // only when a real provider is configured in this deployment.
                 push.available(),
                 emailAvailable,
-                store.lastUpdated(actor.userId()).isPresent());
+                customised);
     }
 
     /**
@@ -208,7 +212,7 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
      */
     @Transactional
     public View update(NexoraPrincipal actor, Command command) {
-        NotificationPreferences preferences = store.load(actor.userId());
+        NotificationPreferences preferences = store.loadForUpdate(actor.userId(), clock.instant());
 
         if (command.categories() != null) {
             for (Map.Entry<String, Set<String>> entry : command.categories().entrySet()) {
@@ -248,7 +252,8 @@ public class NotificationPreferenceService implements NotificationPreferenceChec
         store.save(actor.userId(), preferences, clock.instant());
         log.info("Notification preferences updated for {}", actor.userId());
 
-        return read(actor);
+        // The receipt is the exact saved merge, not a second tolerant read that could substitute defaults.
+        return viewOf(preferences, true);
     }
 
     /** Removes an account's preferences. Called by the deletion saga. */

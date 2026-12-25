@@ -66,6 +66,21 @@ void main() {
           ...((jsonDecode(request.body) as Map<String, dynamic>)['events'] as List).cast<Map<String, dynamic>>(),
       ];
 
+  test('optional reel watch gate requires current adult owner grant', () async {
+    final t = build();
+    await t.analytics.load();
+    expect(t.analytics.mayCollectVideoTelemetry, isFalse);
+    await t.signIn(true, false);
+    expect(t.analytics.mayCollectVideoTelemetry, isTrue);
+    await t.signOut();
+    expect(t.analytics.mayCollectVideoTelemetry, isFalse);
+    await t.signIn(true, true);
+    expect(t.analytics.mayCollectVideoTelemetry, isFalse);
+    await t.signOut();
+    await t.signIn(false, false);
+    expect(t.analytics.mayCollectVideoTelemetry, isFalse);
+  });
+
   test('signed out, only strictly-necessary events are collected', () async {
     final t = build();
     await t.analytics.load();

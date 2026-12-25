@@ -72,6 +72,44 @@ test.describe('post interactions', () => {
     await expect(dialog.getByRole('tab')).toHaveCount(2);
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
+
+    // Another participant's persisted reaction must survive our exact switch and removal.
+    await apiAs(authorToken, 'PUT', `/api/v1/reactions/POST/${post.id}`, {
+      reactionType: types[0]!.key,
+    });
+    await page.reload();
+    await expect(page.getByRole('button', { name: /2 reactions/ })).toBeVisible();
+    await chooser.click();
+    const switchSettled = awaitAction(page);
+    await picker.getByRole('button').first().click();
+    await switchSettled;
+    await expect(page.getByRole('button', { name: 'Remove your reaction' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect
+      .poll(async () => reactionState(readerToken, post.id))
+      .toMatchObject({ total: 2, ownReaction: types[0]!.key, breakdown: { [types[0]!.key]: 2 } });
+    await expect(page.getByRole('button', { name: /2 reactions/ })).toBeVisible();
+    const removal = awaitAction(page);
+    await page.getByRole('button', { name: 'Remove your reaction' }).click();
+    await removal;
+    await expect(page.getByRole('button', { name: 'Like this post' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(page.getByRole('button', { name: /1 reaction/ })).toBeVisible();
+    expect((await reactionState(readerToken, post.id)).ownReaction ?? null).toBeNull();
+    expect(await reactionState(authorToken, post.id)).toMatchObject({
+      total: 1,
+      ownReaction: types[0]!.key,
+    });
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Like this post' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await expect(page.getByRole('button', { name: /1 reaction/ })).toBeVisible();
   });
 
   test('a failed reaction rolls back to the confirmed state', async ({ page }) => {
@@ -84,7 +122,7 @@ test.describe('post interactions', () => {
     });
     await signIn(page, author);
     await page.goto(`/p/${post.id}`);
-    // The server action fails: the optimistic state must not stick.
+    // The server action fails: no unconfirmed state may stick or permit automatic replay.
     await page.route(`**/p/${post.id}`, async (route) => {
       if (route.request().method() === 'POST') {
         await route.abort('failed');
@@ -99,6 +137,8 @@ test.describe('post interactions', () => {
       { timeout: 15_000 },
     );
     expect((await reactionState(authorToken, post.id)).total).toBe(0);
+    await expect(page.getByRole('link', { name: 'Review post', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Like this post' })).toBeDisabled();
   });
 
   test('a poll is created from the composer and shown on the post', async ({ page }) => {

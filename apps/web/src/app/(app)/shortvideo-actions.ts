@@ -1,6 +1,7 @@
 'use server';
 
 import { api } from '@/lib/api';
+import type { MediaView, ProfileView, ShortVideoView } from '@/lib/types';
 
 /**
  * Short-video watch telemetry.
@@ -133,37 +134,117 @@ export async function deleteReel(itemId: string): Promise<{ ok: boolean; error?:
   }
 }
 
+export type PublishReelResult =
+  | { ok: true; id: string; postId: string }
+  | { ok: false; error: string; unconfirmed?: boolean };
+
 export async function publishReel(input: {
+  expectedViewerId: string;
   mediaAssetId: string;
   durationMs: number;
   caption: string;
   audience: string;
   altText: string;
-}): Promise<{ ok: boolean; error?: string; id?: string }> {
+}): Promise<PublishReelResult> {
   const { ApiError } = await import('@/lib/api');
+  const t = await (await import('@/i18n/server')).getT();
+  const denied = { ok: false, error: t('reels.publishError') } as const;
+  const unknown = { ok: false, error: t('reels.publishUnconfirmed'), unconfirmed: true } as const;
+  if (
+    !input ||
+    typeof input.expectedViewerId !== 'string' ||
+    !UUID_PATTERN.test(input.expectedViewerId) ||
+    typeof input.mediaAssetId !== 'string' ||
+    !UUID_PATTERN.test(input.mediaAssetId) ||
+    !Number.isFinite(input.durationMs) ||
+    input.durationMs <= 0 ||
+    input.durationMs > 180_000 ||
+    typeof input.caption !== 'string' ||
+    input.caption.trim().length > REEL_CAPTION_MAX ||
+    typeof input.altText !== 'string' ||
+    !['PUBLIC', 'FOLLOWERS', 'FRIENDS'].includes(input.audience)
+  ) {
+    return denied;
+  }
+  // Not a mutation yet. A stale account must not publish a previous owner's draft.
   try {
-    if (input.altText.trim()) {
-      await api(`/api/v1/media/${encodeURIComponent(input.mediaAssetId)}/alt-text`, {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (me?.userId !== input.expectedViewerId) return denied;
+  } catch {
+    return denied;
+  }
+  const altText = input.altText.trim();
+  const caption = input.caption.trim();
+  if (altText) {
+    try {
+      const media = await api<MediaView>(`/api/v1/media/${input.mediaAssetId}/alt-text`, {
         method: 'PATCH',
-        body: { altText: input.altText.trim() },
+        body: { altText },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
       });
+      if (media?.id !== input.mediaAssetId || media.kind !== 'VIDEO' || media.altText !== altText) {
+        return { ok: false, error: t('reels.altTextUnconfirmed') };
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof ApiError &&
+          error.status >= 400 &&
+          error.status < 500 &&
+          error.status !== 408
+            ? (error.fieldMessage('altText') ?? error.message)
+            : t('reels.altTextUnconfirmed'),
+      };
     }
-    const reel = await api<{ id: string }>('/api/v1/shortvideos', {
+  }
+  try {
+    const reel = await api<ShortVideoView>('/api/v1/shortvideos', {
       method: 'POST',
       body: {
         mediaAssetId: input.mediaAssetId,
         durationMs: Math.max(1, Math.round(input.durationMs)),
-        ...(input.caption.trim() ? { caption: input.caption.trim() } : {}),
+        ...(caption ? { caption } : {}),
         audience: input.audience,
       },
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    const { revalidatePath } = await import('next/cache');
-    revalidatePath('/reels');
-    return { ok: true, id: reel.id };
+    // The post composer collapses runs of more than two newline characters. The transcoder
+    // supplies the real duration; a processing asset is valid and does not mean video is ready.
+    if (
+      typeof reel?.id !== 'string' ||
+      !UUID_PATTERN.test(reel.id) ||
+      typeof reel.postId !== 'string' ||
+      !UUID_PATTERN.test(reel.postId) ||
+      reel.authorId !== input.expectedViewerId ||
+      reel.media?.id !== input.mediaAssetId ||
+      reel.media.kind !== 'VIDEO' ||
+      reel.audience !== input.audience ||
+      (reel.caption ?? '') !== caption.replace(/\n{3,}/g, '\n\n') ||
+      !Number.isInteger(reel.durationMs) ||
+      reel.durationMs <= 0 ||
+      reel.durationMs > 180_000
+    )
+      return unknown;
+    return { ok: true, id: reel.id, postId: reel.postId };
   } catch (error) {
-    if (error instanceof ApiError) {
+    // A lost or contradictory 201 is not a refusal. The asset may now be claimed by a
+    // durable reel; a client must check its own reels rather than repeat publication.
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    ) {
       return { ok: false, error: error.fieldMessage('durationMs') ?? error.message };
     }
-    return { ok: false, error: 'We could not publish your reel. Try again.' };
+    return unknown;
   }
 }

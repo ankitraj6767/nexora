@@ -10,6 +10,8 @@ export async function readNotificationPreferences(): Promise<NotificationPrefere
   let wholeJson = false;
   const body = await api<unknown>('/api/v1/users/me/notification-preferences', {
     expectedStatus: 200,
+    noRetry: true,
+    boundedJsonBytes: 65536,
     rejectRedirect: true,
     onHeaders: (headers) => {
       wholeJson = isWholePreferenceJson(headers);

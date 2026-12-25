@@ -145,12 +145,18 @@ public class DeadLetterQueueService {
      */
     @Transactional
     public Entry replay(NexoraPrincipal operator, UUID id, String note) {
-        DeadLetterEvent entry = deadLetters.findById(id)
+        // Match the drain worker's outbox -> ledger order. Read only the immutable event link before
+        // taking the outbox lock; the first entity load must occur under the ledger lock.
+        UUID originalEventId = adminStore.originalEventId(id)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        boolean outboxExists = adminStore.lockOutbox(originalEventId);
+        DeadLetterEvent entry = deadLetters.findByIdForUpdate(id)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         if (entry.isResolved()) {
             throw new NexoraException(ErrorCode.CONFLICT, "This entry was already resolved.");
         }
-        if (!adminStore.resetOutbox(entry.getOriginalEventId())) {
+        if (!outboxExists || !originalEventId.equals(entry.getOriginalEventId())
+                || !adminStore.resetOutbox(originalEventId)) {
             throw new NexoraException(ErrorCode.CONFLICT,
                     "This event can't be replayed: its outbox row is gone or was already published.");
         }
@@ -167,7 +173,7 @@ public class DeadLetterQueueService {
     /** Discards an entry: records that a person decided the event should not be delivered. */
     @Transactional
     public Entry discard(NexoraPrincipal operator, UUID id, String note) {
-        DeadLetterEvent entry = deadLetters.findById(id)
+        DeadLetterEvent entry = deadLetters.findByIdForUpdate(id)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         try {
             entry.resolve(operator.userId(), truncateNote("DISCARDED: " + note), clock.instant());
@@ -244,7 +250,7 @@ public class DeadLetterQueueService {
      */
     @Transactional
     public Entry resolve(NexoraPrincipal operator, UUID id, String note) {
-        DeadLetterEvent entry = deadLetters.findById(id)
+        DeadLetterEvent entry = deadLetters.findByIdForUpdate(id)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
         try {

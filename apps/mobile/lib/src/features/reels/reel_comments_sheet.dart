@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -25,12 +27,17 @@ Future<void> showReelCommentsSheet(
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (context) => ReelCommentsSheet(postId: postId, onCountChanged: onCountChanged),
+    builder: (context) =>
+        ReelCommentsSheet(postId: postId, onCountChanged: onCountChanged),
   );
 }
 
 class ReelCommentsSheet extends StatefulWidget {
-  const ReelCommentsSheet({super.key, required this.postId, this.onCountChanged});
+  const ReelCommentsSheet({
+    super.key,
+    required this.postId,
+    this.onCountChanged,
+  });
 
   final String postId;
   final ValueChanged<int>? onCountChanged;
@@ -58,10 +65,34 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
 
   /// Bumped per first-page read, so a slow answer for one sort cannot land under another.
   int _seq = 0;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _credentials;
+  bool _retired = false;
+  bool get _current =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration;
+
+  void _scopeChanged() {
+    if (_retired || _current) return;
+    _retired = true;
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
     _composer.addListener(() => setState(() {}));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadFirst();
@@ -70,26 +101,33 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
 
   @override
   void dispose() {
+    _retired = true;
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
     _composer.dispose();
     _focus.dispose();
     super.dispose();
   }
 
   Future<void> _loadFirst() async {
+    if (!mounted || !_current) return;
     final services = NexoraScope.of(context);
     final seq = ++_seq;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _error = null;
       _moreError = null;
     });
     try {
       // Both in flight at once; the post is read once, for canReply, which a later page cannot change.
       final pageRead = services.comments.threadPage(widget.postId, sort: _sort);
-      final postRead = _canComment == null ? services.posts.byId(widget.postId) : null;
+      final postRead = _canComment == null
+          ? services.posts.byId(widget.postId)
+          : null;
       final page = await pageRead;
       final post = postRead == null ? null : await postRead;
-      if (!mounted || seq != _seq) return;
+      if (!mounted || !_current || seq != _seq) return;
       setState(() {
         _comments = List<Comment>.of(page.items);
         _nextCursor = page.nextCursor;
@@ -97,7 +135,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         _loading = false;
       });
     } catch (error) {
-      if (!mounted || seq != _seq) return;
+      if (!mounted || !_current || seq != _seq) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -106,6 +144,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
   }
 
   Future<void> _loadMore() async {
+    if (!mounted || !_current) return;
     final cursor = _nextCursor;
     if (cursor == null || _loadingMore) return;
     final services = NexoraScope.of(context);
@@ -115,16 +154,23 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       _moreError = null;
     });
     try {
-      final page = await services.comments.threadPage(widget.postId, sort: _sort, cursor: cursor);
-      if (!mounted || seq != _seq) return;
+      final page = await services.comments.threadPage(
+        widget.postId,
+        sort: _sort,
+        cursor: cursor,
+      );
+      if (!mounted || !_current || seq != _seq) return;
       final seen = _comments.map((comment) => comment.id).toSet();
       setState(() {
-        _comments = [..._comments, ...page.items.where((comment) => !seen.contains(comment.id))];
+        _comments = [
+          ..._comments,
+          ...page.items.where((comment) => !seen.contains(comment.id)),
+        ];
         _nextCursor = page.nextCursor;
         _loadingMore = false;
       });
     } catch (error) {
-      if (!mounted || seq != _seq) return;
+      if (!mounted || !_current || seq != _seq) return;
       setState(() {
         _moreError = error;
         _loadingMore = false;
@@ -133,17 +179,20 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
   }
 
   void _changeSort(CommentSort sort) {
+    if (!mounted || !_current) return;
     if (sort == _sort) return;
     setState(() => _sort = sort);
     _loadFirst();
   }
 
   void _startReply(Comment comment) {
+    if (!mounted || !_current) return;
     setState(() => _replyTo = comment);
     _focus.requestFocus();
   }
 
   Future<void> _send() async {
+    if (!mounted || !_current || _canComment != true) return;
     final text = _composer.text.trim();
     if (text.isEmpty || _sending) return;
     final services = NexoraScope.of(context);
@@ -155,7 +204,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         body: text,
         parentCommentId: _replyTo?.id,
       );
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       _composer.clear();
       setState(() {
         _sending = false;
@@ -171,7 +220,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         await _loadFirst();
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       // The words stay in the box: nothing a person wrote is cleared by a failure.
       setState(() => _sending = false);
       showMessage(context, describeError(error), isError: true);
@@ -180,6 +229,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (!mounted || !_current) return const SizedBox.shrink();
     final l10n = L10n.of(context);
     final colors = context.colors;
     return Padding(
@@ -199,15 +249,21 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                   Expanded(
                     child: Semantics(
                       header: true,
-                      child: Text(l10n.postCommentsTitle, style: Theme.of(context).textTheme.titleMedium),
+                      child: Text(
+                        l10n.postCommentsTitle,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
                     ),
                   ),
                   TextButton(
                     onPressed: () {
+                      if (!mounted || !_current) return;
                       Navigator.of(context).pop();
                       context.push('/p/${widget.postId}');
                     },
-                    style: TextButton.styleFrom(minimumSize: const Size(0, kTapTarget)),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, kTapTarget),
+                    ),
                     child: Text(l10n.reelCommentsOpenPost),
                   ),
                 ],
@@ -264,7 +320,9 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
           EmptyStateView(
             icon: Icons.mode_comment_outlined,
             title: l10n.postNoComments,
-            message: _canComment == true ? l10n.postFirstComment : l10n.postRepliesOff,
+            message: _canComment == true
+                ? l10n.postFirstComment
+                : l10n.postRepliesOff,
           ),
         ],
       );
@@ -282,7 +340,9 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                 child: TextButton(
                   key: const Key('reel-comments-more'),
                   onPressed: _loadMore,
-                  style: TextButton.styleFrom(minimumSize: const Size(0, kTapTarget)),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, kTapTarget),
+                  ),
                   child: Text(l10n.reelCommentsLoadMore),
                 ),
               ),
@@ -313,14 +373,22 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       if (_canComment == null) return const SizedBox.shrink();
       return Padding(
         padding: const EdgeInsets.all(Space.x16),
-        child: Text(l10n.postRepliesOff, style: TextStyle(color: colors.textMuted)),
+        child: Text(
+          l10n.postRepliesOff,
+          style: TextStyle(color: colors.textMuted),
+        ),
       );
     }
     final replyTo = _replyTo;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(Space.x16, Space.x8, Space.x8, Space.x8),
+        padding: const EdgeInsets.fromLTRB(
+          Space.x16,
+          Space.x8,
+          Space.x8,
+          Space.x8,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -362,10 +430,15 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                 ),
                 IconButton(
                   key: const Key('reel-comments-send'),
-                  onPressed: _sending || _composer.text.trim().isEmpty ? null : _send,
+                  onPressed: _sending || _composer.text.trim().isEmpty
+                      ? null
+                      : _send,
                   icon: _sending
                       ? const SizedBox(
-                          width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : const Icon(Icons.send),
                   tooltip: l10n.actionSend,
                 ),

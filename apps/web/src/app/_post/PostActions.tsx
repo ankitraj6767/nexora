@@ -1,12 +1,16 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useOptimistic, useRef, useState, useTransition } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useTransition } from 'react';
 import type { PostView } from '@/lib/types';
 import { compactCount } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
 import { setReaction } from './post-actions';
-import { reactionGlyph, reactionLabel, useReactionTypes } from './reactions';
+import {
+  resolveReactionProjection,
+  type ReactionSnapshot,
+} from '../(app)/messages/[conversationId]/message-reaction-projection';
+import { reactionGlyph, reactionLabel, useReactionTypes, useReactionViewer } from './reactions';
 import { ReactionsDialog } from './ReactionsDialog';
 import { ShareDialog } from './ShareDialog';
 import { useAnalytics } from '../_analytics/AnalyticsProvider';
@@ -14,13 +18,10 @@ import { useAnalytics } from '../_analytics/AnalyticsProvider';
 /**
  * The action row under a post: react (with every configured type), see who reacted, comment, share.
  *
- * <h2>Optimistic, with a real rollback</h2>
- * Brief §81 permits optimistic updates for safe operations and a reaction qualifies — it is trivially
- * reversible and `PUT` is idempotent. The shown state is `useOptimistic` layered over a `confirmed` state that
- * only the server's reply moves. When the call fails the transition ends, the optimistic layer is discarded,
- * and what remains is the last *confirmed* state — a genuine rollback. (Layering over the `post` prop alone
- * was not one: on any page other than the feed nothing revalidates the prop, so a successful reaction would
- * visibly "roll back" to the stale count.)
+ * <h2>Only confirmed counts and own reactions</h2>
+ * The action returns an exact target-bound aggregate and the viewer's intended reaction. Until then
+ * the last confirmed projection stays visible. Equivalent stale props cannot overwrite the receipt;
+ * a genuinely new authorized projection retires it. Unknown writes require review, not replay.
  *
  * <h2>Choosing a type: hover, long-press, or the keyboard</h2>
  * The main button toggles the viewer's reaction (Like by default, or removes whatever they chose). The picker
@@ -32,40 +33,47 @@ import { useAnalytics } from '../_analytics/AnalyticsProvider';
 const HOVER_DELAY_MS = 450;
 const LONG_PRESS_MS = 450;
 
-interface Confirmed {
-  count: number;
-  own: string | undefined;
+interface PostActionProps {
+  post: PostView;
+  interactive: boolean;
+  showCommentLink?: boolean;
 }
-
-export function PostActions({
+export function PostActions(props: PostActionProps) {
+  const viewerId = useReactionViewer();
+  return (
+    <ScopedPostActions
+      key={(viewerId ?? 'anonymous') + ':' + props.post.id}
+      {...props}
+      viewerId={viewerId}
+    />
+  );
+}
+function ScopedPostActions({
   post,
   interactive,
   showCommentLink = true,
-}: {
-  post: PostView;
-  /** False for an anonymous reader: counts as text, and one sign-in link instead of the controls. */
-  interactive: boolean;
-  showCommentLink?: boolean;
-}) {
+  viewerId,
+}: PostActionProps & { viewerId?: string }) {
   const { t, formatLocale } = useLocale();
   const types = useReactionTypes();
-  const [confirmed, setConfirmed] = useState<Confirmed>({
-    count: post.reactionCount,
-    own: post.viewerReaction,
-  });
-  // A fresh server render (revalidation, navigation) is newer than anything confirmed locally.
-  useEffect(() => {
-    setConfirmed({ count: post.reactionCount, own: post.viewerReaction });
+  const [snapshot, setSnapshot] = useState<ReactionSnapshot | null>(null);
+  const source = { count: post.reactionCount, own: post.viewerReaction ?? null };
+  const sourceRef = useRef(source);
+  useLayoutEffect(() => {
+    sourceRef.current = { count: post.reactionCount, own: post.viewerReaction ?? null };
   }, [post.reactionCount, post.viewerReaction]);
-
+  const resolved = resolveReactionProjection(source, snapshot);
+  if (resolved.retire) setSnapshot(null);
+  const shown = resolved.shown;
   const { track } = useAnalytics();
-  const [optimistic, applyOptimistic] = useOptimistic(
-    confirmed,
-    (state: Confirmed, next: string | undefined): Confirmed => ({
-      // Switching type leaves the total alone; only adding or removing moves it — as the server does.
-      count: state.count + (next ? 1 : 0) - (state.own ? 1 : 0),
-      own: next,
-    }),
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const locked = useRef(false);
+  const visit = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      visit.current += 1;
+    },
+    [viewerId, post.id],
   );
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -126,36 +134,60 @@ export function PostActions({
   }, [pickerOpen]);
 
   const choose = (next: string | undefined) => {
+    if (!viewerId || locked.current || unconfirmed || (next !== undefined && !types.includes(next)))
+      return;
+    locked.current = true;
+    const currentVisit = visit.current;
+    const previous = shown.own;
+    const before = source;
     setError(null);
     setPickerOpen(false);
-    const previous = optimistic.own;
+    if (hoverTimer.current) clearTimeout(hoverTimer.current);
+    if (pressTimer.current) clearTimeout(pressTimer.current);
     startTransition(async () => {
-      applyOptimistic(next);
       try {
-        const result = await setReaction(post.id, next ?? null);
-        if (result.ok && next && next !== previous) {
-          track('reaction_added', {
-            targetType: 'POST',
-            targetId: post.id,
-            reactionType: next,
-            ...(previous ? { previousType: previous } : {}),
+        const result = await setReaction(post.id, next ?? null, viewerId);
+        if (visit.current !== currentVisit) return;
+        if (
+          result.ok &&
+          result.state &&
+          Number.isSafeInteger(result.state.total) &&
+          result.state.total >= 0 &&
+          (result.state.ownReaction ?? null) === (next ?? null)
+        ) {
+          setSnapshot({
+            previous: [sourceRef.current, before, shown],
+            receipt: { count: result.state.total, own: next ?? null },
           });
-        }
-        if (result.ok && result.state) {
-          setConfirmed({ count: result.state.total, own: result.state.ownReaction });
-        } else if (!result.ok) {
+          if (next && next !== previous)
+            track('reaction_added', {
+              targetType: 'POST',
+              targetId: post.id,
+              reactionType: next,
+              ...(previous ? { previousType: previous } : {}),
+            });
+          locked.current = false;
+        } else if (
+          result.ok ||
+          result.code === 'POST_REACTION_UNCONFIRMED' ||
+          result.code === 'POST_REACTION_SCOPE_CHANGED'
+        ) {
+          setUnconfirmed(true);
+          setError(t('post.reactionUnconfirmed'));
+        } else {
           setError(result.error ?? t('post.reactionFailed'));
+          locked.current = false;
         }
       } catch {
-        // The action never reached the server (offline, a dropped connection). A rejected promise inside a
-        // transition would otherwise escalate to the error boundary and take the page down for a reaction.
-        setError(navigator.onLine ? t('post.reactionFailed') : t('common.offline'));
+        if (visit.current !== currentVisit) return;
+        setUnconfirmed(true);
+        setError(t('post.reactionUnconfirmed'));
       }
     });
   };
 
   const url = `${origin}/p/${post.id}`;
-  const countText = optimistic.count > 0 ? compactCount(optimistic.count, formatLocale) : undefined;
+  const countText = shown.count > 0 ? compactCount(shown.count, formatLocale) : undefined;
 
   if (!interactive) {
     return (
@@ -169,7 +201,7 @@ export function PostActions({
     );
   }
 
-  const own = optimistic.own;
+  const own = shown.own;
   const closePicker = (returnFocus: boolean) => {
     setPickerOpen(false);
     if (returnFocus) {
@@ -205,8 +237,10 @@ export function PostActions({
       <div
         className="relative flex items-center"
         onPointerEnter={(event) => {
-          if (event.pointerType !== 'mouse') return;
-          hoverTimer.current = setTimeout(() => setPickerOpen(true), HOVER_DELAY_MS);
+          if (event.pointerType !== 'mouse' || locked.current || unconfirmed || !viewerId) return;
+          hoverTimer.current = setTimeout(() => {
+            if (!locked.current) setPickerOpen(true);
+          }, HOVER_DELAY_MS);
         }}
         onPointerLeave={(event) => {
           if (event.pointerType !== 'mouse') return;
@@ -216,7 +250,7 @@ export function PostActions({
         <button
           ref={toggleRef}
           type="button"
-          disabled={pending}
+          disabled={pending || unconfirmed || !viewerId || (!own && !types.includes('LIKE'))}
           aria-pressed={Boolean(own)}
           aria-label={own ? t('post.removeReaction') : t('post.like')}
           onPointerDown={(event) => {
@@ -255,7 +289,7 @@ export function PostActions({
         <button
           ref={chooserRef}
           type="button"
-          disabled={pending}
+          disabled={pending || unconfirmed || !viewerId}
           aria-expanded={pickerOpen}
           aria-haspopup="true"
           aria-label={t('post.chooseReaction')}
@@ -282,6 +316,7 @@ export function PostActions({
                   key={key}
                   type="button"
                   aria-pressed={pressed}
+                  disabled={pending || unconfirmed || !viewerId}
                   aria-label={t('post.reactWith', { reaction: reactionLabel(t, key) })}
                   title={reactionLabel(t, key)}
                   onClick={() => choose(pressed ? undefined : key)}
@@ -302,7 +337,7 @@ export function PostActions({
           type="button"
           onClick={() => setReactorsOpen(true)}
           className="nx-btn-ghost px-8 text-xs"
-          aria-label={`${t('post.reactionCount', { count: optimistic.count })}. ${t('post.whoReacted')}`}
+          aria-label={`${t('post.reactionCount', { count: shown.count })}. ${t('post.whoReacted')}`}
         >
           {countText}
         </button>
@@ -329,9 +364,14 @@ export function PostActions({
       </button>
 
       {error ? (
-        <p role="alert" className="basis-full text-xs text-danger">
+        <div role="alert" className="basis-full text-xs text-danger">
           {error}
-        </p>
+          {unconfirmed ? (
+            <a href={`/p/${encodeURIComponent(post.id)}`} className="nx-focusable ms-4 underline">
+              {t('post.reviewPost')}
+            </a>
+          ) : null}
+        </div>
       ) : null}
 
       <ReactionsDialog

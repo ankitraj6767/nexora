@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.nexora.notifications.api.NotificationCategory;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
 import com.nexora.users.api.NotificationPreferences;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,6 +68,31 @@ public class NotificationSettingStore {
         } catch (RuntimeException e) {
             log.error("Could not read notification preferences for {}; using defaults", userId, e);
             return NotificationPreferences.defaults();
+        }
+    }
+
+    /**
+     * A strict write snapshot. The first patch creates its default row within the caller's transaction; later
+     * concurrent patches wait on the same user row and merge against the committed document, not a stale read.
+     * Never substitute defaults for an unreadable existing document on a partial write.
+     */
+    @org.springframework.transaction.annotation.Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public NotificationPreferences loadForUpdate(UUID userId, Instant now) {
+        try {
+            jdbc.update("""
+                    INSERT INTO users_notification_setting (user_id, preferences, preview_mode, updated_at)
+                    VALUES (?, '{}'::jsonb, 'SENDER_ONLY', ?)
+                    ON CONFLICT (user_id) DO NOTHING
+                    """, userId, Timestamp.from(now));
+            return jdbc.query(READ_ONE + " FOR UPDATE", rs -> {
+                if (!rs.next()) throw new IllegalStateException("Missing preference write row");
+                return parse(rs.getString(1), rs.getString(2), (Integer) rs.getObject(3),
+                        (Integer) rs.getObject(4), true, true);
+            }, userId);
+        } catch (RuntimeException e) {
+            log.warn("Notification preference write snapshot unavailable ({})", e.getClass().getSimpleName());
+            // The caller must roll back, including a first-row insert; never continue a failed transaction.
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
         }
     }
 
@@ -213,6 +240,11 @@ public class NotificationSettingStore {
 
     private NotificationPreferences parse(String json, String previewMode,
                                           Integer quietStart, Integer quietEnd, boolean strict) {
+        return parse(json, previewMode, quietStart, quietEnd, strict, false);
+    }
+
+    private NotificationPreferences parse(String json, String previewMode,
+                                          Integer quietStart, Integer quietEnd, boolean strict, boolean strictWrite) {
         Map<NotificationCategory, Set<NotificationPreferences.Channel>> channels =
                 new EnumMap<>(NotificationCategory.class);
 
@@ -226,6 +258,7 @@ public class NotificationSettingStore {
                 try {
                     category = NotificationCategory.valueOf(field.getKey());
                 } catch (IllegalArgumentException e) {
+                    if (strictWrite) throw new IllegalStateException("Unknown stored notification category");
                     // A category this build does not know about. Skipped rather than fatal: a document written
                     // by a newer version must not break an older one, and the effect of skipping is that the
                     // unknown category falls back to enabled.
@@ -246,6 +279,7 @@ public class NotificationSettingStore {
                     try {
                         enabled.add(NotificationPreferences.Channel.valueOf(element.asText()));
                     } catch (IllegalArgumentException e) {
+                        if (strictWrite) throw new IllegalStateException("Unknown stored notification channel");
                         log.debug("Unknown notification channel '{}'; ignoring", element.asText());
                     }
                 }
@@ -269,6 +303,10 @@ public class NotificationSettingStore {
             preview = NotificationPreferences.PreviewMode.SENDER_ONLY;
         }
 
+        if (strictWrite && ((quietStart == null) != (quietEnd == null)
+                || (quietStart != null && (quietStart < 0 || quietStart > 23 || quietEnd < 0 || quietEnd > 23)))) {
+            throw new IllegalStateException("Invalid stored quiet hours");
+        }
         return new NotificationPreferences(Map.copyOf(channels), preview, quietStart, quietEnd);
     }
 

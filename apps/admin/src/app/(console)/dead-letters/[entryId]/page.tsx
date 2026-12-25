@@ -90,12 +90,7 @@ export default async function DeadLetterPage({ params }: { params: Promise<{ ent
             >
               <div className="p-16">
                 <ResolveControls
-                  entryId={entry.id}
-                  eventType={entry.eventType}
-                  consumerName={entry.consumerName}
-                  replayable={replayable}
-                  outboxRowExists={outboxRowExists}
-                  outboxPublished={outboxPublished}
+                  target={{ entry, replayable, outboxRowExists, outboxPublished, outboxAttempts }}
                 />
               </div>
             </Panel>

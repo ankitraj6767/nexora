@@ -85,7 +85,7 @@ export async function AppShell({ me, children }: { me: ProfileView; children: Re
 
   return (
     <RealtimeProvider>
-      <ReactionTypesProvider types={reactionTypes}>
+      <ReactionTypesProvider types={reactionTypes} viewerId={me.userId}>
         <TranslationSettingsProvider settings={translation}>
           <div className="min-h-screen bg-background">
             <header className="sticky top-0 z-header h-header border-b border-border bg-surface/95 backdrop-blur">

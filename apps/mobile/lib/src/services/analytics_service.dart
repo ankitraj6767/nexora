@@ -184,6 +184,13 @@ class AnalyticsService {
 
   AnalyticsConsent get consent => _scopeUsable ? _consent : AnalyticsConsent.unknown;
 
+  /// Shared optional video telemetry gate: pending consent, minors, retired
+  /// sessions and denial are refused exactly as in the analytics registry.
+  bool get mayCollectVideoTelemetry {
+    retireIfScopeChanged();
+    return _scopeUsable && _mayCollect('video_started');
+  }
+
   /// How many events have been lost to the queue caps or to retries running out — the "the drop is itself
   /// counted" of §5, so a gap in the data can be told apart from a quiet day.
   int get droppedCount => _dropped;

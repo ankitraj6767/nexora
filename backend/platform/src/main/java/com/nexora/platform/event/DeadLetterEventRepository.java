@@ -1,7 +1,9 @@
 package com.nexora.platform.event;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -13,6 +15,12 @@ import java.util.UUID;
 
 @Repository
 public interface DeadLetterEventRepository extends JpaRepository<DeadLetterEvent, UUID> {
+
+    /** Operator resolution must read the current ledger row under the write lock, not a stale entity. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT d FROM DeadLetterEvent d WHERE d.id = :id")
+    Optional<DeadLetterEvent> findByIdForUpdate(@Param("id") UUID id);
+
 
     /**
      * Whether this event has already been dead-lettered for this consumer.

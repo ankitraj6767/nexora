@@ -36,7 +36,17 @@ test.describe('profile, graph lists, tags and insights', () => {
     } finally {
       await render.finish(failed, testInfo);
     }
-    await page.goto(`/u/${account.handle}`);
+    // The ordinary link reads a new document, not a cached or revalidated Flight view.
+    const viewProfile = page.getByRole('link', { name: 'View profile', exact: true });
+    await expect(viewProfile).toHaveAttribute('href', `/u/${account.handle}`);
+    const fresh = page.waitForRequest(
+      (request) =>
+        request.isNavigationRequest() &&
+        request.method() === 'GET' &&
+        new URL(request.url()).pathname === `/u/${account.handle}`,
+    );
+    await viewProfile.click();
+    await fresh;
     await expect(page.getByRole('heading', { level: 1, name: renamed })).toBeVisible();
   });
 

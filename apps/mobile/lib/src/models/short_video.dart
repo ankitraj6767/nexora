@@ -105,9 +105,9 @@ DateTime? _date(Object? value) =>
 /// harmless metric.
 enum WatchEvent {
   start('START'),
-  quarter('QUARTER'),
-  half('HALF'),
-  threeQuarter('THREE_QUARTER'),
+  quarter('P25'),
+  half('P50'),
+  threeQuarter('P75'),
   complete('COMPLETE'),
   replay('REPLAY'),
   skip('SKIP'),

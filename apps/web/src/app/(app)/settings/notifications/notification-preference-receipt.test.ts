@@ -5,8 +5,20 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api';
+import { readNotificationPreferences } from './notification-read';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
+import {
+  sameChannels,
+  quietHours,
+  sameQuiet,
+  previewMode,
+  deliveryMatches,
+} from './notification-view';
+vi.mock('./notification-read', () => ({ readNotificationPreferences: vi.fn() }));
+vi.mock('../security/step-up-actions', () => ({ verifyCurrentStepUpScope: vi.fn() }));
 import {
   setCategoryChannels,
+  setNotificationDelivery,
   type CategoryPreference,
   type NotificationPreferencesView,
 } from './notification-actions';
@@ -23,6 +35,7 @@ const { mockTransport } = vi.hoisted(() => ({
 vi.mock('@/lib/api', () => ({
   api: vi.fn(async (path: string, options?: { onHeaders?: (headers: Headers) => void }) => {
     const body = await mockTransport(path, options);
+    vi.mocked(readNotificationPreferences).mockResolvedValue(body);
     options?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
     return body;
   }),
@@ -88,7 +101,9 @@ function mount() {
     react: {
       useState: (initialState: unknown) => {
         const at = hook++;
-        if (!(at in slots)) slots[at] = initialState;
+        if (!(at in slots))
+          slots[at] =
+            typeof initialState === 'function' ? (initialState as () => unknown)() : initialState;
         return [
           slots[at],
           (value: unknown) => {
@@ -114,7 +129,9 @@ function mount() {
       ],
     },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
-    './notification-actions': { setCategoryChannels },
+    './notification-actions': { setCategoryChannels, setNotificationDelivery },
+    '../security/step-up-actions': { verifyCurrentStepUpScope },
+    './notification-view': { sameChannels, quietHours, sameQuiet, previewMode, deliveryMatches },
     '@/i18n/client': {
       useT: () => (key: string, vars?: { label: string; channel?: string }) =>
         vars ? [key, vars.label, vars.channel].filter(Boolean).join(':') : key,
@@ -127,7 +144,9 @@ function mount() {
   });
   function render() {
     hook = 0;
-    const nodes = elements(compiled.PreferencesForm({ initial }));
+    const nodes = elements(
+      compiled.PreferencesForm({ initial, userId: 'fixture-owner', binding: 'fixture-binding' }),
+    );
     return {
       error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
       line: (text: string) => nodes.some(({ props }) => props.children === text),
@@ -155,6 +174,8 @@ function mount() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockTransport.mockReset();
+  vi.mocked(readNotificationPreferences).mockResolvedValue(initial);
+  vi.mocked(verifyCurrentStepUpScope).mockResolvedValue({ ok: true });
 });
 
 describe('notification settings use confirmed server readback', () => {
@@ -179,6 +200,7 @@ describe('notification settings use confirmed server readback', () => {
       noRetry: true,
       rejectRedirect: true,
       onHeaders: expect.any(Function) as unknown,
+      boundedJsonBytes: 65536,
       body: { categories: { MESSAGE: ['PUSH'] } },
     });
     expect(latest.channel('MESSAGE', 'Email').checked).toBe(false);
@@ -193,6 +215,7 @@ describe('notification settings use confirmed server readback', () => {
     expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
     expect(latest.line('notificationPrefs.savedOne:notificationPrefs.category.FOLLOW')).toBe(false);
     expect(latest.error).toBe('notificationPrefs.saveUnconfirmed');
+    expect(latest.channel('FOLLOW', 'Email').disabled).toBe(true);
   });
 
   it('keeps the last known preference and gives an unconfirmed message when a success has no matching row', async () => {
@@ -202,6 +225,7 @@ describe('notification settings use confirmed server readback', () => {
     const latest = form.render();
     expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
     expect(latest.error).toBe('notificationPrefs.saveUnconfirmed');
+    expect(latest.channel('FOLLOW', 'Email').disabled).toBe(true);
     expect(api).toHaveBeenCalledTimes(1);
   });
 
@@ -213,6 +237,7 @@ describe('notification settings use confirmed server readback', () => {
     expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
     expect(latest.channel('MESSAGE', 'Email').checked).toBe(true);
     expect(latest.error).toBe('notificationPrefs.saveUnconfirmed');
+    expect(latest.channel('FOLLOW', 'Email').disabled).toBe(true);
     expect(api).toHaveBeenCalledTimes(1);
   });
 
@@ -250,6 +275,7 @@ describe('notification settings use confirmed server readback', () => {
       noRetry: true,
       rejectRedirect: true,
       onHeaders: expect.any(Function) as unknown,
+      boundedJsonBytes: 65536,
       body: { categories: { FOLLOW: ['IN_APP', 'PUSH'] } },
     });
   });
@@ -260,10 +286,27 @@ describe('notification settings use confirmed server readback', () => {
     await form.render().channel('FOLLOW', 'Email').choose();
     const refused = form.render();
     expect(refused.channel('FOLLOW', 'Email').checked).toBe(true);
-    expect(refused.error).toBe('We could not save that change.');
+    expect(refused.error).toBe('notificationPrefs.saveUnconfirmed');
+    expect(refused.channel('FOLLOW', 'Email').disabled).toBe(true);
     expect(refused.line('notificationPrefs.savedOne:notificationPrefs.category.FOLLOW')).toBe(
       false,
     );
     expect(api).toHaveBeenCalledTimes(1);
   });
+});
+
+it('retires late acknowledgements when the owner changes after dispatch', async () => {
+  const form = mount();
+  vi.mocked(verifyCurrentStepUpScope)
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce({ ok: false });
+  mockTransport.mockResolvedValueOnce(
+    projection([row('FOLLOW', { email: false }), row('MESSAGE')]),
+  );
+  await form.render().channel('FOLLOW', 'Email').choose();
+  const latest = form.render();
+  expect(latest.error).toBe('notificationPrefs.saveUnconfirmed');
+  expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
+  expect(latest.channel('FOLLOW', 'Email').disabled).toBe(true);
+  expect(api).toHaveBeenCalledOnce();
 });

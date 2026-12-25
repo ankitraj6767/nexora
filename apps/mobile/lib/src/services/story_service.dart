@@ -461,8 +461,11 @@ class StoryService {
     return reel;
   }
 
-  Future<void> deleteReel(String itemId) =>
-      _api.delete('/api/v1/shortvideos/${Uri.encodeComponent(itemId)}');
+  Future<void> deleteReel(String itemId) async {
+    if (!await _api.deleteExactSessionNoContent('/api/v1/shortvideos/${Uri.encodeComponent(itemId)}')) {
+      throw ApiException(status: 0, code: 'REEL_DELETE_UNCONFIRMED', message: 'Reel deletion could not be confirmed.');
+    }
+  }
 
   /// Reports a watch event.
   ///
@@ -471,18 +474,34 @@ class StoryService {
   /// poisoned example, not a harmless metric.
   Future<void> recordWatch(
     String itemId, {
-    required WatchEvent event,
+    WatchEvent? event,
     int? positionMs,
     int? watchedMs,
+    double? completionRatio,
+    int? replayIndex,
+    bool? autoplay,
+    bool? metered,
   }) async {
+    if (!_api.hasSession) return;
+    final positionOnly = event == null || event == WatchEvent.pause || event == WatchEvent.resume;
+    if (positionOnly && positionMs == null) return;
     try {
-      await _api.post('/api/v1/shortvideos/${Uri.encodeComponent(itemId)}/watch', body: {
-        'event': event.wire,
+      await _api.postExactSession('/api/v1/shortvideos/${Uri.encodeComponent(itemId)}/watch',
+          expectedStatus: 200, body: {
+        'events': [
+          if (!positionOnly) {
+            'type': event.wire,
+            'watchedMs': ?watchedMs,
+            'completionRatio': ?completionRatio,
+            'replayIndex': ?replayIndex,
+            'autoplay': ?autoplay,
+            'metered': ?metered,
+          },
+        ],
         'positionMs': ?positionMs,
-        'watchedMs': ?watchedMs,
       });
     } catch (_) {
-      // Telemetry.
+      // Optional playback reporting; never retry an old owner or invent success.
     }
   }
 

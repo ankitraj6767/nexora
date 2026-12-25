@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 # not a green run. Discover additional opt-in classes/cases from source without editing this list.
 REQUIRED = {
     "com.nexora.admin.domain.ApprovalCreationConcurrencyDbTest": 4,
+    "com.nexora.admin.domain.DeadLetterResolutionConcurrencyDbTest": 5,
     "com.nexora.admin.domain.StaffAccountServiceDbTest": 7,
     "com.nexora.admin.infrastructure.AdminAccountExportDbTest": 1,
     "com.nexora.analytics.domain.AnalyticsSaltRotationDbTest": 11,
@@ -66,6 +67,7 @@ REQUIRED = {
     "com.nexora.socialgraph.infrastructure.SocialGraphCountersDbTest": 8,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,
     "com.nexora.users.domain.DataExportClaimDbTest": 3,
+    "com.nexora.users.domain.NotificationPreferenceWriteDbTest": 2,
     "com.nexora.users.infrastructure.DataRequestDeletionLockDbTest": 2,
     "com.nexora.users.infrastructure.OnboardingStateDbTest": 3,
 }

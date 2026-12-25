@@ -19,6 +19,7 @@ import '../../widgets/states.dart';
 import '../moderation/report_sheet.dart';
 import 'reel_comments_sheet.dart';
 import 'reel_edit_sheet.dart';
+import 'reel_watch_progress.dart';
 
 /// The immersive short-video feed.
 ///
@@ -55,7 +56,8 @@ class _ReelsScreenState extends State<ReelsScreen> {
   int _loadSequence = 0;
   StreamSubscription<void>? _credentials;
 
-  bool get _ownsScope => _scopeOwner != null &&
+  bool get _ownsScope =>
+      _scopeOwner != null &&
       _scopeOwner == _services.session.profileCacheOwner &&
       _scopeSession == _services.api.sessionGeneration;
 
@@ -85,7 +87,9 @@ class _ReelsScreenState extends State<ReelsScreen> {
     _scopeOwner = _services.session.profileCacheOwner;
     _scopeSession = _services.api.sessionGeneration;
     _services.session.addListener(_syncScope);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
     _load();
   }
 
@@ -128,7 +132,9 @@ class _ReelsScreenState extends State<ReelsScreen> {
     bool current() => mounted && _ownsScope && sequence == _loadSequence;
     setState(() => _loadingMore = true);
     try {
-      final page = await NexoraScope.of(context).stories.reelFeed(cursor: _cursor, limit: 10);
+      final page = await NexoraScope.of(
+        context,
+      ).stories.reelFeed(cursor: _cursor, limit: 10);
       if (!current()) return;
       setState(() {
         _items = [..._items, ...page.items];
@@ -155,8 +161,17 @@ class _ReelsScreenState extends State<ReelsScreen> {
           if (config.videoUploadAvailable)
             IconButton(
               onPressed: () async {
+                final session = _scopeSession;
+                final owner = _scopeOwner;
+                if (!_ownsScope) return;
                 final posted = await context.push<bool>('/reels/new');
-                if (posted == true && mounted) await _load();
+                if (posted == true &&
+                    mounted &&
+                    _ownsScope &&
+                    session == _scopeSession &&
+                    owner == _scopeOwner) {
+                  await _load();
+                }
               },
               icon: const Icon(Icons.add_box_outlined),
               tooltip: l10n.reelViewerPostReel,
@@ -164,54 +179,76 @@ class _ReelsScreenState extends State<ReelsScreen> {
         ],
       ),
       body: !_ownsScope || _loading
-          ? const Center(child: CircularProgressIndicator(color: Colors.white24))
+          ? const Center(
+              child: CircularProgressIndicator(color: Colors.white24),
+            )
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : _items.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.all(Space.x24),
-                      child: EmptyStateView(
-                        title: l10n.reelViewerEmptyTitle,
-                        message: config.videoUploadAvailable
-                            ? l10n.reelViewerEmptyBody
-                            : l10n.reelsUnavailable,
-                        icon: Icons.play_circle_outline,
-                      ),
-                    )
-                  : PageView.builder(
-                      controller: _controller,
-                      scrollDirection: Axis.vertical,
-                      itemCount: _items.length,
-                      onPageChanged: (index) {
-                        setState(() => _index = index);
-                        // Prefetch two from the end rather than at the very last card, so a fast scroll
-                        // does not hit a blank page.
-                        if (index >= _items.length - 2) _loadMore();
-                      },
-                      itemBuilder: (context, index) => _ReelPage(
-                        key: ValueKey(_items[index].id),
-                        video: _items[index],
-                        isActive: index == _index,
-                        followOutcome: _followOutcomes[_items[index].authorId],
-                        onFollowOutcome: (authorId, outcome) {
-                          if (_ownsScope) setState(() => _followOutcomes[authorId] = outcome);
-                        },
-                        onOwnerChange: (outcome) => setState(() {
-                          switch (outcome) {
-                            case ReelEdited(:final video):
-                              _items = [
-                                for (final item in _items) item.id == video.id ? video : item,
-                              ];
-                            case ReelDeleted():
-                              _items = [
-                                for (final item in _items)
-                                  if (item.id != _items[index].id) item,
-                              ];
-                              if (_index >= _items.length && _index > 0) _index = _items.length - 1;
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : _items.isEmpty
+          ? Padding(
+              padding: const EdgeInsets.all(Space.x24),
+              child: EmptyStateView(
+                title: l10n.reelViewerEmptyTitle,
+                message: config.videoUploadAvailable
+                    ? l10n.reelViewerEmptyBody
+                    : l10n.reelsUnavailable,
+                icon: Icons.play_circle_outline,
+              ),
+            )
+          : PageView.builder(
+              controller: _controller,
+              scrollDirection: Axis.vertical,
+              itemCount: _items.length,
+              onPageChanged: (index) {
+                setState(() => _index = index);
+                // Prefetch two from the end rather than at the very last card, so a fast scroll
+                // does not hit a blank page.
+                if (index >= _items.length - 2) _loadMore();
+              },
+              itemBuilder: (context, index) {
+                final item = _items[index];
+                final owner = _scopeOwner;
+                final session = _scopeSession;
+                bool current() =>
+                    mounted &&
+                    _ownsScope &&
+                    owner == _scopeOwner &&
+                    session == _scopeSession &&
+                    _items.any((entry) => entry.id == item.id);
+                return _ReelPage(
+                  key: ValueKey((owner, session, item.id)),
+                  video: item,
+                  isActive: index == _index,
+                  followOutcome: _followOutcomes[_items[index].authorId],
+                  onFollowOutcome: (authorId, outcome) {
+                    if (current()) {
+                      setState(() => _followOutcomes[authorId] = outcome);
+                    }
+                  },
+                  onOwnerChange: (outcome) {
+                    if (!current()) return;
+                    setState(() {
+                      switch (outcome) {
+                        case ReelEdited(:final video):
+                          _items = [
+                            for (final item in _items)
+                              item.id == video.id ? video : item,
+                          ];
+                        case ReelDeleted():
+                          final deletedId = item.id;
+                          _items = [
+                            for (final item in _items)
+                              if (item.id != deletedId) item,
+                          ];
+                          if (_index >= _items.length && _index > 0) {
+                            _index = _items.length - 1;
                           }
-                        }),
-                      ),
-                    ),
+                      }
+                    });
+                  },
+                );
+              },
+            ),
     );
   }
 }
@@ -247,8 +284,11 @@ class _ReelPageState extends State<_ReelPage> {
   bool _initialising = true;
   _PlayerError? _playerError;
 
-  /// Milestones already reported, so each is sent once per view rather than on every frame callback.
-  final _reported = <WatchEvent>{};
+  ReelWatchProgress _watch = ReelWatchProgress();
+  bool _watchPermitted = false;
+  final _clock = Stopwatch()..start();
+  bool _scrubbing = false;
+  bool _skipReported = false;
 
   /// The reel's caption tracks, when its author attached any.
   VideoCaptions? _captions;
@@ -258,38 +298,78 @@ class _ReelPageState extends State<_ReelPage> {
   bool _deferred = false;
   bool _saveData = false;
   bool _autoplayed = false;
-  Duration _lastPosition = Duration.zero;
 
   ShortVideo get _video => widget.video;
   bool _followBusy = false;
-  bool get _activelyFollowing => _video.viewerFollowsAuthor || widget.followOutcome == FollowOutcome.following;
-  bool get _followRequested => !_activelyFollowing && widget.followOutcome == FollowOutcome.pending;
+  bool _reactionBusy = false;
+  bool _bookmarkBusy = false;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _credentials;
+  bool _retired = false;
+
+  bool get _current =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration;
+
+  void _scopeChanged() {
+    if (_retired || _current) return;
+    _retired = true;
+    _player?.pause();
+    if (mounted) setState(() {});
+  }
+
+  bool get _activelyFollowing =>
+      _video.viewerFollowsAuthor ||
+      widget.followOutcome == FollowOutcome.following;
+  bool get _followRequested =>
+      !_activelyFollowing && widget.followOutcome == FollowOutcome.pending;
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
     _setUp();
   }
 
   @override
   void didUpdateWidget(_ReelPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isActive != oldWidget.isActive) {
+    if (_current && widget.isActive != oldWidget.isActive) {
       if (_deferred) return;
       if (widget.isActive) {
+        _watch.pause();
+        if (!_watch.started) _autoplayed = !_saveData;
         _player?.play();
-        _report(WatchEvent.resume);
       } else {
         _player?.pause();
-        // Scrolling away before the end is a skip, and it is worth recording as one — a skip is the most
-        // informative negative signal this surface produces.
-        if (!_reported.contains(WatchEvent.complete)) _report(WatchEvent.skip);
+        _watch.pause();
+        // A card that never played is not a watched skip.
+        if (_watch.started && !_watch.completed && !_skipReported) {
+          _skipReported = true;
+          _report(WatchEvent.skip);
+        } else {
+          _savePosition();
+        }
       }
     }
   }
 
   @override
   void dispose() {
+    _retired = true;
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
     _player?.removeListener(_onTick);
     _player?.dispose();
     super.dispose();
@@ -298,7 +378,10 @@ class _ReelPageState extends State<_ReelPage> {
   Future<void> _setUp() async {
     final tracks = _video.media?.captions ?? const <MediaCaption>[];
     if (tracks.isNotEmpty) {
-      _captions = VideoCaptions(media: NexoraScope.of(context).media, tracks: tracks);
+      _captions = VideoCaptions(
+        media: NexoraScope.of(context).media,
+        tracks: tracks,
+      );
     }
     _saveData = NexoraScope.of(context).dataSaver.active;
     if (_saveData && _video.media?.playbackUrl != null) {
@@ -313,6 +396,7 @@ class _ReelPageState extends State<_ReelPage> {
 
   /// The play button on a data-saver cover.
   Future<void> _startDeferred() async {
+    if (!mounted || !_current || !widget.isActive) return;
     setState(() {
       _deferred = false;
       _initialising = true;
@@ -321,8 +405,11 @@ class _ReelPageState extends State<_ReelPage> {
   }
 
   Future<void> _startPlayer({required bool play}) async {
+    if (!mounted || !_current) return;
     // Data saver plays the lowest rung on its own rather than the adaptive master.
-    final url = _saveData ? _video.media?.dataSaverPlaybackUrl : _video.media?.playbackUrl;
+    final url = _saveData
+        ? _video.media?.dataSaverPlaybackUrl
+        : _video.media?.playbackUrl;
     if (url == null) {
       setState(() {
         _initialising = false;
@@ -335,25 +422,34 @@ class _ReelPageState extends State<_ReelPage> {
 
     // An HLS master playlist: the hint makes ExoPlayer pick its HLS source rather than sniffing a URL whose
     // path ends in .m3u8 but carries a signature query string. AVPlayer ignores it.
-    final player = VideoPlayerController.networkUrl(Uri.parse(url), formatHint: VideoFormat.hls);
+    final player = VideoPlayerController.networkUrl(
+      Uri.parse(url),
+      formatHint: VideoFormat.hls,
+    );
     _player = player;
     try {
       await player.initialize();
+      if (!mounted || !_current || _player != player) return;
       await player.setLooping(true);
+      if (!mounted || !_current || _player != player) return;
       // Resume where this viewer left off, which is why the server reports resumeAtMs at all.
       if (_video.resumeAtMs > 0 && _video.resumeAtMs < _video.durationMs) {
         await player.seekTo(Duration(milliseconds: _video.resumeAtMs));
       }
+      if (!mounted || !_current || _player != player) return;
       player.addListener(_onTick);
-      if (!mounted) return;
       setState(() => _initialising = false);
-      if (play) {
+      if (play && widget.isActive) {
         _autoplayed = !_saveData;
         await player.play();
-        _report(WatchEvent.start);
+        if (!mounted || !_current || !widget.isActive) {
+          if (mounted && _player == player) await player.pause();
+          return;
+        }
+        // Actual movement, not a play request, establishes START.
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       setState(() {
         _initialising = false;
         _playerError = _PlayerError.unplayable;
@@ -362,84 +458,147 @@ class _ReelPageState extends State<_ReelPage> {
   }
 
   void _onTick() {
-    final player = _player;
-    if (player == null || !player.value.isInitialized) return;
-    final total = player.value.duration.inMilliseconds;
-    if (total <= 0) return;
-    final position = player.value.position.inMilliseconds;
-    final fraction = position / total;
-    // The reel loops: a jump back to the start after completing is a replay.
-    if (_reported.contains(WatchEvent.complete) &&
-        player.value.position < _lastPosition &&
-        player.value.position < const Duration(seconds: 1)) {
-      _report(WatchEvent.replay);
+    if (!_current || !widget.isActive || _scrubbing) return;
+    final value = _player?.value;
+    if (value == null || !value.isInitialized) return;
+    final permitted = _services.analytics.mayCollectVideoTelemetry;
+    if (permitted != _watchPermitted) {
+      _watchPermitted = permitted;
+      _watch = ReelWatchProgress();
+      _skipReported = false;
     }
-    _lastPosition = player.value.position;
+    if (!permitted) return;
+    final events = _watch.observe(
+      positionMs: value.position.inMilliseconds,
+      durationMs: value.duration.inMilliseconds,
+      monotonicMs: _clock.elapsedMilliseconds,
+      playing: value.isPlaying && !value.isBuffering,
+    );
+    for (final event in events) {
+      _report(event);
+    }
+  }
 
-    if (fraction >= 0.25) _report(WatchEvent.quarter);
-    if (fraction >= 0.5) _report(WatchEvent.half);
-    if (fraction >= 0.75) _report(WatchEvent.threeQuarter);
-    if (fraction >= 0.98) _report(WatchEvent.complete);
+  void _savePosition() {
+    final value = _player?.value;
+    if (!_current || value == null || !value.isInitialized) return;
+    unawaited(
+      _services.stories.recordWatch(
+        _video.id,
+        positionMs: value.position.inMilliseconds,
+      ),
+    );
   }
 
   void _report(WatchEvent event) {
-    if (!_reported.add(event)) return;
+    if (!_current) return;
+    if (!_services.analytics.mayCollectVideoTelemetry) {
+      _watchPermitted = false;
+      _watch = ReelWatchProgress();
+      _savePosition();
+      return;
+    }
     final player = _player;
-    NexoraScope.of(context).stories.recordWatch(
-          _video.id,
-          event: event,
-          positionMs: player?.value.position.inMilliseconds,
-          watchedMs: player?.value.position.inMilliseconds,
-        );
-    // The registry's names and properties (`EVENT_SCHEMA.md` §3.6). Pause and resume have no analytics
-    // event; they still reach the watch endpoint above, which feeds ranking.
-    final watchedMs = player?.value.position.inMilliseconds ?? 0;
-    final services = NexoraScope.of(context);
+    if (player == null || !player.value.isInitialized) return;
+    final watchedMs = _watch.watchedMs;
+    final services = _services;
+    unawaited(
+      services.stories.recordWatch(
+        _video.id,
+        event: event,
+        positionMs: player.value.position.inMilliseconds,
+        watchedMs: watchedMs,
+        completionRatio: _watch.completionRatio,
+        replayIndex: event == WatchEvent.replay ? 1 : null,
+        autoplay: _autoplayed,
+        metered: services.network.isMetered,
+      ),
+    );
+    // The analytics registry separately enforces the current owner's consent.
     final (String, Map<String, Object?>)? analytics = switch (event) {
       WatchEvent.start => (
-          'video_started',
-          {'itemId': _video.id, 'autoplay': _autoplayed, 'isMetered': services.network.isMetered},
-        ),
-      WatchEvent.quarter => ('video_25_percent', {'itemId': _video.id, 'watchedMs': watchedMs}),
-      WatchEvent.half => ('video_50_percent', {'itemId': _video.id, 'watchedMs': watchedMs}),
-      WatchEvent.threeQuarter => ('video_75_percent', {'itemId': _video.id, 'watchedMs': watchedMs}),
-      WatchEvent.complete => ('video_completed', {'itemId': _video.id, 'watchedMs': watchedMs, 'loopCount': 0}),
-      WatchEvent.replay => ('video_replayed', {'itemId': _video.id, 'replayIndex': 1}),
+        'video_started',
+        {
+          'itemId': _video.id,
+          'autoplay': _autoplayed,
+          'isMetered': services.network.isMetered,
+        },
+      ),
+      WatchEvent.quarter => (
+        'video_25_percent',
+        {'itemId': _video.id, 'watchedMs': watchedMs},
+      ),
+      WatchEvent.half => (
+        'video_50_percent',
+        {'itemId': _video.id, 'watchedMs': watchedMs},
+      ),
+      WatchEvent.threeQuarter => (
+        'video_75_percent',
+        {'itemId': _video.id, 'watchedMs': watchedMs},
+      ),
+      WatchEvent.complete => (
+        'video_completed',
+        {'itemId': _video.id, 'watchedMs': watchedMs, 'loopCount': 0},
+      ),
+      WatchEvent.replay => (
+        'video_replayed',
+        {'itemId': _video.id, 'replayIndex': 1},
+      ),
       _ => null,
     };
-    if (analytics != null) services.analytics.record(analytics.$1, properties: analytics.$2);
+    if (analytics != null) {
+      services.analytics.record(analytics.$1, properties: analytics.$2);
+    }
   }
 
   Future<void> _toggleReaction() async {
+    if (!mounted || !_current || _reactionBusy) return;
+    final video = _video;
     final services = NexoraScope.of(context);
     final previous = _video.viewerReaction;
     final next = previous == null ? 'LIKE' : null;
     setState(() {
-      _video.viewerReaction = next;
-      _video.reactionCount = (_video.reactionCount + (next == null ? -1 : 1)).clamp(0, 1 << 31);
+      _reactionBusy = true;
+      video.viewerReaction = next;
+      _video.reactionCount = (_video.reactionCount + (next == null ? -1 : 1))
+          .clamp(0, 1 << 31);
     });
     try {
       // Through the *post* route, because a reel is a post.
       if (next == null) {
-        await services.reactions.unreact(targetType: 'POST', targetId: _video.postId);
+        await services.reactions.unreact(
+          targetType: 'POST',
+          targetId: _video.postId,
+        );
       } else {
-        await services.reactions
-            .react(targetType: 'POST', targetId: _video.postId, reactionType: next);
+        await services.reactions.react(
+          targetType: 'POST',
+          targetId: _video.postId,
+          reactionType: next,
+        );
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_current || _video != video) return;
       setState(() {
-        _video.viewerReaction = previous;
-        _video.reactionCount = (_video.reactionCount + (next == null ? 1 : -1)).clamp(0, 1 << 31);
+        video.viewerReaction = previous;
+        _video.reactionCount = (_video.reactionCount + (next == null ? 1 : -1))
+            .clamp(0, 1 << 31);
       });
       showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (_current) setState(() => _reactionBusy = false);
     }
   }
 
   Future<void> _toggleBookmark() async {
+    if (!mounted || !_current || _bookmarkBusy) return;
+    final video = _video;
     final services = NexoraScope.of(context);
     final was = _video.viewerBookmarked;
-    setState(() => _video.viewerBookmarked = !was);
+    setState(() {
+      _bookmarkBusy = true;
+      video.viewerBookmarked = !was;
+    });
     try {
       if (was) {
         await services.posts.removeBookmark(_video.postId);
@@ -447,9 +606,11 @@ class _ReelPageState extends State<_ReelPage> {
         await services.posts.bookmark(_video.postId);
       }
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _video.viewerBookmarked = was);
+      if (!mounted || !_current || _video != video) return;
+      setState(() => video.viewerBookmarked = was);
       showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (_current) setState(() => _bookmarkBusy = false);
     }
   }
 
@@ -458,9 +619,19 @@ class _ReelPageState extends State<_ReelPage> {
     final owner = services.session.profileCacheOwner;
     final session = services.api.sessionGeneration;
     final author = _video.authorId;
-    bool current() => mounted && owner != null && owner == services.session.profileCacheOwner &&
-        session == services.api.sessionGeneration && author == _video.authorId;
-    if (!current() || author == owner || _followBusy || _activelyFollowing || _followRequested) return;
+    bool current() =>
+        _current &&
+        owner != null &&
+        owner == services.session.profileCacheOwner &&
+        session == services.api.sessionGeneration &&
+        author == _video.authorId;
+    if (!current() ||
+        author == owner ||
+        _followBusy ||
+        _activelyFollowing ||
+        _followRequested) {
+      return;
+    }
     setState(() => _followBusy = true);
     try {
       final outcome = await services.social.follow(author);
@@ -468,13 +639,15 @@ class _ReelPageState extends State<_ReelPage> {
       widget.onFollowOutcome(author, outcome);
       if (outcome == FollowOutcome.following) {
         _video.viewerFollowsAuthor = true;
-        services.analytics.record('follow_created', properties: {
-          'targetUserId': author,
-          'source': 'reels',
-        });
+        services.analytics.record(
+          'follow_created',
+          properties: {'targetUserId': author, 'source': 'reels'},
+        );
       }
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (current()) setState(() => _followBusy = false);
     }
@@ -484,6 +657,7 @@ class _ReelPageState extends State<_ReelPage> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final player = _player;
+    if (!mounted || !_current) return const SizedBox.shrink();
 
     return Stack(
       fit: StackFit.expand,
@@ -499,7 +673,11 @@ class _ReelPageState extends State<_ReelPage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.videocam_off_outlined, color: Colors.white38, size: 36),
+                  const Icon(
+                    Icons.videocam_off_outlined,
+                    color: Colors.white38,
+                    size: 36,
+                  ),
                   const SizedBox(height: Space.x12),
                   Text(
                     switch (_playerError!) {
@@ -516,12 +694,15 @@ class _ReelPageState extends State<_ReelPage> {
         else if (player != null && player.value.isInitialized)
           GestureDetector(
             onTap: () {
+              if (!mounted || !_current || !widget.isActive) return;
               if (player.value.isPlaying) {
+                _watch.pause();
                 player.pause();
-                _report(WatchEvent.pause);
+                _savePosition();
               } else {
+                _watch.pause();
+                _autoplayed = false;
                 player.play();
-                _report(WatchEvent.resume);
               }
               setState(() {});
             },
@@ -535,7 +716,9 @@ class _ReelPageState extends State<_ReelPage> {
               ),
             ),
           ),
-        if (player != null && player.value.isInitialized && _captions?.selected != null)
+        if (player != null &&
+            player.value.isInitialized &&
+            _captions?.selected != null)
           // Above the author/caption block, which occupies the bottom of the reel.
           CaptionOverlay(player: player, bottomPadding: 160),
         // Overlay
@@ -556,8 +739,9 @@ class _ReelPageState extends State<_ReelPage> {
                         Row(
                           children: [
                             GestureDetector(
-                              onTap: () =>
-                                  context.push('/u/${_video.authorHandle ?? _video.authorId}'),
+                              onTap: () => context.push(
+                                '/u/${_video.authorHandle ?? _video.authorId}',
+                              ),
                               child: Avatar(
                                 label: _video.authorTitle,
                                 seed: _video.authorId,
@@ -576,29 +760,46 @@ class _ReelPageState extends State<_ReelPage> {
                                 ),
                               ),
                             ),
-                            if (!_activelyFollowing && _video.authorId != NexoraScope.of(context).session.profileCacheOwner) ...[
+                            if (!_activelyFollowing &&
+                                _video.authorId !=
+                                    NexoraScope.of(
+                                      context,
+                                    ).session.profileCacheOwner) ...[
                               const SizedBox(width: Space.x8),
                               OutlinedButton(
-                                onPressed: _followBusy || _followRequested ? null : _follow,
+                                onPressed: _followBusy || _followRequested
+                                    ? null
+                                    : _follow,
                                 style: OutlinedButton.styleFrom(
                                   minimumSize: const Size(0, 28),
-                                  padding: const EdgeInsets.symmetric(horizontal: Space.x8),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: Space.x8,
+                                  ),
                                   side: const BorderSide(color: Colors.white54),
                                   foregroundColor: Colors.white,
                                   textStyle: const TextStyle(fontSize: 12),
                                 ),
-                                child: Text(_followRequested ? l10n.actionRequested : l10n.actionFollow),
+                                child: Text(
+                                  _followRequested
+                                      ? l10n.actionRequested
+                                      : l10n.actionFollow,
+                                ),
                               ),
                             ],
                           ],
                         ),
-                        if (_video.caption != null && _video.caption!.isNotEmpty) ...[
+                        if (_video.caption != null &&
+                            _video.caption!.isNotEmpty) ...[
                           const SizedBox(height: Space.x8),
                           Text(
                             _video.caption!,
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white, fontSize: 13, height: 1.35),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              height: 1.35,
+                            ),
                           ),
                         ],
                         if (_video.hashtags.isNotEmpty) ...[
@@ -607,7 +808,10 @@ class _ReelPageState extends State<_ReelPage> {
                             _video.hashtags.map((tag) => '#$tag').join(' '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white70, fontSize: 12),
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
                           ),
                         ],
                       ],
@@ -633,17 +837,23 @@ class _ReelPageState extends State<_ReelPage> {
                           context,
                           postId: _video.postId,
                           onCountChanged: (added) {
-                            if (mounted) setState(() => _video.commentCount += added);
+                            if (_current) {
+                              setState(() => _video.commentCount += added);
+                            }
                           },
                         ),
                       ),
                       _OverlayAction(
-                        icon: _video.viewerBookmarked ? Icons.bookmark : Icons.bookmark_border,
+                        icon: _video.viewerBookmarked
+                            ? Icons.bookmark
+                            : Icons.bookmark_border,
                         label: '',
                         active: _video.viewerBookmarked,
                         onTap: _toggleBookmark,
                       ),
-                      if (_captions != null && player != null && player.value.isInitialized)
+                      if (_captions != null &&
+                          player != null &&
+                          player.value.isInitialized)
                         _OverlayAction(
                           key: const Key('reel-captions'),
                           icon: _captions!.selected != null
@@ -654,24 +864,44 @@ class _ReelPageState extends State<_ReelPage> {
                           toggled: _captions!.selected != null,
                           onTap: () {
                             if (_captions!.loading) return;
-                            _captions!.choose(context, player, onChanged: () {
-                              if (mounted) setState(() {});
-                            });
+                            _captions!.choose(
+                              context,
+                              player,
+                              onChanged: () {
+                                if (_current) setState(() {});
+                              },
+                            );
                           },
                         ),
                       _OverlayAction(
                         icon: Icons.more_vert,
                         label: '',
                         onTap: () async {
+                          if (!mounted || !_current) return;
+                          final video = _video;
+                          _watch.pause();
                           player?.pause();
-                          final viewerId = NexoraScope.of(context).session.me?.userId;
+                          _savePosition();
+                          final viewerId = NexoraScope.of(
+                            context,
+                          ).session.me?.userId;
                           if (viewerId != null && viewerId == _video.authorId) {
-                            final outcome = await showReelEditSheet(context, _video);
+                            final outcome = await showReelEditSheet(
+                              context,
+                              _video,
+                            );
+                            if (!mounted || !_current || _video != video) {
+                              return;
+                            }
                             if (outcome != null) {
                               widget.onOwnerChange(outcome);
                               if (outcome is ReelDeleted) return;
                             }
-                            if (mounted && widget.isActive) player?.play();
+                            if (_current &&
+                                widget.isActive &&
+                                _player == player) {
+                              player?.play();
+                            }
                             return;
                           }
                           await showReportSheet(
@@ -680,7 +910,11 @@ class _ReelPageState extends State<_ReelPage> {
                             targetId: _video.postId,
                             sourceSurface: 'REELS',
                           );
-                          if (mounted && widget.isActive) player?.play();
+                          if (_current &&
+                              widget.isActive &&
+                              _player == player) {
+                            player?.play();
+                          }
                         },
                       ),
                     ],
@@ -695,10 +929,24 @@ class _ReelPageState extends State<_ReelPage> {
             start: 0,
             end: 0,
             bottom: 0,
-            child: VideoProgressIndicator(
-              player,
-              allowScrubbing: true,
-              colors: const VideoProgressColors(playedColor: Colors.white70),
+            child: Listener(
+              onPointerDown: (_) {
+                _scrubbing = true;
+                _watch.discontinuity();
+              },
+              onPointerUp: (_) {
+                _scrubbing = false;
+                _watch.discontinuity();
+              },
+              onPointerCancel: (_) {
+                _scrubbing = false;
+                _watch.discontinuity();
+              },
+              child: VideoProgressIndicator(
+                player,
+                allowScrubbing: true,
+                colors: const VideoProgressColors(playedColor: Colors.white70),
+              ),
             ),
           ),
       ],
@@ -735,20 +983,35 @@ class _OverlayAction extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(Radii.full),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: kTapTarget, minHeight: kTapTarget),
+          constraints: const BoxConstraints(
+            minWidth: kTapTarget,
+            minHeight: kTapTarget,
+          ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(icon, color: active ? context.colors.danger : Colors.white, size: 26),
+              Icon(
+                icon,
+                color: active ? context.colors.danger : Colors.white,
+                size: 26,
+              ),
               if (label.isNotEmpty)
-                Text(label, style: const TextStyle(color: Colors.white, fontSize: 11)),
+                Text(
+                  label,
+                  style: const TextStyle(color: Colors.white, fontSize: 11),
+                ),
             ],
           ),
         ),
       ),
     );
     if (semanticLabel == null && toggled == null) return action;
-    return Semantics(button: true, label: semanticLabel, toggled: toggled, child: action);
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      toggled: toggled,
+      child: action,
+    );
   }
 }
 
@@ -762,7 +1025,9 @@ class _DataSaverCover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final cover = video.cover?.renditionFor(targetWidth: 480)?.url ?? video.media?.poster?.url;
+    final cover =
+        video.cover?.renditionFor(targetWidth: 480)?.url ??
+        video.media?.poster?.url;
     return Stack(
       fit: StackFit.expand,
       children: [

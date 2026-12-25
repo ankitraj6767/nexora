@@ -28,19 +28,26 @@ const GLYPHS: Record<string, string> = {
 };
 
 const ReactionTypesContext = createContext<string[]>(DEFAULT_REACTION_TYPES);
+const ReactionViewerContext = createContext<string | undefined>(undefined);
 
 export function ReactionTypesProvider({
   types,
+  viewerId,
   children,
 }: {
   types: string[];
+  viewerId?: string;
   children: React.ReactNode;
 }) {
   return (
     <ReactionTypesContext.Provider value={types.length > 0 ? types : DEFAULT_REACTION_TYPES}>
-      {children}
+      <ReactionViewerContext.Provider value={viewerId}>{children}</ReactionViewerContext.Provider>
     </ReactionTypesContext.Provider>
   );
+}
+
+export function useReactionViewer(): string | undefined {
+  return useContext(ReactionViewerContext);
 }
 
 export function useReactionTypes(): string[] {

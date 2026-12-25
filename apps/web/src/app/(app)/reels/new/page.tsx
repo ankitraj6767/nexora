@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
 import { videoUploadAvailable } from '@/lib/capabilities';
 import { getT } from '@/i18n/server';
+import { getViewer } from '@/lib/viewer';
 import { CreateReelForm } from './CreateReelForm';
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -15,6 +16,10 @@ export default async function NewReelPage() {
     redirect('/reels');
   }
   const t = await getT();
+  const viewer = await getViewer();
+  if (viewer.kind !== 'signed-in' || !viewer.me.userId || !viewer.me.handle) {
+    redirect('/reels');
+  }
   return (
     <div className="mx-auto max-w-message space-y-16">
       <div>
@@ -28,7 +33,11 @@ export default async function NewReelPage() {
         <h1 className="mt-4 text-xl">{t('reels.newReel')}</h1>
         <p className="mt-4 text-sm text-text-muted">{t('reels.newLead')}</p>
       </div>
-      <CreateReelForm />
+      <CreateReelForm
+        key={viewer.me.userId}
+        viewerId={viewer.me.userId}
+        handle={viewer.me.handle}
+      />
     </div>
   );
 }

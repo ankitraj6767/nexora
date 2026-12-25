@@ -68,6 +68,18 @@ public class DeadLetterAdminStore {
                         rs.getInt(2), rs.getString(3)), eventId).stream().findFirst();
     }
 
+    /** Immutable link only, so a replay can lock the outbox before loading the mutable ledger entity. */
+    public Optional<UUID> originalEventId(UUID entryId) {
+        return jdbc.query("SELECT original_event_id FROM platform_dead_letter_event WHERE id = ?",
+                (rs, i) -> rs.getObject(1, UUID.class), entryId).stream().findFirst();
+    }
+
+    /** Outbox drain workers lock their event before recording a failure in the ledger; use the same order. */
+    public boolean lockOutbox(UUID eventId) {
+        return jdbc.query("SELECT id FROM platform_outbox_event WHERE id = ? FOR UPDATE",
+                (rs, i) -> rs.getObject(1, UUID.class), eventId).size() == 1;
+    }
+
     /** Resets an unpublished outbox row so the drain worker claims it again. False when it cannot be replayed. */
     public boolean resetOutbox(UUID eventId) {
         return jdbc.update("""

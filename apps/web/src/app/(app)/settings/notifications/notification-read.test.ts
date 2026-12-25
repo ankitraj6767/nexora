@@ -38,6 +38,13 @@ function loadModule(url: URL): Record<string, unknown> {
         return createElement('a', { href: props.href }, props.children);
       };
     if (id === '@/lib/api') return actualApi;
+    if (id === '@/lib/viewer')
+      return {
+        getViewer: () =>
+          Promise.resolve({ kind: 'signed-in', me: { userId: 'fixture-owner', isSelf: true } }),
+      };
+    if (id.endsWith('/passkey-session'))
+      return { currentPasskeyBinding: () => Promise.resolve('fixture-binding') };
     if (id === '@/i18n/server') return { getT: () => Promise.resolve((key: string) => key) };
     if (id.endsWith('/PreferencesForm'))
       return {

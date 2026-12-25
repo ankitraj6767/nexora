@@ -64,19 +64,6 @@ const DISPLAY_NAME_CODES = {
   INVALID_CHARACTERS: 'settings.displayNameInvalid',
 } as const satisfies Record<string, MessageKey>;
 
-function invalidateProfileViews(handle: string, displayNameChanged: boolean) {
-  revalidatePath('/settings/profile');
-  // The profile page renders these fields, so it has to be invalidated too. Keyed by handle because
-  // that is how the route is addressed.
-  if (handle !== '') {
-    revalidatePath(`/u/${encodeURIComponent(handle)}`);
-  }
-  // Every surface shows the display name — the shell, post bylines — so the whole layout is stale.
-  if (displayNameChanged) {
-    revalidatePath('/', 'layout');
-  }
-}
-
 const birthdayVisibilityKey = 'privacy.profile.birthday_visibility';
 
 function confirmsBirthdayVisibility(response: unknown, expected: string): boolean {
@@ -109,7 +96,7 @@ export async function updateProfile(
   _previous: ProfileActionResult,
   data: FormData,
 ): Promise<ProfileActionResult> {
-  return saveOwnedProfile(data, true);
+  return saveOwnedProfile(data);
 }
 
 /** The guide reads the next document through the no-store API. Revalidating its current
@@ -126,13 +113,12 @@ export async function updateOnboardingProfile(
   ]);
   if ([...data.keys()].some((key) => !permitted.has(key)))
     return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
-  return saveOwnedProfile(data, false);
+  return saveOwnedProfile(data);
 }
 
-async function saveOwnedProfile(
-  data: FormData,
-  invalidateViews: boolean,
-): Promise<ProfileActionResult> {
+/** Both settings and onboarding preserve their exact action receipt rather than revalidating
+ * the current Flight tree. Their explicit document readback uses the authoritative no-store API. */
+async function saveOwnedProfile(data: FormData): Promise<ProfileActionResult> {
   const t = await getT();
   const uncertain = () => ({
     ok: false,
@@ -204,7 +190,6 @@ async function saveOwnedProfile(
   };
   const writes = Object.keys(patch);
   let profileSaved = false;
-  let birthdaySaved = false;
   if (writes.length > 0) {
     let profileReceipt: ProfileViewWithLinks | undefined;
     let complete = false;
@@ -281,13 +266,8 @@ async function saveOwnedProfile(
       ...(unconfirmed ? { code: 'PROFILE_SAVE_UNCONFIRMED' } : {}),
       error,
     });
-    const invalidate = () => {
-      if (invalidateViews && profileSaved)
-        invalidateProfileViews(owner.handle, displayName !== undefined);
-    };
     try {
       if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
-        invalidate();
         return partial(t('settings.profilePage.birthday.visibilityUnconfirmed'), true);
       }
       let complete = false;
@@ -303,18 +283,10 @@ async function saveOwnedProfile(
             headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
         },
       });
-      if (invalidateViews) revalidatePath('/settings/privacy');
       if (!complete || !confirmsBirthdayVisibility(receipt, birthdayVisibility)) {
-        invalidate();
         return partial(t('settings.profilePage.birthday.visibilityUnconfirmed'), true);
       }
-      birthdaySaved = true;
     } catch (error) {
-      try {
-        invalidate();
-      } catch {
-        /* Already uncertain, never replay the confirmed profile write. */
-      }
       const native =
         error instanceof ApiError &&
         error.status >= 400 &&
@@ -326,12 +298,6 @@ async function saveOwnedProfile(
         !native,
       );
     }
-  }
-  try {
-    if (invalidateViews && (profileSaved || birthdaySaved))
-      invalidateProfileViews(owner.handle, displayName !== undefined);
-  } catch {
-    return uncertain();
   }
   return { ok: true, saved: true };
 }

@@ -78,26 +78,41 @@ const FIELDS = [
   hint: MessageKey | null;
 }[];
 
-function ProfileSaveControls({ handle, blocked }: { handle: string; blocked: boolean }) {
+function ProfileSaveControls({
+  handle,
+  blocked,
+  checking,
+  canRefresh,
+}: {
+  handle: string;
+  blocked: boolean;
+  checking: boolean;
+  canRefresh: boolean;
+}) {
   const t = useT();
   const { pending } = useFormStatus();
   return (
     <>
       <div className="flex items-center gap-8">
-        <button type="submit" className="nx-btn-primary px-20" disabled={pending || blocked}>
+        <button
+          type="submit"
+          className="nx-btn-primary px-20"
+          disabled={pending || blocked || checking}
+        >
           <span aria-live="polite">
-            {pending ? t('common.saving') : t('privacySettings.saveChanges')}
+            {pending || checking ? t('common.saving') : t('privacySettings.saveChanges')}
           </span>
         </button>
         {handle ? (
-          <Link href={`/u/${handle}`} className="nx-btn-secondary">
+          // A deliberate full document read refreshes the shell and current own public profile.
+          <a href={`/u/${encodeURIComponent(handle)}`} className="nx-btn-secondary">
             {t('notifications.viewProfile')}
-          </Link>
+          </a>
         ) : null}
       </div>
-      {blocked ? (
+      {(blocked || canRefresh) && !checking && !pending ? (
         <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
-          {t('security.totp.reloadSettings')}
+          {t('settings.profilePage.reloadProfile')}
         </button>
       ) : null}
       <a
@@ -468,7 +483,12 @@ export function ProfileForm(props: {
         </p>
       ) : null}
 
-      <ProfileSaveControls handle={props.handle} blocked={blocked || checking} />
+      <ProfileSaveControls
+        handle={props.handle}
+        blocked={blocked}
+        checking={checking}
+        canRefresh={verifiedSaved && !dirty}
+      />
     </form>
   );
 }

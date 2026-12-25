@@ -55,7 +55,7 @@ beforeEach(() => {
   vi.mocked(verifyCurrentStepUpScope).mockResolvedValue({ ok: true });
 });
 
-it('returns profile-only acknowledgment and invalidates the committed profile after a privacy refusal', async () => {
+it('returns profile-only acknowledgment without Flight invalidation after a privacy refusal', async () => {
   vi.mocked(api).mockImplementationOnce(json(self)).mockRejectedValueOnce(refused);
   expect(await updateProfile({ ok: true }, form())).toEqual({
     ok: false,
@@ -65,11 +65,7 @@ it('returns profile-only acknowledgment and invalidates the committed profile af
     profileSaved: true,
   });
   expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path, privacy]);
-  expect(vi.mocked(revalidatePath).mock.calls).toEqual([
-    ['/settings/profile'],
-    ['/u/exact-profile-fixture'],
-    ['/', 'layout'],
-  ]);
+  expect(revalidatePath).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -197,27 +193,17 @@ it.each([
       code: 'PROFILE_SAVE_UNCONFIRMED',
     });
     expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path, privacy]);
-    expect(vi.mocked(revalidatePath).mock.calls).toEqual([
-      ['/settings/privacy'],
-      ['/settings/profile'],
-      ['/u/exact-profile-fixture'],
-      ['/', 'layout'],
-    ]);
+    expect(revalidatePath).not.toHaveBeenCalled();
   },
 );
 
-it('keeps the normal full confirmation and privacy revalidation after both saves', async () => {
+it('keeps exact full confirmation without Flight invalidation after both saves', async () => {
   vi.mocked(api)
     .mockImplementationOnce(json(self))
     .mockImplementationOnce(json({ settings: [birthday], minor: false }));
   expect(await updateProfile({ ok: true }, form())).toEqual({ ok: true, saved: true });
   expect(vi.mocked(api).mock.calls.map(([route]) => route)).toEqual([path, privacy]);
-  expect(vi.mocked(revalidatePath).mock.calls).toEqual([
-    ['/settings/privacy'],
-    ['/settings/profile'],
-    ['/u/exact-profile-fixture'],
-    ['/', 'layout'],
-  ]);
+  expect(revalidatePath).not.toHaveBeenCalled();
 });
 
 it('does not resubmit the separate privacy setting when it did not change', async () => {
