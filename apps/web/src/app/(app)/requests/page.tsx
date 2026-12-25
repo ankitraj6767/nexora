@@ -23,9 +23,10 @@ export async function generateMetadata(): Promise<Metadata> {
  *
  * <h2>Every row needs hydrating</h2>
  * All three endpoints return bare user ids, because `socialgraph` returns ids rather than depending on
- * `profiles`. So each list is resolved through `GET /users/summaries`, and a requester the viewer can no
- * longer see renders as an unavailable row with no buttons — which is correct: there is nobody left to
- * accept.
+ * `profiles`. So each list is resolved through `GET /users/summaries`, and an unavailable profile has no
+ * name or profile link. The pending record is still the authenticated caller's own request; its controls
+ * stay reachable by that record's opaque id. The backend re-checks reachability on accept/approve, and
+ * allows a private-profile requester who chose to seek this relationship.
  *
  * <h2>The outgoing list can never show a decline</h2>
  * `/outgoing` returns only `PENDING` rows, so a request that was declined simply leaves the list rather
@@ -89,32 +90,33 @@ export default async function RequestsPage() {
             {t('requests.friendRequests')}
           </h2>
           <ul className="nx-card divide-y divide-border">
-            {incoming.map((request) => (
-              <li key={request.requestId}>
-                <PersonRow
-                  summary={people.get(request.userId)}
-                  since={request.createdAt}
-                  sinceLabel={t('requests.asked')}
-                  action={
-                    // No buttons for somebody the viewer can no longer see: there is no reachable
-                    // account to accept, and the server would refuse.
-                    people.get(request.userId) ? (
-                      <RequestActions
-                        kind="friend-incoming"
-                        id={request.requestId}
-                        handle={people.get(request.userId)?.handle}
-                      />
-                    ) : undefined
-                  }
+            {incoming.map((request) => {
+              const summary = people.get(request.userId);
+              const action = (
+                <RequestActions
+                  kind="friend-incoming"
+                  id={request.requestId}
+                  handle={summary?.handle}
                 />
-                {request.message ? (
-                  <p className="px-12 pb-12 ps-64 text-sm text-text-muted">
-                    {/* The requester's own words, at most 300 characters server-side. */}
-                    {request.message}
-                  </p>
-                ) : null}
-              </li>
-            ))}
+              );
+              return (
+                <li key={request.requestId}>
+                  <PersonRow
+                    summary={summary}
+                    since={request.createdAt}
+                    sinceLabel={t('requests.asked')}
+                    action={action}
+                    unavailableAction={action}
+                  />
+                  {request.message ? (
+                    <p className="px-12 pb-12 ps-64 text-sm text-text-muted">
+                      {/* The requester's own words, at most 300 characters server-side. */}
+                      {request.message}
+                    </p>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}
@@ -126,20 +128,20 @@ export default async function RequestsPage() {
           </h2>
           <p className="text-xs text-text-muted">{t('requests.followRequestsNote')}</p>
           <ul className="nx-card divide-y divide-border">
-            {followRequests.map((request) => (
-              <li key={request.followId}>
-                <PersonRow
-                  summary={people.get(request.userId)}
-                  since={request.requestedAt}
-                  sinceLabel={t('requests.asked')}
-                  action={
-                    people.get(request.userId) ? (
-                      <RequestActions kind="follow-incoming" id={request.followId} />
-                    ) : undefined
-                  }
-                />
-              </li>
-            ))}
+            {followRequests.map((request) => {
+              const action = <RequestActions kind="follow-incoming" id={request.followId} />;
+              return (
+                <li key={request.followId}>
+                  <PersonRow
+                    summary={people.get(request.userId)}
+                    since={request.requestedAt}
+                    sinceLabel={t('requests.asked')}
+                    action={action}
+                    unavailableAction={action}
+                  />
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}
@@ -158,22 +160,27 @@ export default async function RequestsPage() {
             {t('requests.sentNote')}
           </p>
           <ul className="nx-card divide-y divide-border">
-            {outgoing.map((request) => (
-              <li key={request.requestId}>
-                <PersonRow
-                  summary={people.get(request.userId)}
-                  since={request.createdAt}
-                  sinceLabel={t('requests.sentSince')}
-                  action={
-                    <RequestActions
-                      kind="friend-outgoing"
-                      id={request.requestId}
-                      handle={people.get(request.userId)?.handle}
-                    />
-                  }
+            {outgoing.map((request) => {
+              const summary = people.get(request.userId);
+              const action = (
+                <RequestActions
+                  kind="friend-outgoing"
+                  id={request.requestId}
+                  handle={summary?.handle}
                 />
-              </li>
-            ))}
+              );
+              return (
+                <li key={request.requestId}>
+                  <PersonRow
+                    summary={summary}
+                    since={request.createdAt}
+                    sinceLabel={t('requests.sentSince')}
+                    action={action}
+                    unavailableAction={action}
+                  />
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}
