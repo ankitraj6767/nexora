@@ -36,7 +36,7 @@ export function InterestPicker({
   chosen: string[];
   max: number;
   /** Called after a successful save. Defaults to refreshing the route. */
-  onSaved?: () => void;
+  onSaved?: () => void | Promise<void>;
   saveLabel?: string;
 }) {
   const t = useT();
@@ -79,7 +79,7 @@ export function InterestPicker({
         setSaved(confirmed);
         setNotice(t('interests.saved'));
         if (onSaved) {
-          onSaved();
+          await onSaved();
         } else {
           router.refresh();
         }

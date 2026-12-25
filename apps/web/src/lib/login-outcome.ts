@@ -3,6 +3,7 @@ import { brand } from '@nexora/design-tokens';
 import { setDeviceChallenge } from './device-challenge';
 import { setMfaChallenge } from './mfa-challenge';
 import { setSession, toSessionTokens } from './session';
+import { returningOnboardingDestination } from './onboarding-session';
 import type { LoginResponse } from './types';
 
 /** Where to go next after a first factor succeeded, or why the result could not be applied. */
@@ -88,5 +89,5 @@ export async function applyLoginOutcome(outcome: LoginResponse): Promise<Applied
       code: 'SESSION_NOT_PERSISTED',
     };
   }
-  return { next: '/feed' };
+  return { next: await returningOnboardingDestination() };
 }

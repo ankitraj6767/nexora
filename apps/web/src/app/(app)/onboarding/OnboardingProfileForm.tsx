@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { updateProfile } from '../settings/settings-actions';
+import { saveOnboardingProfile } from './onboarding-actions';
 import type { ActionResult } from '../actions';
 import { useT } from '@/i18n/client';
 
@@ -17,7 +17,7 @@ import { useT } from '@/i18n/client';
 export function OnboardingProfileForm({ handle }: { handle?: string }) {
   const t = useT();
   const router = useRouter();
-  const [state, action, pending] = useActionState<ActionResult, FormData>(updateProfile, {
+  const [state, action, pending] = useActionState<ActionResult, FormData>(saveOnboardingProfile, {
     ok: false,
   });
 
@@ -79,8 +79,10 @@ export function OnboardingProfileForm({ handle }: { handle?: string }) {
 
       <div className="flex items-center justify-between gap-8">
         <button
-          type="button"
-          onClick={() => router.push('/onboarding/photo')}
+          type="submit"
+          name="skipGuide"
+          value="1"
+          disabled={pending}
           className="nx-btn-ghost px-12"
         >
           {t('common.skip')}

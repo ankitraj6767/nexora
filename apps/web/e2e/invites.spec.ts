@@ -101,6 +101,8 @@ test.describe('invite links', () => {
       const code = await readVerificationCode(invitee.email);
       await landing.getByLabel('Six-digit code', { exact: true }).fill(code);
       await landing.getByRole('button', { name: /^confirm$/i }).click();
+      await landing.waitForURL('**/onboarding');
+      await landing.getByRole('button', { name: 'Skip for now', exact: true }).click();
       await landing.waitForURL('**/feed');
     } finally {
       await guest.close();

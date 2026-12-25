@@ -1,7 +1,8 @@
 import Link from 'next/link';
+import { OnboardingAdvance } from '../OnboardingAdvance';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
-import { OnboardingShell, nextStep } from '../OnboardingShell';
+import { OnboardingShell } from '../OnboardingShell';
 import { readNotificationPreferences } from '../../settings/notifications/notification-read';
 import { PreferencesForm } from '../../settings/notifications/PreferencesForm';
 
@@ -34,9 +35,11 @@ export default async function OnboardingNotifications() {
         </div>
       )}
       <div className="flex justify-end">
-        <Link href={nextStep('notifications')} className="nx-btn-primary">
-          {t('common.continue')}
-        </Link>
+        <OnboardingAdvance
+          step="notifications"
+          label={t('common.continue')}
+          className="nx-btn-primary"
+        />
       </div>
     </OnboardingShell>
   );

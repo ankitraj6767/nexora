@@ -1,5 +1,7 @@
 'use client';
 
+import { useState } from 'react';
+import { recordGuideStep } from '../onboarding-actions';
 import { useRouter } from 'next/navigation';
 import type { InterestTopic } from '@/lib/types';
 import { useT } from '@/i18n/client';
@@ -19,13 +21,25 @@ export function InterestsStep({
 }) {
   const t = useT();
   const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
   return (
-    <InterestPicker
-      topics={topics}
-      chosen={chosen}
-      max={max}
-      saveLabel={t('interests.saveAndContinue')}
-      onSaved={() => router.push(next)}
-    />
+    <>
+      {error ? (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
+      <InterestPicker
+        topics={topics}
+        chosen={chosen}
+        max={max}
+        saveLabel={t('interests.saveAndContinue')}
+        onSaved={async () => {
+          const result = await recordGuideStep('interests', false);
+          if (result.ok) router.push(next);
+          else setError(result.error);
+        }}
+      />
+    </>
   );
 }

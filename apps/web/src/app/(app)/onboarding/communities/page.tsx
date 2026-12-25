@@ -1,9 +1,10 @@
 import Link from 'next/link';
+import { OnboardingAdvance } from '../OnboardingAdvance';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { CommunityView, RecommendationView } from '@/lib/types';
 import { getT } from '@/i18n/server';
-import { OnboardingShell, nextStep } from '../OnboardingShell';
+import { OnboardingShell } from '../OnboardingShell';
 import { CommunitySuggestion } from '../../discover/CommunitySuggestion';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -65,9 +66,11 @@ export default async function OnboardingCommunities() {
         </ul>
       )}
       <div className="flex justify-end">
-        <Link href={nextStep('communities')} className="nx-btn-primary">
-          {t('common.continue')}
-        </Link>
+        <OnboardingAdvance
+          step="communities"
+          label={t('common.continue')}
+          className="nx-btn-primary"
+        />
       </div>
     </OnboardingShell>
   );

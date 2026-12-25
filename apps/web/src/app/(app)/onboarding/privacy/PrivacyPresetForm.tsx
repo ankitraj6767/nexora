@@ -1,9 +1,9 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
+import { recordGuideStep } from '../onboarding-actions';
 import { applyOnboardingPrivacyPreset } from '../../settings/settings-actions';
 
 /**
@@ -55,7 +55,6 @@ const OPTIONS: { key: PresetKey; label: MessageKey; description?: MessageKey }[]
 
 export function PrivacyPresetForm({ current }: { current: Record<string, string> }) {
   const t = useT();
-  const router = useRouter();
   const [choice, setChoice] = useState<PresetKey>('keep');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -72,13 +71,11 @@ export function PrivacyPresetForm({ current }: { current: Record<string, string>
     event.preventDefault();
     if (submission.current) return;
     setError(null);
-    if (choice === 'keep') {
-      router.push('/onboarding/notifications');
-      return;
-    }
     // Only what moves. The server returns booleans as strings in this read, so compare as strings.
     const changes = Object.fromEntries(
-      Object.entries(PRESETS[choice]).filter(([key, value]) => current[key] !== String(value)),
+      Object.entries(choice === 'keep' ? {} : PRESETS[choice]).filter(
+        ([key, value]) => current[key] !== String(value),
+      ),
     );
     const request = { href: window.location.href };
     submission.current = request;
@@ -86,9 +83,16 @@ export function PrivacyPresetForm({ current }: { current: Record<string, string>
     const isCurrent = () => submission.current === request && window.location.href === request.href;
     let accepted = false;
     try {
-      const result = await applyOnboardingPrivacyPreset(changes);
+      const result =
+        choice === 'keep' ? { ok: true as const } : await applyOnboardingPrivacyPreset(changes);
       if (!isCurrent()) return;
       if (result.ok === true) {
+        const recorded = await recordGuideStep('privacy', false);
+        if (!isCurrent()) return;
+        if (!recorded.ok) {
+          setError(recorded.error);
+          return;
+        }
         // Do not tie the post-save navigation to the transition that carried the mutation.
         accepted = true;
         window.location.assign('/onboarding/notifications');

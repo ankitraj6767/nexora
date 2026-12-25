@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { isCountryCode, preferredLocale } from '@/lib/locale-options';
+import { signupOnboardingDestination } from '@/lib/onboarding-session';
 import { applyLoginOutcome } from '@/lib/login-outcome';
 import { clearPendingSignup, readPendingSignup } from '@/lib/oauth';
 import type { LoginResponse } from '@/lib/types';
@@ -77,5 +78,5 @@ export async function completeOAuthSignup(
     return applied;
   }
   await queueAnalyticsEvent('registration_completed', { method: pending.provider });
-  redirect(applied.next);
+  redirect(outcome.status === 'AUTHENTICATED' ? await signupOnboardingDestination() : applied.next);
 }

@@ -6,6 +6,7 @@ import { useT } from '@/i18n/client';
 import { normaliseContentLanguages, sameList } from '@/lib/content-languages';
 import { saveLocalePreferences, type AccountPreferences } from '../../settings/preferences-actions';
 import { ContentLanguagesField } from '../../settings/language/ContentLanguagesField';
+import { recordGuideStep } from '../onboarding-actions';
 import { useConnectivity } from '../../../_connectivity/ConnectivityProvider';
 
 /**
@@ -82,6 +83,11 @@ export function LanguagesStep({
       });
       if (!result.ok) {
         setError(result.error ?? t('settings.languagePage.saveFailed'));
+        return;
+      }
+      const recorded = await recordGuideStep('languages', false);
+      if (!recorded.ok) {
+        setError(recorded.error);
         return;
       }
       router.push(next);

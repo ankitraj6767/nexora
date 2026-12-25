@@ -54,8 +54,12 @@ test.describe('oauth', () => {
     await page.getByLabel('Country', { exact: true }).selectOption('IN');
     await page.getByLabel('Date of birth', { exact: true }).fill('1990-04-05');
     await page.getByRole('button', { name: /create account/i }).click();
-    await page.waitForURL('**/feed');
+    await page.waitForURL('**/onboarding');
     await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible();
+
+    await page.goto('/onboarding/done');
+    await page.getByRole('button', { name: 'Go to your feed', exact: true }).click();
+    await page.waitForURL('**/feed');
 
     // Signed out, the same Google account signs straight back in.
     await context.clearCookies();

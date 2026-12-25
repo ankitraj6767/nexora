@@ -1,4 +1,6 @@
 import { test, expect } from '@playwright/test';
+import { apiAs } from './helpers/api';
+import { tokenFor } from './helpers/graph';
 import {
   uniqueAccount,
   registerThroughUi,
@@ -40,8 +42,35 @@ test.describe('authentication', () => {
     await page.getByLabel('Six-digit code', { exact: true }).fill(code);
     await page.getByRole('button', { name: /^confirm$/i }).click();
 
-    // Verifying signs the user in, so they land on the feed rather than being sent back to login.
+    // Verification establishes a session and starts the optional real guide.
+    await page.waitForURL('**/onboarding');
+    const token = await tokenFor(account);
+    const guide = () =>
+      apiAs<{ state: string; completedSteps: number[]; skippedSteps: number[] }>(
+        token,
+        'GET',
+        '/api/v1/users/me/onboarding',
+      );
+    expect((await guide()).state).toBe('IN_PROGRESS');
+    await page.getByRole('button', { name: 'Get started', exact: true }).click();
+    await page.waitForURL('**/onboarding/languages');
+    await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
+    await page.waitForURL('**/onboarding/profile');
+    expect(await guide()).toMatchObject({ completedSteps: [1], skippedSteps: [9] });
+    // A fresh browser login resumes the first unresolved web screen instead of the feed.
+    await page.context().clearCookies({ name: /^nx_[ar]t$/ });
+    await page.goto('/login');
+    clearRateLimits();
+    await page.getByLabel('Email or username', { exact: true }).fill(account.email);
+    await page.getByLabel('Password', { exact: true }).fill(account.password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.waitForURL('**/onboarding/profile');
+    await expect(page.getByRole('button', { name: /sign out/i })).toBeVisible();
+    await page.goto('/onboarding/done');
+    expect((await guide()).state).toBe('IN_PROGRESS');
+    await page.getByRole('button', { name: 'Go to your feed', exact: true }).click();
     await page.waitForURL('**/feed');
+    expect((await guide()).state).toBe('COMPLETED');
     await expect(page.getByPlaceholder("What's happening?")).toBeVisible();
   });
 

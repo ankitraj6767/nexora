@@ -13,6 +13,10 @@ import {
   setDeviceChallenge,
 } from '@/lib/device-challenge';
 import type { LoginResponse, TokenResponse } from '@/lib/types';
+import {
+  returningOnboardingDestination,
+  signupOnboardingDestination,
+} from '@/lib/onboarding-session';
 import { applyLoginOutcome } from '@/lib/login-outcome';
 import { clearInviteToken, readInviteToken, setInviteToken } from '@/lib/invite-cookie';
 import { queueAnalyticsEvent } from '@/lib/analytics/pending';
@@ -206,7 +210,7 @@ export async function verifyEmail(_previous: FormState, data: FormData): Promise
   }
 
   await queueAnalyticsEvent('registration_completed', { method: 'email' });
-  redirect('/feed');
+  redirect(await signupOnboardingDestination());
 }
 
 /**
@@ -312,7 +316,7 @@ export async function completeMfa(_previous: FormState, data: FormData): Promise
     return failed;
   }
   await queueAnalyticsEvent('login_completed', { mfaUsed: true });
-  redirect('/feed');
+  redirect(await returningOnboardingDestination());
 }
 
 // ------------------------------------------------------------------ new-device verification
@@ -366,7 +370,7 @@ export async function completeDeviceVerification(
   }
   await clearDeviceChallenge();
   await queueAnalyticsEvent('login_completed', { method: 'password', mfaUsed: false });
-  redirect('/feed');
+  redirect(await returningOnboardingDestination());
 }
 
 /** Sends a fresh code on the same ticket. The API caps this per ticket and meters it per account. */
@@ -492,7 +496,7 @@ export async function finishPasskeySignIn(response: string): Promise<FormState> 
     return failed;
   }
   await queueAnalyticsEvent('login_completed', { mfaUsed: true });
-  redirect('/feed');
+  redirect(await returningOnboardingDestination());
 }
 
 // ------------------------------------------------------------------ recovery
@@ -787,7 +791,7 @@ export async function verifyPhoneRegistration(
     };
   }
   await queueAnalyticsEvent('registration_completed', { method: 'phone' });
-  redirect('/feed');
+  redirect(await signupOnboardingDestination());
 }
 
 /**

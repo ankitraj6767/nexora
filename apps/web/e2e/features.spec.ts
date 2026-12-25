@@ -139,14 +139,14 @@ test.describe('onboarding', () => {
     await page.goto('/onboarding/photo');
     await expect(page.getByText('Step 4 of 10')).toBeVisible();
     await expect(page.getByRole('button', { name: /add profile photo/i })).toBeVisible();
-    await page.getByRole('link', { name: 'Skip for now' }).click();
+    await page.getByRole('button', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/interests$/);
-    await page.getByRole('link', { name: 'Skip for now' }).click();
+    await page.getByRole('button', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/people$/);
-    await page.getByRole('link', { name: 'Skip', exact: true }).click();
+    await page.getByRole('button', { name: 'Skip', exact: true }).click();
     await expect(page).toHaveURL(/\/onboarding\/communities$/);
     await expect(page.getByText('Step 7 of 10')).toBeVisible();
-    await page.getByRole('link', { name: 'Skip for now' }).click();
+    await page.getByRole('button', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/privacy$/);
 
     // The privacy step writes only what changes, through the real endpoint.
@@ -165,8 +165,24 @@ test.describe('onboarding', () => {
 
     const currentStep = page.locator('#main');
     await expect(currentStep.getByText('Step 9 of 10', { exact: true })).toBeVisible();
-    await currentStep.getByRole('link', { name: 'Continue', exact: true }).click();
+    await currentStep.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/onboarding\/done$/);
+    const guide = () =>
+      apiAs<{ state: string; completedSteps: number[]; skippedSteps: number[] }>(
+        token,
+        'GET',
+        '/api/v1/users/me/onboarding',
+      );
+    expect(await guide()).toMatchObject({
+      state: 'IN_PROGRESS',
+      completedSteps: [14, 15],
+      skippedSteps: [6, 8, 12, 13],
+    });
+    await page.reload();
+    expect((await guide()).state).toBe('IN_PROGRESS');
+    await page.getByRole('button', { name: 'Go to your feed', exact: true }).click();
+    await expect(page).toHaveURL(/\/feed$/);
+    expect((await guide()).state).toBe('COMPLETED');
   });
 });
 

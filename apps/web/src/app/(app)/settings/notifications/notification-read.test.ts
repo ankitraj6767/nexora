@@ -48,6 +48,7 @@ function loadModule(url: URL): Record<string, unknown> {
             JSON.stringify(initial.categories),
           ),
       };
+    if (id === '../OnboardingAdvance') return { OnboardingAdvance: () => null };
     if (id === '../OnboardingShell')
       return {
         OnboardingShell: ({ children }: { children: ReactNode }) =>

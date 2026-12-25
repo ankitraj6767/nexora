@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { OnboardingAdvance } from '../OnboardingAdvance';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { RecommendationView } from '@/lib/types';
@@ -65,12 +66,13 @@ export default async function OnboardingPeople() {
       </Link>
 
       <div className="mt-16 flex items-center justify-between gap-8">
-        <Link href="/onboarding/communities" className="nx-btn-ghost px-12">
-          {t('common.skip')}
-        </Link>
-        <Link href="/onboarding/communities" className="nx-btn-primary">
-          {t('common.continue')}
-        </Link>
+        <OnboardingAdvance
+          step="people"
+          skipped
+          label={t('common.skip')}
+          className="nx-btn-ghost px-12"
+        />
+        <OnboardingAdvance step="people" label={t('common.continue')} className="nx-btn-primary" />
       </div>
     </OnboardingShell>
   );

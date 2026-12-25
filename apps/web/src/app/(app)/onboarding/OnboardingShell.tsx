@@ -1,4 +1,11 @@
-import Link from 'next/link';
+import { OnboardingAdvance } from './OnboardingAdvance';
+import {
+  type GuideStep,
+  type OnboardingView,
+  WEB_ONBOARDING,
+  validOnboarding,
+} from '@/lib/onboarding';
+import { api } from '@/lib/api';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
 
@@ -15,8 +22,7 @@ import type { MessageKey } from '@/i18n/translate';
  * `aria-current="step"` on the current one. The dots' labels are hidden below `sm` for width; the text is not.
  *
  * <h2>Analytics</h2>
- * `onboarding_completed`, from the done step, through the app-wide consent-gated queue
- * (`app/_analytics/AnalyticsProvider.tsx`). The per-step events are not emitted yet.
+ * Completion is explicit and emitted only after an acknowledged newly-completed server receipt.
  */
 export const ONBOARDING_STEPS: { key: string; href: string; label: MessageKey }[] = [
   { key: 'welcome', href: '/onboarding', label: 'onboarding.welcome' },
@@ -46,14 +52,21 @@ export async function OnboardingShell({
   skip = true,
 }: {
   /** The step's key in `ONBOARDING_STEPS`. */
-  step: string;
+  step: GuideStep | 'done';
   title: string;
   description?: string;
   children: React.ReactNode;
   /** False on the last step, which has nothing after it to skip to. */
   skip?: boolean;
 }) {
-  const t = await getT();
+  const [t, receipt] = await Promise.all([
+    getT(),
+    api<OnboardingView>('/api/v1/users/me/onboarding').catch(() => null),
+  ]);
+  const resolved = new Set(
+    validOnboarding(receipt) ? [...receipt.completedSteps, ...receipt.skippedSteps] : [],
+  );
+
   const index = Math.max(
     0,
     ONBOARDING_STEPS.findIndex((candidate) => candidate.key === step),
@@ -68,7 +81,11 @@ export async function OnboardingShell({
         </p>
         <ol className="flex items-center gap-4" aria-label={t('onboarding.progressLabel')}>
           {ONBOARDING_STEPS.map((candidate, position) => {
-            const state = position < index ? 'done' : position === index ? 'current' : 'upcoming';
+            const guide = WEB_ONBOARDING.find(({ key }) => key === candidate.key);
+            const done = guide
+              ? guide.steps.every((step) => resolved.has(step))
+              : validOnboarding(receipt) && receipt.state === 'COMPLETED';
+            const state = position === index ? 'current' : done ? 'done' : 'upcoming';
             return (
               <li key={candidate.key} className="flex min-w-0 flex-1 flex-col gap-4">
                 <span
@@ -98,9 +115,14 @@ export async function OnboardingShell({
       {children}
       {skip ? (
         <div className="flex justify-end">
-          <Link href={nextStep(step)} className="nx-btn-ghost px-12">
-            {t('common.skipForNow')}
-          </Link>
+          {step !== 'done' ? (
+            <OnboardingAdvance
+              step={step}
+              skipped
+              label={t('common.skipForNow')}
+              className="nx-btn-ghost px-12"
+            />
+          ) : null}
         </div>
       ) : null}
     </div>

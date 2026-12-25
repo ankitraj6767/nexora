@@ -1,9 +1,9 @@
-import Link from 'next/link';
+import { OnboardingAdvance } from '../OnboardingAdvance';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { ProfileView } from '@/lib/types';
 import { getT } from '@/i18n/server';
-import { OnboardingShell, nextStep } from '../OnboardingShell';
+import { OnboardingShell } from '../OnboardingShell';
 import { ProfileImageSlot } from '../../settings/profile/ProfileImages';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -35,9 +35,7 @@ export default async function OnboardingPhoto() {
           displayName={me?.displayName ?? me?.handle ?? '?'}
         />
         <div className="flex justify-end border-t border-border pt-12">
-          <Link href={nextStep('photo')} className="nx-btn-primary">
-            {t('common.continue')}
-          </Link>
+          <OnboardingAdvance step="photo" label={t('common.continue')} className="nx-btn-primary" />
         </div>
       </div>
     </OnboardingShell>

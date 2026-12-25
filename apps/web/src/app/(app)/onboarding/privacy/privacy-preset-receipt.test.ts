@@ -171,6 +171,7 @@ type Entry = { type: string; props: Record<string, unknown> };
 function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
   const location = { href: origin, assign: vi.fn() };
   const push = vi.fn();
+  const guide = vi.fn(() => Promise.resolve({ ok: true, next: destination }));
   let resolve!: (receipt: Receipt) => void;
   const action = vi.fn(actionImpl ?? (() => new Promise<Receipt>((settle) => (resolve = settle))));
   const state: unknown[] = [];
@@ -202,6 +203,7 @@ function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/navigation': { useRouter: () => ({ push }) },
     '@/i18n/client': { useT: () => (key: string) => key },
+    '../onboarding-actions': { recordGuideStep: guide },
     '../../settings/settings-actions': {
       applyOnboardingPrivacyPreset: action,
       updatePrivacySettings: action,
@@ -250,26 +252,31 @@ function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
     render,
     location,
     action,
+    guide,
     push,
     detach: () => cleanup?.(),
     settleActual: async () => {
       await action.mock.results.at(-1)?.value;
       // The component's async save continuation is part of the same microtask queue.
       await Promise.resolve();
+      await Promise.resolve();
     },
     reply: async (receipt: Receipt) => {
       resolve(receipt);
+      await Promise.resolve();
       await Promise.resolve();
     },
   };
 }
 
-it('keeps the untouched default preset a no-write link to the next step', () => {
+it('keeps default preferences unchanged but durably records explicit guide continuation', async () => {
   const f = fixture();
   f.render().submit();
+  await Promise.resolve();
   expect(f.action).not.toHaveBeenCalled();
-  expect(f.push).toHaveBeenCalledExactlyOnceWith(destination);
-  expect(f.location.assign).not.toHaveBeenCalled();
+  expect(f.guide).toHaveBeenCalledExactlyOnceWith('privacy', false);
+  expect(f.push).not.toHaveBeenCalled();
+  expect(f.location.assign).toHaveBeenCalledExactlyOnceWith(destination);
 });
 
 it('blocks double submit and advances the same live document once only after accepted sparse save', async () => {
@@ -282,6 +289,7 @@ it('blocks double submit and advances the same live document once only after acc
   expect(f.render().disabled).toBe(true);
   expect(f.location.assign).not.toHaveBeenCalled();
   await f.reply({ ok: true });
+  expect(f.guide).toHaveBeenCalledExactlyOnceWith('privacy', false);
   expect(f.location.assign).toHaveBeenCalledExactlyOnceWith(destination);
   expect(f.push).not.toHaveBeenCalled();
 });
