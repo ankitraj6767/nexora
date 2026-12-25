@@ -48,7 +48,12 @@ test.describe('realtime', () => {
 
     await signIn(page, bob);
     await page.goto(`/messages/${conversationId}`);
-    await expect(page.getByTestId('realtime-status')).toHaveAttribute('data-status', 'live', {
+    // Next streams a second, hidden Suspense buffer outside the committed app main.
+    // The diagnostic span itself is intentionally hidden, so visibility filtering would be wrong.
+    const main = page.locator('main#main');
+    const status = main.getByTestId('realtime-status');
+    await expect(status).toHaveCount(1);
+    await expect(status).toHaveAttribute('data-status', 'live', {
       timeout: 15_000,
     });
 
@@ -57,7 +62,7 @@ test.describe('realtime', () => {
       method: 'POST',
       headers: { ...HEADERS, Authorization: `Bearer ${aliceToken}` },
     });
-    await expect(page.getByText(/is typing/)).toBeVisible({ timeout: 4000 });
+    await expect(main.getByText(/is typing/)).toBeVisible({ timeout: 4000 });
 
     const body = `Live over the relay ${Date.now()}`;
     await fetch(`${API_URL}/api/v1/conversations/${conversationId}/messages`, {
@@ -68,8 +73,9 @@ test.describe('realtime', () => {
     // Messages fan out through the outbox after commit (drained every second), so under a full suite run
     // there can be a backlog ahead of this one. The status is checked afterwards: the fallback poller runs
     // only when the relay is offline, so a page that stayed live received this over the relay.
-    await expect(page.getByText(body)).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByTestId('realtime-status')).toHaveAttribute('data-status', 'live');
+    await expect(main.getByText(body, { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(status).toHaveCount(1);
+    await expect(status).toHaveAttribute('data-status', 'live');
 
     // A notification updates the nav badge on any page.
     await page.goto('/feed');

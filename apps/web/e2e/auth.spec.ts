@@ -71,7 +71,16 @@ test.describe('authentication', () => {
     await page.getByRole('button', { name: 'Go to your feed', exact: true }).click();
     await page.waitForURL('**/feed');
     expect((await guide()).state).toBe('COMPLETED');
-    await expect(page.getByPlaceholder("What's happening?")).toBeVisible();
+    // A hard navigation can briefly leave an identical textarea in a hidden React Suspense
+    // staging buffer. Assert the committed main and that there is still only one visible composer.
+    const composer = page
+      .locator('main#main')
+      .getByPlaceholder("What's happening?", { exact: true });
+    await expect(composer).toHaveCount(1);
+    await expect(composer).toBeVisible();
+    await expect(
+      page.getByPlaceholder("What's happening?", { exact: true }).filter({ visible: true }),
+    ).toHaveCount(1);
   });
 
   test('the session cookie is httpOnly and unreadable from JavaScript', async ({
