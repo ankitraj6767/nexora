@@ -35,21 +35,37 @@ class MessageService {
     final store = _store;
     final generation = store?.privatePageGeneration;
     final sequence = before == null ? ++_inboxSequence : _inboxSequence;
-    final json = await _api.get('/api/v1/conversations', query: {
-      'limit': limit,
-      if (before != null) 'before': before.toUtc().toIso8601String(),
-    });
+    final json = await _api.get(
+      '/api/v1/conversations',
+      query: {
+        'limit': limit,
+        if (before != null) 'before': before.toUtc().toIso8601String(),
+      },
+    );
     final rows = _array(json).toList(growable: false);
-    final conversations = rows.map(Conversation.fromJson).toList(growable: false);
-    if (before == null && store != null && generation != null && viewer != null &&
-        viewer == _viewerId?.call() && session == _api.sessionGeneration &&
-        sequence == _inboxSequence && generation == store.privatePageGeneration) {
+    final conversations = rows
+        .map(Conversation.fromJson)
+        .toList(growable: false);
+    if (before == null &&
+        store != null &&
+        generation != null &&
+        viewer != null &&
+        viewer == _viewerId?.call() &&
+        session == _api.sessionGeneration &&
+        sequence == _inboxSequence &&
+        generation == store.privatePageGeneration) {
       // Pagination uses the original server page, but pending incoming
       // requests are not part of the durable ordinary inbox.
-      store.writeCachedInbox([
-        for (var i = 0; i < rows.length; i++)
-          if (!conversations[i].isIncomingRequest) rows[i],
-      ], viewerId: viewer, generation: generation).ignore();
+      store
+          .writeCachedInbox(
+            [
+              for (var i = 0; i < rows.length; i++)
+                if (!conversations[i].isIncomingRequest) rows[i],
+            ],
+            viewerId: viewer,
+            generation: generation,
+          )
+          .ignore();
     }
     return conversations;
   }
@@ -63,8 +79,10 @@ class MessageService {
     final generation = store?.privatePageGeneration;
     if (store == null || viewer == null) return null;
     final raw = await store.readCachedInbox(viewerId: viewer);
-    if (raw == null || viewer != _viewerId?.call() ||
-        session != _api.sessionGeneration || generation != store.privatePageGeneration) {
+    if (raw == null ||
+        viewer != _viewerId?.call() ||
+        session != _api.sessionGeneration ||
+        generation != store.privatePageGeneration) {
       return null;
     }
     final result = <Conversation>[];
@@ -80,7 +98,9 @@ class MessageService {
   }
 
   Future<Conversation> byId(String conversationId) async {
-    final json = await _api.get('/api/v1/conversations/${Uri.encodeComponent(conversationId)}');
+    final json = await _api.get(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}',
+    );
     return Conversation.fromJson(json as Map<String, dynamic>);
   }
 
@@ -89,19 +109,29 @@ class MessageService {
   /// Idempotent from either side, and that is not a nicety: the defect it guards against splits one
   /// history into two threads and presents as a UI glitch that loses messages.
   Future<Conversation> openDirect(String userId) async {
-    final json = await _api.post('/api/v1/conversations/direct', body: {'userId': userId});
+    final json = await _api.post(
+      '/api/v1/conversations/direct',
+      body: {'userId': userId},
+    );
     return Conversation.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<Conversation> createGroup({required String title, required List<String> userIds}) async {
-    final json = await _api
-        .post('/api/v1/conversations/group', body: {'title': title, 'userIds': userIds});
+  Future<Conversation> createGroup({
+    required String title,
+    required List<String> userIds,
+  }) async {
+    final json = await _api.post(
+      '/api/v1/conversations/group',
+      body: {'title': title, 'userIds': userIds},
+    );
     return Conversation.fromJson(json as Map<String, dynamic>);
   }
 
   Future<Conversation> rename(String conversationId, String title) async {
-    final json = await _api.patch('/api/v1/conversations/${Uri.encodeComponent(conversationId)}',
-        body: {'title': title});
+    final json = await _api.patch(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}',
+      body: {'title': title},
+    );
     return Conversation.fromJson(json as Map<String, dynamic>);
   }
 
@@ -109,7 +139,9 @@ class MessageService {
     try {
       final json = await _api.get('/api/v1/conversations/unread-count');
       if (json is Map<String, dynamic>) {
-        return (json['conversations'] as num?)?.toInt() ?? (json['count'] as num?)?.toInt() ?? 0;
+        return (json['conversations'] as num?)?.toInt() ??
+            (json['count'] as num?)?.toInt() ??
+            0;
       }
     } catch (_) {
       // Non-fatal: a badge should not fail a screen.
@@ -124,14 +156,21 @@ class MessageService {
   /// The server decides what is findable: conversations the caller is in, messages from after they joined,
   /// nothing unsent, hidden, in a block, or in an unaccepted request. The cursor is bound to the caller and the
   /// query, so it is passed back untouched and never reused for a different query.
-  Future<CursorPage<Message>> search(String query,
-      {String? conversationId, String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/messages/search', query: {
-      'q': query,
-      'limit': limit,
-      'conversationId': ?conversationId,
-      'cursor': ?cursor,
-    });
+  Future<CursorPage<Message>> search(
+    String query, {
+    String? conversationId,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/messages/search',
+      query: {
+        'q': query,
+        'limit': limit,
+        'conversationId': ?conversationId,
+        'cursor': ?cursor,
+      },
+    );
     return CursorPage.fromJson(json as Map<String, dynamic>, Message.fromJson);
   }
 
@@ -142,12 +181,54 @@ class MessageService {
   /// Bounded below by the caller's own `joined_at`, so re-adding a removed group member grants them
   /// nothing retrospective. A client must therefore not treat a short first page as "this is the whole
   /// conversation" — it is the whole conversation *they are entitled to*.
-  Future<List<Message>> history(String conversationId, {DateTime? before, int limit = 40}) async {
+  Future<List<Message>> history(
+    String conversationId, {
+    DateTime? before,
+    int limit = 40,
+  }) async {
     final json = await _api.get(
       '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages',
-      query: {'limit': limit, if (before != null) 'before': before.toUtc().toIso8601String()},
+      query: {
+        'limit': limit,
+        if (before != null) 'before': before.toUtc().toIso8601String(),
+      },
     );
     return _array(json).map(Message.fromJson).toList();
+  }
+
+  /// Signed, newest-first history. An empty page with a cursor still has more.
+  Future<CursorPage<Message>> historyPage(
+    String conversationId, {
+    String? cursor,
+    int limit = 30,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/page',
+      query: {'limit': limit, 'cursor': ?cursor},
+    );
+    if (json is! Map<String, dynamic> ||
+        json['items'] is! List ||
+        !json.containsKey('nextCursor')) {
+      throw const FormatException('Invalid message history page.');
+    }
+    final next = json['nextCursor'];
+    if (next != null &&
+        (next is! String || next.isEmpty || next.length > 8192)) {
+      throw const FormatException('Invalid message history cursor.');
+    }
+    final rows = <Message>[];
+    final ids = <String>{};
+    for (final row in json['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['conversationId'] != conversationId ||
+          row['id'] is! String ||
+          (row['id'] as String).isEmpty ||
+          !ids.add(row['id'] as String)) {
+        throw const FormatException('Invalid message history item.');
+      }
+      rows.add(Message.fromJson(row));
+    }
+    return CursorPage(items: rows, nextCursor: next as String?);
   }
 
   /// Sends over HTTP. The socket is preferred when connected; this is the fallback and the path used
@@ -177,21 +258,29 @@ class MessageService {
     );
     final map = json as Map<String, dynamic>;
     final message = map['message'];
-    return Message.fromJson(
-        message is Map<String, dynamic> ? message : map);
+    return Message.fromJson(message is Map<String, dynamic> ? message : map);
   }
 
   /// Unsends for everyone. The server clears the stored body rather than flagging it, so there is no
   /// copy left for a client to render.
   Future<void> unsend(String conversationId, String messageId) => _api.delete(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}');
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}',
+  );
 
   /// Hides one message for the caller only. The other participant still sees their own copy, which is
   /// exactly the difference between this and [unsend] and must be stated in the UI.
-  Future<void> deleteForMe(String conversationId, String messageId) => _api.post(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/hide');
+  Future<void> deleteForMe(
+    String conversationId,
+    String messageId,
+  ) => _api.post(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/hide',
+  );
 
-  Future<Message> edit(String conversationId, String messageId, {required String body}) async {
+  Future<Message> edit(
+    String conversationId,
+    String messageId, {
+    required String body,
+  }) async {
     final json = await _api.patch(
       '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}',
       body: {'body': body},
@@ -199,8 +288,12 @@ class MessageService {
     return Message.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<void> markDelivered(String conversationId, String messageId) => _api.post(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/delivered');
+  Future<void> markDelivered(
+    String conversationId,
+    String messageId,
+  ) => _api.post(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/delivered',
+  );
 
   /// Marks read through a message.
   ///
@@ -209,7 +302,10 @@ class MessageService {
   /// from a receipt it actually received.
   ///
   /// `MarkReadRequest` requires `throughMessageId`, so nothing is sent without one.
-  Future<void> markRead(String conversationId, {String? throughMessageId}) async {
+  Future<void> markRead(
+    String conversationId, {
+    String? throughMessageId,
+  }) async {
     if (throughMessageId == null) return;
     await _api.post(
       '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/read',
@@ -230,38 +326,59 @@ class MessageService {
       '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/messages/${Uri.encodeComponent(messageId)}/forward',
       body: {'conversationIds': targetConversationIds},
     );
-    final items = json is Map<String, dynamic> ? json['items'] as List<dynamic>? ?? const [] : const [];
-    return items.whereType<Map<String, dynamic>>().map(ForwardOutcome.fromJson).toList(growable: false);
+    final items = json is Map<String, dynamic>
+        ? json['items'] as List<dynamic>? ?? const []
+        : const [];
+    return items
+        .whereType<Map<String, dynamic>>()
+        .map(ForwardOutcome.fromJson)
+        .toList(growable: false);
   }
 
   // -------------------------------------------------------------- membership
 
-  Future<void> addMembers(String conversationId, List<String> userIds) => _api.post(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members',
-      body: {'userIds': userIds});
+  Future<void> addMembers(String conversationId, List<String> userIds) =>
+      _api.post(
+        '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members',
+        body: {'userIds': userIds},
+      );
 
   /// Removes a member. An admin cannot remove another admin, which the server enforces and the UI
   /// reflects by hiding the control rather than letting it fail.
-  Future<void> removeMember(String conversationId, String memberId) => _api.delete(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}');
+  Future<void> removeMember(
+    String conversationId,
+    String memberId,
+  ) => _api.delete(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}',
+  );
 
   Future<void> promote(String conversationId, String memberId) => _api.post(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}/promote');
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/members/${Uri.encodeComponent(memberId)}/promote',
+  );
 
-  Future<void> leave(String conversationId) =>
-      _api.post('/api/v1/conversations/${Uri.encodeComponent(conversationId)}/leave');
+  Future<void> leave(String conversationId) => _api.post(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/leave',
+  );
 
-  Future<void> setMuted(String conversationId, {required bool muted, DateTime? until}) => _api.patch(
-        '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/mute',
-        body: {
-          'muted': muted,
-          if (until != null) 'until': until.toUtc().toIso8601String(),
-        },
-      );
+  Future<void> setMuted(
+    String conversationId, {
+    required bool muted,
+    DateTime? until,
+  }) => _api.patch(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/mute',
+    body: {
+      'muted': muted,
+      if (until != null) 'until': until.toUtc().toIso8601String(),
+    },
+  );
 
-  Future<void> setNotificationLevel(String conversationId, String level) => _api.patch(
-      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/notification-level',
-      body: {'level': level});
+  Future<void> setNotificationLevel(
+    String conversationId,
+    String level,
+  ) => _api.patch(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/notification-level',
+    body: {'level': level},
+  );
 
   // ------------------------------------------------------------------ typing
 
@@ -269,14 +386,18 @@ class MessageService {
   ///
   /// Whether anything is actually published depends on the caller's own typing-indicator setting, and
   /// the server decides. A client that draws its own indicator locally would defeat that setting.
-  Future<void> startTyping(String conversationId) =>
-      _api.post('/api/v1/conversations/${Uri.encodeComponent(conversationId)}/typing');
+  Future<void> startTyping(String conversationId) => _api.post(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/typing',
+  );
 
-  Future<void> stopTyping(String conversationId) =>
-      _api.delete('/api/v1/conversations/${Uri.encodeComponent(conversationId)}/typing');
+  Future<void> stopTyping(String conversationId) => _api.delete(
+    '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/typing',
+  );
 
   Future<List<String>> whoIsTyping(String conversationId) async {
-    final json = await _api.get('/api/v1/conversations/${Uri.encodeComponent(conversationId)}/typing');
+    final json = await _api.get(
+      '/api/v1/conversations/${Uri.encodeComponent(conversationId)}/typing',
+    );
     if (json is List) return json.whereType<String>().toList(growable: false);
     if (json is Map<String, dynamic>) {
       return (json['userIds'] as List<dynamic>? ?? const [])
@@ -302,13 +423,19 @@ class MessageService {
     if (viewer != _viewerId?.call() || session != _api.sessionGeneration) {
       throw _requestUnconfirmed();
     }
-    if (json is! List) throw const FormatException('Invalid message requests list.');
+    if (json is! List) {
+      throw const FormatException('Invalid message requests list.');
+    }
     final rows = <MessageRequest>[];
     final ids = <String>{};
     for (final row in json) {
-      if (row is! Map<String, dynamic>) throw const FormatException('Invalid message request.');
+      if (row is! Map<String, dynamic>) {
+        throw const FormatException('Invalid message request.');
+      }
       final request = MessageRequest.fromJson(row, viewerId: viewer);
-      if (!ids.add(request.requestId)) throw const FormatException('Duplicate message request.');
+      if (!ids.add(request.requestId)) {
+        throw const FormatException('Duplicate message request.');
+      }
       rows.add(request);
     }
     return rows;
@@ -322,14 +449,19 @@ class MessageService {
         '/api/v1/message-requests/count',
         onHeaders: (headers) {
           final type = headers['content-type'];
-          complete = type != null && !type.contains(',') &&
-              type.split(';').first.trim().toLowerCase() == 'application/json' &&
+          complete =
+              type != null &&
+              !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() ==
+                  'application/json' &&
               !headers.containsKey('content-range');
         },
       );
       if (!complete || json is! Map<String, dynamic>) return null;
       final pending = json['pending'];
-      return pending is int && pending >= 0 && pending <= 9007199254740991 ? pending : null;
+      return pending is int && pending >= 0 && pending <= 9007199254740991
+          ? pending
+          : null;
     } catch (_) {
       return null;
     }
@@ -338,7 +470,8 @@ class MessageService {
   static ApiException _requestUnconfirmed() => ApiException(
     status: 409,
     code: 'REQUEST_OUTCOME_UNCONFIRMED',
-    message: 'The message request could not be confirmed. Refresh the request list before retrying.',
+    message:
+        'The message request could not be confirmed. Refresh the request list before retrying.',
   );
 
   /// Accepting releases the held backlog with one notification. Confirm the
@@ -352,14 +485,18 @@ class MessageService {
       '/api/v1/message-requests/${Uri.encodeComponent(request.requestId)}/accept',
       expectedStatus: 200,
     );
-    if (epoch != _api.credentialEpoch || _viewerId?.call() != request.viewerId ||
-        json is! Map<String, dynamic> || json['id'] != request.conversationId ||
+    if (epoch != _api.credentialEpoch ||
+        _viewerId?.call() != request.viewerId ||
+        json is! Map<String, dynamic> ||
+        json['id'] != request.conversationId ||
         json['type'] != 'DIRECT') {
       throw _requestUnconfirmed();
     }
     final receipt = json['request'];
-    if (receipt is! Map<String, dynamic> || receipt['requestId'] != request.requestId ||
-        receipt['state'] != 'ACCEPTED' || receipt['incoming'] != true) {
+    if (receipt is! Map<String, dynamic> ||
+        receipt['requestId'] != request.requestId ||
+        receipt['state'] != 'ACCEPTED' ||
+        receipt['incoming'] != true) {
       throw _requestUnconfirmed();
     }
     return request.conversationId;
@@ -376,7 +513,8 @@ class MessageService {
       '/api/v1/message-requests/${Uri.encodeComponent(request.requestId)}/decline',
       expectedStatus: 204,
     );
-    if (!_api.hasSession || epoch != _api.credentialEpoch ||
+    if (!_api.hasSession ||
+        epoch != _api.credentialEpoch ||
         _viewerId?.call() != request.viewerId) {
       throw _requestUnconfirmed();
     }
@@ -407,10 +545,17 @@ class MessageService {
   /// Presence with last-seen and visibility (`POST /presence/query`), at most 200 ids per call as the
   /// server bounds it. Every requested id is answered; one that hides presence maps to [Presence.hidden].
   Future<Map<String, Presence>> presence(List<String> userIds) async {
-    final unique = userIds.where((id) => id.isNotEmpty).toSet().take(200).toList(growable: false);
+    final unique = userIds
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .take(200)
+        .toList(growable: false);
     if (unique.isEmpty) return const {};
     try {
-      final json = await _api.post('/api/v1/presence/query', body: {'userIds': unique});
+      final json = await _api.post(
+        '/api/v1/presence/query',
+        body: {'userIds': unique},
+      );
       if (json is Map<String, dynamic>) {
         final result = <String, Presence>{};
         json.forEach((key, value) {
@@ -431,7 +576,9 @@ class MessageService {
   static Iterable<Map<String, dynamic>> _array(Object? json) {
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
     return items.whereType<Map<String, dynamic>>();
   }
 }
