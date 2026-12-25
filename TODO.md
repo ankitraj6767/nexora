@@ -5,8 +5,53 @@ Feature-level status: `docs/product/FEATURE_MATRIX.md`.
 
 **Updated continuously.** A checkbox moves in the same pull request as the code.
 
-Last updated: 2026-09-29 · Current phase: **5 — brief screen set and module backlog built on every client;
-provider credentials, staging load tests and legal review outstanding**
+Last updated: 2026-12-25 · Current focus: **P0 launch stabilization and master requirements traceability;
+provider credentials, exact-SHA CI, device/staging verification and legal review outstanding**
+
+## Current development freeze pass (2026-12-25)
+
+The full 100-section master specification is tracked in
+[`docs/MASTER_REQUIREMENTS_TRACEABILITY.md`](docs/MASTER_REQUIREMENTS_TRACEABILITY.md). The coding
+cutoff is December 31, 2026; the client handoff is January 6, 2027. Track all requirements, not
+just the first-launch P0 subset. The [P0 acceptance evidence](docs/testing/P0_CROSS_CLIENT_ACCEPTANCE.md)
+and [handoff checklist](docs/operations/CLIENT_HANDOFF_2027-01-06.md) distinguish code, executed
+tests, explicitly later work, and external deployment prerequisites.
+
+### Integrated during this pass
+
+- [x] Public bilingual account-deletion guide and guest-access regression coverage.
+- [x] Mobile account-deletion password recovery guidance and stale people suggestion handling.
+- [x] Account-deletion claim/cancellation serialization and active-request uniqueness protection
+      (V1083); exact migration/operator preflight is in the P0 acceptance document.
+- [x] Mobile session and offline outbox isolation; web transient refresh failure handling.
+- [x] Moderation release receipt and explicit enforcement confirmation; creator audience metrics
+      distinguish unavailable values, bounded coverage and overlapping relationships.
+- [x] Event invitation state for the visible attendee page; confirmed post-edit receipt refresh
+      consistency.
+
+These changes are present in main at
+[`96bc1c12184cc8d59f4bd6a4b10444574c7775d5`](https://github.com/ankitraj6767/nexora/commit/96bc1c12184cc8d59f4bd6a4b10444574c7775d5).
+The direct-push API contract passed and deployment was skipped. Full exact-commit hosted
+[CI](https://github.com/ankitraj6767/nexora/actions/runs/51825335963) was still running when
+this status was written. Targeted isolated development verification: 1,162 web unit tests,
+164 admin tests, 109 Creator Studio tests, 74 Flutter tests with clean analyzer, and 31 backend
+tests with all 76 migrations on a disposable PostgreSQL database. These are candidate test
+results, not proof of full hosted E2E, provider delivery, real-device or production verification.
+
+### P0 still in progress (do not mark complete without evidence)
+
+- [ ] Complete exact-SHA hosted CI including the post-edit browser witness; investigate and
+      fix real failures, do not loosen assertions.
+- [ ] Enforce current search visibility and profile field privacy even while indexes lag.
+- [ ] Protect native private offline caches and message-request handling across account
+      transitions; verify all synthetic and real-device journey boundaries.
+- [ ] Enforce terminal moderation appeals, reviewer context and role/receipt checks.
+- [ ] Complete direct follow/friend/block/report/appeal browser journeys; verify actual
+      realtime browser gateway and isolated PostgreSQL cases that baseline CI skipped.
+- [ ] Verify messaging membership visibility, hidden history and notifications read-time
+      privacy. Track concrete P1/P2 requirements in the master matrix, not as completed P0 work.
+- [ ] Complete the manual deployment, provider, signing, staging restore, measured capacity,
+      and legal gates during the separate operator handoff.
 
 ## This pass (2026-09-29)
 
