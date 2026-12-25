@@ -32,6 +32,18 @@ proof that current configuration or external integrations cannot deploy. The exa
 reported. Check the configuration before changing main, and do not publish a mobile release
 tag before the operator is ready.
 
+### Interim checkpoint (26 December 2026, 01:25 IST)
+
+[Current exact main 6d9a09c](https://github.com/ankitraj6767/nexora/commit/6d9a09c44087ee9c68a96a1fed3a13eedbcc965b)
+has [CI 491 pending](https://github.com/ankitraj6767/nexora/actions/runs/51839592277),
+[direct-push contract succeeded](https://github.com/ankitraj6767/nexora/actions/runs/51839592326),
+and [Deploy skipped](https://github.com/ankitraj6767/nexora/actions/runs/51839593090).
+[The interim traceability checkpoint](../MASTER_REQUIREMENTS_TRACEABILITY.md#interim-evidence-checkpoint--26-december-2026-0125-ist)
+records the earlier exact CI 483 successful jobs and unresolved browser/Creator failures;
+its staff-console job was still pending. No staging, production, signed release,
+installed-native or external-provider result is implied. The final acceptance table below
+remains untouched.
+
 ## 2. Coding milestone — full master requirements
 
 The 100-section master requirements are the source of product scope. The
@@ -93,6 +105,37 @@ Follow the detailed [deployment guide](DEPLOYMENT.md), [disaster recovery](DISAS
 The [deployment discipline](DEPLOYMENT.md#8-deploy-discipline) forbids routine production deploys
 after 16:00 local or on Fridays and requires a separate approver. A handoff date is not an
 App Store/Play review guarantee; signed-build availability and public listing are different gates.
+
+### Migration preflight for the manual deployment
+
+The exact source through V1084 includes two additive indexes verified on disposable PostgreSQL
+16; all 77 migrations applied from an empty synthetic database. No real data was migrated.
+
+- V1083 enforces one open deletion request per account. Before the migration, the authorized
+  operator should check the duplicate count on a protected staging/target snapshot:
+
+  ```sql
+  SELECT count(*) AS accounts_with_multiple_open_deletions
+  FROM (
+      SELECT user_id
+      FROM privacy_data_request
+      WHERE request_type = 'DELETION'
+        AND status IN ('RECEIVED', 'VERIFIED', 'IN_PROGRESS')
+      GROUP BY user_id
+      HAVING count(*) > 1
+  ) AS duplicates;
+  ```
+
+  If nonzero, stop and reconcile the affected ledger rows against account state and the
+  actual erasure history using authorized access. Do not automatically cancel a request,
+  delete a row, or infer which one is safe. The migration itself fails transactionally
+  before changing any ledger rows.
+
+- V1084 adds the stable messaging-history keyset index on the partitioned parent, including
+  unsent tombstones. PostgreSQL cannot create this parent index concurrently. Schedule
+  the ordinary migration maintenance window; measure lock/scan duration and disk usage on
+  representative protected staging data before applying it to the target. Synthetic empty
+  database timing is not a production duration estimate.
 
 ### External dependencies that cannot be closed by coding alone
 

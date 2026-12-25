@@ -2,11 +2,13 @@
 
 Full strategy: [`docs/testing/TEST_STRATEGY.md`](docs/testing/TEST_STRATEGY.md).
 
-## What is actually verified today
+## Historical verification snapshot (not current CI)
 
-Most of this document describes the intended suite. This section describes what has been
-**run and observed to pass**, so the two are never confused. Everything below runs against real
-PostgreSQL and Redis in containers — no stubs, no mocks.
+Most of this document describes the intended suite and earlier observations. The table below is
+retained historical evidence, not a current-revision result. The recorded live smoke runs used
+PostgreSQL and Redis in containers; unit and client tests have their own fixtures. The current
+exact-revision evidence and remaining gates are tracked in the [master traceability matrix](docs/MASTER_REQUIREMENTS_TRACEABILITY.md)
+and [dated handoff](docs/operations/CLIENT_HANDOFF_2027-01-06.md).
 
 | Check                                                          | Command                                                | Status                                         |
 | -------------------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------- |
@@ -110,7 +112,7 @@ still the wrong shape for "this deployment has no storage credentials", and that
 The suite is now three layers, and each exists because the layer below it cannot see a particular
 class of defect.
 
-**JUnit (317 tests)** covers the pure decision logic: each feed-ranking term in isolation, the password
+**JUnit (317 tests at that earlier snapshot)** covers the pure decision logic: each feed-ranking term in isolation, the password
 folding rules, the enforcement ladder's deltas, the triage weights, the RFC 6238 vectors, the realtime
 channel grammar, the role → permission catalogue. These are functions whose inputs no external caller can
 vary independently, so a composite HTTP response cannot tell you which term produced it — and a term
@@ -507,7 +509,7 @@ scripts/run-realtime.sh                              # the WebSocket gateway on 
 scripts/seed-dev.sh                                  # development seed data; safe to re-run
 
 # JUnit — no services needed, so this is the fastest useful signal
-pnpm backend:test                                    # 317 tests across platform and api
+pnpm backend:test                                    # earlier snapshot: 317 tests across platform and api
 cd backend && mvn -B -pl platform,api test           # the same thing directly
 cd backend && mvn -B -pl api test -Dtest=FeedRankerTest
 cd backend && mvn -B -pl api test -Dtest='*PasswordPolicyTest#*'
@@ -556,7 +558,7 @@ cd backend && mvn test -Dtest='ModuleBoundaryArchTest'  # module boundaries and 
 #   cd backend && mvn test -Dtest='LayerArchTest'    # layers, guard purity — still absent
 #   cd apps/mobile && flutter test integration_test  # no integration or golden tests yet
 
-# What a PR gate runs today, in order of how fast it fails
+# Historical example of PR gate commands, in order of how fast they fail
 pnpm format:check && bash scripts/verify-format.sh && pnpm typecheck && \
   pnpm backend:test && bash scripts/verify-routes.sh && \
   bash scripts/verify-all.sh http://localhost:8080 /tmp/nexora-api.log

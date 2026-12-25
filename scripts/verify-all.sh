@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Runs every verification suite against a running API and prints one summary.
 #
-# This is what "is the backend working" means today. It is not a substitute for the
-# JUnit suite described in TESTING.md, which does not exist yet — it is what exists,
-# and it exercises the real system end to end rather than mocks of it.
+# This suite exercises the real HTTP system end to end. It complements, rather than
+# replaces, the JUnit suites and the other exact-revision release gates in TESTING.md.
 #
 # Usage:
 #   scripts/verify-all.sh [BASE_URL] [APP_LOG_PATH]

@@ -1,7 +1,9 @@
 # Implementation audit
 
-Status of every part of the product brief, as of the last verified run. Written to be read by
-somebody deciding what to work on next, so it distinguishes three things that are easy to conflate:
+Historical implementation snapshot, retained to explain previously verified findings and design
+decisions. Route, migration, test, phase and client counts below are not current release evidence.
+Use the [master traceability matrix](MASTER_REQUIREMENTS_TRACEABILITY.md) and [dated handoff](operations/CLIENT_HANDOFF_2027-01-06.md)
+for the current exact-revision checkpoint. This audit distinguishes three things that are easy to conflate:
 
 - **Built** — code exists, runs, and has been exercised against real PostgreSQL and Redis.
 - **Scaffolded** — a table, setting, permission or column exists, but no code path reaches it.
@@ -11,7 +13,7 @@ somebody deciding what to work on next, so it distinguishes three things that ar
 The three defects fixed on the last pass were all _scaffolded_ things mistaken for built ones, so
 that column is not pedantry. Verification counts come from `scripts/verify-all.sh`.
 
-## Headline
+## Historical headline
 
 |                                               | Count                                                                                                                                                                                       |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -347,7 +349,7 @@ Per brief §69, these are named so nobody mistakes a table or a document for a f
 - **No legal-compliance claim** for India, EU, UK or US.
 - **No scalability claim.** Nothing has been load-tested.
 - **Breached-password checking is a local ~150-entry deny-list**, not a corpus lookup.
-- **Phone/SMS OTP, Google OAuth and Apple Sign In are not implemented.** Email and passkeys only.
+- **Historical gap, subsequently implemented:** Phone/SMS OTP, Google OAuth and Apple Sign In now have source paths and synthetic provider verification (phone smoke and OAuth suite in CI 483). Real SMS/Google/Apple credentials and external provider execution remain deployment-dependent, not proven by the synthetic checks.
 - **Passkey attestation provenance is not verified.** The ceremony is verified in full — origin, RP id,
   challenge, user verification, signature — but `createNonStrictWebAuthnManager` accepts `none` and
   self-attestation, so Nexora does not know _which vendor_ made a given authenticator. That is a

@@ -16,7 +16,7 @@ entire brief. At freeze, reassess against the exact new main SHA and record evid
 - **P1/P2:** wider requested final product (§§43, 70, 100), not grounds to discard work and not all
   launch blockers. Scheduling and implementation order still follow dependency, safety and priority.
 
-Latest baseline CI: [25 green jobs](https://github.com/ankitraj6767/nexora/actions/runs/51433476718),
+Historical starting baseline CI: [25 green jobs](https://github.com/ankitraj6767/nexora/actions/runs/51433476718),
 one PR-only contract check skipped on main, with [separate direct-push contract green](https://github.com/ankitraj6767/nexora/actions/runs/51433476715).
 [Deploy](https://github.com/ankitraj6767/nexora/actions/runs/51433476690) skipped all jobs; no staging,
 production, native installed app, signed release or external provider result is inferred. Exact tree has
@@ -24,6 +24,48 @@ production, native installed app, signed release or external provider result is 
 files, 36 web E2E specs and 83 mobile unit/widget test files. These are inventory counts, not completed
 feature counts. The September TODO and feature matrix contain stale embedded history; current source and
 exact-SHA CI take precedence.
+
+## Interim evidence checkpoint — 26 December 2026, 01:25 IST
+
+This is not a freeze, completion percentage or launch approval. The matrix below preserves the
+starting assessment; later candidate verification and hosted results are distinguished here.
+
+- Current observed main: [6d9a09c](https://github.com/ankitraj6767/nexora/commit/6d9a09c44087ee9c68a96a1fed3a13eedbcc965b).
+  [CI 491](https://github.com/ankitraj6767/nexora/actions/runs/51839592277) pending at this checkpoint;
+  [direct API contract 237](https://github.com/ankitraj6767/nexora/actions/runs/51839592326) succeeded;
+  [Deploy 350](https://github.com/ankitraj6767/nexora/actions/runs/51839593090) skipped. No staging or
+  production deployment was performed.
+- The last detailed hosted evidence reviewed was [CI 483 at d39d8ff](https://github.com/ankitraj6767/nexora/actions/runs/51836960173),
+  still waiting on the staff-console job at this checkpoint. Successful jobs on that exact revision:
+  platform 556 tests; API 2,223 actual passes of 2,307 (84 skipped); PostgreSQL contract lane 36
+  classes / 97 actual passes with no skips; backend live verification 29 suites / 2,555 assertions
+  (including OAuth 47 and realtime 58); web 1,271, admin 213 and Creator Studio 171 unit passes;
+  Flutter 830 actual passes and one skip, six synthetic host checks and feed performance; Android
+  debug/release APK builds, unsigned iOS simulator artifact, six scanned container builds, CodeQL,
+  negative authorization, bundle, Terraform and k6 smoke. These are job-level observations, not
+  an aggregate green run and not certification of current main.
+- Hosted browser results at that revision were not green: Chromium 166 passed, three video skips,
+  two hard failures and two flaky results; mobile web 166 passed, three video skips and four hard
+  failures; Creator Studio 11 passed and one hard failure. Outstanding evidence included hidden
+  streamed duplicate witnesses in authentication/onboarding/realtime, notification older-page
+  navigation, pin state reverting to a stale source, mobile block-confirmation layout, and Creator
+  Studio's client remaining in Posting after a verified server write. Subsequent fixes were
+  integrated, but must be verified by hosted execution on their exact revision.
+- Public-page accessibility: all five axe checks passed in both Chromium and the mobile browser
+  project at CI 483 (landing, login, register, public post, transparency). This automated gate
+  blocks serious/critical WCAG 2.0/2.1 A/AA findings; it does not certify full application
+  accessibility, screen-reader journeys or installed-native behavior.
+- Source/synthetic evidence since the starting review includes account deletion contention,
+  current privacy visibility, messaging history boundaries, subject-scoped community/messaging/
+  graph/admin/analytics/event export records, own handle editing, settings search, email and
+  phone exact mutation receipts. The latest phone candidate passed 70 targeted local tests,
+  lint and TypeScript; browser discovery is not a browser execution result. Fresh disposable
+  PostgreSQL 16 verified all 77 migrations through V1084, not a production migration.
+- Remaining coding/acceptance work: close exact integrated browser, staff and Creator failures,
+  exercise the skipped video playback fixture with ffmpeg, verify synthetic mail/push and
+  installed Android/iOS runtime, broader P0 cross-client journeys, and the complete P1/P2 master
+  scope. Real provider delivery, staging/deployment, restore, measured capacity, legal review,
+  signed store releases and operator approval remain separate external gates.
 
 ## Requirements-to-evidence matrix
 
