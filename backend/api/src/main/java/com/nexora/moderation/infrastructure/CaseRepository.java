@@ -114,8 +114,11 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
      * would otherwise hold it forever, and the case would sit at the top of the queue invisible to everybody —
      * the worst kind of backlog, because the queue depth metric looks fine.
      */
-    @Query("SELECT c FROM CaseEntity c WHERE c.status = 'IN_REVIEW' AND c.lockExpiresAt < :now "
-            + "ORDER BY c.lockExpiresAt")
+    // Skip in-flight case writes rather than reopening one just decided or racing a fresh claim.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "-2"))
+    @Query("SELECT c FROM CaseEntity c WHERE c.status = 'IN_REVIEW' AND c.lockExpiresAt <= :now "
+            + "ORDER BY c.lockExpiresAt, c.id")
     List<CaseEntity> findStaleLocks(@Param("now") Instant now, Limit limit);
 
     /** An account's case history, for the reviewer's context panel. */

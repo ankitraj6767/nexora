@@ -78,6 +78,7 @@ class CaseNoteServiceTest {
                 CaseEntity.SourceType.USER_REPORT, SUBJECT, "POST", Uuid7.generate(), "MODERATOR", 1,
                 NOW.minusSeconds(3600));
         when(cases.findById(moderationCase.getId())).thenReturn(Optional.of(moderationCase));
+        when(cases.findByIdForUpdate(moderationCase.getId())).thenReturn(Optional.of(moderationCase));
     }
 
     @Test

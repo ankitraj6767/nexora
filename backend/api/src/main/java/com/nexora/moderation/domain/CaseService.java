@@ -253,6 +253,11 @@ public class CaseService {
                     "An escalation note can be at most " + CaseNoteService.BODY_MAX + " characters.");
         }
         CaseEntity moderationCase = requireAssigned(reviewer, caseId);
+        // Escalation changes routing and writes an audit note, unlike a safe return to the queue.
+        // Only a reviewer with the current live claim may make that change.
+        if (!moderationCase.holdsLock(moderationCase.getLockToken(), reviewer.userId(), clock.instant())) {
+            throw NexoraException.conflict(ErrorCode.CASE_LOCKED);
+        }
         String fromQueue = moderationCase.getQueueName();
 
         String target = switch (moderationCase.getQueueName()) {
@@ -321,9 +326,12 @@ public class CaseService {
      * is more useful than pretending it does not exist.
      */
     private CaseEntity requireAssigned(NexoraPrincipal reviewer, UUID caseId) {
-        CaseEntity moderationCase = cases.findById(caseId)
+        // Shared with decision/reopening: state and owner must be read under the row lock.
+        // A waiter rechecks the committed owner/status instead of replaying a stale entity write.
+        CaseEntity moderationCase = cases.findByIdForUpdate(caseId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
-        if (!reviewer.userId().equals(moderationCase.getAssigneeId())) {
+        if (moderationCase.getStatus() != CaseEntity.Status.IN_REVIEW
+                || !reviewer.userId().equals(moderationCase.getAssigneeId())) {
             throw NexoraException.forbidden(ErrorCode.CASE_NOT_ASSIGNED);
         }
         return moderationCase;

@@ -286,6 +286,9 @@ public class CaseEntity {
      * stale-write the token exists to prevent.
      */
     public UUID claim(UUID reviewerId, Instant now) {
+        if (!getStatus().isClaimable()) {
+            throw new IllegalStateException("Only an open case can be claimed.");
+        }
         this.assigneeId = reviewerId;
         this.lockedAt = now;
         this.lockExpiresAt = now.plus(LOCK_DURATION);
@@ -303,6 +306,9 @@ public class CaseEntity {
      * will ever reclaim.
      */
     public void release() {
+        if (getStatus() != Status.IN_REVIEW) {
+            throw new IllegalStateException("Only an in-review case can be released.");
+        }
         this.assigneeId = null;
         this.lockedAt = null;
         this.lockExpiresAt = null;
@@ -311,11 +317,11 @@ public class CaseEntity {
     }
 
     public void escalate(String newQueueName, String newMinimumRole) {
+        // Escalation returns the case to the queue: the point is to get different eyes on it, and leaving it
+        // claimed by the person who escalated would defeat that. Validate the transition before routing.
+        release();
         this.queueName = newQueueName;
         this.minimumRole = newMinimumRole;
-        // Escalation returns the case to the queue: the point is to get different eyes on it, and leaving it
-        // claimed by the person who escalated would defeat that.
-        release();
     }
 
     public void markDecided(Instant now) {
@@ -349,7 +355,8 @@ public class CaseEntity {
      * be looking.
      */
     public boolean holdsLock(UUID presentedToken, UUID reviewerId, Instant now) {
-        return lockToken != null
+        return getStatus() == Status.IN_REVIEW
+                && lockToken != null
                 && lockToken.equals(presentedToken)
                 && reviewerId.equals(assigneeId)
                 && lockExpiresAt != null

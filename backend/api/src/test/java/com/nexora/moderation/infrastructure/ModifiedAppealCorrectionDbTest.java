@@ -108,8 +108,11 @@ class ModifiedAppealCorrectionDbTest {
                     .isInstanceOf(NexoraException.class)
                     .satisfies(error -> assertThat(((NexoraException) error).code()).isEqualTo(ErrorCode.FORBIDDEN));
 
-            UUID lock = tx.execute(status -> cases.findByIdForUpdate(caseId).orElseThrow()
-                    .claim(reviewer.userId(), NOW));
+            UUID lock = tx.execute(status -> {
+                var current = cases.findByIdForUpdate(caseId).orElseThrow();
+                current.release();
+                return current.claim(reviewer.userId(), NOW);
+            });
             // A claim changes the case to IN_REVIEW. The guard is derived from durable appeal history.
             assertThat(jdbc.queryForObject("SELECT status FROM moderation_case WHERE id = ?", String.class, caseId))
                     .isEqualTo("IN_REVIEW");

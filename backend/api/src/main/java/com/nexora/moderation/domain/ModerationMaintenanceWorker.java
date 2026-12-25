@@ -105,6 +105,12 @@ public class ModerationMaintenanceWorker {
             Integer released = transaction.execute(status -> {
                 int count = 0;
                 for (CaseEntity moderationCase : cases.findStaleLocks(now, Limit.of(BATCH))) {
+                    // The repository holds the same row lock as claim/decision. Recheck the state at
+                    // the cutoff as a defensive invariant before changing owner and status.
+                    if (moderationCase.getStatus() != CaseEntity.Status.IN_REVIEW
+                            || !moderationCase.isLockExpired(now)) {
+                        continue;
+                    }
                     moderationCase.release();
                     cases.save(moderationCase);
                     count++;

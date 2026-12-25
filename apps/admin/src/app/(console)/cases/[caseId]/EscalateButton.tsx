@@ -1,10 +1,9 @@
 'use client';
 import Link from 'next/link';
 import { useId, useState } from 'react';
-import type { ActionResult } from '@/lib/action-result';
 import { ESCALATION_NOTE_MAX } from '@/lib/limits';
 import { ConfirmButton, Feedback } from '../../Confirm';
-import { escalateCase } from './actions';
+import { escalateCase, type EscalateState } from './actions';
 /**
  * Sends a held case to a more senior queue, with an optional note for the next reviewer.
  *
@@ -16,15 +15,24 @@ import { escalateCase } from './actions';
  * field lives inside the confirmation, next to the consequence it explains.
  */
 export function EscalateButton({ caseId }: { caseId: string }) {
-  const [result, setResult] = useState<ActionResult | null>(null);
+  const [result, setResult] = useState<EscalateState | null>(null);
   const [note, setNote] = useState('');
   const fieldId = useId();
   const hintId = useId();
   const length = note.trim().length;
-  if (result?.success) {
+  if (result?.success || result?.checkClaim) {
     return (
       <div className="space-y-8">
         <Feedback result={result} />
+        {result.checkClaim ? (
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            Reload case
+          </button>
+        ) : null}
         <Link href="/queues" className="nx-btn-secondary">
           Back to queues
         </Link>

@@ -249,6 +249,7 @@ class StaffCaseServiceTest {
         CaseEntity entity = CaseEntity.open(Uuid7.generate(), reason, rp, CaseEntity.SourceType.USER_REPORT,
                 AUTHOR, "POST", POST_ID, "MODERATOR", 1, NOW.minusSeconds(3600));
         if (!entity.getQueueName().equals(queue)) {
+            entity.claim(UUID.randomUUID(), NOW);
             entity.escalate(queue, "MODERATOR");
         }
         return entity;

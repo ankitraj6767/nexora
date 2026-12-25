@@ -84,7 +84,9 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
  * left and the queue it went to, so the next reviewer reads it in the case's notes panel. The note is
  * optional; an escalation without one still leaves an `ESCALATION` note recording the move.
  */
-export async function escalateCase(caseId: string, note?: string): Promise<ActionResult> {
+export type EscalateState = ActionResult & { checkClaim?: boolean };
+
+export async function escalateCase(caseId: string, note?: string): Promise<EscalateState> {
   if (!/^[0-9a-f-]{36}$/i.test(caseId)) {
     return { error: 'That is not a valid case id.' };
   }
@@ -98,6 +100,16 @@ export async function escalateCase(caseId: string, note?: string): Promise<Actio
       body: trimmed ? { note: trimmed } : {},
     });
   } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500) {
+      return {
+        error:
+          'We could not confirm the escalation. Reload the case and check its claim and notes before trying again.',
+        checkClaim: true,
+      };
+    }
+    if (['CASE_LOCKED', 'CASE_NOT_ASSIGNED', 'CASE_NOT_FOUND'].includes(error.code)) {
+      return { error: error.message, code: error.code, checkClaim: true };
+    }
     return describeFailure(error, 'moderation:case:escalate');
   }
   /*
