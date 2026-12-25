@@ -27,6 +27,7 @@ REQUIRED = {
     "com.nexora.feed.domain.FeedConversationOutcomeDbTest": 3,
     "com.nexora.media.domain.MediaAttachmentLifecycleDbTest": 1,
     "com.nexora.messaging.domain.ConversationProjectionPrivacyDbTest": 2,
+    "com.nexora.messaging.domain.MessageHistoryPageDbTest": 1,
     "com.nexora.messaging.infrastructure.MessagingAccountExportDbTest": 1,
     "com.nexora.moderation.infrastructure.AppealLifecycleDbTest": 1,
     "com.nexora.moderation.infrastructure.CaseClaimTransitionRaceDbTest": 1,
