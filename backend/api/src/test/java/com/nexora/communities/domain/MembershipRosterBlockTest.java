@@ -54,7 +54,7 @@ class MembershipRosterBlockTest {
 
     private final MembershipService service = new MembershipService(
             Mockito.mock(CommunityRepository.class), memberships,
-            Mockito.mock(JoinRequestRepository.class), Mockito.mock(BanRepository.class),
+            Mockito.mock(JoinRequestRepository.class), Mockito.mock(com.nexora.communities.infrastructure.InviteRepository.class), Mockito.mock(BanRepository.class),
             authority, projector, Mockito.mock(CommunityModerationLog.class),
             Mockito.mock(com.nexora.platform.event.DomainEventPublisher.class),
             new SignedCursor(PropertiesFixture.defaults(), clock), PropertiesFixture.defaults(),

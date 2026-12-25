@@ -157,6 +157,10 @@ public class InviteService {
             throw NexoraException.notFound(ErrorCode.USER_NOT_FOUND);
         }
 
+        // The existing invite row is also the recipient decision/ban lock. Read current membership only after
+        // acquiring it, so reissuing an invitation cannot overwrite a just-completed admission or decline.
+        Optional<InviteEntity> existing = invites.lockForInvitee(communityId, inviteeId);
+
         // Membership before the interaction gate, deliberately. The caller is already a member — requireMember
         // passed — so they can read the roster, which means "they are already in" tells them nothing the roster
         // does not. And it is the honest answer: refusing with "you can't add this person" when the truth is
@@ -178,7 +182,6 @@ public class InviteService {
         }
 
         Instant now = clock.instant();
-        Optional<InviteEntity> existing = invites.findForInvitee(communityId, inviteeId);
         InviteEntity invite;
 
         if (existing.isPresent()) {
@@ -246,26 +249,42 @@ public class InviteService {
      * sit for weeks, and in that time the person may have been banned or may have joined by another route —
      * accepting must not override a ban applied since, and must not attempt a second membership row.
      *
-     * @throws NexoraException {@code NOT_FOUND} for an invitation that is not the caller's or not pending,
+     * @throws NexoraException {@code NOT_FOUND} for a missing, expired or unavailable invitation,
+     *         {@code CONFLICT} for an opposite or no-longer-valid prior decision,
      *         {@code COMMUNITY_NOT_FOUND} when the community has closed, {@code FORBIDDEN} when banned
      */
     @Transactional
     public void accept(NexoraPrincipal actor, UUID inviteId) {
-        InviteEntity invite = requireOwnPending(actor, inviteId);
+        InviteEntity invite = requireOwn(actor, inviteId);
+        if (invite.getState() == InviteEntity.State.DECLINED) throw conflictingDecision();
 
+        // The inviter reached out first, so private profile visibility need not be re-tested. A current
+        // block or unavailable inviter still refuses a new mutual action without confirming why.
+        var decision = privacy.canCompleteMutualAction(actor, invite.getInviterId());
+        if (decision == null || !decision.isAllowed()) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
         CommunityEntity community = communities.findActiveById(invite.getCommunityId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
-
         authority.refuseIfBanned(community.getId(), actor.userId());
-
+        boolean alreadyMember = memberships.findActive(community.getId(), actor.userId()).isPresent();
+        if (invite.getState() == InviteEntity.State.ACCEPTED) {
+            if (alreadyMember) return;
+            // An old accepted receipt must never restore membership after leaving or removal.
+            throw conflictingDecision();
+        }
+        if (!alreadyMember && community.isQuarantined()) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
         Instant now = clock.instant();
         invite.accept(now);
         invites.save(invite);
 
-        // admit() throws ALREADY_MEMBER if they arrived by another route in the meantime, which is the right
-        // answer: the invitation is spent and they are in.
-        membership.admit(community, actor.userId(), invite.getInviterId(), now,
-                CommunityEvents.MemberJoined.Via.INVITE_ACCEPTED);
+        // If they joined by another route, consume the invitation truthfully, but never admit or count twice.
+        if (!alreadyMember) {
+            membership.admit(community, actor.userId(), invite.getInviterId(), now,
+                    CommunityEvents.MemberJoined.Via.INVITE_ACCEPTED);
+        }
 
         log.info("Invitation {} accepted by {}", inviteId, actor.userId());
     }
@@ -279,22 +298,29 @@ public class InviteService {
      */
     @Transactional
     public void decline(NexoraPrincipal actor, UUID inviteId) {
-        InviteEntity invite = requireOwnPending(actor, inviteId);
+        InviteEntity invite = requireOwn(actor, inviteId);
+        if (invite.getState() == InviteEntity.State.DECLINED) return;
+        if (invite.getState() == InviteEntity.State.ACCEPTED) throw conflictingDecision();
         invite.decline(clock.instant());
         invites.save(invite);
         log.info("Invitation {} declined by {}", inviteId, actor.userId());
     }
 
     /**
-     * Loads the caller's own pending invitation.
+     * Locks the caller's own invitation; an expired invitation is unavailable.
      *
      * <p>The invitee id is part of the lookup rather than compared afterwards, because accepting is the one action
      * where an id from a URL changes somebody's membership. {@code 404} rather than {@code 403} for an invitation
      * addressed to another account: a {@code 403} would confirm that a specific invitation exists.
      */
-    private InviteEntity requireOwnPending(NexoraPrincipal actor, UUID inviteId) {
-        return invites.findOwn(inviteId, actor.userId())
-                .filter(InviteEntity::isPending)
+    private InviteEntity requireOwn(NexoraPrincipal actor, UUID inviteId) {
+        return invites.lockOwn(inviteId, actor.userId())
+                .filter(invite -> invite.getState() != InviteEntity.State.EXPIRED)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+    }
+
+    private static NexoraException conflictingDecision() {
+        return new NexoraException(ErrorCode.CONFLICT,
+                "This invitation was already answered. Refresh your invitations before continuing.");
     }
 }

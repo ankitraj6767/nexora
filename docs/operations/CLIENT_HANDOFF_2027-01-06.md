@@ -157,6 +157,13 @@ The dated follow-up below records V1085 separately.
   rollback/restore evidence with the authorized operator. Both indexes use ordinary
   `CREATE INDEX` on the partitioned table; synthetic timing is not a production capacity estimate.
   Do not automatically repair legacy duplicates or infer a receipt from correlation IDs.
+  Keep `NEXORA_KEYED_MESSAGE_REPLAY_ENABLED` false (its safe default) until V1085 is applied
+  and **all** API/realtime replicas run compatible code. Verify the startup schema/index
+  capability on the application-role database connection; after the compatible rollout, the
+  authorized operator may enable the flag and restart the relevant replicas. Check
+  `GET /api/v1/meta/config` reports `capabilities.keyedMessageReplay: true` before relying
+  on replay; absent or false keeps clients in status-review-only mode. This is a manual
+  rollout gate, not automatic enablement by schema migration.
 
 ### External dependencies that cannot be closed by coding alone
 
@@ -165,6 +172,14 @@ The dated follow-up below records V1085 separately.
 - SMTP/SES email; FCM/APNs push, Google/Apple OAuth, SMS/DLT and GIF provider only if those
   capabilities are included and configured. Real provider round-trips require staging credentials.
 - Real malware scanner in staging/production; do not substitute the local noop provider.
+- Web export downloads: configure `NEXORA_EXPORT_DOWNLOAD_ORIGIN` on the web process as
+  the exact trusted private storage **HTTPS origin** (no path, user information, or query)
+  for a custom S3-compatible endpoint. Without an override, configure the web process with
+  the matching `NEXORA_S3_BUCKET_EXPORTS` and `NEXORA_S3_REGION` for its expected AWS
+  bucket/region endpoint. Set `NEXORA_WEB_ORIGIN` to the production HTTPS origin; HTTP
+  download origins are accepted only for the known isolated loopback development setup
+  (loopback web origin, or loopback API if no web origin is configured). Fail closed on a
+  different origin. Do not store or log signed archive URLs or provider credentials.
 - Android upload keys/Play service account; iOS signing/team/App Store Connect; production API,
   realtime and web endpoints. Internal builds and store approvals are not interchangeable.
 - [Legal review](../security/LEGAL_REVIEW.md) and [privacy-model gates](../security/PRIVACY_MODEL.md):

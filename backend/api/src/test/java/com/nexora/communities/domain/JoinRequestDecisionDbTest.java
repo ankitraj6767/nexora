@@ -43,7 +43,7 @@ class JoinRequestDecisionDbTest {
     void scopedPendingDecisionHasOneDurableMembershipAndModerationOutcome() throws Exception {
         var ds=ThrowawayPostgres.dataSource();
         var cfg=new Configuration().addAnnotatedClass(CommunityEntity.class).addAnnotatedClass(MembershipEntity.class)
-                .addAnnotatedClass(JoinRequestEntity.class).addAnnotatedClass(BanEntity.class)
+                .addAnnotatedClass(JoinRequestEntity.class).addAnnotatedClass(BanEntity.class).addAnnotatedClass(InviteEntity.class)
                 .addAnnotatedClass(ModerationLogEntity.class).addAnnotatedClass(OutboxEvent.class);
         cfg.getProperties().put("hibernate.connection.datasource",ds);
         cfg.setProperty("hibernate.hbm2ddl.auto","validate");
@@ -70,7 +70,7 @@ class JoinRequestDecisionDbTest {
             when(privacy.canCompleteMutualAction(any(),any())).thenReturn(PrivacyDecision.allow());
             var projector=mock(CommunityProjector.class);
             var cursor=new SignedCursor(props,clock);
-            var memberService=new MembershipService(communities,memberships,joins,bans,authority,projector,moderation,events,cursor,props,privacy,clock);
+            var memberService=new MembershipService(communities,memberships,joins,factory.getRepository(InviteRepository.class),bans,authority,projector,moderation,events,cursor,props,privacy,clock);
             var service=new JoinRequestService(joins,authority,projector,memberService,moderation,cursor,props,privacy,clock);
             tx.executeWithoutResult(s -> {
                 var c=CommunityEntity.create(community,"fixture-"+community,"Fixture",null,

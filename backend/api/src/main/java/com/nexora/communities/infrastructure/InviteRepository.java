@@ -3,6 +3,8 @@ package com.nexora.communities.infrastructure;
 import com.nexora.communities.domain.InviteEntity;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -23,8 +25,9 @@ public interface InviteRepository extends JpaRepository<InviteEntity, UUID> {
      * {@link InviteEntity}. So this is the lookup that decides whether a new invitation may be created at all,
      * and returning {@link Optional} states the constraint rather than papering over a second row.
      */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT i FROM InviteEntity i WHERE i.communityId = :communityId AND i.inviteeId = :inviteeId")
-    Optional<InviteEntity> findForInvitee(@Param("communityId") UUID communityId,
+    Optional<InviteEntity> lockForInvitee(@Param("communityId") UUID communityId,
                                           @Param("inviteeId") UUID inviteeId);
 
     /**
@@ -34,8 +37,9 @@ public interface InviteRepository extends JpaRepository<InviteEntity, UUID> {
      * is enough to change somebody's membership, so "is this mine" has to be part of the lookup rather than a
      * comparison somebody can forget to write.
      */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT i FROM InviteEntity i WHERE i.id = :id AND i.inviteeId = :inviteeId")
-    Optional<InviteEntity> findOwn(@Param("id") UUID id, @Param("inviteeId") UUID inviteeId);
+    Optional<InviteEntity> lockOwn(@Param("id") UUID id, @Param("inviteeId") UUID inviteeId);
 
     // ------------------------------------------------------------------ the invitee's list
     //

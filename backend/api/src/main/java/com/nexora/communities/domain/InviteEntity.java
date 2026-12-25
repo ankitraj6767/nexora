@@ -50,7 +50,7 @@ public class InviteEntity {
     @Column(name = "state", nullable = false, length = 16)
     private String state = State.PENDING.name();
 
-    @Column(name = "created_at", nullable = false, updatable = false)
+    @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
     @Column(name = "decided_at")

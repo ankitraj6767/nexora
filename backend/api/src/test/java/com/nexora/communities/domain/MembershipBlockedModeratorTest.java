@@ -58,7 +58,7 @@ class MembershipBlockedModeratorTest {
     private final PrivacyDecisionService privacy = Mockito.mock(PrivacyDecisionService.class);
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
-    private final MembershipService service = new MembershipService(communities, memberships, joinRequests, bans,
+    private final MembershipService service = new MembershipService(communities, memberships, joinRequests, Mockito.mock(com.nexora.communities.infrastructure.InviteRepository.class), bans,
             authority, Mockito.mock(CommunityProjector.class), moderationLog, events,
             new SignedCursor(PropertiesFixture.defaults(), clock), PropertiesFixture.defaults(), privacy, clock);
 

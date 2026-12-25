@@ -23,6 +23,7 @@ REQUIRED = {
     "com.nexora.auth.infrastructure.SessionStepUpReceiptDbTest": 1,
     "com.nexora.comments.domain.HiddenCommentReceiptDbTest": 1,
     "com.nexora.communities.domain.CommunityReaderPageDbTest": 2,
+    "com.nexora.communities.domain.InviteDecisionDbTest": 1,
     "com.nexora.communities.domain.JoinRequestDecisionDbTest": 1,
     "com.nexora.communities.infrastructure.CommunitiesAccountExportDbTest": 1,
     "com.nexora.events.domain.EventCursorPrivacyDbTest": 2,

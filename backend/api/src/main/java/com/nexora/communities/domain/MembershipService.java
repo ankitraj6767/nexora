@@ -7,6 +7,7 @@ import com.nexora.communities.api.CommunityView;
 import com.nexora.communities.infrastructure.BanRepository;
 import com.nexora.communities.infrastructure.CommunityRepository;
 import com.nexora.communities.infrastructure.JoinRequestRepository;
+import com.nexora.communities.infrastructure.InviteRepository;
 import com.nexora.communities.infrastructure.MembershipRepository;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
@@ -63,6 +64,7 @@ public class MembershipService {
     private final CommunityRepository communities;
     private final MembershipRepository memberships;
     private final JoinRequestRepository joinRequests;
+    private final InviteRepository invites;
     private final BanRepository bans;
     private final CommunityAuthority authority;
     private final CommunityProjector projector;
@@ -76,6 +78,7 @@ public class MembershipService {
     public MembershipService(CommunityRepository communities,
                             MembershipRepository memberships,
                             JoinRequestRepository joinRequests,
+                            InviteRepository invites,
                             BanRepository bans,
                             CommunityAuthority authority,
                             CommunityProjector projector,
@@ -88,6 +91,7 @@ public class MembershipService {
         this.communities = communities;
         this.memberships = memberships;
         this.joinRequests = joinRequests;
+        this.invites = invites;
         this.bans = bans;
         this.authority = authority;
         this.projector = projector;
@@ -298,6 +302,9 @@ public class MembershipService {
         // Same lock order as join approval: pending request first, then membership/ban changes.
         // If approval committed while we waited, the following membership check sees the admission.
         Optional<JoinRequestEntity> pending = joinRequests.lockPendingPair(communityId, userId);
+        // Join decisions take the join lock; invite decisions take the invite lock. The ban takes both in
+        // that order, before checking membership, and neither decision acquires the other in reverse.
+        invites.lockForInvitee(communityId, userId);
 
         // The same protection as removal: a moderator cannot ban a peer or the owner.
         memberships.findActive(communityId, userId).ifPresent(target -> {
