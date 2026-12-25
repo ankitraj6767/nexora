@@ -7,7 +7,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MuteScope, MutedKeywordView } from '@/lib/types';
 
 type Component = typeof import('./MutedWordsManager').MutedWordsManager;
-type Result = { ok: boolean; muted?: MutedKeywordView; error?: string };
+type Result = {
+  ok: boolean;
+  muted?: MutedKeywordView;
+  keywords?: MutedKeywordView[];
+  code?: string;
+  error?: string;
+};
 type NodeProps = {
   children?: ReactNode;
   id?: string;
@@ -49,8 +55,21 @@ function mount() {
   const slots: unknown[] = [];
   let index = 0;
   let pending: Promise<void> | undefined;
-  const muteKeyword = vi.fn<(text: string, scope: MuteScope, days?: number) => Promise<Result>>();
+  const muteKeyword =
+    vi.fn<
+      (
+        userId: string,
+        binding: string,
+        expected: MutedKeywordView[],
+        text: string,
+        scope: MuteScope,
+        days?: number,
+      ) => Promise<Result>
+    >();
   const unmuteKeyword = vi.fn();
+  const verifyCurrentStepUpScope = vi
+    .fn<() => Promise<{ ok: boolean }>>()
+    .mockResolvedValue({ ok: true });
   const dep: Record<string, unknown> = {
     react: {
       useId: () => 'fixture',
@@ -66,6 +85,11 @@ function mount() {
                 : value;
           },
         ];
+      },
+      useRef: (initial: unknown) => {
+        const at = index++;
+        if (!(at in slots)) slots[at] = { current: initial };
+        return slots[at];
       },
       useTransition: () => [
         Boolean(pending),
@@ -86,6 +110,7 @@ function mount() {
     },
     '@/lib/format': { absoluteTime: (value: string) => value },
     '../safety-actions': { muteKeyword, unmuteKeyword },
+    '../security/step-up-actions': { verifyCurrentStepUpScope },
   };
   const compiled = {} as { MutedWordsManager: Component };
   load(compiled, (name) => {
@@ -96,13 +121,18 @@ function mount() {
     let resolve!: (value: Result) => void;
     muteKeyword.mockReturnValueOnce(new Promise((settle) => (resolve = settle)));
     return async (result: Result) => {
-      resolve(result);
+      resolve({
+        ...result,
+        ...(result.muted && !result.keywords ? { keywords: [result.muted] } : {}),
+      });
       await pending;
     };
   }
   function render() {
     index = 0;
-    const nodes = elements(compiled.MutedWordsManager({ initial: [] }));
+    const nodes = elements(
+      compiled.MutedWordsManager({ initial: [], userId: 'owner', binding: 'binding' }),
+    );
     const find = (kind: string) => nodes.find(({ props }) => props.id === `fixture-${kind}`)?.props;
     const text = find('keyword');
     const scope = find('scope');
@@ -118,13 +148,14 @@ function mount() {
       enter: (value: string) => text?.onChange?.({ target: { value } }),
       chooseScope: (value: MuteScope) => scope?.onChange?.({ target: { value } }),
       chooseDays: (value: string) => days?.onChange?.({ target: { value } }),
+      disabled: button?.disabled,
       submit: () => {
         if (button?.disabled || !form?.onSubmit) throw new Error('Cannot add a keyword');
         form.onSubmit({ preventDefault: vi.fn() });
       },
     };
   }
-  return { render, defer, muteKeyword, unmuteKeyword };
+  return { render, defer, muteKeyword, unmuteKeyword, verifyCurrentStepUpScope };
 }
 
 describe('muted words confirmation clears only the submitted draft', () => {
@@ -139,7 +170,14 @@ describe('muted words confirmation clears only the submitted draft', () => {
     expect(latest.text).toBe('Second keyword');
     expect(latest.line('settings.mutedWordsPage.added:first keyword')).toBe(true);
     expect(latest.line('first keyword')).toBe(true);
-    expect(form.muteKeyword).toHaveBeenCalledExactlyOnceWith('First keyword', 'ALL', undefined);
+    expect(form.muteKeyword).toHaveBeenCalledExactlyOnceWith(
+      'owner',
+      'binding',
+      [],
+      'First keyword',
+      'ALL',
+      undefined,
+    );
     expect(form.unmuteKeyword).not.toHaveBeenCalled();
   });
 
@@ -161,7 +199,14 @@ describe('muted words confirmation clears only the submitted draft', () => {
     expect(form.muteKeyword).toHaveBeenCalledTimes(1);
     const second = form.defer();
     latest.submit();
-    expect(form.muteKeyword).toHaveBeenLastCalledWith('Draft word', next.scope, next.expectedDays);
+    expect(form.muteKeyword).toHaveBeenLastCalledWith(
+      'owner',
+      'binding',
+      [row('draft word')],
+      'Draft word',
+      next.scope,
+      next.expectedDays,
+    );
     await second({ ok: true, muted: row('draft word', next.scope) });
     expect(form.render().text).toBe('');
   });
@@ -190,8 +235,39 @@ describe('muted words confirmation clears only the submitted draft', () => {
       const latest = form.render();
       expect(latest.text).toBe('Newer draft');
       expect(latest.line('settings.mutedWordsPage.empty')).toBe(true);
-      expect(latest.error).toBe(response.error ?? 'settings.mutedWordsPage.errors.generic');
-      expect(form.muteKeyword).toHaveBeenCalledExactlyOnceWith('Attempted word', 'ALL', undefined);
+      expect(latest.error).toBe(response.error ?? 'settings.mutedWordsPage.errors.unconfirmed');
+      expect(form.muteKeyword).toHaveBeenCalledExactlyOnceWith(
+        'owner',
+        'binding',
+        [],
+        'Attempted word',
+        'ALL',
+        undefined,
+      );
     }
   });
+});
+
+it('retires a late receipt when the session changed and refuses to submit again', async () => {
+  const form = mount();
+  const finish = form.defer();
+  form.render().enter('Café');
+  form.render().submit();
+  form.verifyCurrentStepUpScope.mockResolvedValueOnce({ ok: false });
+  await finish({ ok: true, muted: row('cafe') });
+  expect(form.render().text).toBe('Café');
+  expect(form.render().error).toBe('settings.mutedWordsPage.errors.unconfirmed');
+  expect(form.render().disabled).toBe(true);
+  expect(form.muteKeyword).toHaveBeenCalledOnce();
+});
+it('guards repeated dispatch before the pending render is visible', async () => {
+  const form = mount();
+  const finish = form.defer();
+  form.render().enter('Café');
+  const current = form.render();
+  current.submit();
+  current.submit();
+  expect(form.muteKeyword).toHaveBeenCalledOnce();
+  await finish({ ok: false, code: 'MUTE_REVIEW' });
+  expect(form.render().disabled).toBe(true);
 });

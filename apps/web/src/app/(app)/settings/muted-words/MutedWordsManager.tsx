@@ -1,6 +1,7 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
+import { useId, useRef, useState, useTransition } from 'react';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 import type { MuteScope, MutedKeywordView } from '@/lib/types';
 import { absoluteTime } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
@@ -30,11 +31,18 @@ type KeywordDraft = { text: string; scope: MuteScope; days: number };
 /**
  * Adds and removes muted words.
  *
- * Not optimistic. The server normalises what was typed ("Café" is stored as "cafe", and "#cafe" is the same
- * mute), so the row to show is the one it returns; and adding can be refused for the cap, so a row drawn early
+ * Not optimistic. The server normalises what was typed ("Café" is stored as "cafe"), so the row to show is the one it returns; and adding can be refused for the cap, so a row drawn early
  * would have to be taken back.
  */
-export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) {
+export function MutedWordsManager({
+  initial,
+  userId,
+  binding,
+}: {
+  initial: MutedKeywordView[];
+  userId: string;
+  binding: string;
+}) {
   const { t, formatLocale } = useLocale();
   const ids = useId();
   const [keywords, setKeywords] = useState(initial);
@@ -44,6 +52,14 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
   const [notice, setNotice] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const sending = useRef(false);
+  const retiredRef = useRef(false);
+  const [retired, setRetired] = useState(false);
+  const retire = () => {
+    retiredRef.current = true;
+    setRetired(true);
+    setError(t('settings.mutedWordsPage.errors.unconfirmed'));
+  };
 
   /** The field code in the reader's language, with the server's own sentence for anything unmapped. */
   function describe(code: string | undefined, fallback: string | undefined): string {
@@ -65,42 +81,68 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
 
   function add(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isPending || text.trim() === '') return;
+    if (sending.current || retiredRef.current || text.trim() === '') return;
+    sending.current = true;
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await muteKeyword(text, scope, days || undefined);
-      const muted = result.muted;
-      if (!result.ok || !muted) {
-        // The text stays in the box, so a refusal for length can be fixed rather than retyped.
-        setError(describe(result.code, result.error));
-        return;
+      try {
+        const result = await muteKeyword(userId, binding, keywords, text, scope, days || undefined);
+        const muted = result.muted;
+        if (!result.ok || !muted || !result.keywords) {
+          if (result.code === 'MUTE_REVIEW' || result.ok) retire();
+          else setError(describe(result.code, result.error));
+          return;
+        }
+        if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
+          retire();
+          return;
+        }
+        setKeywords(result.keywords);
+        setDraft((current) =>
+          current.text === text && current.scope === scope && current.days === days
+            ? { ...current, text: '' }
+            : current,
+        );
+        setNotice(t('settings.mutedWordsPage.added', { keyword: muted.keyword }));
+      } catch {
+        retire();
+      } finally {
+        sending.current = false;
       }
-      // Re-muting an existing word replaces it server-side, so the list replaces it too.
-      setKeywords((current) => [muted, ...current.filter((k) => k.keyword !== muted.keyword)]);
-      // A positive receipt acknowledges this snapshot, not a newer word/scope/duration.
-      setDraft((current) =>
-        current.text === text && current.scope === scope && current.days === days
-          ? { ...current, text: '' }
-          : current,
-      );
-      setNotice(t('settings.mutedWordsPage.added', { keyword: muted.keyword }));
     });
   }
-
   function remove(keyword: string) {
+    if (sending.current || retiredRef.current) return;
+    const expected = keywords.find((row) => row.keyword === keyword);
+    if (!expected) {
+      retire();
+      return;
+    }
+    sending.current = true;
     setError(null);
     setNotice(null);
     setRemoving(keyword);
     startTransition(async () => {
-      const result = await unmuteKeyword(keyword);
-      setRemoving(null);
-      if (!result.ok) {
-        setError(describe(result.code, result.error));
-        return;
+      try {
+        const result = await unmuteKeyword(userId, binding, expected);
+        if (!result.ok || !result.keywords) {
+          if (result.code === 'MUTE_REVIEW' || result.ok) retire();
+          else setError(describe(result.code, result.error));
+          return;
+        }
+        if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
+          retire();
+          return;
+        }
+        setKeywords(result.keywords);
+        setNotice(t('settings.mutedWordsPage.removed', { keyword }));
+      } catch {
+        retire();
+      } finally {
+        sending.current = false;
+        setRemoving(null);
       }
-      setKeywords((current) => current.filter((k) => k.keyword !== keyword));
-      setNotice(t('settings.mutedWordsPage.removed', { keyword }));
     });
   }
 
@@ -122,6 +164,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
           <input
             id={`${ids}-keyword`}
             type="text"
+            disabled={retired}
             value={text}
             onChange={(event) => editDraft({ text: event.target.value })}
             placeholder={t('settings.mutedWordsPage.addPlaceholder')}
@@ -139,6 +182,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
             </label>
             <select
               id={`${ids}-scope`}
+              disabled={retired}
               value={scope}
               onChange={(event) => {
                 const next = SCOPES.find((candidate) => candidate.value === event.target.value);
@@ -161,6 +205,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
             </label>
             <select
               id={`${ids}-duration`}
+              disabled={retired}
               value={days}
               onChange={(event) => editDraft({ days: Number(event.target.value) })}
               className="nx-input mt-4"
@@ -183,7 +228,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={isPending || text.trim() === ''}
+            disabled={isPending || retired || text.trim() === ''}
             className="nx-btn-primary px-20"
           >
             <span aria-live="polite">
@@ -199,6 +244,19 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
         <p aria-live="polite" className="text-sm text-text-muted">
           {notice}
         </p>
+      ) : null}
+
+      {retired ? (
+        <div className="space-y-8">
+          <p className="text-sm font-semibold">{t('settings.mutedWordsPage.lastKnown')}</p>
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            {t('common.retry')}
+          </button>
+        </div>
       ) : null}
 
       {keywords.length === 0 ? (
@@ -236,7 +294,7 @@ export function MutedWordsManager({ initial }: { initial: MutedKeywordView[] }) 
                 <button
                   type="button"
                   onClick={() => remove(keyword.keyword)}
-                  disabled={isPending}
+                  disabled={isPending || retired}
                   aria-label={t('settings.mutedWordsPage.removeLabel', {
                     keyword: keyword.keyword,
                   })}

@@ -1,6 +1,7 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
+import { useId, useRef, useState, useTransition } from 'react';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 import type { InteractionLimitView, InteractionSurface } from '@/lib/types';
 import { absoluteTime } from '@/lib/format';
 import { useLocale } from '@/i18n/client';
@@ -36,7 +37,15 @@ const SURFACES: { value: InteractionSurface; label: MessageKey; help: MessageKey
  * in force — including the expiry it computed, which runs from the moment of saving rather than from when
  * limits were first switched on.
  */
-export function InteractionLimitsForm({ initial }: { initial: InteractionLimitView }) {
+export function InteractionLimitsForm({
+  initial,
+  userId,
+  binding,
+}: {
+  initial: InteractionLimitView;
+  userId: string;
+  binding: string;
+}) {
   const { t, formatLocale } = useLocale();
   const ids = useId();
   const [limits, setLimits] = useState(initial);
@@ -54,6 +63,14 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const sending = useRef(false);
+  const retiredRef = useRef(false);
+  const [retired, setRetired] = useState(false);
+  const retire = () => {
+    retiredRef.current = true;
+    setRetired(true);
+    setError(t('settings.interactionLimitsPage.errors.unconfirmed'));
+  };
 
   function describe(code: string | undefined, fallback: string | undefined): string {
     switch (code) {
@@ -80,42 +97,62 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
 
   function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (sending.current || retiredRef.current) return;
+    sending.current = true;
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await setInteractionLimits({
-        durationDays: days,
-        surfaces,
-        nonFollowers,
-        recentFollowers,
-      });
-      const next = result.limits;
-      if (!result.ok || !next) {
-        setError(describe(result.code, result.error));
-        return;
+      try {
+        const result = await setInteractionLimits(userId, binding, limits, {
+          durationDays: days,
+          surfaces,
+          nonFollowers,
+          recentFollowers,
+        });
+        if (!result.ok || !result.limits) {
+          if (result.code === 'LIMITS_REVIEW' || result.ok) retire();
+          else setError(describe(result.code, result.error));
+          return;
+        }
+        if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
+          retire();
+          return;
+        }
+        setLimits(result.limits);
+        setNotice(t('settings.interactionLimitsPage.saved'));
+      } catch {
+        retire();
+      } finally {
+        sending.current = false;
       }
-      setLimits(next);
-      setNotice(t('settings.interactionLimitsPage.saved'));
     });
   }
 
   function remove() {
+    if (sending.current || retiredRef.current) return;
+    sending.current = true;
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await clearInteractionLimits();
-      setConfirmingRemove(false);
-      if (!result.ok) {
-        setError(describe(result.code, result.error));
-        return;
+      try {
+        const result = await clearInteractionLimits(userId, binding, limits);
+        setConfirmingRemove(false);
+        if (!result.ok || !result.limits) {
+          if (result.code === 'LIMITS_REVIEW' || result.ok) retire();
+          else setError(describe(result.code, result.error));
+          return;
+        }
+        if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
+          retire();
+          return;
+        }
+        setLimits(result.limits);
+        setNotice(t('settings.interactionLimitsPage.removed'));
+      } catch {
+        retire();
+      } finally {
+        sending.current = false;
       }
-      setLimits({
-        active: false,
-        surfaces: [],
-        nonFollowers: false,
-        recentFollowers: false,
-      });
-      setNotice(t('settings.interactionLimitsPage.removed'));
     });
   }
 
@@ -133,7 +170,9 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
     <div className="space-y-16">
       <section aria-labelledby={`${ids}-status`} className="nx-card space-y-8 p-16">
         <h2 id={`${ids}-status`} className="text-sm font-semibold text-text">
-          {t('settings.interactionLimitsPage.statusTitle')}
+          {retired
+            ? t('settings.interactionLimitsPage.statusLastKnown')
+            : t('settings.interactionLimitsPage.statusTitle')}
         </h2>
         {limits.active ? (
           <>
@@ -171,7 +210,7 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
                 <button
                   type="button"
                   onClick={() => setConfirmingRemove(false)}
-                  disabled={isPending}
+                  disabled={isPending || retired}
                   className="nx-btn-ghost px-12 text-xs"
                 >
                   {t('settings.interactionLimitsPage.keepOn')}
@@ -179,7 +218,7 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
                 <button
                   type="button"
                   onClick={remove}
-                  disabled={isPending}
+                  disabled={isPending || retired}
                   className="nx-btn-secondary px-12 text-xs"
                 >
                   <span aria-live="polite">
@@ -194,7 +233,7 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
                 <button
                   type="button"
                   onClick={() => setConfirmingRemove(true)}
-                  disabled={isPending}
+                  disabled={isPending || retired}
                   className="nx-btn-secondary px-12 text-xs"
                 >
                   {t('settings.interactionLimitsPage.remove')}
@@ -207,6 +246,11 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
         )}
       </section>
 
+      {retired ? (
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          {t('common.retry')}
+        </button>
+      ) : null}
       <form onSubmit={save} className="nx-card space-y-16 p-16" noValidate>
         <div>
           <label htmlFor={`${ids}-duration`} className="block text-sm font-semibold text-text">
@@ -217,6 +261,7 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
           </p>
           <select
             id={`${ids}-duration`}
+            disabled={isPending || retired}
             value={days}
             onChange={(event) => setDays(Number(event.target.value))}
             aria-describedby={`${ids}-duration-hint`}
@@ -230,7 +275,7 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
           </select>
         </div>
 
-        <fieldset>
+        <fieldset disabled={isPending || retired}>
           <legend className="text-sm font-semibold text-text">
             {t('settings.interactionLimitsPage.surfacesLabel')}
           </legend>
@@ -261,7 +306,7 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
           </ul>
         </fieldset>
 
-        <fieldset>
+        <fieldset disabled={isPending || retired}>
           <legend className="text-sm font-semibold text-text">
             {t('settings.interactionLimitsPage.audienceLabel')}
           </legend>
@@ -322,7 +367,7 @@ export function InteractionLimitsForm({ initial }: { initial: InteractionLimitVi
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={isPending || surfaces.length === 0}
+            disabled={isPending || retired || surfaces.length === 0}
             className="nx-btn-primary px-20"
           >
             <span aria-live="polite">

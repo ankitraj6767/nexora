@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type {
   InteractionLimitView,
@@ -9,6 +8,19 @@ import type {
   MutedKeywordView,
 } from '@/lib/types';
 import type { ActionResult } from '../actions';
+import { verifyCurrentStepUpScope } from './security/step-up-actions';
+import {
+  exactSafetyDuration,
+  parseSafetyLimits,
+  readSafetyLimits,
+  sameSafetyLimits,
+  validSurfaces,
+  wholeSafetyJson,
+  parseMutedKeywords,
+  readMutedKeywords,
+  sameMutedKeyword,
+  safetyInstant,
+} from './safety-view';
 
 /**
  * The caller's own de-escalation settings: muted words (`/graph/muted-keywords`) and interaction limits
@@ -32,8 +44,7 @@ function failure(error: unknown, field: string, fallback: string): ActionResult 
 
 // ------------------------------------------------------------------ muted keywords
 
-const UNCONFIRMED_MUTE =
-  'Could not confirm that the word was muted. Reload this page before trying again.';
+const MUTE_REVIEW = { ok: false, code: 'MUTE_REVIEW' } as const;
 
 // Match the existing native MutedKeywordMatcher receipt, not the raw input.
 // Only these diacritic blocks are stripped: other marks (such as Hindi vowel signs) stay.
@@ -84,16 +95,13 @@ function confirmedMute(
     !canonical ||
     view.keyword !== canonical ||
     view.scope !== scope ||
-    typeof view.createdAt !== 'string'
+    !safetyInstant(view.createdAt)
   )
     return;
-  const createdAt = Date.parse(view.createdAt);
   if (
-    !Number.isFinite(createdAt) ||
-    (days === undefined
+    days === undefined
       ? view.expiresAt != null
-      : typeof view.expiresAt !== 'string' ||
-        Date.parse(view.expiresAt) - createdAt !== days * 86_400_000)
+      : !exactSafetyDuration(view.createdAt, view.expiresAt, days)
   )
     return;
   return {
@@ -104,158 +112,190 @@ function confirmedMute(
   };
 }
 
-/**
- * Mutes a word, phrase or `#hashtag`. Re-muting an existing one replaces its scope and expiry.
- *
- * @param days absent for an open-ended mute; otherwise 1–3650
- */
+type MuteResult = ActionResult & { muted?: MutedKeywordView; keywords?: MutedKeywordView[] };
+function failedMuteChange(error: unknown): ActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![401, 403, 408, 409].includes(error.status) &&
+    error.code !== 'UNKNOWN'
+  )
+    return failure(error, 'keyword', 'Could not update your muted words.');
+  return MUTE_REVIEW;
+}
+/** Replaces only the expected rendered word row, with exact current-owner native readback. */
 export async function muteKeyword(
+  userId: string,
+  binding: string,
+  expected: MutedKeywordView[],
   keyword: string,
   scope: MuteScope,
   days?: number,
-): Promise<ActionResult & { muted?: MutedKeywordView }> {
-  const submitted = keyword.trim();
-  if (!submitted) {
-    return { ok: false, code: 'REQUIRED' };
-  }
-  const duration = days == null || days === 0 || Number.isNaN(days) ? undefined : days;
+): Promise<MuteResult> {
+  const baseline = parseMutedKeywords(expected);
+  if (!baseline || typeof keyword !== 'string' || !['ALL', 'FEED', 'NOTIFICATIONS'].includes(scope))
+    return MUTE_REVIEW;
+  const submitted = keyword.trim(),
+    canonical = canonicalMuteKeyword(submitted);
+  if (!canonical) return { ok: false, code: 'REQUIRED' };
+  if (canonical.length > 80 || submitted.length > 320) return { ok: false, code: 'TOO_LONG' };
+  if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 3650))
+    return { ok: false, code: 'OUT_OF_RANGE' };
   try {
-    let completeJson = false;
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return MUTE_REVIEW;
+    const current = await readMutedKeywords();
+    if (
+      !current ||
+      !sameMutedKeyword(
+        baseline.find((row) => row.keyword === canonical),
+        current.find((row) => row.keyword === canonical),
+      )
+    )
+      return MUTE_REVIEW;
+    let complete = false;
     const receipt = await api<unknown>('/api/v1/graph/muted-keywords', {
       method: 'POST',
-      body: { keyword: submitted, scope, ...(duration !== undefined ? { days: duration } : {}) },
       expectedStatus: 201,
       noRetry: true,
       rejectRedirect: true,
+      boundedJsonBytes: 32768,
+      body: { keyword: submitted, scope, ...(days !== undefined ? { days } : {}) },
       onHeaders: (headers) => {
-        completeJson =
-          !headers.has('content-range') &&
-          headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ===
-            'application/json';
+        complete = wholeSafetyJson(headers);
       },
     });
-    const muted = completeJson ? confirmedMute(receipt, submitted, scope, duration) : undefined;
-    if (!muted) return { ok: false, error: UNCONFIRMED_MUTE };
-    revalidatePath('/settings/muted-words');
-    return { ok: true, muted };
+    const muted = complete ? confirmedMute(receipt, submitted, scope, days) : undefined;
+    if (!muted) return MUTE_REVIEW;
+    const keywords = await readMutedKeywords();
+    const persisted = keywords?.find((row) => row.keyword === canonical);
+    if (!keywords || !persisted || !sameMutedKeyword(muted, persisted)) return MUTE_REVIEW;
+    return { ok: true, muted: persisted, keywords };
   } catch (error) {
-    if (
-      error instanceof ApiError &&
-      error.status >= 400 &&
-      error.status < 500 &&
-      error.status !== 408
-    ) {
-      return failure(error, 'keyword', UNCONFIRMED_MUTE);
-    }
-    return { ok: false, error: UNCONFIRMED_MUTE };
+    return failedMuteChange(error);
   }
 }
 
-/** Unmutes a keyword. Sent as a query parameter, since a phrase or hashtag is awkward in a path. */
-export async function unmuteKeyword(keyword: string): Promise<ActionResult> {
-  const unconfirmed =
-    'Could not confirm that the word was unmuted. Reload this page before trying again.';
+/** Remove only an exact rendered own word row, and confirm absence in the complete own list. */
+export async function unmuteKeyword(
+  userId: string,
+  binding: string,
+  expected: MutedKeywordView,
+): Promise<MuteResult> {
+  const [baseline] = parseMutedKeywords([expected]) ?? [];
+  if (!baseline?.keyword) return MUTE_REVIEW;
+  if (canonicalMuteKeyword(baseline.keyword) !== baseline.keyword) return MUTE_REVIEW;
   try {
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return MUTE_REVIEW;
+    const current = await readMutedKeywords();
+    if (
+      !current ||
+      !sameMutedKeyword(
+        baseline,
+        current.find((row) => row.keyword === baseline.keyword),
+      )
+    )
+      return MUTE_REVIEW;
     let complete = false;
-    await api<void>(`/api/v1/graph/muted-keywords?keyword=${encodeURIComponent(keyword)}`, {
-      method: 'DELETE',
-      expectedStatus: 204,
-      noRetry: true,
-      rejectRedirect: true,
-      onHeaders: (headers) => {
-        complete = !headers.has('content-range');
+    await api<void>(
+      `/api/v1/graph/muted-keywords?keyword=${encodeURIComponent(baseline.keyword)}`,
+      {
+        method: 'DELETE',
+        expectedStatus: 204,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          complete = !headers.has('content-range');
+        },
       },
-    });
-    if (!complete) return { ok: false, error: unconfirmed };
-    revalidatePath('/settings/muted-words');
-    return { ok: true };
+    );
+    if (!complete) return MUTE_REVIEW;
+    const keywords = await readMutedKeywords();
+    if (!keywords || keywords.some((row) => row.keyword === baseline.keyword)) return MUTE_REVIEW;
+    return { ok: true, keywords };
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-      return failure(error, 'keyword', unconfirmed);
-    }
-    return { ok: false, error: unconfirmed };
+    return failedMuteChange(error);
   }
 }
 
 // ------------------------------------------------------------------ interaction limits
 
 const LIMITS_PATH = '/api/v1/users/me/interaction-limits';
-const LIMITS_PAGE = '/settings/interaction-limits';
-const UNCONFIRMED_LIMITS =
-  'Could not confirm your interaction limits. Reload this page before trying again.';
-
+const LIMITS_REVIEW = { ok: false, code: 'LIMITS_REVIEW' } as const;
 type LimitsSelection = {
   durationDays: number;
   surfaces: InteractionSurface[];
   nonFollowers: boolean;
   recentFollowers: boolean;
 };
-
 function confirmsLimits(value: unknown, input: LimitsSelection): value is InteractionLimitView {
-  if (!value || typeof value !== 'object') return false;
-  const limits = value as Record<string, unknown>;
-  const surfaces = limits.surfaces;
-  if (
-    limits.active !== true ||
-    limits.nonFollowers !== input.nonFollowers ||
-    limits.recentFollowers !== input.recentFollowers ||
-    !Array.isArray(surfaces) ||
-    surfaces.length !== input.surfaces.length ||
-    new Set(surfaces).size !== input.surfaces.length ||
-    !input.surfaces.every((surface) => surfaces.includes(surface)) ||
-    typeof limits.enabledAt !== 'string' ||
-    typeof limits.expiresAt !== 'string'
-  ) {
-    return false;
-  }
-  const enabledAt = Date.parse(limits.enabledAt);
-  const expiresAt = Date.parse(limits.expiresAt);
+  const limits = parseSafetyLimits(value);
   return (
-    Number.isInteger(input.durationDays) &&
-    input.durationDays >= 1 &&
-    input.durationDays <= 28 &&
-    expiresAt - enabledAt === input.durationDays * 86_400_000
+    !!limits &&
+    limits.active &&
+    limits.nonFollowers === input.nonFollowers &&
+    limits.recentFollowers === input.recentFollowers &&
+    limits.surfaces.length === input.surfaces.length &&
+    input.surfaces.every((surface) => limits.surfaces.includes(surface)) &&
+    exactSafetyDuration(limits.enabledAt, limits.expiresAt, input.durationDays)
   );
 }
-
 function failedLimitsChange(error: unknown, field: string): ActionResult {
-  if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-    return failure(error, field, UNCONFIRMED_LIMITS);
-  }
-  return { ok: false, error: UNCONFIRMED_LIMITS };
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![401, 403, 408, 409].includes(error.status) &&
+    error.code !== 'UNKNOWN'
+  )
+    return failure(error, field, 'Could not update your interaction limits.');
+  return LIMITS_REVIEW;
 }
-
-/**
- * Turns interaction limits on, or replaces the current ones. The duration runs from now.
- *
- * The server treats an empty `surfaces` list as "all three", so the form never sends one empty — it refuses
- * to submit instead, rather than quietly limiting more than the person picked.
- */
+/** Verify the exact rendered own policy before replacing it; the server remains authoritative.
+ * This precheck detects known stale views, not a conditional atomic compare-and-set. */
 export async function setInteractionLimits(
+  userId: string,
+  binding: string,
+  expected: InteractionLimitView,
   input: LimitsSelection,
 ): Promise<ActionResult & { limits?: InteractionLimitView }> {
-  if (input.surfaces.length === 0) {
-    return { ok: false, code: 'NO_SURFACE' };
-  }
+  const baseline = parseSafetyLimits(expected);
+  if (!baseline || !input || typeof input !== 'object' || !validSurfaces(input.surfaces))
+    return LIMITS_REVIEW;
+  if (!input.surfaces.length) return { ok: false, code: 'NO_SURFACE' };
+  if (!Number.isInteger(input.durationDays) || input.durationDays < 1 || input.durationDays > 28)
+    return { ok: false, code: 'OUT_OF_RANGE' };
+  if (
+    typeof input.nonFollowers !== 'boolean' ||
+    typeof input.recentFollowers !== 'boolean' ||
+    (!input.nonFollowers && !input.recentFollowers)
+  )
+    return { ok: false, code: 'REQUIRED' };
   try {
-    let completeJson = false;
-    const limits = await api<unknown>(LIMITS_PATH, {
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return LIMITS_REVIEW;
+    const current = await readSafetyLimits();
+    if (!current || !sameSafetyLimits(baseline, current)) return LIMITS_REVIEW;
+    let complete = false;
+    const receipt = await api<unknown>(LIMITS_PATH, {
       method: 'PUT',
       expectedStatus: 200,
       noRetry: true,
       rejectRedirect: true,
-      body: input,
+      boundedJsonBytes: 32768,
+      body: {
+        durationDays: input.durationDays,
+        surfaces: input.surfaces,
+        nonFollowers: input.nonFollowers,
+        recentFollowers: input.recentFollowers,
+      },
       onHeaders: (headers) => {
-        completeJson =
-          !headers.has('content-range') &&
-          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        complete = wholeSafetyJson(headers);
       },
     });
-    if (!completeJson || !confirmsLimits(limits, input)) {
-      return { ok: false, error: UNCONFIRMED_LIMITS };
-    }
-    revalidatePath(LIMITS_PAGE);
-    return { ok: true, limits };
+    if (!complete || !confirmsLimits(receipt, input)) return LIMITS_REVIEW;
+    const persisted = await readSafetyLimits();
+    if (!persisted || !sameSafetyLimits(receipt, persisted, true)) return LIMITS_REVIEW;
+    return { ok: true, limits: persisted };
   } catch (error) {
     return failedLimitsChange(
       error,
@@ -265,10 +305,18 @@ export async function setInteractionLimits(
     );
   }
 }
-
-/** Turns interaction limits off now. Idempotent. */
-export async function clearInteractionLimits(): Promise<ActionResult> {
+/** Remove only the confirmed own policy currently shown, and never fabricate an off state. */
+export async function clearInteractionLimits(
+  userId: string,
+  binding: string,
+  expected: InteractionLimitView,
+): Promise<ActionResult & { limits?: InteractionLimitView }> {
+  const baseline = parseSafetyLimits(expected);
+  if (!baseline?.active) return LIMITS_REVIEW;
   try {
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return LIMITS_REVIEW;
+    const current = await readSafetyLimits();
+    if (!current || !sameSafetyLimits(baseline, current)) return LIMITS_REVIEW;
     let complete = false;
     await api<void>(LIMITS_PATH, {
       method: 'DELETE',
@@ -279,9 +327,10 @@ export async function clearInteractionLimits(): Promise<ActionResult> {
         complete = !headers.has('content-range');
       },
     });
-    if (!complete) return { ok: false, error: UNCONFIRMED_LIMITS };
-    revalidatePath(LIMITS_PAGE);
-    return { ok: true };
+    if (!complete) return LIMITS_REVIEW;
+    const persisted = await readSafetyLimits();
+    if (!persisted || persisted.active) return LIMITS_REVIEW;
+    return { ok: true, limits: persisted };
   } catch (error) {
     return failedLimitsChange(error, 'nonFollowers');
   }

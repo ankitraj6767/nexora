@@ -1,7 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
-import { api, ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/api';
+import { getViewer } from '@/lib/viewer';
+import { currentPasskeyBinding } from '../security/passkey-session';
+import { readSafetyLimits } from '../safety-view';
 import type { InteractionLimitView } from '@/lib/types';
 import { InteractionLimitsForm } from './InteractionLimitsForm';
 
@@ -18,12 +21,16 @@ export async function generateMetadata(): Promise<Metadata> {
  * which is why nothing on this screen promises otherwise.
  */
 export default async function InteractionLimitsPage() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer().catch(() => null)]);
+  const userId =
+    viewer?.kind === 'signed-in' && viewer.me.isSelf === true ? viewer.me.userId : undefined;
+  const binding = typeof userId === 'string' ? await currentPasskeyBinding(userId) : null;
   let limits: InteractionLimitView | null = null;
   let error: string | null = null;
 
   try {
-    limits = await api<InteractionLimitView>('/api/v1/users/me/interaction-limits');
+    limits = userId && binding ? await readSafetyLimits() : null;
+    if (!limits) error = t('settings.interactionLimitsPage.loadError');
   } catch (caught) {
     error =
       caught instanceof ApiError ? caught.message : t('settings.interactionLimitsPage.loadError');
@@ -52,7 +59,14 @@ export default async function InteractionLimitsPage() {
         </div>
       ) : null}
 
-      {limits ? <InteractionLimitsForm initial={limits} /> : null}
+      {limits && userId && binding ? (
+        <InteractionLimitsForm
+          key={userId + ':' + binding}
+          initial={limits}
+          userId={userId}
+          binding={binding}
+        />
+      ) : null}
     </div>
   );
 }

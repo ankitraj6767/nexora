@@ -1,7 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
-import { api, ApiError } from '@/lib/api';
+import { ApiError } from '@/lib/api';
+import { getViewer } from '@/lib/viewer';
+import { currentPasskeyBinding } from '../security/passkey-session';
+import { readMutedKeywords } from '../safety-view';
 import type { MutedKeywordView } from '@/lib/types';
 import { MutedWordsManager } from './MutedWordsManager';
 
@@ -21,12 +24,16 @@ export async function generateMetadata(): Promise<Metadata> {
  * server's refusal, not by a second client-side rule that could drift from it.
  */
 export default async function MutedWordsPage() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer().catch(() => null)]);
+  const userId =
+    viewer?.kind === 'signed-in' && viewer.me.isSelf === true ? viewer.me.userId : undefined;
+  const binding = typeof userId === 'string' ? await currentPasskeyBinding(userId) : null;
   let keywords: MutedKeywordView[] | null = null;
   let error: string | null = null;
 
   try {
-    keywords = await api<MutedKeywordView[]>('/api/v1/graph/muted-keywords');
+    keywords = userId && binding ? await readMutedKeywords() : null;
+    if (!keywords) error = t('settings.mutedWordsPage.loadError');
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('settings.mutedWordsPage.loadError');
   }
@@ -54,7 +61,14 @@ export default async function MutedWordsPage() {
         </div>
       ) : null}
 
-      {keywords ? <MutedWordsManager initial={keywords} /> : null}
+      {keywords && userId && binding ? (
+        <MutedWordsManager
+          key={userId + ':' + binding}
+          initial={keywords}
+          userId={userId}
+          binding={binding}
+        />
+      ) : null}
     </div>
   );
 }

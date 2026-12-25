@@ -877,6 +877,7 @@
     "mutedWordsPage": {
       "lead": "Comments that match a muted word are collapsed for you, matching posts are left out of your feeds, and matching notifications are not sent. Nobody is told what you mute.",
       "loadError": "We could not load your muted words.",
+      "lastKnown": "Last confirmed muted words",
       "addLabel": "Word, phrase or #hashtag",
       "addPlaceholder": "e.g. spoilers",
       "addHint": "Matches whole words, ignoring capitals and accents. Up to {max} words, {length} characters each.",
@@ -912,13 +913,15 @@
         "REQUIRED": "Enter a word, phrase or hashtag to mute.",
         "TOO_LONG": "Muted words can be up to {max} characters.",
         "TOO_MANY": "You can mute up to {max} words. Unmute one to add another.",
-        "generic": "We could not update your muted words."
+        "generic": "We could not update your muted words.",
+        "unconfirmed": "We couldn’t confirm the muted-word change. Reload to check your current muted words before trying again."
       }
     },
     "interactionLimitsPage": {
       "lead": "Use this when a post is getting more attention than you want. While limits are on, comments from the people you choose wait for your approval, and their messages and mentions are quietened. They are not told.",
       "loadError": "We could not load your interaction limits.",
       "statusTitle": "Current status",
+      "statusLastKnown": "Last confirmed status",
       "statusOn": "On until {time}.",
       "statusOnOpen": "On.",
       "statusOff": "Off. Nobody’s interactions are limited.",
@@ -959,7 +962,8 @@
         "NO_SURFACE": "Choose at least one thing to limit.",
         "NO_AUDIENCE": "Choose who to limit: accounts that don’t follow you, recent followers, or both.",
         "OUT_OF_RANGE": "Limits can last from 1 to 28 days.",
-        "generic": "We could not update your interaction limits."
+        "generic": "We could not update your interaction limits.",
+        "unconfirmed": "We couldn’t confirm your interaction limits. Reload to check the current policy before trying again."
       }
     }
   },
