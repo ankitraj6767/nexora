@@ -112,15 +112,13 @@ it('verification never truncates evidence, requires own published role and exact
   ).toHaveProperty('error');
   expect(await requestVerification(id, 'x'.repeat(501))).toHaveProperty('error');
   expect(api).not.toHaveBeenCalled();
-  actor()
-    .mockResolvedValueOnce(published)
-    .mockResolvedValueOnce({
-      id: other,
-      pageId: id,
-      requestedBy: owner,
-      state: 'PENDING',
-      createdAt: '2026-12-25T00:00:00Z',
-    });
+  actor().mockResolvedValueOnce(published).mockResolvedValueOnce({
+    id: other,
+    pageId: id,
+    requestedBy: owner,
+    state: 'PENDING',
+    createdAt: '2026-12-25T00:00:00Z',
+  });
   expect(await requestVerification(id, ' first \n second ')).toEqual({ requestId: other });
   expect(api).toHaveBeenNthCalledWith(3, `/api/v1/pages/${id}/verification`, {
     method: 'POST',
