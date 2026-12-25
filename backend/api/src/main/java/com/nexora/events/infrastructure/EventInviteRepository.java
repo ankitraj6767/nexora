@@ -35,8 +35,11 @@ public interface EventInviteRepository
     @Query("SELECT i FROM EventInviteEntity i WHERE i.inviteeId = :userId ORDER BY i.createdAt DESC")
     List<EventInviteEntity> findByInvitee(@Param("userId") UUID userId, Limit limit);
 
-    @Query("SELECT i.inviteeId FROM EventInviteEntity i WHERE i.eventId = :eventId")
-    List<UUID> findInviteeIds(@Param("eventId") UUID eventId, Limit limit);
+    /** Invitations for the requested attendee page only, regardless of total event size. */
+    @Query("SELECT i.inviteeId FROM EventInviteEntity i "
+            + "WHERE i.eventId = :eventId AND i.inviteeId IN :userIds")
+    List<UUID> findInviteeIdsAmong(@Param("eventId") UUID eventId,
+                                  @Param("userIds") Collection<UUID> userIds);
 
     @Query("SELECT COUNT(i) FROM EventInviteEntity i WHERE i.eventId = :eventId")
     long countByEvent(@Param("eventId") UUID eventId);
