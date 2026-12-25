@@ -61,8 +61,11 @@ class OutgoingFollowReceiptTest {
         var pending = controller.relationship(target);
         assertThat(pending.friendRequestPending()).isTrue();
         assertThat(pending.outgoingFriendRequestId()).isEqualTo(ownRequest);
-        var json = new com.fasterxml.jackson.databind.ObjectMapper()
-                .setSerializationInclusion(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL);
+        var json = com.fasterxml.jackson.databind.json.JsonMapper.builder()
+                .defaultPropertyInclusion(com.fasterxml.jackson.annotation.JsonInclude.Value.construct(
+                        com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL,
+                        com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL))
+                .build();
         var pendingJson = json.valueToTree(pending);
         assertThat(pendingJson.get("friendRequestPending").asBoolean()).isTrue();
         assertThat(pendingJson.get("outgoingFriendRequestId").asText()).isEqualTo(ownRequest.toString());
