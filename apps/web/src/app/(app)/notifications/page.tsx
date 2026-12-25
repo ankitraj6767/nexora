@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { EventView, NotificationGroupView, NotificationView } from '@/lib/types';
+import type { EventView, NotificationGroupView, NotificationView, Page } from '@/lib/types';
 import {
   eventDiscussionCopy,
   eventDiscussionHref,
@@ -15,6 +15,7 @@ import type { MessageKey, Translator } from '@/i18n/translate';
 import { NotificationClicks } from '@/app/_analytics/TrackEvent';
 import { NotificationReadControl } from './NotificationReadControl';
 import { RetryNotificationsButton } from './RetryNotificationsButton';
+import { isNotificationCursor, notificationHref } from './paging';
 import { markAllNotificationsRead } from './notification-read-actions';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -172,15 +173,17 @@ function describe(
 export default async function NotificationsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; readError?: string }>;
+  searchParams: Promise<{ tab?: string; readError?: string; cursor?: string | string[] }>;
 }) {
-  const { tab, readError } = await searchParams;
+  const { tab, readError, cursor: rawCursor } = await searchParams;
   const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
   const active =
     TABS.find((candidate) => typeof tab === 'string' && candidate.key === tab.toLowerCase()) ??
     TABS[0];
 
+  const cursor = isNotificationCursor(rawCursor) ? rawCursor : undefined;
   let notifications: NotificationView[] = [];
+  let nextCursor: string | undefined;
   let unread: number | null = 0;
   let error: string | null = null;
 
@@ -188,8 +191,20 @@ export default async function NotificationsPage({
     // Two calls rather than one, because the badge count is a separate endpoint backed by a partial
     // index — it stays cheap as read history grows, which a client-side count over the page would
     // not.
-    [notifications, unread] = await Promise.all([
-      api<NotificationView[]>(`/api/v1/notifications?limit=30${active.query}`),
+    if (rawCursor !== undefined && !cursor) throw new Error('Invalid cursor');
+    const pagePromise = api<Page<NotificationView>>(
+      `/api/v1/notifications/page?limit=20${active.query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+    ).catch(async (caught: unknown): Promise<Page<NotificationView>> => {
+      // Compatibility during a rolling upgrade: never replace an older page with the first page.
+      if (!cursor && caught instanceof ApiError && caught.status === 404) {
+        return {
+          items: await api<NotificationView[]>(`/api/v1/notifications?limit=30${active.query}`),
+        };
+      }
+      throw caught;
+    });
+    const [page, count] = await Promise.all([
+      pagePromise,
       api<{ unread: number }>('/api/v1/notifications/unread-count')
         .then((r) => r.unread)
         .catch((caught: unknown) => {
@@ -199,8 +214,16 @@ export default async function NotificationsPage({
           throw caught;
         }),
     ]);
+    notifications = page.items;
+    unread = count;
+    nextCursor = isNotificationCursor(page.nextCursor) ? page.nextCursor : undefined;
   } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('notifications.loadError');
+    error =
+      rawCursor !== undefined && (!cursor || (caught instanceof ApiError && caught.status === 400))
+        ? t('notifications.invalidPage')
+        : caught instanceof ApiError
+          ? caught.message
+          : t('notifications.loadError');
   }
   const loadWarning = error ?? (unread === null ? t('notifications.unreadCountUnavailable') : null);
   // One batched call for every actor on the page; a failure leaves names as "Someone", never the page broken.
@@ -222,7 +245,7 @@ export default async function NotificationsPage({
         </h1>
 
         {unread !== null && unread > 0 ? (
-          <form action={markAllNotificationsRead.bind(null, active.key)}>
+          <form action={markAllNotificationsRead.bind(null, active.key, cursor)}>
             <button type="submit" className="nx-btn-secondary px-12 text-sm">
               {t('notifications.markAllRead')}
             </button>
@@ -239,9 +262,7 @@ export default async function NotificationsPage({
           return (
             <Link
               key={candidate.key}
-              href={
-                candidate.key === 'all' ? '/notifications' : `/notifications?tab=${candidate.key}`
-              }
+              href={notificationHref(candidate.key)}
               aria-current={isActive ? 'page' : undefined}
               className={`nx-focusable -mb-1 flex min-h-tap shrink-0 items-center rounded-t-md border-b-2 px-16 text-sm font-medium transition-colors duration-fast ${
                 isActive
@@ -273,14 +294,20 @@ export default async function NotificationsPage({
       {!error && notifications.length === 0 ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">
-            {active.key === 'security'
-              ? t('notifications.emptySecurity')
-              : t('notifications.empty')}
+            {cursor || nextCursor
+              ? t('notifications.emptyPage')
+              : active.key === 'security'
+                ? t('notifications.emptySecurity')
+                : t('notifications.empty')}
           </h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
-            {active.key === 'security'
-              ? t('notifications.emptySecurityBody')
-              : t('notifications.emptyBody')}
+            {nextCursor
+              ? t('notifications.emptyPageContinue')
+              : cursor
+                ? t('notifications.emptyPageEnd')
+                : active.key === 'security'
+                  ? t('notifications.emptySecurityBody')
+                  : t('notifications.emptyBody')}
           </p>
         </div>
       ) : null}
@@ -323,6 +350,7 @@ export default async function NotificationsPage({
                     read={notification.read}
                     describedBy={`notification-description-${notification.id}`}
                     tab={active.key}
+                    cursor={cursor}
                     t={t}
                   />
                 </div>
@@ -388,6 +416,25 @@ export default async function NotificationsPage({
             ))}
           </ul>
         </NotificationClicks>
+      ) : null}
+
+      {rawCursor !== undefined || nextCursor ? (
+        <nav aria-label={t('notifications.pagination')} className="flex flex-wrap gap-8">
+          {rawCursor !== undefined ? (
+            <Link href={notificationHref(active.key)} prefetch={false} className="nx-btn-secondary">
+              {t('notifications.latest')}
+            </Link>
+          ) : null}
+          {!error && nextCursor ? (
+            <Link
+              href={notificationHref(active.key, nextCursor)}
+              prefetch={false}
+              className="nx-btn-secondary"
+            >
+              {t('notifications.older')}
+            </Link>
+          ) : null}
+        </nav>
       ) : null}
 
       <p className="pb-32 text-xs text-text-muted">{t('notifications.footer')}</p>

@@ -532,6 +532,13 @@
     }
   },
   "notifications": {
+    "pagination": "Notification pages",
+    "latest": "Latest notifications",
+    "older": "Older notifications",
+    "emptyPage": "No visible notifications on this page",
+    "emptyPageContinue": "More notifications may appear on the next page.",
+    "emptyPageEnd": "Return to the latest notifications to see any new activity.",
+    "invalidPage": "This notification page is no longer available. Open the latest notifications.",
     "title": "Notifications",
     "categoriesLabel": "Notification categories",
     "tabAll": "All",

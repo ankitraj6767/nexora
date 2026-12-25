@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
+import * as paging from './paging';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import {
   eventDiscussionCopy,
@@ -21,14 +22,16 @@ const ownUnread = '0191bedb-95c0-7000-8000-000000000001';
 const ownRead = '0191bedb-95c0-7000-8000-000000000002';
 const outOfTab = '0191bedb-95c0-7000-8000-000000000003';
 const row = { category: 'SECURITY_ALERT', createdAt: '2026-11-01T00:00:00Z' };
-const listApi = '/api/v1/notifications?limit=30&tab=SECURITY';
+const listApi = '/api/v1/notifications/page?limit=20&tab=SECURITY';
 const countApi = '/api/v1/notifications/unread-count';
-const read = vi.fn((path: string) => {
+const read = vi.fn((path: string): Promise<unknown> => {
   if (path === listApi) {
-    return Promise.resolve([
-      { ...row, id: ownUnread, read: false },
-      { ...row, id: ownRead, read: true },
-    ]);
+    return Promise.resolve({
+      items: [
+        { ...row, id: ownUnread, read: false },
+        { ...row, id: ownRead, read: true },
+      ],
+    });
   }
   if (path === countApi) return Promise.resolve({ unread: 2 });
   throw new Error(`Unexpected network call: ${path}`);
@@ -46,6 +49,7 @@ const dependencies: Record<string, unknown> = {
       ),
   },
   'next/cache': { revalidatePath: vi.fn() },
+  './paging': paging,
   './notification-read-actions': { markAllNotificationsRead },
   '@/lib/api': { api: read, ApiError },
   '@/lib/format': { absoluteTime, relativeTime },
@@ -67,15 +71,18 @@ const dependencies: Record<string, unknown> = {
       notificationId,
       read: isRead,
       describedBy,
+      cursor,
     }: {
       notificationId: string;
       read: boolean;
       describedBy: string;
+      cursor?: string;
     }) =>
       createElement('output', {
         'data-fixture-id': notificationId,
         'data-fixture-read': isRead,
         'aria-describedby': describedBy,
+        'data-fixture-cursor': cursor,
       }),
   },
 };
@@ -150,8 +157,8 @@ it.each(['security', 'mentions', 'requests', 'all'] as const)(
     expect(read.mock.calls).toEqual([
       [
         tab === 'all'
-          ? '/api/v1/notifications?limit=30'
-          : `/api/v1/notifications?limit=30&tab=${tab.toUpperCase()}`,
+          ? '/api/v1/notifications/page?limit=20'
+          : `/api/v1/notifications/page?limit=20&tab=${tab.toUpperCase()}`,
       ],
       [countApi],
     ]);
@@ -165,7 +172,7 @@ it.each([502, 503, 504])(
   'retains the fresh Security tray when only the badge answers %d',
   async (status) => {
     read
-      .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+      .mockResolvedValueOnce({ items: [{ ...row, id: ownUnread, read: false }] })
       .mockRejectedValueOnce(countFailure(status));
     const page = await compiled.default({
       searchParams: Promise.resolve({ tab: 'security', readError: 'all' }),
@@ -185,7 +192,7 @@ it.each([400, 401, 403, 429, 500, 501])(
   'does not retain a tray when the unread endpoint answers an unrecognised error %d',
   async (status) => {
     read
-      .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+      .mockResolvedValueOnce({ items: [{ ...row, id: ownUnread, read: false }] })
       .mockRejectedValueOnce(countFailure(status));
     const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
     const html = renderToStaticMarkup(page);
@@ -198,12 +205,12 @@ it.each([400, 401, 403, 429, 500, 501])(
 
 it('never carries the prior tray into a fresh denied read', async () => {
   read
-    .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+    .mockResolvedValueOnce({ items: [{ ...row, id: ownUnread, read: false }] })
     .mockRejectedValueOnce(countFailure(503));
   const open = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
   expect(renderToStaticMarkup(open)).toContain(ownUnread);
   read
-    .mockResolvedValueOnce([{ ...row, id: outOfTab, read: false }])
+    .mockResolvedValueOnce({ items: [{ ...row, id: outOfTab, read: false }] })
     .mockRejectedValueOnce(countFailure(403));
   const denied = await compiled.default({ searchParams: Promise.resolve({ tab: 'requests' }) });
   const html = renderToStaticMarkup(denied);
@@ -213,13 +220,13 @@ it('never carries the prior tray into a fresh denied read', async () => {
   expect(read.mock.calls).toEqual([
     [listApi],
     [countApi],
-    ['/api/v1/notifications?limit=30&tab=REQUESTS'],
+    ['/api/v1/notifications/page?limit=20&tab=REQUESTS'],
     [countApi],
   ]);
 });
 
 it('distinguishes an empty authorized tray from an unknown unread count', async () => {
-  read.mockResolvedValueOnce([]).mockRejectedValueOnce(countFailure(503));
+  read.mockResolvedValueOnce({ items: [] }).mockRejectedValueOnce(countFailure(503));
   const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
   const html = renderToStaticMarkup(page);
   expect(html).toContain(en.notifications.emptySecurity);
@@ -242,7 +249,7 @@ it('does not reuse a previously warm tray when its own fresh read fails', async 
 
 it('does not treat an unknown count rejection as a gateway outage', async () => {
   read
-    .mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }])
+    .mockResolvedValueOnce({ items: [{ ...row, id: ownUnread, read: false }] })
     .mockRejectedValueOnce(new TypeError());
   const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) });
   const html = renderToStaticMarkup(page);
@@ -262,14 +269,16 @@ it('offers explicit chat links only for own message rows with a canonical conver
     targetType,
     targetId,
   });
-  read.mockResolvedValueOnce([
-    notice(ownUnread, 'MESSAGE', 'CONVERSATION', message),
-    notice(ownRead, 'MESSAGE_REQUEST_ACCEPTED', 'CONVERSATION', accepted),
-    notice('synthetic-wrong-type', 'MESSAGE', 'POST', message),
-    notice('synthetic-malformed', 'MESSAGE_REQUEST_ACCEPTED', 'CONVERSATION', 'not-a-uuid'),
-    notice('synthetic-missing', 'MESSAGE', 'CONVERSATION'),
-    notice('synthetic-unknown', 'FOLLOW', 'CONVERSATION', accepted),
-  ]);
+  read.mockResolvedValueOnce({
+    items: [
+      notice(ownUnread, 'MESSAGE', 'CONVERSATION', message),
+      notice(ownRead, 'MESSAGE_REQUEST_ACCEPTED', 'CONVERSATION', accepted),
+      notice('synthetic-wrong-type', 'MESSAGE', 'POST', message),
+      notice('synthetic-malformed', 'MESSAGE_REQUEST_ACCEPTED', 'CONVERSATION', 'not-a-uuid'),
+      notice('synthetic-missing', 'MESSAGE', 'CONVERSATION'),
+      notice('synthetic-unknown', 'FOLLOW', 'CONVERSATION', accepted),
+    ],
+  });
   const page = await compiled.default({ searchParams: Promise.resolve({}) });
   const html = renderToStaticMarkup(page);
   for (const [target, control] of [
@@ -282,7 +291,7 @@ it('offers explicit chat links only for own message rows with a canonical conver
   }
   expect(html.match(/href="\/messages\//g)).toHaveLength(2);
   expect(html).not.toContain('href="/p/');
-  expect(read.mock.calls).toEqual([['/api/v1/notifications?limit=30'], [countApi]]);
+  expect(read.mock.calls).toEqual([['/api/v1/notifications/page?limit=20'], [countApi]]);
   expect(markAllNotificationsRead).not.toHaveBeenCalled();
 });
 
@@ -297,11 +306,13 @@ it('links friend and follow request notifications only to the authenticated own 
     targetType: 'USER',
     targetId: withheldTarget,
   });
-  read.mockResolvedValueOnce([
-    notice(ownUnread, 'FRIEND_REQUEST'),
-    notice(ownRead, 'FOLLOW_REQUEST'),
-    notice(outOfTab, 'FOLLOW'),
-  ]);
+  read.mockResolvedValueOnce({
+    items: [
+      notice(ownUnread, 'FRIEND_REQUEST'),
+      notice(ownRead, 'FOLLOW_REQUEST'),
+      notice(outOfTab, 'FOLLOW'),
+    ],
+  });
   const page = await compiled.default({ searchParams: Promise.resolve({ tab: 'requests' }) });
   const html = renderToStaticMarkup(page);
   for (const id of [ownUnread, ownRead]) {
@@ -313,6 +324,84 @@ it('links friend and follow request notifications only to the authenticated own 
   expect(html.match(/href="\/requests"/g)).toHaveLength(2);
   expect(html).not.toContain(`/u/${withheldTarget}`);
   expect(html).not.toContain(`/requests/${withheldTarget}`);
-  expect(read.mock.calls).toEqual([['/api/v1/notifications?limit=30&tab=REQUESTS'], [countApi]]);
+  expect(read.mock.calls).toEqual([
+    ['/api/v1/notifications/page?limit=20&tab=REQUESTS'],
+    [countApi],
+  ]);
   expect(markAllNotificationsRead).not.toHaveBeenCalled();
+});
+
+it('continues across an empty filtered window and returns to the same category latest page', async () => {
+  read.mockResolvedValueOnce({ items: [], nextCursor: 'older_token' });
+  const page = await compiled.default({
+    searchParams: Promise.resolve({ tab: 'security', cursor: 'prior_token' }),
+  });
+  const html = renderToStaticMarkup(page);
+  expect(html).toContain(en.notifications.emptyPageContinue);
+  expect(html).not.toContain(en.notifications.emptySecurityBody);
+  expect(html).toContain('href="/notifications?tab=security&amp;cursor=older_token"');
+  expect(html).toContain('href="/notifications?tab=security"');
+  expect(read.mock.calls).toEqual([[listApi + '&cursor=prior_token'], [countApi]]);
+});
+
+it('retains the opaque page cursor on the individual read control and omits older at the end', async () => {
+  read.mockResolvedValueOnce({ items: [{ ...row, id: ownUnread, read: false }], nextCursor: null });
+  const html = renderToStaticMarkup(
+    await compiled.default({
+      searchParams: Promise.resolve({ tab: 'security', cursor: 'prior_token' }),
+    }),
+  );
+  expect(html).toContain('data-fixture-cursor="prior_token"');
+  expect(html).not.toContain(en.notifications.older);
+  expect(html).toContain(en.notifications.latest);
+});
+
+it('never transfers a cursor between category links', async () => {
+  read.mockResolvedValueOnce({ items: [], nextCursor: 'older_token' });
+  const html = renderToStaticMarkup(
+    await compiled.default({
+      searchParams: Promise.resolve({ tab: 'security', cursor: 'prior_token' }),
+    }),
+  );
+  expect(html).toContain('href="/notifications?tab=mentions"');
+  expect(html).not.toContain('tab=mentions&amp;cursor=');
+});
+
+it('offers the latest page without reading an invalid repeated cursor', async () => {
+  const html = renderToStaticMarkup(
+    await compiled.default({
+      searchParams: Promise.resolve({ tab: 'security', cursor: ['a', 'b'] }),
+    }),
+  );
+  expect(html).toContain(en.notifications.invalidPage);
+  expect(html).toContain(en.notifications.latest);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('never replaces an unavailable older page with the legacy first page', async () => {
+  read.mockRejectedValueOnce(new ApiError(404, undefined, 'Missing page'));
+  const html = renderToStaticMarkup(
+    await compiled.default({
+      searchParams: Promise.resolve({ tab: 'security', cursor: 'prior_token' }),
+    }),
+  );
+  expect(html).toContain('Missing page');
+  expect(html).not.toContain(ownUnread);
+  expect(read.mock.calls).toEqual([[listApi + '&cursor=prior_token'], [countApi]]);
+});
+
+it('supports the legacy first page only on a missing additive endpoint', async () => {
+  read.mockRejectedValueOnce(new ApiError(404, undefined, 'Missing page'));
+  read.mockResolvedValueOnce({ unread: 2 });
+  read.mockResolvedValueOnce([{ ...row, id: ownUnread, read: false }]);
+  const html = renderToStaticMarkup(
+    await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) }),
+  );
+  expect(html).toContain(ownUnread);
+  expect(html).not.toContain(en.notifications.older);
+  expect(read.mock.calls).toEqual([
+    [listApi],
+    [countApi],
+    ['/api/v1/notifications?limit=30&tab=SECURITY'],
+  ]);
 });

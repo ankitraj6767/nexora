@@ -3,14 +3,17 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api } from '@/lib/api';
+import { notificationParams } from './paging';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const FILTERS = new Set(['mentions', 'requests', 'security']);
 
 /** One explicit acknowledgement. The API matches the notification and authenticated recipient. */
-export async function markNotificationRead(notificationId: string, tab: string): Promise<never> {
-  const params = new URLSearchParams();
-  if (typeof tab === 'string' && FILTERS.has(tab)) params.set('tab', tab);
+export async function markNotificationRead(
+  notificationId: string,
+  tab: string,
+  cursor?: string,
+): Promise<never> {
+  const params = notificationParams(tab, cursor);
   const validId = typeof notificationId === 'string' && UUID.test(notificationId);
   let acknowledged = false;
 
@@ -35,9 +38,8 @@ export async function markNotificationRead(notificationId: string, tab: string):
 }
 
 /** The backend marks the viewer's whole tray, not only the visible tab. */
-export async function markAllNotificationsRead(tab: string): Promise<never> {
-  const params = new URLSearchParams();
-  if (typeof tab === 'string' && FILTERS.has(tab)) params.set('tab', tab);
+export async function markAllNotificationsRead(tab: string, cursor?: string): Promise<never> {
+  const params = notificationParams(tab, cursor);
 
   let acknowledged = false;
   try {

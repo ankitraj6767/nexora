@@ -102,3 +102,25 @@ it('shows receipt uncertainty after a failed bulk write without retry or an arbi
   expect(revalidatePath).not.toHaveBeenCalled();
   expect(redirect).toHaveBeenCalledExactlyOnceWith('/notifications?readError=all');
 });
+
+it('preserves the active older page for both confirmed row and bulk acknowledgements', async () => {
+  vi.mocked(api).mockResolvedValueOnce(undefined).mockResolvedValueOnce({ marked: 1 });
+  await expect(markNotificationRead(id, 'security', 'older_token')).rejects.toThrow(
+    '/notifications?tab=security&cursor=older_token' + focus,
+  );
+  await expect(markAllNotificationsRead('security', 'older_token')).rejects.toThrow(
+    '/notifications?tab=security&cursor=older_token',
+  );
+});
+
+it('preserves the older page on failure without accepting query injection as a cursor', async () => {
+  vi.mocked(api)
+    .mockRejectedValueOnce(new ApiError(503, undefined, 'Fixture refusal.'))
+    .mockRejectedValueOnce(new ApiError(503, undefined, 'Fixture refusal.'));
+  await expect(markNotificationRead(id, 'requests', 'older_token')).rejects.toThrow(
+    '/notifications?tab=requests&cursor=older_token&readError=1' + focus,
+  );
+  await expect(markAllNotificationsRead('requests', 'a&tab=all')).rejects.toThrow(
+    '/notifications?tab=requests&readError=all',
+  );
+});

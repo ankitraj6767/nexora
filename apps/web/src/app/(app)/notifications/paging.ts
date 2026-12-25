@@ -1,0 +1,16 @@
+/** Signed, opaque cursor: never decode or reinterpret it in the web client. */
+export function isNotificationCursor(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,512}$/.test(value);
+}
+
+export function notificationParams(tab: string, cursor?: unknown): URLSearchParams {
+  const params = new URLSearchParams();
+  if (['mentions', 'requests', 'security'].includes(tab)) params.set('tab', tab);
+  if (isNotificationCursor(cursor)) params.set('cursor', cursor);
+  return params;
+}
+
+export function notificationHref(tab: string, cursor?: unknown): string {
+  const params = notificationParams(tab, cursor);
+  return '/notifications' + (params.size ? `?${params}` : '');
+}
