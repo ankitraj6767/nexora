@@ -218,6 +218,8 @@ export async function MessageBubble({
           ) : null}
 
           <MessageReactions
+            key={viewerId + ':' + message.id}
+            viewerId={viewerId}
             conversationId={message.conversationId}
             messageId={message.id}
             count={message.reactionCount}

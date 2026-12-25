@@ -9,6 +9,7 @@ import type {
   GroupCreated,
   MessageSent,
   MessageView,
+  ReactionState,
 } from '@/lib/types';
 import type { ActionResult } from '../actions';
 import { messageDraftScope } from './new/message-draft-scope';
@@ -891,36 +892,62 @@ export async function declineMessageRequest(requestId: string): Promise<ActionRe
   }
 }
 
-/**
- * Reacts to a message, or changes the reaction. `PUT` is idempotent server-side, so a retry cannot double
- * count. The server applies the conversation's membership gate — a non-member gets 404.
- */
+/** A target-bound exact reaction receipt; the API remains the authority on configured keys and access. */
+async function changeMessageReaction(
+  conversationId: string,
+  messageId: string,
+  expectedViewerId: string,
+  reaction: string | null,
+): Promise<ActionResult & { count?: number; own?: string | null }> {
+  if (
+    !isMessageUuid(conversationId) ||
+    !isMessageUuid(messageId) ||
+    (reaction !== null && (typeof reaction !== 'string' || !/^[A-Z_]{1,24}$/.test(reaction)))
+  )
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  if (scopeError) return scopeError;
+  try {
+    const result = await api<ReactionState>(`/api/v1/reactions/MESSAGE/${messageId}`, {
+      method: reaction === null ? 'DELETE' : 'PUT',
+      ...(reaction === null ? {} : { body: { reactionType: reaction } }),
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    if (
+      !result ||
+      !Number.isSafeInteger(result.total) ||
+      result.total < 0 ||
+      !result.breakdown ||
+      typeof result.breakdown !== 'object' ||
+      Array.isArray(result.breakdown) ||
+      Object.values(result.breakdown).some((n) => !Number.isSafeInteger(n) || n <= 0) ||
+      Object.values(result.breakdown).reduce((sum, n) => sum + n, 0) !== result.total ||
+      (result.ownReaction ?? null) !== reaction ||
+      (reaction !== null &&
+        (!Number.isSafeInteger(result.breakdown[reaction]) ||
+          (result.breakdown[reaction] ?? 0) < 1))
+    )
+      return MESSAGE_WRITE_UNCONFIRMED;
+    return { ok: true, count: result.total, own: reaction };
+  } catch (error) {
+    return messageWriteFailure(error, 'We could not confirm that reaction.');
+  }
+}
 export async function reactToMessage(
   conversationId: string,
   messageId: string,
   reactionType: string,
-): Promise<ActionResult> {
-  try {
-    await api<unknown>(`/api/v1/reactions/MESSAGE/${messageId}`, {
-      method: 'PUT',
-      body: { reactionType },
-    });
-    refresh(conversationId);
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'That reaction did not register.');
-  }
+  expectedViewerId: string,
+): Promise<ActionResult & { count?: number; own?: string | null }> {
+  if (typeof reactionType !== 'string') return { ok: false, code: 'VALIDATION_FAILED' };
+  return changeMessageReaction(conversationId, messageId, expectedViewerId, reactionType);
 }
-
 export async function unreactToMessage(
   conversationId: string,
   messageId: string,
-): Promise<ActionResult> {
-  try {
-    await api<unknown>(`/api/v1/reactions/MESSAGE/${messageId}`, { method: 'DELETE' });
-    refresh(conversationId);
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'That reaction could not be removed.');
-  }
+  expectedViewerId: string,
+): Promise<ActionResult & { count?: number; own?: string | null }> {
+  return changeMessageReaction(conversationId, messageId, expectedViewerId, null);
 }
