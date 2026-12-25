@@ -1,56 +1,75 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { acceptInvite, declineInvite } from '../community-actions';
 
-/**
- * Accept / decline one community invitation.
- *
- * <h2>Declining is permanent, and for everybody</h2>
- * Worth a confirmation and worth spelling out. The uniqueness key on an invitation is (community, invitee) and
- * does **not** include the inviter — so once somebody declines, no member of that community can invite them again.
- * That is the anti-nag rule, and it is stronger than people expect from the word "decline": this is not "not now".
- *
- * The inviter is not told either way, which is also stated. A declined notification is a prompt to try again by
- * another route, and it puts a rejection in front of somebody who may respond to it.
- *
- * On accept the row is navigated away from rather than relabelled, because accepting means joining and the useful
- * next screen is the community itself. The same `revalidatePath`-unmounts-the-row constraint applies here as on
- * the message-request queue, so an in-place confirmation could not survive anyway.
- */
+/** Confirmed own decision; declining is permanent and silent. Unknown outcomes can only be reviewed. */
 export function InviteActions({
   inviteId,
   communitySlug,
+  viewerId,
 }: {
   inviteId: string;
   communitySlug: string;
+  viewerId: string;
 }) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
-
-  if (confirming) {
+  const lock = useRef(false);
+  function decide(accept: boolean) {
+    if (lock.current || unconfirmed) return;
+    lock.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = accept
+          ? await acceptInvite(inviteId, viewerId)
+          : await declineInvite(inviteId, viewerId);
+        if (result.ok) {
+          if (accept) {
+            const href = /^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$/.test(communitySlug)
+              ? `/c/${communitySlug}`
+              : '/communities';
+            window.location.assign(href);
+          } else window.location.replace('/communities/invites');
+        } else if (
+          result.code === 'COMMUNITY_DECISION_UNCONFIRMED' ||
+          result.code?.startsWith('COMMUNITY_SCOPE_')
+        ) {
+          setUnconfirmed(true);
+        } else {
+          setError(
+            result.error ??
+              t(accept ? 'communities.invites.acceptError' : 'communities.actionFailed'),
+          );
+          lock.current = false;
+        }
+      } catch {
+        setUnconfirmed(true);
+      }
+    });
+  }
+  if (unconfirmed)
+    return (
+      <div role="alert" className="space-y-4 rounded-md border border-border p-8 text-xs text-text">
+        <p>{t('communities.invites.decisionUnconfirmed')}</p>
+        <a href="/communities/invites" className="nx-btn-secondary">
+          {t('communities.invites.reviewInvitations')}
+        </a>
+      </div>
+    );
+  if (confirming)
     return (
       <div className="space-y-8 rounded-md border border-danger p-12">
         <p className="text-2xs text-text">{t('communities.invites.declineConfirm')}</p>
         <div className="flex flex-wrap items-center gap-8">
           <button
             type="button"
-            onClick={() => {
-              setError(null);
-              startTransition(async () => {
-                const result = await declineInvite(inviteId);
-                if (result.ok) {
-                  router.refresh();
-                } else {
-                  setError(result.error ?? t('communities.actionFailed'));
-                }
-              });
-            }}
+            onClick={() => decide(false)}
             disabled={isPending}
             className="nx-btn-danger px-12 text-xs"
           >
@@ -72,25 +91,11 @@ export function InviteActions({
         ) : null}
       </div>
     );
-  }
-
   return (
     <div className="flex flex-wrap items-center gap-8">
       <button
         type="button"
-        onClick={() => {
-          setError(null);
-          startTransition(async () => {
-            const result = await acceptInvite(inviteId);
-            if (result.ok) {
-              router.push(`/c/${communitySlug}`);
-            } else {
-              // Includes a ban applied since the invitation was sent, and the community having closed. Both are
-              // re-checked at accept time rather than only when the invitation was created.
-              setError(result.error ?? t('communities.invites.acceptError'));
-            }
-          });
-        }}
+        onClick={() => decide(true)}
         disabled={isPending}
         className="nx-btn-primary px-12 text-xs"
       >
@@ -105,7 +110,7 @@ export function InviteActions({
         {t('communities.invites.decline')}
       </button>
       {error ? (
-        <p role="alert" className="text-xs text-danger">
+        <p role="alert" className="w-full text-xs text-danger">
           {error}
         </p>
       ) : null}

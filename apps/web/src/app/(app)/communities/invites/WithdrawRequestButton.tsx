@@ -1,42 +1,58 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { withdrawJoinRequest } from '../community-actions';
 
-/**
- * Withdraws the caller's own pending join request.
- *
- * Not confirmed, and that is the right call here: withdrawing is reversible — a denial is not a permanent bar and
- * neither is a withdrawal, so the person can ask again. Friction on a reversible action the user initiated is
- * friction for nothing.
- *
- * This is also the only place the control can live. `CommunityView.viewerRequestPending` reports *that* a request
- * exists but carries no request id, and the id is what the withdraw endpoint takes — so the community page can
- * show "waiting" and cannot offer this, while this list has the id for every row.
- */
-export function WithdrawRequestButton({ requestId }: { requestId: string }) {
+/** An explicit, reversible own withdrawal. Unknown/terminal decisions reconcile the current tray without replay. */
+export function WithdrawRequestButton({
+  requestId,
+  viewerId,
+}: {
+  requestId: string;
+  viewerId: string;
+}) {
   const t = useT();
   const [error, setError] = useState<string | null>(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
-
+  const lock = useRef(false);
+  function withdraw() {
+    if (lock.current || unconfirmed) return;
+    lock.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = await withdrawJoinRequest(requestId, viewerId);
+        if (result.ok) window.location.replace('/communities/invites');
+        else if (
+          result.code === 'COMMUNITY_DECISION_UNCONFIRMED' ||
+          result.code?.startsWith('COMMUNITY_SCOPE_')
+        )
+          setUnconfirmed(true);
+        else {
+          setError(result.error ?? t('communities.actionFailed'));
+          lock.current = false;
+        }
+      } catch {
+        setUnconfirmed(true);
+      }
+    });
+  }
+  if (unconfirmed)
+    return (
+      <div role="alert" className="min-w-0 max-w-full space-y-4 text-xs text-text">
+        <p>{t('communities.invites.decisionUnconfirmed')}</p>
+        <a href="/communities/invites" className="nx-btn-secondary">
+          {t('communities.invites.reviewInvitations')}
+        </a>
+      </div>
+    );
   return (
-    <div className="shrink-0 text-end">
+    <div className="min-w-0 text-end">
       <button
         type="button"
-        onClick={() => {
-          setError(null);
-          startTransition(async () => {
-            const result = await withdrawJoinRequest(requestId);
-            if (result.ok) {
-              router.refresh();
-            } else {
-              setError(result.error ?? t('communities.actionFailed'));
-            }
-          });
-        }}
+        onClick={withdraw}
         disabled={isPending}
         className="nx-btn-ghost px-12 text-xs"
       >

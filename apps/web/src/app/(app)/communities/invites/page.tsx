@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
-import type { CommunityInviteView, JoinRequestView } from '@/lib/types';
+import type { CommunityInviteView, JoinRequestView, ProfileView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { visibilityExplanation, visibilityLabel } from '@/lib/communities';
 import { getT } from '@/i18n/server';
@@ -31,12 +31,20 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 export default async function CommunityInvitesPage() {
   const t = await getT();
-  const [invites, requests] = await Promise.all([
+  const [invites, requests, me] = await Promise.all([
     api<CommunityInviteView[]>('/api/v1/communities/invites?limit=50'),
     // The caller's own pending join requests, across every community. Allowed to fail alone — it is the second
     // list on the page and its absence should not cost the first.
     api<JoinRequestView[]>('/api/v1/communities/join-requests/mine?limit=50').catch(() => null),
+    api<ProfileView>('/api/v1/users/me', { expectedStatus: 200, rejectRedirect: true }).catch(
+      () => null,
+    ),
   ]);
+  const viewerId =
+    typeof me?.userId === 'string' &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(me.userId)
+      ? me.userId
+      : null;
 
   return (
     <div className="space-y-24">
@@ -51,6 +59,14 @@ export default async function CommunityInvitesPage() {
         <h1 className="text-xl font-bold text-text">{t('communities.invites.title')}</h1>
       </div>
 
+      {!viewerId ? (
+        <p role="alert" className="nx-card p-12 text-xs text-danger">
+          {t('common.genericError')}{' '}
+          <a href="/communities/invites" className="nx-focusable underline">
+            {t('communities.invites.reviewInvitations')}
+          </a>
+        </p>
+      ) : null}
       {/* ------------------------------------------------------------- invitations */}
 
       <section aria-labelledby="invites-heading" className="space-y-8">
@@ -110,7 +126,14 @@ export default async function CommunityInvitesPage() {
                 </div>
 
                 <div className="ps-52">
-                  <InviteActions inviteId={invite.id} communitySlug={invite.communitySlug} />
+                  {viewerId ? (
+                    <InviteActions
+                      key={viewerId + ':' + invite.id}
+                      viewerId={viewerId}
+                      inviteId={invite.id}
+                      communitySlug={invite.communitySlug}
+                    />
+                  ) : null}
                 </div>
               </li>
             ))}
@@ -137,7 +160,10 @@ export default async function CommunityInvitesPage() {
           <>
             <ul className="nx-card divide-y divide-border">
               {requests.map((request) => (
-                <li key={request.id} className="flex items-center gap-12 p-12">
+                <li
+                  key={request.id}
+                  className="flex flex-col items-stretch gap-12 p-12 sm:flex-row sm:items-center"
+                >
                   <div className="min-w-0 flex-1">
                     {/*
                       `JoinRequestView` carries the community *id* and no name, so there is nothing to render but
@@ -164,7 +190,13 @@ export default async function CommunityInvitesPage() {
                     ) : null}
                   </div>
 
-                  <WithdrawRequestButton requestId={request.id} />
+                  {viewerId ? (
+                    <WithdrawRequestButton
+                      key={viewerId + ':' + request.id}
+                      viewerId={viewerId}
+                      requestId={request.id}
+                    />
+                  ) : null}
                 </li>
               ))}
             </ul>

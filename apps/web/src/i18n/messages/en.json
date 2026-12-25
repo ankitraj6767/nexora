@@ -2599,7 +2599,9 @@
       "sendingInvite": "Sending invitation…",
       "inviteSent": "Invitation sent",
       "inviteUnconfirmed": "We could not confirm that invitation. Do not send it again until you know whether it was sent.",
-      "inviteAccountChanged": "Your signed-in account changed. Reopen this community with the current account."
+      "inviteAccountChanged": "Your signed-in account changed. Reopen this community with the current account.",
+      "decisionUnconfirmed": "We could not confirm this change. Review your invitations and requests before trying again.",
+      "reviewInvitations": "Review invitations and requests"
     },
     "membership": {
       "joinError": "We could not join that community.",

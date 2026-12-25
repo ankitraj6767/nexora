@@ -103,13 +103,23 @@ export async function leaveCommunity(communityId: string, slug: string): Promise
 }
 
 /** Withdraws the caller's own pending join request. Keyed by request id, not community id. */
-export async function withdrawJoinRequest(requestId: string, slug?: string): Promise<ActionResult> {
+export async function withdrawJoinRequest(
+  requestId: string,
+  expectedViewerId: string,
+): Promise<ActionResult> {
+  if (!communityUuid(requestId)) return { ok: false, code: 'VALIDATION_FAILED' };
+  const scope = await communityViewer(expectedViewerId);
+  if (scope) return scope;
   try {
-    await api<void>(`/api/v1/communities/join-requests/${requestId}`, { method: 'DELETE' });
-    refresh(slug);
+    await api<void>(`/api/v1/communities/join-requests/${requestId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not withdraw that request.');
+    return communityDecisionFailure(error, 'We could not withdraw that request.');
   }
 }
 
@@ -551,14 +561,33 @@ export async function inviteToCommunity(
   }
 }
 
-export async function acceptInvite(inviteId: string): Promise<ActionResult> {
+const DECISION_UNCONFIRMED = { ok: false, code: 'COMMUNITY_DECISION_UNCONFIRMED' } as const;
+function communityDecisionFailure(error: unknown, fallback: string): ActionResult {
+  return error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+    ? failure(error, fallback)
+    : DECISION_UNCONFIRMED;
+}
+export async function acceptInvite(
+  inviteId: string,
+  expectedViewerId: string,
+): Promise<ActionResult> {
+  if (!communityUuid(inviteId)) return { ok: false, code: 'VALIDATION_FAILED' };
+  const scope = await communityViewer(expectedViewerId);
+  if (scope) return scope;
   try {
-    await api<void>(`/api/v1/communities/invites/${inviteId}/accept`, { method: 'POST' });
-    revalidatePath('/communities');
-    revalidatePath('/communities/invites');
+    await api<void>(`/api/v1/communities/invites/${inviteId}/accept`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    // Client reads the actual authorized community in a fresh document. Avoid a competing streamed refresh.
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not accept that invitation.');
+    return communityDecisionFailure(error, 'We could not accept that invitation.');
   }
 }
 
@@ -568,14 +597,23 @@ export async function acceptInvite(inviteId: string): Promise<ActionResult> {
  * Silent to the inviter, and permanent for that community from anybody. Worth stating in the confirmation copy
  * for the same reason a declined message request is: this is not a "not now".
  */
-export async function declineInvite(inviteId: string): Promise<ActionResult> {
+export async function declineInvite(
+  inviteId: string,
+  expectedViewerId: string,
+): Promise<ActionResult> {
+  if (!communityUuid(inviteId)) return { ok: false, code: 'VALIDATION_FAILED' };
+  const scope = await communityViewer(expectedViewerId);
+  if (scope) return scope;
   try {
-    await api<void>(`/api/v1/communities/invites/${inviteId}/decline`, { method: 'POST' });
-    revalidatePath('/communities');
-    revalidatePath('/communities/invites');
+    await api<void>(`/api/v1/communities/invites/${inviteId}/decline`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not decline that invitation.');
+    return communityDecisionFailure(error, 'We could not decline that invitation.');
   }
 }
 
