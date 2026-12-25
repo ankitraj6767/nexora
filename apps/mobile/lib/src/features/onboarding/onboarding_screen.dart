@@ -99,18 +99,22 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     );
   }
 
-  void _finish() {
+  Future<void> _finish() async {
     if (_finished) return;
     _finished = true;
     NexoraScope.of(context).analytics.record('onboarding_completed', properties: _progress.completedProperties());
-    context.go('/feed');
+    await NexoraScope.of(context).session.dismissOnboarding();
+    if (mounted) context.go('/feed');
   }
 
   /// "Skip for now" on the welcome step: out of onboarding without walking every step, as the web offers.
   /// Not `onboarding_completed` — nothing was completed.
-  void _leave() {
+  Future<void> _leave() async {
+    if (_finished) return;
+    _finished = true;
     _record('onboarding_step_skipped');
-    context.go('/feed');
+    await NexoraScope.of(context).session.dismissOnboarding();
+    if (mounted) context.go('/feed');
   }
 
   Widget _stepFor(OnboardingStep step) {

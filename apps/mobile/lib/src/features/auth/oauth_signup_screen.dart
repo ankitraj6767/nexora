@@ -100,7 +100,7 @@ class _OAuthSignupScreenState extends State<OAuthSignupScreen> {
       // The provider is not carried into this screen, so the method is left out rather than guessed.
       services.analytics.record('registration_completed');
       // The router swaps to the signed-in shell, as after email verification.
-      await services.session.adoptSession(tokens);
+      await services.session.adoptSession(tokens, newRegistration: true);
     } on ApiException catch (e) {
       setState(() {
         _handleError = e.fieldMessage('handle');

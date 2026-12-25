@@ -242,7 +242,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       );
       services.analytics.record('registration_completed', properties: {'method': 'phone'});
       // The same hand-off as email verification: the router swaps to the signed-in shell.
-      await services.session.adoptSession(tokens);
+      await services.session.adoptSession(tokens, newRegistration: true);
     });
   }
 

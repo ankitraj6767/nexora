@@ -27,6 +27,8 @@ class LocalStore {
   final FlutterSecureStorage _storage;
 
   static const _profileKey = 'nx_cached_profile';
+  static const _pendingOnboardingKey = 'nx_pending_onboarding_owner';
+  Future<void> _onboardingQueue = Future.value();
   static const _themeModeKey = 'nx_theme_mode';
   static const _localeKey = 'nx_locale';
   static const _reduceMotionKey = 'nx_reduce_motion';
@@ -48,6 +50,28 @@ class LocalStore {
 
   Future<void> writeProfile(Map<String, dynamic> json) =>
       _storage.write(key: _profileKey, value: jsonEncode(json));
+
+  /// Only a registration's own viewer may resume an interrupted local onboarding.
+  Future<String?> readPendingOnboarding() async {
+    await _onboardingQueue;
+    return _read(_pendingOnboardingKey);
+  }
+
+  Future<void> writePendingOnboarding(String owner) => _serialOnboarding(
+    () => _storage.write(key: _pendingOnboardingKey, value: owner),
+  );
+
+  Future<void> clearPendingOnboarding([String? owner]) => _serialOnboarding(() async {
+    if (owner == null || await _storage.read(key: _pendingOnboardingKey) == owner) {
+      await _storage.delete(key: _pendingOnboardingKey);
+    }
+  });
+
+  Future<void> _serialOnboarding(Future<void> Function() operation) {
+    final next = _onboardingQueue.then((_) => operation());
+    _onboardingQueue = next.catchError((Object _) {});
+    return next;
+  }
 
   // ------------------------------------------------------------ appearance
 
@@ -382,7 +406,7 @@ class LocalStore {
   /// search history — is content and goes.
   Future<void> clearSessionScoped() async {
     unawaited(removeLegacyFeedSnapshots());
-    await Future.wait([clearCachedProfiles(), clearCachedPrivatePages()]);
+    await Future.wait([clearCachedProfiles(), clearCachedPrivatePages(), clearPendingOnboarding().catchError((Object _) {})]);
     await _storage.delete(key: _profileKey);
     await _storage.delete(key: _queueKey);
     await _storage.delete(key: _draftKey);

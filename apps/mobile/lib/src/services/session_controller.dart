@@ -33,6 +33,8 @@ enum AuthStatus {
 /// state — the session — and a notifier the root widget rebuilds on is the smallest thing that works.
 /// It also owns the `onAuthLost` wiring, so a failed refresh deep inside any request drops the whole
 /// app to sign-in exactly once.
+enum _OnboardingEntry { none, registration, restoration, returningLogin }
+
 class SessionController extends ChangeNotifier {
   // Fields are private but the constructor parameters are public, so an initializing formal cannot
   // be used here without exposing the private names as parameter names.
@@ -56,9 +58,24 @@ class SessionController extends ChangeNotifier {
   bool _validated = false;
   int? _profileScopeGeneration;
   bool _mayRestoreProfile = true;
+  _OnboardingEntry _onboardingEntry = _OnboardingEntry.none;
+  String? _pendingOnboardingOwner;
 
   AuthStatus get status => _status;
   Profile? get me => _me;
+  bool get needsOnboarding => _pendingOnboardingOwner != null &&
+      _pendingOnboardingOwner == profileCacheOwner;
+
+  Future<void> dismissOnboarding() async {
+    final owner = _pendingOnboardingOwner;
+    _pendingOnboardingOwner = null;
+    if (owner == null) return;
+    try {
+      await _store.clearPendingOnboarding(owner);
+    } catch (_) {
+      // Storage failure must not prevent the viewer from using the app.
+    }
+  }
 
   /// Only the identity attached to this live session can own a profile cache.
   /// A newly adopted token pair has no known viewer until /users/me answers.
@@ -85,6 +102,7 @@ class SessionController extends ChangeNotifier {
   /// not, which made launching offline a silent sign-out — and because tokens were cleared, it was
   /// unrecoverable: reconnecting did not bring the session back, the user had to type a password.
   Future<void> bootstrap() async {
+    _onboardingEntry = _OnboardingEntry.restoration;
     final restoring = _api.restore();
     final generation = _api.sessionGeneration;
     await restoring;
@@ -97,7 +115,9 @@ class SessionController extends ChangeNotifier {
   }
 
   /// Adopts a fresh token pair (from sign-in, MFA completion or verification) and loads the profile.
-  Future<void> adoptSession(TokenPair tokens) async {
+  Future<void> adoptSession(TokenPair tokens, {bool newRegistration = false}) async {
+    _pendingOnboardingOwner = null;
+    _onboardingEntry = newRegistration ? _OnboardingEntry.registration : _OnboardingEntry.returningLogin;
     // A successful authentication can identify a different account. Its
     // fresh credentials cannot inherit the previous account's cached identity.
     _mayRestoreProfile = false;
@@ -174,6 +194,8 @@ class SessionController extends ChangeNotifier {
       await _cache(profile);
       if (generation != _api.sessionGeneration) return;
       _mayRestoreProfile = true;
+      await _prepareOnboarding(profile, generation);
+      if (generation != _api.sessionGeneration) return;
       _set(AuthStatus.signedIn, profile, validated: true);
     } on ApiException catch (e) {
       // Old requests must not sign out a replacement account, or render the
@@ -188,7 +210,10 @@ class SessionController extends ChangeNotifier {
         if (generation != _api.sessionGeneration) return;
         if (cached != null) {
           try {
-            _set(AuthStatus.signedIn, Profile.fromJson(cached), validated: false);
+            final profile = Profile.fromJson(cached);
+            await _prepareOnboarding(profile, generation);
+            if (generation != _api.sessionGeneration) return;
+            _set(AuthStatus.signedIn, profile, validated: false);
             return;
           } catch (_) {
             // A cached document this build can no longer parse. Fall through to `unreachable`.
@@ -206,6 +231,28 @@ class SessionController extends ChangeNotifier {
       // network fault, because the server did answer.
       await _forget();
     }
+  }
+
+  Future<void> _prepareOnboarding(Profile profile, int generation) async {
+    final intent = _onboardingEntry;
+    if (intent == _OnboardingEntry.none) return;
+    String? pending;
+    try {
+      if (intent == _OnboardingEntry.registration) {
+        pending = profile.userId;
+        await _store.writePendingOnboarding(pending);
+      } else if (intent == _OnboardingEntry.restoration) {
+        final owner = await _store.readPendingOnboarding();
+        if (owner == profile.userId) pending = owner;
+      } else {
+        await _store.clearPendingOnboarding(profile.userId);
+      }
+    } catch (_) {
+      // A registration can still onboard in this session if storage is unavailable.
+    }
+    if (generation != _api.sessionGeneration || intent != _onboardingEntry) return;
+    _pendingOnboardingOwner = pending;
+    _onboardingEntry = _OnboardingEntry.none;
   }
 
   Future<void> _forget() async {
@@ -232,12 +279,18 @@ class SessionController extends ChangeNotifier {
     _validated = false;
     _profileScopeGeneration = null;
     _status = AuthStatus.signedOut;
+    _pendingOnboardingOwner = null;
+    _onboardingEntry = _OnboardingEntry.none;
     notifyListeners();
     _store.clearSessionScoped();
   }
 
   void _set(AuthStatus status, Profile? me, {required bool validated}) {
     _status = status;
+    if (status == AuthStatus.signedOut) {
+      _pendingOnboardingOwner = null;
+      _onboardingEntry = _OnboardingEntry.none;
+    }
     _me = me;
     _validated = validated;
     _profileScopeGeneration = me == null ? null : _api.sessionGeneration;

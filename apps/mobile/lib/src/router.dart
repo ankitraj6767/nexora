@@ -140,7 +140,7 @@ GoRouter buildRouter(Services services) {
           return isAuthRoute || isJoin || isRecover ? null : '/welcome';
         case AuthStatus.signedIn:
           if (isAuthRoute || location == '/splash' || location == '/unreachable') {
-            return '/feed';
+            return services.session.needsOnboarding ? '/onboarding' : '/feed';
           }
           return null;
       }
