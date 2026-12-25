@@ -150,7 +150,9 @@ The deploy role (not created by this Terraform — one per account, created once
 ### Optional offline evidence check for synthetic staging
 
 `scripts/deploy/verify_staging_release_evidence.py` checks the completeness of an operator's private
-evidence pack for one exact `main` push. It does not fetch records, read credentials, deploy,
+evidence pack for one exact `main` commit, with successful push-triggered CI and API contract runs.
+The Deploy run may be triggered by that push or dispatched manually on the same `main` commit.
+It does not fetch records, read credentials, deploy,
 validate the authenticity of supplied records, replace CI, or approve production. A skipped
 deployment or optional staging browser job is not completion evidence.
 

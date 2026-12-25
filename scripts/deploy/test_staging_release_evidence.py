@@ -78,6 +78,25 @@ class StagingEvidenceTests(unittest.TestCase):
         self.assertIsNone(validate(p, r, report_bytes(r), commit=COMMIT, staging_source=SOURCE, now=NOW))
         self.assertIsNone(r["achievedRpoSeconds"])
 
+    def test_manually_dispatched_deploy_requires_the_same_main_and_push_gates(self):
+        pack, report = fixture()
+        pack["deployRun"]["event"] = "workflow_dispatch"
+        raw = report_bytes(report)
+        self.assertIsNone(validate(pack, report, raw, commit=COMMIT, staging_source=SOURCE, now=NOW))
+        edits = (
+            ("wrong manual branch", lambda p: p["deployRun"].update(head_branch="feature")),
+            ("wrong manual commit", lambda p: p["deployRun"].update(head_sha="9" * 40)),
+            ("unexpected deploy event", lambda p: p["deployRun"].update(event="workflow_run")),
+            ("manual CI is not a push gate", lambda p: p["ciRun"].update(event="workflow_dispatch")),
+            ("manual contract is not a push gate", lambda p: p["apiContractRun"].update(event="workflow_dispatch")),
+        )
+        for label, mutate in edits:
+            with self.subTest(label=label):
+                bad = deepcopy(pack)
+                mutate(bad)
+                with self.assertRaisesRegex(InvalidEvidence, "run identity"):
+                    validate(bad, report, raw, commit=COMMIT, staging_source=SOURCE, now=NOW)
+
     def test_pending_skipped_failed_and_mismatched_release_evidence_fail_closed(self):
         p, r = fixture()
         edits = (

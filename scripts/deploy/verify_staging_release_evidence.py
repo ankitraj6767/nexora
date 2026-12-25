@@ -55,10 +55,10 @@ def success(entry):
     return entry.get("status") == "completed" and entry.get("conclusion") == "success"
 
 
-def run_metadata(value, path, commit):
+def run_metadata(value, path, commit, *, events=("push",)):
     require(type(value) is dict and type(value.get("repository")) is dict, "missing run metadata")
     require(value["repository"].get("full_name") == REPOSITORY and value.get("path") == path
-            and value.get("event") == "push" and value.get("head_branch") == "main"
+            and value.get("event") in events and value.get("head_branch") == "main"
             and value.get("head_sha") == commit and type(value.get("id")) is int and value["id"] > 0
             and type(value.get("run_attempt")) is int and value["run_attempt"] > 0,
             "run identity or expected commit does not match")
@@ -84,7 +84,10 @@ def validate(pack, report, report_bytes, *, commit, staging_source, now):
     ci = run_metadata(pack.get("ciRun"), ".github/workflows/ci.yml", commit)
     api = run_metadata(pack.get("apiContractRun"), ".github/workflows/api-contract-push.yml", commit)
     require(success(ci) and success(api), "CI or direct-push API contract is not successful")
-    deploy = run_metadata(pack.get("deployRun"), ".github/workflows/deploy.yml", commit)
+    # A release operator may manually dispatch Deploy after confirming the main-push gates.
+    # CI and the direct-push API contract above must still be successful push runs.
+    deploy = run_metadata(pack.get("deployRun"), ".github/workflows/deploy.yml", commit,
+                          events=("push", "workflow_dispatch"))
 
     # GitHub's job records do not always include run_attempt. Supply the exact attempt's
     # jobs response with its independently captured endpoint, never the /jobs?filter=all list.
