@@ -109,12 +109,16 @@ public class SecurityReviewService {
      */
     @Transactional
     public SignalView triage(NexoraPrincipal actor, UUID id, String outcome, String note) {
-        SecuritySignalStore.SignalRow row = signals.find(id)
+        // Read under the write lock so duplicate outcomes stay idempotent and the audit before-state
+        // belongs to the actual prior decision, not an earlier observation by another reviewer.
+        SecuritySignalStore.SignalRow row = signals.findForUpdate(id)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         if (outcome.equals(row.status())) {
             return toView(row);
         }
-        signals.triage(id, outcome, actor.userId(), note, clock.instant());
+        if (!signals.triage(id, outcome, actor.userId(), note, clock.instant())) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
         if (row.subjectUserId() != null) {
             risk.markStale(List.of(row.subjectUserId()));
         }

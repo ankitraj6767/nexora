@@ -151,6 +151,15 @@ public class SecuritySignalStore {
                         """, rowMapper(), id).stream().findFirst();
     }
 
+    /** Staff triage reads the current decision under the same row lock as the outcome update. */
+    public Optional<SignalRow> findForUpdate(UUID id) {
+        return jdbc.query("""
+                        SELECT id, signal_type, subject_type, subject_id, score, detector, detail, occurrences,
+                               status, triaged_by, triaged_at, triage_note, first_seen_at, last_seen_at
+                          FROM security_signal WHERE id = ? FOR UPDATE
+                        """, rowMapper(), id).stream().findFirst();
+    }
+
     /** Sets a triage outcome. Returns false when the row does not exist. */
     public boolean triage(UUID id, String status, UUID actorId, String note, Instant now) {
         return jdbc.update("""
