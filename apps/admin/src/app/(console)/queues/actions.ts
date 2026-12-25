@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
+import { describeFailure } from '@/lib/action-result';
 import type { ClaimedCase } from '@/lib/types';
 
 export interface ClaimState {
@@ -57,21 +58,38 @@ export async function claimNext(queueName: string): Promise<ClaimState> {
   redirect(`/cases/${claimed.detail.summary.caseId}?lock=${encodeURIComponent(claimed.lockToken)}`);
 }
 
+export interface ReleaseState {
+  error: string;
+  /** Refresh the case to establish whether this reviewer still holds it. */
+  checkClaim?: boolean;
+}
+
 /**
- * Releases a claim.
+ * Releases a claim without requiring the decision's lock token.
  *
- * Does not require the lock token, matching the server. Releasing is the safe direction — the worst
- * outcome is somebody else picking the case up — whereas requiring a token would leave a reviewer with
- * a stale page unable to put a case back, so it would sit locked until the reaper ran.
+ * Return to the queue only on a successful response. On a transport failure, the request may have
+ * reached the server, so a second release could affect a newly claimed case. Ask the reviewer to
+ * refresh the assignment instead. A definite refusal remains on the current screen with its reason.
  */
-export async function releaseCase(caseId: string): Promise<void> {
+export async function releaseCase(caseId: string): Promise<ReleaseState> {
   try {
     await api<void>(`/api/v1/moderation/cases/${encodeURIComponent(caseId)}/release`, {
       method: 'POST',
     });
-  } catch {
-    // Already released, already decided, or never held. None of those should keep a reviewer on a page
-    // they are trying to leave.
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status >= 500) {
+      return {
+        error:
+          'We could not confirm the claim was released. Reload this case to check its assignment before trying again.',
+        checkClaim: true,
+      };
+    }
+    if (error.code === 'CASE_NOT_ASSIGNED' || error.code === 'CASE_NOT_FOUND') {
+      return { error: error.message, checkClaim: true };
+    }
+    return {
+      error: describeFailure(error, 'moderation:case:release').error ?? error.message,
+    };
   }
   revalidatePath('/queues');
   redirect('/queues');

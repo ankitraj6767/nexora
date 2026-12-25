@@ -138,6 +138,50 @@ test.describe('case page: reported content', () => {
   });
 });
 
+test.describe('case page: release claim', () => {
+  test('the queue is reached after the claim is actually released', async ({ page }) => {
+    const { account: subject } = await createAccount('cscrs');
+    const { accessToken: reporterToken } = await createAccount('cscrr');
+    const caseId = await reportAccount(reporterToken, subject.userId);
+    const moderator = await staff('cscrm', 'MODERATOR');
+    claimFor(caseId, moderator);
+
+    await signIn(page, moderator);
+    await page.goto(`/cases/${caseId}`);
+    await page.getByRole('button', { name: 'Release claim' }).click();
+    await expect(page).toHaveURL(/\/queues$/);
+    expect(
+      sql(`SELECT status FROM moderation_case WHERE id = '${caseId}' AND assignee_id IS NULL`),
+    ).toBe('OPEN');
+  });
+
+  test('a stale assignment is explained on the case instead of silently navigating away', async ({
+    page,
+  }) => {
+    const { account: subject } = await createAccount('cscls');
+    const { accessToken: reporterToken } = await createAccount('csclr');
+    const caseId = await reportAccount(reporterToken, subject.userId);
+    const moderator = await staff('csclm', 'MODERATOR');
+    claimFor(caseId, moderator);
+
+    await signIn(page, moderator);
+    await page.goto(`/cases/${caseId}`);
+    const release = page.getByRole('button', { name: 'Release claim' });
+    await expect(release).toBeVisible();
+    // Another tab has released the claim since this page rendered.
+    sql(`UPDATE moderation_case SET assignee_id = NULL, locked_at = NULL,
+         lock_expires_at = NULL, lock_token = NULL, status = 'OPEN' WHERE id = '${caseId}'`);
+    await release.click();
+    await expect(
+      page.getByRole('alert').filter({ hasText: /isn't assigned to you/ }),
+    ).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/cases/${caseId}$`));
+    await expect(release).toBeDisabled();
+    await page.getByRole('button', { name: 'Reload case' }).click();
+    await expect(release).toHaveCount(0);
+  });
+});
+
 test.describe('case page: notes', () => {
   test('a moderator adds a note, sees it attributed, and is told notes are permanent', async ({
     page,
