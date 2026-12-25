@@ -27,10 +27,12 @@ test.describe('oauth', () => {
     const config = (await (await fetch(`${API_URL}/api/v1/meta/config`)).json()) as {
       capabilities?: { googleSignIn?: boolean; appleSignIn?: boolean };
     };
-    test.skip(
-      !config.capabilities?.googleSignIn || !config.capabilities.appleSignIn,
-      'Google and Apple are not configured on this API',
-    );
+    const configured = config.capabilities?.googleSignIn && config.capabilities.appleSignIn;
+    // Hosted CI starts the disposable OAuth mock; a missing capability is a failed gate.
+    if (process.env.CI === 'true') {
+      expect(configured, 'Both synthetic OAuth providers must be configured in CI').toBe(true);
+    }
+    test.skip(!configured, 'Google and Apple are not configured on this API');
   });
 
   test('sign up with Google, then sign in with it again', async ({ page, context }) => {

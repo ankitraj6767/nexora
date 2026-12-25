@@ -70,12 +70,22 @@ run() {
   printf '%-24s ' "$name"
   if "$@" >"$out" 2>&1; then
     local summary
-    summary="$(grep -E '^passed:' "$out" | tail -1)"
-    if [[ "${NEXORA_VERIFY_STATUS_ONLY:-0}" == 1 && ! "$summary" =~ ^passed:\ [0-9]+\ +failed:\ [0-9]+$ ]]; then
-      summary=''
+    # Schema/route inventory checks report an exit verdict, not assertion counts.
+    # Every smoke suite reports exactly one canonical counter line; a clean exit
+    # without evidence, a zero-test pass, or nonzero failures is not a pass.
+    if [[ "$name" == schema || "$name" == routes ]]; then
+      summary=ok
+    else
+      summary="$(grep -aE '^passed:' "$out" || true)"
+      if [[ ! "$summary" =~ ^passed:\ [1-9][0-9]*\ +failed:\ 0$ ]]; then
+        printf '%sFAIL%s  missing or invalid passing assertion summary; see %s\n' "$RED" "$RESET" "$out"
+        names+=("$name"); results+=(FAIL); counts+=("see $out")
+        overall=1
+        return
+      fi
     fi
-    printf '%sPASS%s  %s\n' "$GREEN" "$RESET" "${summary:-ok}"
-    names+=("$name"); results+=(PASS); counts+=("${summary:-ok}")
+    printf '%sPASS%s  %s\n' "$GREEN" "$RESET" "$summary"
+    names+=("$name"); results+=(PASS); counts+=("$summary")
   else
     printf '%sFAIL%s  see %s\n' "$RED" "$RESET" "$out"
     if [[ "${NEXORA_VERIFY_STATUS_ONLY:-0}" != 1 ]]; then
@@ -112,6 +122,8 @@ if curl -s -o /dev/null -m 3 "${NEXORA_MOCK_OAUTH_URL:-http://127.0.0.1:18091}/g
 else
   printf '%s! oauth%s     skipped: API not in provider mode (scripts/run-api-providers.sh).\n' \
       "$YELLOW" "$RESET"
+  # Hosted verification requires the synthetic OAuth provider, not a silently skipped suite.
+  if [[ "${NEXORA_REQUIRE_OAUTH:-0}" == 1 ]]; then overall=1; fi
 fi
 run privacy bash "$REPO_ROOT/scripts/smoke-privacy.sh" "$BASE" "$APP_LOG"
 run posts   bash "$REPO_ROOT/scripts/smoke-posts.sh"   "$BASE" "$APP_LOG"

@@ -566,6 +566,7 @@ else
 fi
 
 echo
+printf 'passed: %d   failed: %d\n' "$pass" "$fail"
 echo "  $pass passed, $fail failed"
 if [[ "$fail" -gt 0 ]]; then
   echo

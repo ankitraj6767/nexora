@@ -580,6 +580,7 @@ fi
 # ---------------------------------------------------------------- summary
 
 printf '\n'
+printf 'passed: %d   failed: %d\n' "$pass" "$fail"
 if (( fail == 0 )); then
   printf '\033[32m  %d passed, %d failed\033[0m\n\n' "$pass" "$fail"
 else

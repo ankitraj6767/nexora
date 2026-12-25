@@ -622,6 +622,7 @@ fi
 # ---------------------------------------------------------------- summary
 
 printf '\n'
+printf 'passed: %d   failed: %d\n' "$pass" "$fail"
 if (( fail == 0 )); then
   printf '\033[32m✓\033[0m %d assertions passed\n\n' "$pass"
   exit 0

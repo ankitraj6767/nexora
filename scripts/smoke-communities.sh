@@ -962,6 +962,7 @@ check "  with SLUG_TAKEN" SLUG_TAKEN "$(json error.code <<<"$(body)")" "$(body)"
 # --- summary ---------------------------------------------------------------
 
 echo
+printf 'passed: %d   failed: %d\n' "$pass" "$fail"
 echo "  $pass passed, $fail failed"
 if [[ "$fail" -gt 0 ]]; then
   echo

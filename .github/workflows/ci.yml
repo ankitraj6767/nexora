@@ -421,7 +421,7 @@ jobs:
         # migration fails this step, which is the check working.
         run: |
           cd backend/api
-          nohup java -jar "$NEXORA_VERIFY_API_JAR" > /tmp/boot.log 2>&1 &
+          nohup bash "$GITHUB_WORKSPACE/scripts/ci-start-oauth-api.sh" java -jar "$NEXORA_VERIFY_API_JAR" > /tmp/boot.log 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
@@ -473,6 +473,7 @@ jobs:
       - name: Run every verification suite
         env:
           NEXORA_VERIFY_STATUS_ONLY: '1'
+          NEXORA_REQUIRE_OAUTH: '1'
         run: bash scripts/verify-all.sh http://localhost:8080 /tmp/boot.log
 
       - name: No unexpected server errors
@@ -2033,7 +2034,7 @@ jobs:
             exit 1
           fi
           cd backend/api
-          nohup java -jar "$jar" > "$NEXORA_API_LOG" 2>&1 &
+          nohup bash "$GITHUB_WORKSPACE/scripts/ci-start-oauth-api.sh" java -jar "$jar" > "$NEXORA_API_LOG" 2>&1 &
           echo "waiting for the API to become healthy"
           for i in $(seq 1 90); do
             code="$(curl -s -o /dev/null -w '%{http_code}' -m 3 \
