@@ -20,6 +20,7 @@ import com.nexora.reactions.api.ReactionTarget;
 import com.nexora.reactions.api.ViewerReactions;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -69,6 +70,7 @@ public class ConversationProjector {
     private final MediaAccess media;
     private final ViewerReactions reactions;
     private final PrivacyDecisionService privacy;
+    private final Clock clock;
 
     /** Ordered attachments for a page of messages, one query per page. */
     private final com.nexora.messaging.infrastructure.MessageAttachmentStore attachments;
@@ -88,6 +90,19 @@ public class ConversationProjector {
                                  com.nexora.messaging.infrastructure.MessageAttachmentStore attachments,
                                  com.nexora.socialgraph.api.SocialGraph socialGraph,
                                  HiddenMessageStore hidden) {
+        this(conversations, participants, messages, requests, receipts, accounts, media, reactions,
+                privacy, attachments, socialGraph, hidden, Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConversationProjector(ConversationRepository conversations, ParticipantRepository participants,
+                                 MessageRepository messages, MessageRequestRepository requests,
+                                 ReceiptStore receipts, AccountDirectory accounts, MediaAccess media,
+                                 ViewerReactions reactions, PrivacyDecisionService privacy,
+                                 com.nexora.messaging.infrastructure.MessageAttachmentStore attachments,
+                                 com.nexora.socialgraph.api.SocialGraph socialGraph, HiddenMessageStore hidden,
+                                 Clock clock) {
+        this.clock = clock;
         this.socialGraph = socialGraph;
         this.attachments = attachments;
         this.conversations = conversations;
@@ -240,6 +255,7 @@ public class ConversationProjector {
                 ? Set.of()
                 : socialGraph.blockedAmong(viewer.userId(), Set.copyOf(counterpartByConversation.values()));
 
+        Instant now = clock.instant();
         List<ConversationView> views = new ArrayList<>(conversationList.size());
         for (int i = 0; i < conversationList.size(); i++) {
             ConversationEntity conversation = conversationList.get(i);
@@ -284,6 +300,9 @@ public class ConversationProjector {
                             request.getState().name(),
                             true);
 
+            // A finite mute expires without a write; do not leave the client showing a muted badge.
+            Instant mutedUntil = self.getMutedUntil();
+            boolean muted = mutedUntil != null && mutedUntil.isAfter(now);
             views.add(new ConversationView(
                     conversation.getId(),
                     conversation.getType().name(),
@@ -292,8 +311,8 @@ public class ConversationProjector {
                     lastMessage,
                     Math.min(unread, ConversationView.UNREAD_CAP),
                     unread >= ConversationView.UNREAD_CAP,
-                    self.getMutedUntil() != null,
-                    self.getMutedUntil(),
+                    muted,
+                    muted ? mutedUntil : null,
                     self.getNotificationLevel().name(),
                     self.getRole().name(),
                     requestState,
