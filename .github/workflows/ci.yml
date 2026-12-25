@@ -82,11 +82,11 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # A second push to the same branch cancels the first. The end-to-end job takes
-  # minutes and boots a real application; queueing them serially wastes runner
-  # time on a result nobody will read.
+  # Finish the already-running exact commit. GitHub retains only the newest
+  # pending run by default, so rapid main pushes do not repeatedly cancel late
+  # end-to-end gates or start another simultaneous run for the same ref.
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   JAVA_VERSION: '21'
