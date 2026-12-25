@@ -10527,6 +10527,20 @@
         },
         "type": "object"
       },
+      "UnlinkRequest": {
+        "properties": {
+          "currentPassword": {
+            "maxLength": 256,
+            "minLength": 0,
+            "type": "string"
+          },
+          "expectedLinkedAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "UnreadCountResponse": {
         "properties": {
           "conversations": {
@@ -15330,7 +15344,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PasswordRequest"
+                "$ref": "#/components/schemas/UnlinkRequest"
               }
             }
           }

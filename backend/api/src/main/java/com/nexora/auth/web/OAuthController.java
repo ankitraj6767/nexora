@@ -135,9 +135,10 @@ public class OAuthController {
     @PostMapping("/{provider}/unlink")
     @RequiresPermission(value = Permission.USERS_CONTACT_CHANGE_OWN, audited = true)
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void unlink(@PathVariable String provider, @Valid @RequestBody(required = false) PasswordRequest request) {
+    public void unlink(@PathVariable String provider, @Valid @RequestBody(required = false) UnlinkRequest request) {
         oauth.unlink(CurrentPrincipal.require(), OAuthProvider.fromPath(provider),
-                request == null ? null : request.currentPassword());
+                request == null ? null : request.currentPassword(),
+                request == null ? null : request.expectedLinkedAt());
     }
 
     // ------------------------------------------------------------------ payloads
@@ -211,6 +212,13 @@ public class OAuthController {
         @Override
         public String toString() {
             return "PasswordRequest[withheld]";
+        }
+    }
+
+    public record UnlinkRequest(@Size(max = 256) String currentPassword, Instant expectedLinkedAt) {
+        @Override
+        public String toString() {
+            return "UnlinkRequest[withheld]";
         }
     }
 

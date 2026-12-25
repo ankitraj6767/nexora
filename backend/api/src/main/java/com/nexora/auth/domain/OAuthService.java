@@ -328,6 +328,9 @@ public class OAuthService {
         }
         OAuthProviders.VerifiedIdentity identity = verified.identity();
 
+        // The provider round-trip is finished. Serialize local sign-in-method changes with password/contact
+        // lifecycle writes, but never hold this row lock during external provider verification.
+        requireSecurityChangeLock(actor.userId());
         Optional<OAuthIdentityEntity> existing =
                 identities.findByProviderAndSubject(provider.name(), identity.subject());
         if (existing.isPresent()) {
@@ -343,7 +346,8 @@ public class OAuthService {
                     "A different " + provider.displayName() + " account is already connected. Disconnect it first.");
         }
 
-        Instant now = clock.instant();
+        // PostgreSQL persists microseconds; return precisely the version later read by the status endpoint.
+        Instant now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         OAuthIdentityEntity row = identities.save(new OAuthIdentityEntity(Uuid7.generate(), actor.userId(), provider,
                 identity.subject(), identity.email(), now));
         announce(actor, provider, true, now);
@@ -357,10 +361,21 @@ public class OAuthService {
      */
     @Transactional
     public void unlink(NexoraPrincipal actor, OAuthProvider provider, String currentPassword) {
+        unlink(actor, provider, currentPassword, null);
+    }
+
+    /** Optional version from the owner's connected-account status makes a stale unlink a definite conflict. */
+    @Transactional
+    public void unlink(NexoraPrincipal actor, OAuthProvider provider, String currentPassword, Instant expectedLinkedAt) {
+        requireSecurityChangeLock(actor.userId());
         Instant now = clock.instant();
         List<OAuthIdentityEntity> rows = identities.findByUserId(actor.userId());
         OAuthIdentityEntity row = rows.stream().filter(candidate -> candidate.getProvider() == provider)
-                .findFirst().orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+                .findFirst().orElseThrow(() -> expectedLinkedAt == null
+                        ? NexoraException.notFound(ErrorCode.NOT_FOUND) : connectedChanged());
+        if (expectedLinkedAt != null && !expectedLinkedAt.equals(row.getLinkedAt())) {
+            throw connectedChanged();
+        }
         if (!owner.hasPassword(actor.userId()) && rows.size() == 1) {
             throw new NexoraException(ErrorCode.CONFLICT, "This is the only way you sign in. Set a password first "
                     + "(use “Forgot password” on the sign-in page), then disconnect " + provider.displayName() + ".");
@@ -369,6 +384,18 @@ public class OAuthService {
         identities.delete(row);
         announce(actor, provider, false, now);
         log.info("{} disconnected from account {}", provider, actor.userId());
+    }
+
+    private void requireSecurityChangeLock(UUID userId) {
+        if (accounts.lockStateForSecurityChange(userId)
+                .filter(NexoraPrincipal.AccountState::canWrite).isEmpty()) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+    }
+
+    private static NexoraException connectedChanged() {
+        return new NexoraException(ErrorCode.CONFLICT,
+                "This connected account changed. Refresh your security settings before disconnecting it.");
     }
 
     private void announce(NexoraPrincipal actor, OAuthProvider provider, boolean connected, Instant now) {

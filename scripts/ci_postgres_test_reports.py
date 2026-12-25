@@ -17,6 +17,7 @@ REQUIRED = {
     "com.nexora.analytics.domain.FeedCompositionAndVideoMetricsDbTest": 2,
     "com.nexora.analytics.infrastructure.AnalyticsAccountExportDbTest": 1,
     "com.nexora.auth.domain.MfaProofLifecycleDbTest": 7,
+    "com.nexora.auth.domain.OAuthConnectedReceiptDbTest": 3,
     "com.nexora.auth.infrastructure.OtpAttemptBudgetDbTest": 5,
     "com.nexora.auth.infrastructure.RecoveryProofLifecycleDbTest": 5,
     "com.nexora.auth.infrastructure.SessionStepUpReceiptDbTest": 1,

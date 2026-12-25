@@ -10299,6 +10299,11 @@ export interface components {
         readonly TypingResponse: {
             readonly userIds?: readonly string[];
         };
+        readonly UnlinkRequest: {
+            readonly currentPassword?: string;
+            /** Format: date-time */
+            readonly expectedLinkedAt?: string;
+        };
         readonly UnreadCountResponse: {
             /** Format: int64 */
             readonly conversations?: number;
@@ -10922,6 +10927,7 @@ export type SchemaTriageRequest = components['schemas']['TriageRequest'];
 export type SchemaTrustOverrideRequest = components['schemas']['TrustOverrideRequest'];
 export type SchemaTypeCount = components['schemas']['TypeCount'];
 export type SchemaTypingResponse = components['schemas']['TypingResponse'];
+export type SchemaUnlinkRequest = components['schemas']['UnlinkRequest'];
 export type SchemaUnreadCountResponse = components['schemas']['UnreadCountResponse'];
 export type SchemaUnreadResponse = components['schemas']['UnreadResponse'];
 export type SchemaUnregisterRequest = components['schemas']['UnregisterRequest'];
@@ -13667,7 +13673,7 @@ export interface operations {
         };
         readonly requestBody?: {
             readonly content: {
-                readonly "application/json": components["schemas"]["PasswordRequest"];
+                readonly "application/json": components["schemas"]["UnlinkRequest"];
             };
         };
         readonly responses: {
