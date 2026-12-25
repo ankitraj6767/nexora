@@ -172,6 +172,7 @@ public class LinkReputationService implements LinkReputation {
         String domain = canonicalDomain(rawDomain);
         Verdict parsed = parseVerdict(verdict);
         requireFutureExpiry(expiresAt);
+        store.lockDomain(domain);
         if (store.findByDomain(domain).isPresent()) {
             throw new NexoraException(ErrorCode.CONFLICT, "That domain is already on the list. Edit the entry instead.");
         }
@@ -187,7 +188,7 @@ public class LinkReputationService implements LinkReputation {
     @Transactional
     public Entry update(NexoraPrincipal actor, UUID id, String verdict, String reason, Instant expiresAt,
                         boolean clearExpiry) {
-        LinkReputationStore.Row existing = store.find(id)
+        LinkReputationStore.Row existing = store.findForUpdate(id)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         String nextVerdict = verdict == null ? existing.verdict() : parseVerdict(verdict).name();
         Instant nextExpiry = clearExpiry ? null : expiresAt == null ? existing.expiresAt() : expiresAt;
@@ -195,7 +196,9 @@ public class LinkReputationService implements LinkReputation {
             requireFutureExpiry(expiresAt);
         }
         String nextReason = reason == null || reason.isBlank() ? existing.reason() : reason.strip();
-        store.update(id, nextVerdict, nextReason, nextExpiry, clock.instant());
+        if (!store.update(id, nextVerdict, nextReason, nextExpiry, clock.instant())) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
         audit.record(AuditRecorder.Entry.write(actor, "security.link-reputation.updated", "LINK_DOMAIN", id, null,
                 nextReason, stateOf(existing.domain(), existing.verdict(), existing.expiresAt()),
                 stateOf(existing.domain(), nextVerdict, nextExpiry)));
@@ -204,9 +207,11 @@ public class LinkReputationService implements LinkReputation {
 
     @Transactional
     public void delete(NexoraPrincipal actor, UUID id, String reason) {
-        LinkReputationStore.Row existing = store.find(id)
+        LinkReputationStore.Row existing = store.findForUpdate(id)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
-        store.delete(id);
+        if (!store.delete(id)) {
+            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
+        }
         audit.record(AuditRecorder.Entry.write(actor, "security.link-reputation.deleted", "LINK_DOMAIN", id, null,
                 reason, stateOf(existing.domain(), existing.verdict(), existing.expiresAt()), Map.of()));
     }

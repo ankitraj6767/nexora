@@ -2,7 +2,10 @@ package com.nexora.security.infrastructure;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -18,6 +21,8 @@ public class LinkReputationStore {
 
     private static final String COLUMNS =
             "id, domain, verdict, reason, created_by, created_at, updated_at, expires_at";
+
+    private static final int DOMAIN_LOCK_CLASS = 0x4E584C52; // NXLR
 
     private final JdbcTemplate jdbc;
 
@@ -42,6 +47,19 @@ public class LinkReputationStore {
     public Optional<Row> find(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM security_link_reputation WHERE id = ?", mapper(), id)
                 .stream().findFirst();
+    }
+
+    /** Serialize first writes even when the canonical domain has no row yet. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockDomain(String domain) {
+        jdbc.query("SELECT pg_advisory_xact_lock(?, hashtext(?))",
+                (ResultSetExtractor<Void>) rs -> null, DOMAIN_LOCK_CLASS, domain);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Row> findForUpdate(UUID id) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM security_link_reputation WHERE id = ? FOR UPDATE",
+                mapper(), id).stream().findFirst();
     }
 
     public Optional<Row> findByDomain(String domain) {
@@ -80,11 +98,11 @@ public class LinkReputationStore {
                 expiresAt == null ? null : Timestamp.from(expiresAt));
     }
 
-    public void update(UUID id, String verdict, String reason, Instant expiresAt, Instant now) {
-        jdbc.update("""
+    public boolean update(UUID id, String verdict, String reason, Instant expiresAt, Instant now) {
+        return jdbc.update("""
                 UPDATE security_link_reputation SET verdict = ?, reason = ?, expires_at = ?, updated_at = ?
                  WHERE id = ?
-                """, verdict, reason, expiresAt == null ? null : Timestamp.from(expiresAt), Timestamp.from(now), id);
+                """, verdict, reason, expiresAt == null ? null : Timestamp.from(expiresAt), Timestamp.from(now), id) == 1;
     }
 
     public boolean delete(UUID id) {
