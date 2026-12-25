@@ -5,29 +5,17 @@ import { absoluteTime, relativeTime } from '@/lib/format';
 import { getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
 import { RevokeOthersButton, SessionRowActions } from './SessionActions';
+import { getViewer } from '@/lib/viewer';
+import { currentPasskeyBinding, sessionBindingForId } from '../passkey-session';
+import {
+  readSessionViews,
+  readSigninViews,
+  type SessionView,
+  type SigninView,
+} from './session-receipts';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('security.sessions.title') };
-}
-
-interface SessionView {
-  sessionId: string;
-  platform?: string;
-  appVersion?: string;
-  approximateCity?: string;
-  createdAt: string;
-  lastSeenAt?: string;
-  current: boolean;
-  authMethods: string[];
-}
-
-interface SigninView {
-  at: string;
-  outcome: string;
-  platform?: string;
-  approximateCity?: string;
-  newDevice: boolean;
-  currentSession: boolean;
 }
 
 const PLATFORM: Record<string, MessageKey> = {
@@ -37,7 +25,7 @@ const PLATFORM: Record<string, MessageKey> = {
   admin: 'security.sessions.platform.admin',
 };
 
-function platformName(t: Translator, platform: string | undefined): string {
+function platformName(t: Translator, platform: string | null | undefined): string {
   if (!platform) {
     return t('security.sessions.platform.unknown');
   }
@@ -73,26 +61,39 @@ function outcomeLabel(t: Translator, outcome: string): string {
  * somebody hunting for an intruder who is not there, or reassures them about one who is.
  */
 export default async function SessionsPage() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer().catch(() => null)]);
+  const userId = viewer?.kind === 'signed-in' ? viewer.me.userId : undefined;
+  const binding = typeof userId === 'string' ? await currentPasskeyBinding(userId) : null;
   let sessions: SessionView[] | null = null;
   let signins: SigninView[] | null = null;
   let error: string | null = null;
 
   try {
+    if (!userId || !binding) throw new Error('Account view unavailable');
+    const exact = { expectedStatus: 200, noRetry: true, rejectRedirect: true } as const;
     [sessions, signins] = await Promise.all([
-      api<SessionView[]>('/api/v1/auth/sessions'),
-      api<SigninView[]>('/api/v1/auth/signins?limit=20').catch((caught: unknown) => {
-        // A temporary history outage must not hide independently authorized device controls.
-        // Nontransient errors, particularly authorization denials, still fail the whole view closed.
-        if (
-          caught instanceof ApiError &&
-          (caught.status === 429 || (caught.status >= 500 && caught.status < 600))
-        ) {
-          return null;
-        }
-        throw caught;
-      }),
+      api<unknown>('/api/v1/auth/sessions', { ...exact, boundedJsonBytes: 262144 }).then(
+        readSessionViews,
+      ),
+      api<unknown>('/api/v1/auth/signins?limit=20', { ...exact, boundedJsonBytes: 65536 })
+        .then(readSigninViews)
+        .catch((caught: unknown) => {
+          // A temporary history outage must not hide independently authorized device controls.
+          // Nontransient errors, particularly authorization denials, still fail the whole view closed.
+          if (
+            caught instanceof ApiError &&
+            (caught.status === 429 || (caught.status >= 500 && caught.status < 600))
+          ) {
+            return null;
+          }
+          throw caught;
+        }),
     ]);
+    const current = sessions?.find((session) => session.current);
+    if (!current || sessionBindingForId(userId, current.sessionId) !== binding) {
+      sessions = null;
+      signins = null;
+    }
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('security.sessions.loadError');
   }
@@ -112,7 +113,7 @@ export default async function SessionsPage() {
         <h1 className="mt-4 text-xl">{t('security.sessions.title')}</h1>
       </div>
 
-      {error || !sessions ? (
+      {error || !sessions || !userId || !binding ? (
         <div role="alert" className="nx-card p-24">
           <p className="text-sm text-text">{error ?? t('security.sessions.loadError')}</p>
           <Link href="/settings/security/sessions" className="nx-btn-secondary mt-16">
@@ -128,7 +129,12 @@ export default async function SessionsPage() {
               </h2>
               {/* Always mounted: after a revocation the list revalidates to zero others, and unmounting
                   here would discard the confirmation the moment it was earned. */}
-              <RevokeOthersButton count={others.length} />
+              <RevokeOthersButton
+                key={binding}
+                userId={userId}
+                binding={binding}
+                count={others.length}
+              />
             </div>
             <ul className="nx-card divide-y divide-border">
               {sessions.map((session) => (
@@ -160,7 +166,13 @@ export default async function SessionsPage() {
                       })}
                     </span>
                   </span>
-                  <SessionRowActions sessionId={session.sessionId} current={session.current} />
+                  <SessionRowActions
+                    key={binding + session.sessionId}
+                    userId={userId}
+                    binding={binding}
+                    sessionId={session.sessionId}
+                    current={session.current}
+                  />
                 </li>
               ))}
             </ul>

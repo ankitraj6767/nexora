@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { revokeSession } from './security-actions';
 
+vi.mock('./sessions/session-scope', () => ({
+  verifySessionSelection: vi.fn(() => Promise.resolve(true)),
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('@/lib/session', () => ({
@@ -26,7 +29,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('revalidates the device list only on the exact no-content receipt', async () => {
   fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
-  expect(await revokeSession(sessionId)).toEqual({ ok: true });
+  expect(await revokeSession('fixture-owner', 'fixture-binding', sessionId)).toEqual({ ok: true });
   expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining(`/api/v1/auth/sessions/${sessionId}`),
     expect.objectContaining({ method: 'DELETE', cache: 'no-store' }),
@@ -38,7 +41,11 @@ it.each([200, 202, 205, 206, 502])(
   'does not confirm status %s or repeat the write',
   async (status) => {
     fetchMock.mockResolvedValueOnce(new Response(status === 205 ? null : '{}', { status }));
-    expect(await revokeSession(sessionId)).toEqual({ ok: false, error: unconfirmed });
+    expect(await revokeSession('fixture-owner', 'fixture-binding', sessionId)).toEqual({
+      ok: false,
+      error: unconfirmed,
+      code: 'SESSION_REVOCATION_UNCONFIRMED',
+    });
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(revalidatePath).not.toHaveBeenCalled();
   },
@@ -48,7 +55,7 @@ it('preserves a known denial without refreshing or resending DELETE', async () =
   fetchMock.mockResolvedValueOnce(
     Response.json({ error: { code: 'UNAUTHORIZED', message: 'Sign in again.' } }, { status: 401 }),
   );
-  expect(await revokeSession(sessionId)).toEqual({
+  expect(await revokeSession('fixture-owner', 'fixture-binding', sessionId)).toEqual({
     ok: false,
     error: 'Sign in again.',
     code: 'UNAUTHORIZED',
@@ -59,7 +66,11 @@ it('preserves a known denial without refreshing or resending DELETE', async () =
 
 it('reports an uncertain transport result without a second DELETE', async () => {
   fetchMock.mockRejectedValueOnce(new TypeError('connection closed'));
-  expect(await revokeSession(sessionId)).toEqual({ ok: false, error: unconfirmed });
+  expect(await revokeSession('fixture-owner', 'fixture-binding', sessionId)).toEqual({
+    ok: false,
+    error: unconfirmed,
+    code: 'SESSION_REVOCATION_UNCONFIRMED',
+  });
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(revalidatePath).not.toHaveBeenCalled();
 });

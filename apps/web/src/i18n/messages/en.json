@@ -3483,6 +3483,8 @@
       "signOut": "Sign out",
       "signingOut": "Signing out…",
       "revokeError": "We could not sign out that device.",
+      "signedOutDevice": "Device signed out.",
+      "revokeUnconfirmed": "We couldn’t confirm sign-out. Reload the device list before trying again.",
       "revokeOthersError": "We could not sign out your other devices.",
       "signedOutOthers": {
         "one": "Signed out {count} other device.",

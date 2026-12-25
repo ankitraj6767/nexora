@@ -9,11 +9,12 @@ import en from '@/i18n/messages/en.json';
 import { createTranslator } from '@/i18n/translate';
 import { ApiError } from '@/lib/api';
 import { absoluteTime, relativeTime } from '@/lib/format';
+import { readSessionViews, readSigninViews } from './session-receipts';
 
 type Page = typeof import('./page').default;
 
 const device = {
-  sessionId: 'fixture-own-current-id',
+  sessionId: '0195cbb9-ec7a-7501-b234-2ed90fd4c212',
   platform: 'web',
   createdAt: '2026-11-01T00:00:00Z',
   current: true,
@@ -21,7 +22,7 @@ const device = {
 };
 const other = {
   ...device,
-  sessionId: 'fixture-own-other-id',
+  sessionId: '0195cbb9-ec7a-7501-b234-2ed90fd4c213',
   platform: 'android',
   current: false,
 };
@@ -54,6 +55,19 @@ const dependencies: Record<string, unknown> = {
   '@/lib/format': { absoluteTime, relativeTime },
   '@/i18n/server': { getT: () => Promise.resolve(createTranslator('en', en)) },
   './SessionActions': controls,
+  '@/lib/viewer': {
+    getViewer: () =>
+      Promise.resolve({
+        kind: 'signed-in',
+        me: { userId: '0195cbb9-ec7a-7501-b234-2ed90fd4c210' },
+      }),
+  },
+  '../passkey-session': {
+    currentPasskeyBinding: () => Promise.resolve('fixture-binding'),
+    sessionBindingForId: (_user: string, id: string) =>
+      id === device.sessionId ? 'fixture-binding' : null,
+  },
+  './session-receipts': { readSessionViews, readSigninViews },
 };
 
 const { outputText } = ts.transpileModule(
@@ -112,7 +126,7 @@ it.each([429, 500, 503, 504])(
     );
     expect(html).not.toContain(en.security.sessions.none);
     expect(html).not.toContain('fixture history response');
-    expect(read.mock.calls).toEqual([[sessionsPath], [historyPath]]);
+    expect(read.mock.calls.map((call) => call[0])).toEqual([sessionsPath, historyPath]);
   },
 );
 
@@ -156,4 +170,11 @@ it('still presents authorized records and exact existing action inputs', async (
   expect(html).toContain(device.sessionId);
   expect(html).toContain(other.sessionId);
   expect(html).not.toContain(historyUnavailable);
+});
+
+it('never renders revoke controls when the current marker does not match', async () => {
+  read.mockResolvedValueOnce([{ ...device, sessionId: other.sessionId }]).mockResolvedValueOnce([]);
+  const html = await render();
+  expect(html).not.toContain('fixture-bulk-revoke');
+  expect(html).not.toContain(other.sessionId);
 });

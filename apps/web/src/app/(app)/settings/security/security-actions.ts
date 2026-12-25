@@ -12,6 +12,7 @@ import { readTotpEnrolment, type TotpEnrolment } from './totp-receipt';
 import { verifyCurrentStepUpScope } from './step-up-actions';
 import { isConnected } from './security-read';
 import { readLinkAuthorization } from '@/lib/oauth-link-receipts';
+import { verifySessionSelection } from './sessions/session-scope';
 
 /**
  * Security settings, as Server Actions: password, second factors, passkeys, email, sessions.
@@ -434,20 +435,47 @@ export async function disconnect(
 const UNCONFIRMED_SESSION_REVOCATION =
   'Could not confirm sign-out. Reload the device list before trying again.';
 
-export async function revokeSession(sessionId: string): Promise<ActionResult> {
+export async function revokeSession(
+  userId: string,
+  binding: string,
+  sessionId: string,
+): Promise<ActionResult> {
+  const uncertain = {
+    ok: false,
+    code: 'SESSION_REVOCATION_UNCONFIRMED',
+    error: UNCONFIRMED_SESSION_REVOCATION,
+  } as const;
+  if (
+    typeof sessionId !== 'string' ||
+    !emailUuid.test(sessionId) ||
+    !(await verifySessionSelection(userId, binding, sessionId))
+  )
+    return { ok: false, code: 'SESSION_SELECTION_STALE' };
   try {
+    let complete = false;
     await api<void>(`/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       expectedStatus: 204,
       noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        complete = !headers.has('content-range');
+      },
     });
+    if (!complete) return uncertain;
     revalidatePath(`${PATH}/sessions`);
     return { ok: true };
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.code !== 'UNKNOWN'
+    ) {
       return { ok: false, error: error.message, code: error.code };
     }
-    return { ok: false, error: UNCONFIRMED_SESSION_REVOCATION };
+    return uncertain;
   }
 }
 
@@ -459,35 +487,75 @@ type RevokeOthersResult =
       code?: string;
     };
 
-export async function revokeOtherSessions(): Promise<RevokeOthersResult> {
+export async function revokeOtherSessions(
+  userId: string,
+  binding: string,
+): Promise<RevokeOthersResult> {
+  const uncertain = {
+    ok: false,
+    code: 'SESSION_REVOCATION_UNCONFIRMED',
+    error: UNCONFIRMED_SESSION_REVOCATION,
+  } as const;
+  if (!(await verifySessionSelection(userId, binding)))
+    return { ok: false, code: 'SESSION_SELECTION_STALE' };
   try {
+    let complete = false;
     const result = await api<{ sessionsEnded?: unknown } | null>(
       '/api/v1/auth/sessions/revoke-others',
-      { method: 'POST', expectedStatus: 200, noRetry: true },
+      {
+        method: 'POST',
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          complete =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
+      },
     );
     const count = result?.sessionsEnded;
     if (
+      !complete ||
       typeof count !== 'number' ||
       !Number.isInteger(count) ||
       count < 0 ||
       count > 2_147_483_647
-    ) {
-      return { ok: false, error: UNCONFIRMED_SESSION_REVOCATION };
-    }
+    )
+      return uncertain;
     revalidatePath(`${PATH}/sessions`);
     return { ok: true, sessionsEnded: count };
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.code !== 'UNKNOWN'
+    ) {
       return { ok: false, error: error.message, code: error.code };
     }
-    return { ok: false, error: UNCONFIRMED_SESSION_REVOCATION };
+    return uncertain;
   }
 }
 
 /** Signing out this browser from the sessions list is a sign-out, not a revocation of a row. */
-export async function signOutHere(): Promise<void> {
+export async function signOutHere(userId: string, binding: string): Promise<void> {
+  // A stale tab must not clear the replacement session. Genuine local sign-out remains available even if the API is down.
+  if (
+    typeof userId !== 'string' ||
+    typeof binding !== 'string' ||
+    !bindingShape.test(binding) ||
+    (await currentPasskeyBinding(userId)) !== binding
+  )
+    redirect('/settings/security/sessions');
   try {
-    await api<void>('/api/v1/auth/logout', { method: 'POST' });
+    await api<void>('/api/v1/auth/logout', {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
   } catch {
     // Cleared locally regardless, as in the header's sign-out.
   }

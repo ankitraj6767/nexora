@@ -20,12 +20,7 @@ export function passkeyBinding(token: string | undefined, userId: string): strin
     if (claims.sub !== userId || typeof claims.sid !== 'string' || !emailUuid.test(claims.sid))
       return null;
     // This marker is only a comparison, not a substitute for verified token claims.
-    return createHash('sha256')
-      .update('nexora.passkey.session.v1\0')
-      .update(userId)
-      .update('\0')
-      .update(claims.sid)
-      .digest('hex');
+    return sessionBindingForId(userId, claims.sid);
   } catch {
     return null;
   }
@@ -33,4 +28,15 @@ export function passkeyBinding(token: string | undefined, userId: string): strin
 
 export async function currentPasskeyBinding(userId: string): Promise<string | null> {
   return passkeyBinding(await getAccessToken(), userId);
+}
+
+/** Derive the same nonsecret view marker from an authenticated own session-list row. */
+export function sessionBindingForId(userId: string, sessionId: string): string | null {
+  if (!emailUuid.test(userId) || !emailUuid.test(sessionId)) return null;
+  return createHash('sha256')
+    .update('nexora.passkey.session.v1\0')
+    .update(userId)
+    .update('\0')
+    .update(sessionId)
+    .digest('hex');
 }
