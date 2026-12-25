@@ -110,7 +110,12 @@ it('still never refreshes an explicit credential rejection or noRetry mutation',
     .mockResolvedValueOnce(unauthorized('INVALID_CREDENTIALS'))
     .mockResolvedValueOnce(unauthorized());
   vi.stubGlobal('fetch', fetch);
-  await expect(api('/api/v1/auth/sensitive')).rejects.toMatchObject({ status: 401 });
+  await expect(
+    api('/api/v1/auth/password/change', {
+      method: 'POST',
+      body: { currentPassword: 'synthetic-wrong', newPassword: 'synthetic-next' },
+    }),
+  ).rejects.toMatchObject({ status: 401 });
   await expect(
     api('/api/v1/users/me/deletion', { method: 'POST', noRetry: true }),
   ).rejects.toMatchObject({ status: 401 });
