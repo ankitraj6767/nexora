@@ -16,6 +16,7 @@ import '../../models/search.dart';
 import '../../models/settings.dart';
 import '../../models/user_summary.dart';
 import '../../services/media_service.dart';
+import '../../services/onboarding_service.dart';
 import '../../services/services.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
@@ -56,11 +57,58 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   final _controller = PageController();
   final _progress = OnboardingProgress();
   bool _finished = false;
+  bool _syncing = false;
+  bool _legacy = false;
+  bool _serverKnown = false;
+  late final Services _services;
+  late final OnboardingService _onboarding;
+  late final int _ownerGeneration;
+  late final String? _owner;
+
+  bool get _owns => mounted && _owner != null &&
+      _services.session.profileCacheOwner == _owner &&
+      _services.api.sessionGeneration == _ownerGeneration;
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _onboarding = OnboardingService(_services.api);
+    _owner = _services.session.profileCacheOwner;
+    _ownerGeneration = _services.api.sessionGeneration;
     _record('onboarding_step_viewed');
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    if (!_owns) return;
+    // Initial start is nonblocking for the optional wizard. Subsequent step
+    // actions can idempotently create the same row if this request fails.
+    _syncing = true;
+    try {
+      final receipt = await _onboarding.start();
+      if (!_owns || _finished) return;
+      _serverKnown = true;
+      if (receipt.state == 'COMPLETED') {
+        await _dismissCompleted();
+        return;
+      }
+      if (receipt.state == 'IN_PROGRESS') {
+        _progress.restore(receipt.completed, receipt.skipped);
+        setState(() {});
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_owns && !_finished && _controller.hasClients) {
+            _controller.jumpToPage(_progress.index);
+          }
+        });
+      }
+    } on ApiException catch (error) {
+      if (_owns && error.status == 404) _legacy = true;
+    } catch (_) {
+      // No server progress was confirmed; the first step can retry the action.
+    } finally {
+      if (_owns && !_finished) setState(() => _syncing = false);
+    }
   }
 
   @override
@@ -73,16 +121,50 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       NexoraScope.of(context).analytics.record(name, properties: _progress.stepProperties());
 
   /// The current step was done.
-  void _next() {
-    _record('onboarding_step_completed');
-    _moveTo(_progress.complete());
-  }
+  Future<void> _next() => _decide(skipped: false);
 
   /// The current step was left without doing it — "Not now" or the app bar's Skip.
-  void _skip() {
-    if (!_progress.current.skippable) return;
-    _record('onboarding_step_skipped');
-    _moveTo(_progress.skip());
+  Future<void> _skip() => _decide(skipped: true);
+
+  Future<void> _decide({required bool skipped}) async {
+    if (!_owns || _finished || _syncing || (skipped && !_progress.current.skippable)) return;
+    final number = _progress.current.canonicalNumber;
+    if (number == null) {
+      _progress.complete();
+      await _finish();
+      return;
+    }
+    if (!_legacy) {
+      setState(() => _syncing = true);
+      try {
+        final receipt = await _onboarding.step(number, skipped: skipped);
+        if (!_owns || _finished) return;
+        _serverKnown = true;
+        if (receipt.state == 'COMPLETED') {
+          await _dismissCompleted();
+          return;
+        }
+        if (receipt.state != 'IN_PROGRESS' ||
+            !(skipped ? receipt.skipped : receipt.completed).contains(number)) {
+          throw const FormatException('Onboarding step was not confirmed.');
+        }
+      } on ApiException catch (error) {
+        if (!mounted || !_owns) return;
+        if (error.status != 404 || _serverKnown) {
+          showMessage(context, describeError(error), isError: true);
+          return;
+        }
+        _legacy = true;
+      } catch (error) {
+        if (mounted && _owns) showMessage(context, describeError(error), isError: true);
+        return;
+      } finally {
+        if (_owns && !_finished) setState(() => _syncing = false);
+      }
+    }
+    if (!_owns || _finished) return;
+    _record(skipped ? 'onboarding_step_skipped' : 'onboarding_step_completed');
+    _moveTo(skipped ? _progress.skip() : _progress.complete());
   }
 
   void _moveTo(OnboardingStep? step) {
@@ -100,17 +182,49 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _finish() async {
-    if (_finished) return;
+    if (!_owns || _finished || _syncing) return;
+    var reportCompletion = _legacy;
+    if (!_legacy) {
+      setState(() => _syncing = true);
+      try {
+        final receipt = await _onboarding.complete();
+        if (!_owns || _finished) return;
+        if (receipt.state != 'COMPLETED') throw const FormatException('Onboarding completion was not confirmed.');
+        reportCompletion = receipt.newlyCompleted;
+      } on ApiException catch (error) {
+        if (!mounted || !_owns) return;
+        if (error.status != 404 || _serverKnown) {
+          showMessage(context, describeError(error), isError: true);
+          return;
+        }
+        // Actual local completion on old servers is still an analytics event;
+        // there is no claim of a server-side durable receipt.
+        reportCompletion = true;
+      } catch (error) {
+        if (mounted && _owns) showMessage(context, describeError(error), isError: true);
+        return;
+      } finally {
+        if (_owns && !_finished) setState(() => _syncing = false);
+      }
+    }
+    if (!_owns || _finished) return;
+    if (reportCompletion) {
+      _services.analytics.record('onboarding_completed', properties: _progress.completedProperties());
+    }
+    await _dismissCompleted();
+  }
+
+  Future<void> _dismissCompleted() async {
+    if (!_owns || _finished) return;
     _finished = true;
-    NexoraScope.of(context).analytics.record('onboarding_completed', properties: _progress.completedProperties());
-    await NexoraScope.of(context).session.dismissOnboarding();
-    if (mounted) context.go('/feed');
+    await _services.session.dismissOnboarding();
+    if (mounted && _owns) context.go('/feed');
   }
 
   /// "Skip for now" on the welcome step: out of onboarding without walking every step, as the web offers.
   /// Not `onboarding_completed` — nothing was completed.
   Future<void> _leave() async {
-    if (_finished) return;
+    if (!_owns || _finished) return;
     _finished = true;
     _record('onboarding_step_skipped');
     await NexoraScope.of(context).session.dismissOnboarding();
@@ -175,15 +289,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           if (_progress.current.skippable)
             TextButton(
               key: const Key('onboarding-skip-step'),
-              onPressed: _skip,
+              onPressed: _syncing ? null : _skip,
               child: Text(l10n.actionSkip),
             ),
         ],
       ),
-      body: PageView(
-        controller: _controller,
-        physics: const NeverScrollableScrollPhysics(),
-        children: [for (final step in steps) _stepFor(step)],
+      body: Column(
+        children: [
+          if (_syncing) const LinearProgressIndicator(),
+          Expanded(child: PageView(
+            controller: _controller,
+            physics: const NeverScrollableScrollPhysics(),
+            children: [for (final step in steps) _stepFor(step)],
+          )),
+        ],
       ),
     );
   }

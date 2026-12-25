@@ -25,6 +25,22 @@ enum OnboardingStep {
   /// The `stepKey` analytics property (`EVENT_SCHEMA.md`: `onboarding_step_*`).
   final String key;
 
+  /// Canonical backend step numbers are independent of this UI's order.
+  int? get canonicalNumber => switch (this) {
+    welcome => 1,
+    handle => 4,
+    displayName => 5,
+    photo => 6,
+    profile => 7,
+    interests => 8,
+    languages => 9,
+    people => 12,
+    communities => 13,
+    privacy => 14,
+    notifications => 15,
+    done => null,
+  };
+
   /// Every step but the last may be left without doing it: onboarding is never a prerequisite for reading,
   /// and the account already has a handle and a name from registration.
   final bool skippable;
@@ -50,6 +66,20 @@ class OnboardingProgress {
   /// Follows made and communities joined along the way, for `onboarding_completed`.
   int connectionsMade = 0;
   int communitiesJoined = 0;
+
+  /// Resume the first undecided native step, not the backend's numeric
+  /// position: device-specific flows need not use the same step ordering.
+  void restore(Set<int> completedNumbers, Set<int> skippedNumbers) {
+    completed
+      ..clear()
+      ..addAll(steps.where((step) => completedNumbers.contains(step.canonicalNumber)));
+    skipped
+      ..clear()
+      ..addAll(steps.where((step) => skippedNumbers.contains(step.canonicalNumber)));
+    final undecided = steps.indexWhere((step) => !completed.contains(step) && !skipped.contains(step));
+    _index = undecided < 0 ? steps.length - 1 : undecided;
+    _stepStartedAt = _clock();
+  }
 
   int get index => _index;
   OnboardingStep get current => steps[_index];

@@ -23,7 +23,11 @@ endpoint behind it exists in `packages/contracts/openapi.json`.
     six-digit code and the new password (`POST /auth/password/reset/phone`, 204), then returns to sign-in.
   - These four routes are in the API's `AuthController` but not yet in the `packages/contracts/openapi.json`
     snapshot; regenerating the contract is a follow-up outside this app.
-- **Onboarding.** Every step can be skipped:
+- **Onboarding.** Fresh email/phone/OAuth registration enters the wizard; returning sign-in does not. A
+  same-viewer pending marker resumes on the same device. With the durable server endpoint, canonical step
+  receipts resume the first undecided native step and only explicit confirmed Done completes onboarding.
+  Skip for now dismisses this device without claiming server completion. Older servers retain local-only
+  behavior. Every step can be skipped:
   - a profile photo, uploaded through the media pipeline and applied with `PATCH /users/me/profile {avatarMediaId}`;
   - the username, with a live availability check (`GET /users/handles/{h}/availability`, `PATCH /users/me/handle`);
   - bio;
