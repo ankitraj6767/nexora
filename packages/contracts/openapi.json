@@ -5748,6 +5748,59 @@
         },
         "type": "object"
       },
+      "OnboardingStepRequest": {
+        "properties": {
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "OnboardingView": {
+        "properties": {
+          "completedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "completedSteps": {
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "currentStep": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "newlyCompleted": {
+            "type": "boolean"
+          },
+          "skippedSteps": {
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "NOT_STARTED",
+              "IN_PROGRESS",
+              "COMPLETED"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "OpenCaseRef": {
         "properties": {
           "caseId": {
@@ -28179,6 +28232,107 @@
         },
         "tags": [
           "notification-preference-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/onboarding": {
+      "get": {
+        "operationId": "onboardingState",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "onboarding-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/onboarding/complete": {
+      "post": {
+        "operationId": "completeOnboarding",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "onboarding-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/onboarding/start": {
+      "post": {
+        "operationId": "startOnboarding",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "onboarding-controller"
+        ]
+      }
+    },
+    "/api/v1/users/me/onboarding/steps/{step}": {
+      "post": {
+        "operationId": "recordOnboardingStep",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "step",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OnboardingStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/OnboardingView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "onboarding-controller"
         ]
       }
     },

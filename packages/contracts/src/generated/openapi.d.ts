@@ -6468,6 +6468,70 @@ export interface paths {
         readonly patch: operations["update_1"];
         readonly trace?: never;
     };
+    readonly "/api/v1/users/me/onboarding": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["onboardingState"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/users/me/onboarding/complete": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["completeOnboarding"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/users/me/onboarding/start": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["startOnboarding"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/users/me/onboarding/steps/{step}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["recordOnboardingStep"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/users/me/preferences": {
         readonly parameters: {
             readonly query?: never;
@@ -8534,6 +8598,22 @@ export interface components {
             readonly status?: string;
             readonly tokens?: components["schemas"]["TokenResponse"];
         };
+        readonly OnboardingStepRequest: {
+            readonly skipped: boolean;
+        };
+        readonly OnboardingView: {
+            /** Format: date-time */
+            readonly completedAt?: string;
+            readonly completedSteps?: readonly number[];
+            /** Format: int32 */
+            readonly currentStep?: number;
+            readonly newlyCompleted?: boolean;
+            readonly skippedSteps?: readonly number[];
+            /** Format: date-time */
+            readonly startedAt?: string;
+            /** @enum {string} */
+            readonly state?: "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
+        };
         readonly OpenCaseRef: {
             /** Format: uuid */
             readonly caseId?: string;
@@ -10583,6 +10663,8 @@ export type SchemaNotice = components['schemas']['Notice'];
 export type SchemaNotificationLevelRequest = components['schemas']['NotificationLevelRequest'];
 export type SchemaNotificationView = components['schemas']['NotificationView'];
 export type SchemaOAuthSignInResponse = components['schemas']['OAuthSignInResponse'];
+export type SchemaOnboardingStepRequest = components['schemas']['OnboardingStepRequest'];
+export type SchemaOnboardingView = components['schemas']['OnboardingView'];
 export type SchemaOpenCaseRef = components['schemas']['OpenCaseRef'];
 export type SchemaOpenCaseRequest = components['schemas']['OpenCaseRequest'];
 export type SchemaOpenDeletionStatus = components['schemas']['OpenDeletionStatus'];
@@ -21941,6 +22023,92 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["View"];
+                };
+            };
+        };
+    };
+    readonly onboardingState: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["OnboardingView"];
+                };
+            };
+        };
+    };
+    readonly completeOnboarding: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["OnboardingView"];
+                };
+            };
+        };
+    };
+    readonly startOnboarding: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["OnboardingView"];
+                };
+            };
+        };
+    };
+    readonly recordOnboardingStep: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly step: number;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["OnboardingStepRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["OnboardingView"];
                 };
             };
         };
