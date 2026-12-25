@@ -19,6 +19,7 @@ import type { MessageKey } from '@/i18n/translate';
 import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
+import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { ProfileActions } from './ProfileActions';
 import { ProfileCommunities } from './ProfileCommunities';
 import { ProfileReels } from './ProfileReels';
@@ -100,27 +101,14 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const [{ handle }, t] = await Promise.all([params, getT()]);
 
-  /*
-   * Metadata is built from an *anonymous* read, always — never from the viewer's own session.
-   *
-   * A title, description and OpenGraph card are publication: they end up in link previews, chat unfurls and
-   * crawler caches that outlive this request. Reading them with a friend's session would put a friends-only
-   * bio into a preview anyone can see. The anonymous read returns exactly what a stranger may see (and 404s a
-   * profile that is not public at all), so whatever it yields is safe to describe.
-   */
-  const publicProfile = await api<ProfileView>(`/api/v1/users/${encodeURIComponent(handle)}`, {
-    anonymous: true,
-  }).catch(() => null);
-
+  // Never let an anonymous SEO read bypass a signed-in viewer's current profile gate.
+  const { seen, publicRecord: publicProfile } = await readViewerMetadata(
+    (anonymous) => api<ProfileView>(`/api/v1/users/${encodeURIComponent(handle)}`, { anonymous }),
+    (record) => record.userId,
+  );
   if (!publicProfile?.handle) {
-    // Not public. A signed-in reader who can see it still gets a sensible tab title, but nothing else, and the
-    // page is never indexable. An unavailable profile gets a neutral title rather than one built from the
-    // requested handle, which would confirm the handle to a crawler.
-    const viewer = await getViewer().catch(() => null);
-    const seen =
-      viewer?.kind === 'signed-in'
-        ? await api<ProfileView>(`/api/v1/users/${encodeURIComponent(handle)}`).catch(() => null)
-        : null;
+    // A permitted non-public view may have a useful tab title, but no indexable description.
+    // A denied or unavailable recipient gets a neutral title and no public metadata.
     return {
       title: seen?.displayName
         ? `${seen.displayName} (@${seen.handle ?? handle})`

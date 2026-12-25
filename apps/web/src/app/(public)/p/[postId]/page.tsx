@@ -17,6 +17,7 @@ import { postByline } from '@/lib/byline';
 import { postContextLine } from '@/lib/feelings';
 import { removalReasonText } from '@/lib/community-removal';
 import { getFeelings } from '@/lib/meta';
+import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, postIndexable, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
@@ -79,13 +80,11 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const [{ postId }, t] = await Promise.all([params, getT()]);
 
-  /*
-   * Built from an anonymous read, never the viewer's session — see the note on the profile page. A FRIENDS post
-   * opened by a friend therefore gets a neutral, noindex title and no description: its text never reaches a
-   * `<meta>` tag, where a link preview or a crawler cache would republish it.
-   */
-  const post = await api<PostView>(`/api/v1/posts/${postId}`, { anonymous: true }).catch(
-    () => null,
+  // Private/friends-only content is never used for publication, and a denied signed-in viewer
+  // must not receive content from the anonymous SEO projection in a not-found response.
+  const { publicRecord: post } = await readViewerMetadata(
+    (anonymous) => api<PostView>(`/api/v1/posts/${postId}`, { anonymous }),
+    (record) => record.id,
   );
   if (post?.audience !== 'PUBLIC') {
     return { title: t('post.metaTitle'), robots: NOINDEX };

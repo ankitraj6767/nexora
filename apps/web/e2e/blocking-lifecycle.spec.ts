@@ -41,6 +41,8 @@ test('blocking hides both profiles and recommendations, and an unavailable block
   const otherId = await userIdFor(otherToken);
   const ownerBody = `Public owner fixture ${owner.handle}`;
   const otherBody = `Public other fixture ${other.handle}`;
+  const privateMetadataProbe = `Public profile bio fixture ${other.handle}`;
+  await apiAs(otherToken, 'PATCH', '/api/v1/users/me/profile', { bio: privateMetadataProbe });
   const ownerPost = await apiAs<{ id: string }>(ownerToken, 'POST', '/api/v1/posts', {
     body: ownerBody,
     audience: 'PUBLIC',
@@ -115,6 +117,7 @@ test('blocking hides both profiles and recommendations, and an unavailable block
   await expect(main.locator(`a[href="/u/${other.handle}"]`)).toHaveCount(0);
   await page.goto(`/u/${other.handle}`);
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
+  expect(await page.content()).not.toContain(privateMetadataProbe);
   await page.goto(`/p/${otherPost.id}`);
   await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
   expect(await page.content()).not.toContain(otherBody);
