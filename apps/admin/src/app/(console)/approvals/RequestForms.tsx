@@ -1,13 +1,13 @@
 'use client';
 
-import { useId, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useId, useRef, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import { APPROVAL_REASON_MIN, REASON_MAX } from '@/lib/limits';
 import type { Role } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../Confirm';
 import { useStepUp } from '../StepUp';
-import { requestBan, requestRoleGrant } from './actions';
+import { requestBan, requestRoleGrant, type ApprovalActionResult } from './actions';
+import { isUuid } from '@/lib/validate';
 
 const ROLES: { role: Role; label: string; note: string }[] = [
   { role: 'TRUST_SAFETY_ADMIN', label: 'Trust & Safety admin', note: 'Up to 365 days.' },
@@ -33,9 +33,14 @@ function toInstant(local: string): string {
  * Both routes are step-up protected and audited. A request changes nothing by itself — the dialogue says
  * so — which is why it is a primary action rather than a danger one; the danger is on the approve side.
  */
-export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: string }) {
+export function RequestForms({
+  targetUserId: initialTarget,
+  actor,
+}: {
+  targetUserId?: string;
+  actor: string;
+}) {
   const id = useId();
-  const router = useRouter();
   const { guard, prompt } = useStepUp();
   const [target, setTarget] = useState(initialTarget ?? '');
   const [role, setRole] = useState<Role>('TRUST_SAFETY_ADMIN');
@@ -44,10 +49,52 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
   const [banReason, setBanReason] = useState('');
   const [grantResult, setGrantResult] = useState<ActionResult | null>(null);
   const [banResult, setBanResult] = useState<ActionResult | null>(null);
-  const targetReady = /^[0-9a-f-]{36}$/i.test(target.trim());
+  const targetReady =
+    isUuid(actor) && isUuid(target.trim()) && actor !== target.trim().toLowerCase();
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const locked = useRef(false);
+  const running = useRef(false);
+  const run = async (action: () => Promise<ApprovalActionResult>): Promise<ActionResult> => {
+    if (locked.current || running.current)
+      return { error: 'Refresh the current requests before another action.' };
+    running.current = true;
+    setBusy(true);
+    try {
+      return await guard(async () => {
+        let result: ApprovalActionResult;
+        try {
+          result = await action();
+        } catch {
+          result = {
+            check: true,
+            error:
+              'The approval action could not be confirmed. Refresh before taking another action.',
+          };
+        }
+        if (result.check || result.success) {
+          locked.current = true;
+          setBlocked(true);
+        }
+        return result;
+      });
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="grid gap-24 p-16 lg:grid-cols-2">
+      {blocked ? (
+        <button
+          type="button"
+          className="nx-btn-secondary lg:col-span-2"
+          onClick={() => window.location.reload()}
+        >
+          Refresh current requests
+        </button>
+      ) : null}
       <div className="lg:col-span-2">
         <label htmlFor={`${id}-target`} className="nx-label">
           Account id
@@ -56,6 +103,7 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
           id={`${id}-target`}
           className="nx-input font-mono"
           value={target}
+          disabled={busy || blocked}
           onChange={(event) => setTarget(event.target.value)}
           placeholder="00000000-0000-0000-0000-000000000000"
           aria-describedby={`${id}-target-hint`}
@@ -79,6 +127,7 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
             id={`${id}-role`}
             className="nx-input"
             value={role}
+            disabled={busy || blocked}
             onChange={(event) => setRole(event.target.value as Role)}
           >
             {ROLES.map((option) => (
@@ -97,6 +146,7 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
             type="datetime-local"
             className="nx-input"
             value={expires}
+            disabled={busy || blocked}
             onChange={(event) => setExpires(event.target.value)}
             aria-invalid={Boolean(grantResult?.fieldErrors?.expiresAt)}
             aria-describedby={
@@ -119,6 +169,7 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
             rows={2}
             maxLength={REASON_MAX}
             value={justification}
+            disabled={busy || blocked}
             onChange={(event) => setJustification(event.target.value)}
           />
         </div>
@@ -129,19 +180,26 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
           confirmLabel="Send request"
           pendingLabel="Requesting…"
           disabled={
+            blocked ||
+            busy ||
             !targetReady ||
             justification.trim().length < APPROVAL_REASON_MIN ||
             (role === 'SUPER_ADMIN' && !expires)
           }
           onConfirm={async () => {
             setGrantResult(null);
-            const outcome = await guard(() =>
-              requestRoleGrant(target.trim(), role, toInstant(expires), justification),
+            const outcome = await run(() =>
+              requestRoleGrant(
+                actor,
+                target.trim(),
+                role,
+                expires ? toInstant(expires) || 'invalid' : '',
+                justification,
+              ),
             );
             setGrantResult(outcome);
             if (outcome.success) {
               setJustification('');
-              router.refresh();
             }
           }}
         >
@@ -175,6 +233,7 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
             rows={2}
             maxLength={REASON_MAX}
             value={banReason}
+            disabled={busy || blocked}
             onChange={(event) => setBanReason(event.target.value)}
           />
         </div>
@@ -184,14 +243,15 @@ export function RequestForms({ targetUserId: initialTarget }: { targetUserId?: s
           title="Request a ban?"
           confirmLabel="Send request"
           pendingLabel="Requesting…"
-          disabled={!targetReady || banReason.trim().length < APPROVAL_REASON_MIN}
+          disabled={
+            blocked || busy || !targetReady || banReason.trim().length < APPROVAL_REASON_MIN
+          }
           onConfirm={async () => {
             setBanResult(null);
-            const outcome = await guard(() => requestBan(target.trim(), banReason));
+            const outcome = await run(() => requestBan(actor, target.trim(), banReason));
             setBanResult(outcome);
             if (outcome.success) {
               setBanReason('');
-              router.refresh();
             }
           }}
         >

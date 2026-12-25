@@ -1,158 +1,201 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { APPROVAL_REASON_MIN, NOTE_MIN, REASON_MAX } from '@/lib/limits';
 import { isUuid } from '@/lib/validate';
-import type { Approval, Role } from '@/lib/types';
+import type { Approval, ProfileView, Role } from '@/lib/types';
+import {
+  APPROVAL_ROLES,
+  exactCreation,
+  exactDecision,
+  exactPending,
+  pendingApproval,
+  permittedActor,
+  type ApprovalVerb,
+} from './approval-receipt';
 
-/**
- * Two-person approvals: asking, and the second person's answer.
- *
- * <h2>Who may do what, and where it is enforced</h2>
- * Deciding needs `admin:approval:grant` *and* the permission the action itself needs, and nobody decides
- * their own request or a request about themselves — all of that is `ApprovalService`, and a refusal comes
- * back as the server's sentence. The console only hides the controls that are refused by identity alone
- * (approving your own request, cancelling somebody else's), because those are facts it knows rather than
- * roles it would be guessing.
- *
- * Approving and requesting are step-up protected on the server; the client wraps them in `useStepUp`.
- */
+export type ApprovalActionResult = ActionResult & { approval?: Approval; check?: true };
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+function validNote(value: unknown, min: number): value is string {
+  return (
+    typeof value === 'string' && value.trim().length >= min && value.trim().length <= REASON_MAX
+  );
+}
+function unconfirmed(written: boolean): ApprovalActionResult {
+  return {
+    check: true,
+    error: written
+      ? 'The approval action could not be confirmed. Refresh the current requests before taking another action.'
+      : 'The current actor or exact request could not be confirmed. No action was attempted. Refresh before deciding.',
+  };
+}
+function refusal(error: unknown, permission: string, written: boolean): ApprovalActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  )
+    return describeFailure(error, permission);
+  return unconfirmed(written);
+}
+async function actorIs(expected: string): Promise<boolean> {
+  const me = await api<ProfileView>('/api/v1/users/me', READ);
+  return isUuid(expected) && me?.userId === expected;
+}
 
-/** Roles that need a second approver. Mirrors `ApprovalService.requestRoleGrant`. */
-const APPROVAL_ROLES: readonly Role[] = ['TRUST_SAFETY_ADMIN', 'ADMIN', 'SUPER_ADMIN'];
-
-function noteProblem(note: string): ActionResult | null {
-  const length = note.trim().length;
-  if (length < NOTE_MIN || length > REASON_MAX) {
+/** The server still checks separation of duties, the action's permission, role ceiling and fresh MFA. */
+async function decide(
+  displayed: Approval,
+  actor: string,
+  verb: ApprovalVerb,
+  note: string,
+): Promise<ApprovalActionResult> {
+  const target = pendingApproval(displayed);
+  if (!target || !permittedActor(target, actor, verb))
+    return { error: 'That is not a valid request or decision for this actor.' };
+  if (!validNote(note, NOTE_MIN))
     return {
       error: `Write ${NOTE_MIN} to ${REASON_MAX} characters. It is recorded on the request.`,
     };
-  }
-  return null;
-}
-
-async function decide(
-  approvalId: string,
-  verb: 'approve' | 'reject' | 'cancel',
-  note: string,
-): Promise<ActionResult & { approval?: Approval }> {
-  if (!isUuid(approvalId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  const invalid = noteProblem(note);
-  if (invalid) {
-    return invalid;
-  }
-  let approval: Approval;
+  const permission =
+    verb === 'cancel' ? 'admin:role:grant or admin:user:state:write' : 'admin:approval:grant';
+  const path = `/api/v1/admin/approvals/${encodeURIComponent(target.id)}`;
   try {
-    approval = await api<Approval>(
-      `/api/v1/admin/approvals/${encodeURIComponent(approvalId)}/${verb}`,
-      { method: 'POST', body: { note: note.trim() } },
-    );
+    if (!(await actorIs(actor)) || !exactPending(await api<unknown>(path, READ), target))
+      return unconfirmed(false);
   } catch (error) {
-    return describeFailure(
-      error,
-      verb === 'cancel' ? 'admin:role:grant or admin:user:state:write' : 'admin:approval:grant',
-    );
+    return refusal(error, permission, false);
   }
-  revalidatePath('/approvals');
-  const done =
-    verb === 'approve'
-      ? approval.executedAt
-        ? 'Approved and carried out.'
-        : 'Approved.'
-      : verb === 'reject'
-        ? 'Rejected. Nothing was changed.'
-        : 'Cancelled. Nothing was changed.';
-  return { approval, success: done };
+  try {
+    const approval = exactDecision(
+      await api<unknown>(`${path}/${verb}`, {
+        method: 'POST',
+        expectedStatus: 200,
+        body: { note: note.trim() },
+      }),
+      target,
+      actor,
+      verb,
+      note.trim(),
+    );
+    if (approval)
+      return {
+        approval,
+        success: {
+          approve: 'Approved and carried out.',
+          reject: 'Rejected. Nothing was changed.',
+          cancel: 'Cancelled. Nothing was changed.',
+        }[verb],
+      };
+  } catch (error) {
+    return refusal(error, permission, true);
+  }
+  return unconfirmed(true);
+}
+export async function approveRequest(approval: Approval, actor: string, note: string) {
+  return decide(approval, actor, 'approve', note);
+}
+export async function rejectRequest(approval: Approval, actor: string, note: string) {
+  return decide(approval, actor, 'reject', note);
+}
+export async function cancelRequest(approval: Approval, actor: string, note: string) {
+  return decide(approval, actor, 'cancel', note);
 }
 
-export async function approveRequest(approvalId: string, note: string) {
-  return decide(approvalId, 'approve', note);
-}
-
-export async function rejectRequest(approvalId: string, note: string) {
-  return decide(approvalId, 'reject', note);
-}
-
-export async function cancelRequest(approvalId: string, note: string) {
-  return decide(approvalId, 'cancel', note);
-}
-
-/**
- * Asks for a TRUST_SAFETY_ADMIN, ADMIN or SUPER_ADMIN grant.
- *
- * @param expiresAt ISO instant (converted in the browser), or empty. Required and at most 7 days out for
- *   SUPER_ADMIN; at most 365 days otherwise. The server enforces both and names the field.
- */
+/** A request is pending only, never a granted role or ban. The backend validates the expiry and ceiling. */
 export async function requestRoleGrant(
+  actor: string,
   targetUserId: string,
   role: Role,
   expiresAt: string,
   justification: string,
-): Promise<ActionResult & { approval?: Approval }> {
-  if (!isUuid(targetUserId)) {
-    return { error: 'Enter the account id (a UUID) of the person the role is for.' };
-  }
-  if (!APPROVAL_ROLES.includes(role)) {
+): Promise<ApprovalActionResult> {
+  if (!isUuid(actor) || !isUuid(targetUserId) || actor === targetUserId.toLowerCase())
+    return { error: 'Enter another account id (a UUID) for the role.' };
+  if (!APPROVAL_ROLES.includes(role))
     return {
       error: 'Only Trust & Safety admin, Admin and Super admin grants go through approval.',
     };
-  }
-  const trimmed = justification.trim();
-  if (trimmed.length < APPROVAL_REASON_MIN || trimmed.length > REASON_MAX) {
+  if (!validNote(justification, APPROVAL_REASON_MIN))
     return { error: `Write ${APPROVAL_REASON_MIN} to ${REASON_MAX} characters explaining why.` };
-  }
-  if (expiresAt && Number.isNaN(new Date(expiresAt).getTime())) {
+  if (typeof expiresAt !== 'string' || (expiresAt && !Number.isFinite(Date.parse(expiresAt))))
     return { error: 'That expiry is not a valid time.' };
-  }
-  let approval: Approval;
+  if (role === 'SUPER_ADMIN' && !expiresAt)
+    return {
+      error: 'A Super admin grant requires an expiry.',
+      fieldErrors: { expiresAt: 'Required' },
+    };
+  const expiry = expiresAt ? new Date(expiresAt).toISOString() : undefined;
+  const trimmed = justification.trim();
+  const targetId = targetUserId.toLowerCase();
   try {
-    approval = await api<Approval>('/api/v1/admin/approvals/role-grants', {
-      method: 'POST',
-      body: {
-        targetUserId,
-        role,
-        justification: trimmed,
-        ...(expiresAt ? { expiresAt: new Date(expiresAt).toISOString() } : {}),
-      },
-    });
+    if (!(await actorIs(actor))) return unconfirmed(false);
   } catch (error) {
-    return describeFailure(error, 'admin:role:grant');
+    return refusal(error, 'admin:role:grant', false);
   }
-  revalidatePath('/approvals');
-  return {
-    approval,
-    success: `Requested. A second person with admin:approval:grant has until ${new Date(approval.expiresAt).toUTCString()} to decide.`,
-  };
+  try {
+    const approval = exactCreation(
+      await api<unknown>('/api/v1/admin/approvals/role-grants', {
+        method: 'POST',
+        expectedStatus: 201,
+        body: {
+          targetUserId: targetId,
+          role,
+          justification: trimmed,
+          ...(expiry ? { expiresAt: expiry } : {}),
+        },
+      }),
+      actor,
+      targetId,
+      'ROLE_GRANT',
+      trimmed,
+      role,
+      expiry,
+    );
+    if (approval)
+      return {
+        approval,
+        success: `Requested. A second person with admin:approval:grant has until ${new Date(approval.expiresAt).toUTCString()} to decide.`,
+      };
+  } catch (error) {
+    return refusal(error, 'admin:role:grant', true);
+  }
+  return unconfirmed(true);
 }
-
-/** Asks for a ban. The ban happens only when a second person approves it. */
 export async function requestBan(
+  actor: string,
   targetUserId: string,
   reason: string,
-): Promise<ActionResult & { approval?: Approval }> {
-  if (!isUuid(targetUserId)) {
-    return { error: 'Enter the account id (a UUID) of the account to ban.' };
-  }
-  const trimmed = reason.trim();
-  if (trimmed.length < APPROVAL_REASON_MIN || trimmed.length > REASON_MAX) {
+): Promise<ApprovalActionResult> {
+  if (!isUuid(actor) || !isUuid(targetUserId) || actor === targetUserId.toLowerCase())
+    return { error: 'Enter another account id (a UUID) for the account to ban.' };
+  if (!validNote(reason, APPROVAL_REASON_MIN))
     return { error: `Write ${APPROVAL_REASON_MIN} to ${REASON_MAX} characters explaining why.` };
-  }
-  let approval: Approval;
+  const trimmed = reason.trim();
+  const targetId = targetUserId.toLowerCase();
   try {
-    approval = await api<Approval>('/api/v1/admin/approvals/account-bans', {
-      method: 'POST',
-      body: { targetUserId, reason: trimmed },
-    });
+    if (!(await actorIs(actor))) return unconfirmed(false);
   } catch (error) {
-    return describeFailure(error, 'admin:user:state:write');
+    return refusal(error, 'admin:user:state:write', false);
   }
-  revalidatePath('/approvals');
-  return {
-    approval,
-    success: 'Requested. Nothing changes until a second person approves it.',
-  };
+  try {
+    const approval = exactCreation(
+      await api<unknown>('/api/v1/admin/approvals/account-bans', {
+        method: 'POST',
+        expectedStatus: 201,
+        body: { targetUserId: targetId, reason: trimmed },
+      }),
+      actor,
+      targetId,
+      'ACCOUNT_BAN',
+      trimmed,
+    );
+    if (approval)
+      return { approval, success: 'Requested. Nothing changes until a second person approves it.' };
+  } catch (error) {
+    return refusal(error, 'admin:user:state:write', true);
+  }
+  return unconfirmed(true);
 }

@@ -569,4 +569,72 @@ test.describe('passkey-backed admin writes', () => {
     expect(revoked.json).toMatchObject({ id: pageId, verified: false });
     await expect(page.getByText(STEP_UP_HEADING)).toHaveCount(0);
   });
+  test('a passkey admin requests and withdraws a synthetic ban without changing account state', async () => {
+    test.setTimeout(90_000);
+    const reason = 'Synthetic approval-only ban request: never execute the ban.';
+    const note = 'Synthetic withdrawal before another reviewer decides.';
+    await page.goto(`/approvals?targetUserId=${subject.userId}`);
+    await page.getByLabel(/Reason \(at least/).fill(reason);
+    await confirm(page, 'Request ban', 'Send request');
+    await expect(
+      notice(page, 'Requested. Nothing changes until a second person approves it.'),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Request ban', exact: true })).toBeDisabled();
+    async function staffRead(path: string) {
+      const cookies = await context.cookies();
+      const token = cookies.find((cookie) => cookie.name === 'nxs_at')?.value;
+      const deviceId = cookies.find((cookie) => cookie.name === 'nx_did')?.value;
+      expect(token && deviceId).toBeTruthy();
+      const response = await call(path, { token, deviceId: deviceId! });
+      expect(response.status).toBe(200);
+      return response.json;
+    }
+    const queue = (await staffRead(
+      `/api/v1/admin/approvals?targetUserId=${subject.userId}&status=PENDING`,
+    )) as {
+      items: {
+        id: string;
+        requesterId: string;
+        targetUserId: string;
+        status: string;
+        action: string;
+        justification: string;
+        executedAt?: string;
+      }[];
+    };
+    const request = queue.items.find((entry) => entry.justification === reason);
+    expect(request).toMatchObject({
+      requesterId: admin.userId,
+      targetUserId: subject.userId,
+      status: 'PENDING',
+      action: 'ACCOUNT_BAN',
+    });
+    expect(request?.executedAt).toBeFalsy();
+    const before = await staffRead(`/api/v1/admin/users/${subject.userId}`);
+    expect(before).toMatchObject({ account: { state: 'ACTIVE' } });
+    await page.getByRole('button', { name: 'Refresh current requests' }).click();
+    const row = page.getByRole('listitem').filter({ hasText: reason });
+    await expect(row).toBeVisible();
+    await row.getByText('Withdraw', { exact: true }).click();
+    await row.getByLabel(/Why you are withdrawing it/).fill(note);
+    await row.getByRole('button', { name: 'Cancel my request' }).click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Cancel request', exact: true })
+      .click();
+    await expect(row.getByRole('status')).toContainText('Cancelled. Nothing was changed.');
+    await expect(row.getByRole('button', { name: 'Cancel my request' })).toBeDisabled();
+    const withdrawn = await staffRead(`/api/v1/admin/approvals/${request!.id}`);
+    expect(withdrawn).toMatchObject({
+      id: request!.id,
+      status: 'CANCELLED',
+      decisionNote: note,
+      targetUserId: subject.userId,
+    });
+    expect((withdrawn as { executedAt?: string }).executedAt).toBeFalsy();
+    expect(await staffRead(`/api/v1/admin/users/${subject.userId}`)).toMatchObject({
+      account: { state: 'ACTIVE' },
+    });
+    await expect(page.getByText(STEP_UP_HEADING)).toHaveCount(0);
+  });
 });

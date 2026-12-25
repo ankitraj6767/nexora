@@ -194,10 +194,7 @@ export default async function ApprovalsPage({
                           {approval.requesterId === me.userId ? 'Withdraw' : 'Decide'}
                         </summary>
                         <div className="mt-8 rounded-md border border-border p-12">
-                          <ApprovalControls
-                            approval={approval}
-                            mine={approval.requesterId === me.userId}
-                          />
+                          <ApprovalControls approval={approval} actor={me.userId ?? ''} />
                         </div>
                       </details>
                     ) : null}
@@ -218,7 +215,7 @@ export default async function ApprovalsPage({
         title="Make a request"
         description="Needs admin:role:grant for a grant or admin:user:state:write for a ban, and a fresh second factor."
       >
-        <RequestForms targetUserId={targetUserId} />
+        <RequestForms targetUserId={targetUserId} actor={me.userId ?? ''} />
       </Panel>
     </>
   );
