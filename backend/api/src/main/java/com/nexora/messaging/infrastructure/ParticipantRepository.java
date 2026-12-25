@@ -72,15 +72,16 @@ public interface ParticipantRepository
 
     // ------------------------------------------------------------------ the inbox
     //
-    // Ordered by the conversation's denormalised last_message_at rather than by anything on the participant row,
-    // which is why these are native: the ordering column lives on the joined table and the cursor has to be
-    // applied to it. Split first-page/next-page for the untyped-null reason documented on MessageRepository.
+    // Ordered by the conversation's denormalised activity, clamped to each member's join time, so
+    // a pre-join activity timestamp never needs to be returned as their pagination position. The
+    // projector uses the same expression for the returned cursor field. Split first/next page for
+    // the untyped-null reason documented on MessageRepository.
 
     @Query(value = """
             SELECT p.* FROM messaging_participant p
               JOIN messaging_conversation c ON c.id = p.conversation_id
              WHERE p.user_id = :userId AND p.left_at IS NULL
-             ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
+             ORDER BY GREATEST(COALESCE(c.last_message_at, c.created_at), p.joined_at) DESC
              LIMIT :size
             """, nativeQuery = true)
     List<ParticipantEntity> findInboxFirstPage(@Param("userId") UUID userId,
@@ -90,8 +91,8 @@ public interface ParticipantRepository
             SELECT p.* FROM messaging_participant p
               JOIN messaging_conversation c ON c.id = p.conversation_id
              WHERE p.user_id = :userId AND p.left_at IS NULL
-               AND COALESCE(c.last_message_at, c.created_at) < :before
-             ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
+               AND GREATEST(COALESCE(c.last_message_at, c.created_at), p.joined_at) < :before
+             ORDER BY GREATEST(COALESCE(c.last_message_at, c.created_at), p.joined_at) DESC
              LIMIT :size
             """, nativeQuery = true)
     List<ParticipantEntity> findInboxAfter(@Param("userId") UUID userId,

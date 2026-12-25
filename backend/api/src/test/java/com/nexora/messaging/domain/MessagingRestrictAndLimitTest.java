@@ -223,7 +223,7 @@ class MessagingRestrictAndLimitTest {
                     participants, Mockito.mock(MessageRepository.class), Mockito.mock(MessageRequestRepository.class),
                     receipts, Mockito.mock(AccountDirectory.class), Mockito.mock(MediaAccess.class),
                     Mockito.mock(ViewerReactions.class), privacy, Mockito.mock(MessageAttachmentStore.class),
-                    socialGraph);
+                    socialGraph, Mockito.mock(com.nexora.messaging.infrastructure.HiddenMessageStore.class));
 
             assertThat(projector.visibleReaders(restricted, conversationId, List.of(messageId)))
                     .containsEntry(messageId, Set.of(bystander));

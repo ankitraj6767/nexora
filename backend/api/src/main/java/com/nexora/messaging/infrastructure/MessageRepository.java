@@ -128,6 +128,7 @@ public interface MessageRepository extends JpaRepository<MessageEntity, MessageE
                 SELECT 1 FROM messaging_message
                  WHERE conversation_id = :conversationId
                    AND created_at > :since
+                   AND created_at >= :joinedAt
                    AND sender_id <> :readerId
                    AND deleted_at IS NULL
                  LIMIT :cap
@@ -136,19 +137,20 @@ public interface MessageRepository extends JpaRepository<MessageEntity, MessageE
     long countUnreadCapped(@Param("conversationId") UUID conversationId,
                            @Param("readerId") UUID readerId,
                            @Param("since") Instant since,
+                           @Param("joinedAt") Instant joinedAt,
                            @Param("cap") long cap);
 
     /**
      * Unread count for a participant who has never read anything.
      *
-     * <p>A separate method rather than passing {@code Instant.EPOCH}, because the untyped-null and
-     * extreme-sentinel forms both cause the planner to choose badly here: with no lower bound it can use the
-     * partial index directly.
+     * <p>The member's current join time is still a lower bound: a new or re-added member must not
+     * receive a count of messages that they cannot read.
      */
     @Query(value = """
             SELECT count(*) FROM (
                 SELECT 1 FROM messaging_message
                  WHERE conversation_id = :conversationId
+                   AND created_at >= :joinedAt
                    AND sender_id <> :readerId
                    AND deleted_at IS NULL
                  LIMIT :cap
@@ -156,6 +158,7 @@ public interface MessageRepository extends JpaRepository<MessageEntity, MessageE
             """, nativeQuery = true)
     long countUnreadAllCapped(@Param("conversationId") UUID conversationId,
                               @Param("readerId") UUID readerId,
+                              @Param("joinedAt") Instant joinedAt,
                               @Param("cap") long cap);
 
     @Modifying

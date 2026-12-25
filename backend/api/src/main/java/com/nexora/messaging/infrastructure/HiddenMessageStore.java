@@ -6,7 +6,12 @@ import org.springframework.stereotype.Repository;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -78,6 +83,44 @@ public class HiddenMessageStore {
                 },
                 conversationId.toString(), userId.toString(), limit);
         return hidden;
+    }
+
+    /** One partition-scoped message key. A message id alone is not a database key. */
+    public record MessageKey(UUID conversationId, UUID messageId) {
+    }
+
+    /**
+     * Which exact messages in a bounded projection the viewer has hidden.
+     *
+     * <p>Unlike a capped scan of all history markers, this cannot omit the marker for a candidate
+     * that actually appears in this page. The inbox uses it across its bounded set of tails in one
+     * query; history and reply previews use it for the individual reply/page keys. SQL placeholders
+     * are derived only from the number of keys, never from a client string.
+     */
+    public Set<MessageKey> hiddenAmong(UUID userId, Collection<MessageKey> candidates) {
+        Set<MessageKey> unique = new LinkedHashSet<>(candidates);
+        if (unique.isEmpty()) {
+            return Set.of();
+        }
+        String values = String.join(", ", Collections.nCopies(unique.size(), "(?::uuid, ?::uuid)"));
+        List<Object> parameters = new ArrayList<>(unique.size() * 2 + 1);
+        for (MessageKey key : unique) {
+            parameters.add(key.conversationId().toString());
+            parameters.add(key.messageId().toString());
+        }
+        parameters.add(userId.toString());
+        List<MessageKey> hidden = jdbc.query("""
+                SELECT h.conversation_id, h.message_id
+                FROM (VALUES %s) AS candidate(conversation_id, message_id)
+                JOIN messaging_message_hidden h
+                  ON h.conversation_id = candidate.conversation_id
+                 AND h.message_id = candidate.message_id
+                WHERE h.user_id = ?::uuid
+                """.formatted(values),
+                (rs, row) -> new MessageKey(UUID.fromString(rs.getString("conversation_id")),
+                        UUID.fromString(rs.getString("message_id"))),
+                parameters.toArray());
+        return Set.copyOf(hidden);
     }
 
     public int deleteByUser(UUID userId) {

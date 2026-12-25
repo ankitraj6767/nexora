@@ -6,6 +6,8 @@ import com.nexora.media.api.MediaView;
 import com.nexora.messaging.api.ConversationView;
 import com.nexora.messaging.api.MessageView;
 import com.nexora.messaging.infrastructure.ConversationRepository;
+import com.nexora.messaging.infrastructure.HiddenMessageStore;
+import com.nexora.messaging.infrastructure.HiddenMessageStore.MessageKey;
 import com.nexora.messaging.infrastructure.MessageRepository;
 import com.nexora.messaging.infrastructure.MessageRequestRepository;
 import com.nexora.messaging.infrastructure.ParticipantRepository;
@@ -18,6 +20,7 @@ import com.nexora.reactions.api.ReactionTarget;
 import com.nexora.reactions.api.ViewerReactions;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -60,6 +63,7 @@ public class ConversationProjector {
     private final ParticipantRepository participants;
     private final MessageRepository messages;
     private final MessageRequestRepository requests;
+    private final HiddenMessageStore hidden;
     private final ReceiptStore receipts;
     private final AccountDirectory accounts;
     private final MediaAccess media;
@@ -82,13 +86,15 @@ public class ConversationProjector {
                                  ViewerReactions reactions,
                                  PrivacyDecisionService privacy,
                                  com.nexora.messaging.infrastructure.MessageAttachmentStore attachments,
-                                 com.nexora.socialgraph.api.SocialGraph socialGraph) {
+                                 com.nexora.socialgraph.api.SocialGraph socialGraph,
+                                 HiddenMessageStore hidden) {
         this.socialGraph = socialGraph;
         this.attachments = attachments;
         this.conversations = conversations;
         this.participants = participants;
         this.messages = messages;
         this.requests = requests;
+        this.hidden = hidden;
         this.receipts = receipts;
         this.accounts = accounts;
         this.media = media;
@@ -173,10 +179,11 @@ public class ConversationProjector {
         // Request rows, so a pending first contact routes to the requests surface rather than the inbox.
         Map<UUID, MessageRequestEntity> requestByConversation = new HashMap<>();
         for (MessageRequestEntity request : requests.findAllForConversations(conversationIds)) {
-            // Prefer a pending row over a decided one when a conversation somehow has both, because pending is the
-            // state that changes how the client renders it.
-            requestByConversation.merge(request.getConversationId(), request,
-                    (existing, candidate) -> existing.getState().isPending() ? existing : candidate);
+            // The decision and the id of the action belong exclusively to the recipient. Publishing
+            // PENDING or DECLINED to the requester would disclose a decision intended to be silent.
+            if (request.getRecipientId().equals(viewer.userId())) {
+                requestByConversation.put(request.getConversationId(), request);
+            }
         }
 
         // Last messages, one query across the page.
@@ -195,6 +202,9 @@ public class ConversationProjector {
             messages.findInConversation(conversation.getId(), tailId)
                     .ifPresent(message -> tails.put(conversation.getId(), message));
         }
+
+        Set<MessageKey> hiddenTails = hidden.hiddenAmong(viewer.userId(), tails.values().stream()
+                .map(ConversationProjector::keyOf).toList());
 
         // Direct conversations whose counterpart is blocked either way render read-only. One query for the page.
         Map<UUID, UUID> counterpartByConversation = new HashMap<>();
@@ -240,6 +250,8 @@ public class ConversationProjector {
 
             MessageEntity tail = tails.get(conversation.getId());
             MessageView lastMessage = tail == null
+                    || !tail.isVisibleToMemberJoinedAt(self.getJoinedAt())
+                    || hiddenTails.contains(keyOf(tail))
                     ? null
                     : projectMessagePreview(tail, accountsById);
 
@@ -249,7 +261,7 @@ public class ConversationProjector {
                     : new ConversationView.RequestState(
                             request.getId(),
                             request.getState().name(),
-                            request.getRecipientId().equals(self.getUserId()));
+                            true);
 
             views.add(new ConversationView(
                     conversation.getId(),
@@ -264,7 +276,7 @@ public class ConversationProjector {
                     self.getNotificationLevel().name(),
                     self.getRole().name(),
                     requestState,
-                    conversation.getLastMessageAt(),
+                    activityAt(conversation, self),
                     conversation.getCreatedAt(),
                     // Immutable sets throw on contains(null), and a group has no counterpart.
                     counterpartByConversation.containsKey(conversation.getId())
@@ -273,21 +285,41 @@ public class ConversationProjector {
         return List.copyOf(views);
     }
 
+    private static MessageKey keyOf(MessageEntity message) {
+        return new MessageKey(message.getConversationId(), message.getId());
+    }
+
+    /**
+     * The existing inbox timestamp cursor follows viewer-visible activity. A newcomer only sees
+     * their own join time if all global activity preceded it; a new empty conversation keeps its
+     * original null tail. The repository orders and pages on this same timestamp expression.
+     */
+    private static Instant activityAt(ConversationEntity conversation, ParticipantEntity self) {
+        Instant last = conversation.getLastMessageAt();
+        Instant activity = last == null ? conversation.getCreatedAt() : last;
+        if (activity.isBefore(self.getJoinedAt())) {
+            return self.getJoinedAt();
+        }
+        return last;
+    }
+
     private long unreadFor(ConversationEntity conversation, ParticipantEntity self) {
-        if (conversation.getLastMessageAt() == null) {
+        Instant tail = conversation.getLastMessageAt();
+        Instant joinedAt = self.getJoinedAt();
+        if (tail == null || tail.isBefore(joinedAt)) {
             return 0;
         }
         if (self.getLastReadAt() == null) {
             return messages.countUnreadAllCapped(conversation.getId(), self.getUserId(),
-                    ConversationView.UNREAD_CAP + 1);
+                    joinedAt, ConversationView.UNREAD_CAP + 1);
         }
-        if (!conversation.getLastMessageAt().isAfter(self.getLastReadAt())) {
+        if (!tail.isAfter(self.getLastReadAt())) {
             // Nothing newer than the read marker. Saves the count entirely for the common case of a conversation
             // the user is up to date with, which is most of the inbox most of the time.
             return 0;
         }
         return messages.countUnreadCapped(conversation.getId(), self.getUserId(),
-                self.getLastReadAt(), ConversationView.UNREAD_CAP + 1);
+                self.getLastReadAt(), joinedAt, ConversationView.UNREAD_CAP + 1);
     }
 
     /**
@@ -312,7 +344,9 @@ public class ConversationProjector {
                 sender == null ? null : sender.displayName(),
                 message.getKind().name(),
                 message.getBody(),
-                message.getReplyToMessageId(),
+                // This is a terminal one-line preview, not a history read. The reply target has
+                // not been authorized for this viewer, so do not disclose its identifier.
+                null,
                 null,
                 List.of(),
                 message.getReactionCount(),
@@ -348,6 +382,29 @@ public class ConversationProjector {
             return List.of();
         }
         UUID viewerId = viewer.userId();
+        // All current callers verify membership before loading a page. Rechecking it here is
+        // the common last-mile gate for search, realtime, send/edit responses and nested previews.
+        ParticipantEntity self = participants.findActive(conversationId, viewerId).orElse(null);
+        if (self == null) {
+            return List.of();
+        }
+        Instant joinedAt = self.getJoinedAt();
+        List<MessageKey> candidateKeys = new ArrayList<>();
+        for (MessageEntity message : page) {
+            candidateKeys.add(keyOf(message));
+            if (message.getReplyToMessageId() != null) {
+                candidateKeys.add(new MessageKey(conversationId, message.getReplyToMessageId()));
+            }
+        }
+        Set<MessageKey> exactHidden = hidden.hiddenAmong(viewerId, candidateKeys);
+        page = page.stream()
+                .filter(message -> conversationId.equals(message.getConversationId()))
+                .filter(message -> message.isVisibleToMemberJoinedAt(joinedAt))
+                .filter(message -> !hiddenIds.contains(message.getId()) && !exactHidden.contains(keyOf(message)))
+                .toList();
+        if (page.isEmpty()) {
+            return List.of();
+        }
 
         Set<UUID> senderIds = new LinkedHashSet<>();
         Set<UUID> messageIds = new LinkedHashSet<>();
@@ -368,11 +425,14 @@ public class ConversationProjector {
         Map<UUID, MessageEntity> replyTargetsById = new HashMap<>();
         if (!replyTargets.isEmpty()) {
             for (MessageEntity target : messages.findAllInConversation(conversationId, replyTargets)) {
+                if (!conversationId.equals(target.getConversationId())
+                        || !target.isVisibleToMemberJoinedAt(joinedAt)
+                        || hiddenIds.contains(target.getId()) || exactHidden.contains(keyOf(target))) {
+                    continue;
+                }
                 replyTargetsById.put(target.getId(), target);
                 senderIds.add(target.getSenderId());
-                if (target.getMediaAssetId() != null) {
-                    mediaIds.add(target.getMediaAssetId());
-                }
+                // Reply previews carry no media; do not issue an attachment URL for their target.
             }
         }
 
@@ -395,7 +455,7 @@ public class ConversationProjector {
             UUID replyToId = message.getReplyToMessageId();
             if (replyToId != null) {
                 MessageEntity target = replyTargetsById.get(replyToId);
-                if (target != null && !hiddenIds.contains(replyToId)) {
+                if (target != null) {
                     replyPreview = target.isDeletedForEveryone()
                             ? MessageView.tombstone(target.getId(), conversationId,
                                     target.getSenderId(), target.getCreatedAt())
@@ -471,7 +531,7 @@ public class ConversationProjector {
                 sender == null ? null : sender.displayName(),
                 message.getKind().name(),
                 message.getBody(),
-                message.getReplyToMessageId(),
+                replyPreview == null ? null : message.getReplyToMessageId(),
                 replyPreview,
                 List.copyOf(attachments),
                 message.getReactionCount(),

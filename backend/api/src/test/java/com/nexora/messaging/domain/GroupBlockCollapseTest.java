@@ -45,7 +45,8 @@ class GroupBlockCollapseTest {
             Mockito.mock(MessageRequestRepository.class), Mockito.mock(ReceiptStore.class),
             Mockito.mock(AccountDirectory.class), Mockito.mock(MediaAccess.class),
             Mockito.mock(ViewerReactions.class), Mockito.mock(PrivacyDecisionService.class),
-            Mockito.mock(MessageAttachmentStore.class), socialGraph);
+            Mockito.mock(MessageAttachmentStore.class), socialGraph,
+            Mockito.mock(com.nexora.messaging.infrastructure.HiddenMessageStore.class));
 
     @Test
     @DisplayName("in a group, only senders the viewer blocked are collapsed")
