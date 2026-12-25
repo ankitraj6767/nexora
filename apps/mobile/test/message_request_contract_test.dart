@@ -224,4 +224,49 @@ void main() {
     }
     expect(h.backend.calls('POST', endpoint), hasLength(2));
   });
+  for (final accepting in [true, false]) {
+    testWidgets('opposing terminal 409 refreshes only own tray without replay or navigation: $accepting', (tester) async {
+      final h = TestHarness();
+      addTearDown(h.services.dispose);
+      const list = '/api/v1/message-requests';
+      final action = '$list/$requestId/${accepting ? 'accept' : 'decline'}';
+      var reads = 0;
+      h.backend
+        ..on('GET', list, (_) => ++reads == 1 ? [requestRow()] : <Object>[])
+        ..on('POST', action, (_) => FakeBackend.json({
+          'error': {'code': 'CONFLICT', 'message': 'Synthetic request already decided'},
+        }, 409));
+      await h.boot();
+      await pumpScreen(tester, h, const MessageRequestsScreen());
+      await tester.pumpAndSettle();
+      final words = await english();
+      if (accepting) {
+        await tester.tap(find.widgetWithText(FilledButton, words.requestsAccept));
+      } else {
+        await tester.tap(find.widgetWithText(OutlinedButton, words.requestsDecline));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton, words.requestsDecline));
+      }
+      await tester.pumpAndSettle();
+      expect(h.backend.calls('POST', action), hasLength(1));
+      expect(h.backend.calls('GET', list), hasLength(2));
+      expect(find.text('Synthetic sender'), findsNothing);
+      expect(find.text('Synthetic held message'), findsNothing);
+      expect(find.text('route:/messages/$conversationId'), findsNothing);
+      expect(find.byType(MessageRequestsScreen), findsOneWidget);
+    });
+  }
+
+  testWidgets('partial own request tray never exposes held request or decision controls', (tester) async {
+    final h = TestHarness();
+    h.backend.on('GET', '/api/v1/message-requests', (_) => FakeBackend.json([requestRow()],206));
+    await h.boot();
+    await pumpScreen(tester,h,const MessageRequestsScreen());
+    await tester.pumpAndSettle();
+    final words=await english();
+    expect(find.text('Synthetic held message'),findsNothing);
+    expect(find.widgetWithText(FilledButton,words.requestsAccept),findsNothing);
+    expect(find.widgetWithText(OutlinedButton,words.requestsDecline),findsNothing);
+  });
+
 }

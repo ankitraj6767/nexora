@@ -543,8 +543,10 @@ class MessageService {
       throw _requestUnconfirmed();
     }
     final session = _api.sessionGeneration;
-    final json = await _api.get('/api/v1/message-requests');
-    if (viewer != _viewerId?.call() || session != _api.sessionGeneration) {
+    var whole = false;
+    final json = await _api.readExactSession('/api/v1/message-requests',
+        onHeaders: (headers) => whole = _wholeConversationJson(headers));
+    if (!whole || viewer != _viewerId?.call() || session != _api.sessionGeneration) {
       throw _requestUnconfirmed();
     }
     if (json is! List) {
@@ -605,11 +607,13 @@ class MessageService {
       throw _requestUnconfirmed();
     }
     final epoch = _api.credentialEpoch;
+    var whole = false;
     final json = await _api.postExactSession(
       '/api/v1/message-requests/${Uri.encodeComponent(request.requestId)}/accept',
       expectedStatus: 200,
+      onHeaders: (headers) => whole = _wholeConversationJson(headers),
     );
-    if (epoch != _api.credentialEpoch ||
+    if (!whole || epoch != _api.credentialEpoch ||
         _viewerId?.call() != request.viewerId ||
         json is! Map<String, dynamic> ||
         json['id'] != request.conversationId ||

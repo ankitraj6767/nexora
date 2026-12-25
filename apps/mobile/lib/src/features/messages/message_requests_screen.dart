@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/message.dart';
 import '../../services/services.dart';
@@ -101,8 +102,22 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
     }
   }
 
+  bool _currentRow(MessageRequest request) => _ownsScope && !_loading && _error == null &&
+      _requests.any((row) => identical(row, request)) && request.viewerId == _scopeViewer;
+
+  Future<void> _decisionError(Object error, bool Function() current) async {
+    if (!mounted || !current()) return;
+    showMessage(context, describeError(error), isError: true);
+    // Opposite terminal decisions on another device return CONFLICT.
+    // Read the current caller's own tray once; never retry the mutation
+    // or infer the opposing outcome from the error.
+    if (error is ApiException && error.status == 409 && error.code == 'CONFLICT') {
+      await _load();
+    }
+  }
+
   Future<void> _accept(MessageRequest request) async {
-    if (!_ownsScope || request.viewerId != _scopeViewer || _busy.contains(request.requestId)) return;
+    if (!_currentRow(request) || _busy.contains(request.requestId)) return;
     final session = _scopeSession;
     bool current() => mounted && _ownsScope && session == _scopeSession &&
         request.viewerId == _scopeViewer;
@@ -118,14 +133,14 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
       // Follow only the exact receipt's conversation after acceptance.
       context.push('/messages/${Uri.encodeComponent(conversationId)}');
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      await _decisionError(error, current);
     } finally {
       if (current()) setState(() => _busy.remove(request.requestId));
     }
   }
 
   Future<void> _decline(MessageRequest request) async {
-    if (!_ownsScope || request.viewerId != _scopeViewer || _busy.contains(request.requestId)) return;
+    if (!_currentRow(request) || _busy.contains(request.requestId)) return;
     final session = _scopeSession;
     bool current() => mounted && _ownsScope && session == _scopeSession &&
         request.viewerId == _scopeViewer;
@@ -137,7 +152,7 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
       confirmLabel: l10n.requestsDecline,
       cancelLabel: l10n.actionCancel,
     );
-    if (!ok || !current() || _busy.contains(request.requestId)) return;
+    if (!ok || !current() || !_currentRow(request) || _busy.contains(request.requestId)) return;
 
     setState(() => _busy.add(request.requestId));
     try {
@@ -149,7 +164,7 @@ class _MessageRequestsScreenState extends State<MessageRequestsScreen> {
         _loading = false;
       });
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      await _decisionError(error, current);
     } finally {
       if (current()) setState(() => _busy.remove(request.requestId));
     }
