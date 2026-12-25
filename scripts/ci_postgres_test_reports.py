@@ -31,6 +31,7 @@ REQUIRED = {
     "com.nexora.messaging.domain.ConversationInboxPageDbTest": 1,
     "com.nexora.messaging.domain.ConversationMuteReceiptDbTest": 1,
     "com.nexora.messaging.domain.ConversationProjectionPrivacyDbTest": 2,
+    "com.nexora.messaging.domain.ConversationSendReceiptDbTest": 1,
     "com.nexora.messaging.domain.GroupLifecycleReceiptDbTest": 1,
     "com.nexora.messaging.domain.MessageHistoryPageDbTest": 1,
     "com.nexora.messaging.domain.MessageRequestDecisionDbTest": 1,

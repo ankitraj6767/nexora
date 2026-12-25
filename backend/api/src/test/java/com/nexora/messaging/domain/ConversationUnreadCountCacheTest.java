@@ -214,7 +214,9 @@ class ConversationUnreadCountCacheTest {
         when(limits.current()).thenReturn(PropertiesFixture.defaults().limits());
         com.nexora.media.api.AttachmentLimits attachmentLimits = Mockito.mock(com.nexora.media.api.AttachmentLimits.class);
         when(attachmentLimits.maxPerMessage()).thenReturn(10);
-        return new MessageService(messages, Mockito.mock(ConversationRepository.class), participants,
+        ConversationRepository conversations = Mockito.mock(ConversationRepository.class);
+        when(conversations.appendMessageReceipt(any(), any(), any())).thenReturn(1);
+        return new MessageService(messages, conversations, participants,
                 Mockito.mock(MessageRequestRepository.class), membership, Mockito.mock(ConversationProjector.class),
                 Mockito.mock(HiddenMessageStore.class), Mockito.mock(PresenceStore.class),
                 Mockito.mock(MediaAccess.class), privacy, Mockito.mock(SocialGraph.class),

@@ -417,8 +417,9 @@ public class MessageService {
             attachments.insert(conversationId, messageId, attached);
         }
 
-        conversation.recordMessage(messageId, now);
-        conversations.save(conversation);
+        if (conversations.appendMessageReceipt(conversationId, messageId, now) != 1) {
+            throw NexoraException.notFound(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
 
         // The sender has plainly stopped typing.
         presence.stopTyping(conversationId, senderId);
@@ -1001,10 +1002,7 @@ public class MessageService {
             }
         }
 
-        conversations.findById(conversationId).ifPresent(conversation -> {
-            conversation.clearTailIfLast(messageId);
-            conversations.save(conversation);
-        });
+        conversations.clearTailIfCurrent(conversationId, messageId);
 
         // After the early return for an already-unsent message, so a retry does not announce twice.
         events.publish(new MessagingEvents.MessageDeleted(null, messageId, conversationId, actor.userId(),
