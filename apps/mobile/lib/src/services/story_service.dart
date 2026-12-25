@@ -1,4 +1,8 @@
+import 'dart:math';
+
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
+import '../core/local_store.dart';
 import '../models/cursor_page.dart';
 import '../models/message.dart';
 import '../models/short_video.dart';
@@ -22,7 +26,11 @@ class StoryReply {
 /// One service because they share a shape — vertical, ephemeral-feeling, media-first — and because both
 /// report view telemetry that has to be sent honestly or not at all.
 class StoryService {
-  StoryService(this._api);
+  StoryService(this._api, [this._store, this._viewerId]);
+
+  final LocalStore? _store;
+  final String? Function()? _viewerId;
+  final _replyRandom = Random.secure();
 
   final NexoraApiClient _api;
 
@@ -48,9 +56,33 @@ class StoryService {
   /// The author's own expired stories, newest first, cursor-paged. There is no parameter for whose archive:
   /// the server only ever returns the caller's.
   Future<CursorPage<Story>> archivePage({String? cursor, int limit = 30}) async {
-    final json = await _api.get('/api/v1/stories/archive', query: {'limit': limit, 'cursor': cursor});
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Story.fromJson);
-    return CursorPage.fromArray(json, Story.fromJson);
+    var whole = false;
+    final path = Uri(path: '/api/v1/stories/archive', queryParameters: {
+      'limit': '$limit', 'cursor': ?cursor,
+    }).toString();
+    final json = await _api.readExactSession(path,
+        onHeaders: (headers) => whole = _wholeHighlightJson(headers));
+    // The server's Page includes an explicit nullable nextCursor. A bare
+    // array, partial page or malformed cursor cannot confirm exhaustion.
+    if (!whole || json is! Map<String,dynamic> || json['items'] is! List ||
+        !json.containsKey('nextCursor')) {
+      throw const FormatException('Invalid own archive page.');
+    }
+    final next = json['nextCursor'];
+    if (next != null && (next is! String || next.isEmpty || next.length > 8192)) {
+      throw const FormatException('Invalid archive cursor.');
+    }
+    final rows = <Story>[];
+    final ids = <String>{};
+    for (final row in json['items'] as List) {
+      if (row is! Map<String,dynamic> || row['id'] is! String ||
+          !_highlightUuid.hasMatch(row['id'] as String) || !ids.add(row['id'] as String) ||
+          row['authorId'] is! String) {
+        throw const FormatException('Invalid archive story.');
+      }
+      rows.add(Story.fromJson(row));
+    }
+    return CursorPage(items: rows, nextCursor: next as String?);
   }
 
   /// The first page of the archive, for the stories index's preview strip.
@@ -70,13 +102,84 @@ class StoryService {
 
   /// Replies to a story with a direct message to its author. Every messaging rule applies server-side —
   /// who may message whom, blocks, and message requests — so a refusal surfaces as the server's error.
-  Future<StoryReply> reply(String storyId, String body, {String? clientId}) async {
-    final json = await _api.post('/api/v1/stories/${Uri.encodeComponent(storyId)}/replies', body: {
-      'body': body,
-      'clientId': ?clientId,
-    });
-    return StoryReply.fromJson(json as Map<String, dynamic>);
+  Future<({String body, String clientId})?> pendingReply(String storyId) async {
+    final owner = _viewerId?.call();
+    final session = _api.sessionGeneration;
+    if (owner == null || _store == null) return null;
+    final row = await _store.readStoryReplyReview(storyId, viewerId: owner);
+    if (owner != _viewerId?.call() || session != _api.sessionGeneration ||
+        row?['body'] is! String || row?['clientId'] is! String) {
+      return null;
+    }
+    return (body: row!['body'] as String, clientId: row['clientId'] as String);
   }
+
+  /// One immutable, durably reserved story reply. No automatic retry or
+  /// new key after ambiguity, since its conversation is not yet known.
+  Future<StoryReply> reply(String storyId, String body, {required String owner}) async {
+    final store = _store;
+    final session = _api.sessionGeneration;
+    bool current() => owner == _viewerId?.call() && session == _api.sessionGeneration && _api.hasSession;
+    if (!current() || store == null || !_highlightUuid.hasMatch(storyId)) throw _replyUnconfirmed();
+    final generation = store.privatePageGeneration;
+    final clientId = 's${DateTime.now().microsecondsSinceEpoch}-${_replyRandom.nextInt(1 << 32)}';
+    final text = body.trim();
+    if (!await store.reserveStoryReplyReview(storyId, {'body':text,'clientId':clientId},
+        viewerId: owner, generation: generation) || !current()) {
+      throw _replyUnconfirmed();
+    }
+    try {
+      var whole = false;
+      final json = await _api.postExactSession('/api/v1/stories/${Uri.encodeComponent(storyId)}/replies',
+          expectedStatus: 201, body: {'body':text,'clientId':clientId},
+          onHeaders: (h) => whole = _wholeHighlightJson(h));
+      if (!current() || !whole || json is! Map<String,dynamic> ||
+          json['conversationId'] is! String || !_highlightUuid.hasMatch(json['conversationId'] as String) ||
+          json['message'] is! Map<String,dynamic>) {
+        throw _replyUnconfirmed();
+      }
+      final reply = StoryReply.fromJson(json);
+      if (!reply.message.isStoryReply || reply.message.storyId != storyId ||
+          !reply.message.confirmsAttempt(viewerId: owner, conversation: reply.conversationId,
+              key: clientId, text: text)) {
+        throw _replyUnconfirmed();
+      }
+      await store.clearStoryReplyReview(storyId, clientId, viewerId:owner,generation:generation);
+      if (!current()) throw _replyUnconfirmed();
+      return reply;
+    } on ApiException catch (error) {
+      // A confirmed terminal refusal (but never a conflict) permits a
+      // corrected new draft; every ambiguous outcome remains review-only.
+      if (current() && error.status >= 400 && error.status < 500 &&
+          error.status != 409 && error.code != 'SESSION_SCOPE_RETIRED') {
+        await store.clearStoryReplyReview(storyId, clientId, viewerId:owner,generation:generation);
+      }
+      rethrow;
+    }
+  }
+
+  /// Read-only reconciliation from a genuinely observed own conversation.
+  Future<void> reconcileOwnStoryReply(Message message) async {
+    final owner = _viewerId?.call(), store = _store;
+    final storyId = message.storyId, key = message.clientId;
+    if (owner == null || store == null || !message.isStoryReply || storyId == null || key == null) return;
+    final generation = store.privatePageGeneration;
+    final session = _api.sessionGeneration;
+    try {
+      final attempt = await pendingReply(storyId);
+      if (attempt == null || attempt.clientId != key || owner != _viewerId?.call() || session != _api.sessionGeneration ||
+          !message.confirmsAttempt(viewerId: owner, conversation: message.conversationId,
+              key: key, text: attempt.body)) {
+        return;
+      }
+      await store.clearStoryReplyReview(storyId,key,viewerId:owner,generation:generation);
+    } catch (_) {
+      // A storage failure is not proof of reconciliation.
+    }
+  }
+
+  static ApiException _replyUnconfirmed() => ApiException(status: 409, code: 'STORY_REPLY_REVIEW_REQUIRED',
+      message: 'Story reply could not be confirmed. Review your messages before sending again.');
 
   /// Sets the viewer's reaction on a story (`PUT /reactions/STORY/{id}`); a state set, so a retry converges.
   Future<void> react(String storyId, String reactionType) => _api.put(
@@ -101,63 +204,139 @@ class StoryService {
     return StoryHighlightDetail.fromJson(json as Map<String, dynamic>);
   }
 
+  static final _highlightUuid = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
+  static bool _wholeHighlightJson(Map<String,String> headers) {
+    final type = headers['content-type'];
+    return type != null && !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json' &&
+        !headers.containsKey('content-range') && !headers.containsKey('x-next-cursor');
+  }
+
+  static ApiException _highlightUnconfirmed() => ApiException(status: 409,
+      code: 'HIGHLIGHT_OUTCOME_UNCONFIRMED', message: 'Highlight change could not be confirmed. Review your highlights.');
+
+  static StoryHighlight _ownHighlightReceipt(Object? value, String owner, {String? id}) {
+    if (value is! Map<String,dynamic> || value['id'] is! String ||
+        !_highlightUuid.hasMatch(value['id'] as String) || (id != null && value['id'] != id) ||
+        value['ownerId'] != owner || value['title'] is! String || value['position'] is! int ||
+        value['storyCount'] is! int || (value['storyCount'] as int) < 0 || (value['position'] as int) < 0) {
+      throw _highlightUnconfirmed();
+    }
+    return StoryHighlight.fromJson(value);
+  }
+
+  Future<StoryHighlightDetail> ownHighlight(String id, {required String owner}) async {
+    var whole = false;
+    final json = await _api.readExactSession('/api/v1/stories/highlights/${Uri.encodeComponent(id)}',
+        onHeaders: (headers) => whole = _wholeHighlightJson(headers));
+    if (!whole || json is! Map<String,dynamic> || json['stories'] is! List) throw _highlightUnconfirmed();
+    final highlight = _ownHighlightReceipt(json['highlight'], owner, id: id);
+    final stories = <Story>[];
+    final seen = <String>{};
+    for (final row in json['stories'] as List) {
+      if (row is! Map<String,dynamic> || row['authorId'] != owner ||
+          row['id'] is! String || !_highlightUuid.hasMatch(row['id'] as String) ||
+          !seen.add(row['id'] as String)) {
+        throw _highlightUnconfirmed();
+      }
+      stories.add(Story.fromJson(row));
+    }
+    if (stories.length != highlight.storyCount) throw _highlightUnconfirmed();
+    return StoryHighlightDetail(highlight: highlight, stories: stories);
+  }
+
   Future<StoryHighlight> createHighlight({
+    required String owner,
     required String title,
     required List<String> storyIds,
     String? audience,
     String? coverStoryId,
   }) async {
-    final json = await _api.post('/api/v1/stories/highlights', body: {
-      'title': title,
-      'storyIds': storyIds,
-      'audience': ?audience,
-      'coverStoryId': ?coverStoryId,
+    var whole = false;
+    final json = await _api.postExactSession('/api/v1/stories/highlights', expectedStatus: 201,
+        onHeaders: (headers) => whole = _wholeHighlightJson(headers), body: {
+      'title': title, 'storyIds': storyIds, 'audience': ?audience, 'coverStoryId': ?coverStoryId,
     });
-    return StoryHighlight.fromJson(json as Map<String, dynamic>);
+    if (!whole) throw _highlightUnconfirmed();
+    final receipt = _ownHighlightReceipt(json, owner);
+    if (receipt.title != title.trim() || receipt.storyCount != storyIds.toSet().length ||
+        (coverStoryId != null && receipt.coverStoryId != coverStoryId)) {
+      throw _highlightUnconfirmed();
+    }
+    return receipt;
   }
 
   /// Renames, re-audiences or re-covers. Absent fields are unchanged.
   Future<StoryHighlight> updateHighlight(
     String highlightId, {
+    required String owner,
     String? title,
     String? audience,
     String? coverStoryId,
   }) async {
-    final json = await _api.patch('/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}', body: {
-      'title': ?title,
-      'audience': ?audience,
-      'coverStoryId': ?coverStoryId,
+    var whole = false;
+    final json = await _api.patchExactSession('/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}',
+        onHeaders: (headers) => whole = _wholeHighlightJson(headers), body: {
+      'title': ?title, 'audience': ?audience, 'coverStoryId': ?coverStoryId,
     });
-    return StoryHighlight.fromJson(json as Map<String, dynamic>);
+    if (!whole) throw _highlightUnconfirmed();
+    final receipt = _ownHighlightReceipt(json, owner, id: highlightId);
+    if ((title != null && receipt.title != title.trim()) ||
+        (audience != null && receipt.audience != audience) ||
+        (coverStoryId != null && receipt.coverStoryId != coverStoryId)) {
+      throw _highlightUnconfirmed();
+    }
+    return receipt;
   }
 
   /// Sets the profile order; must list every one of the caller's highlights once.
-  Future<List<StoryHighlight>> reorderHighlights(List<String> highlightIds) async {
-    final json = await _api.put('/api/v1/stories/highlights/order', body: {'highlightIds': highlightIds});
-    return _array(json).map(StoryHighlight.fromJson).toList(growable: false);
+  Future<List<StoryHighlight>> reorderHighlights(List<String> highlightIds, {required String owner}) async {
+    var whole = false;
+    final json = await _api.putExactSession('/api/v1/stories/highlights/order',
+        body: {'highlightIds': highlightIds}, onHeaders: (headers) => whole = _wholeHighlightJson(headers));
+    if (!whole || json is! List || json.length != highlightIds.length) throw _highlightUnconfirmed();
+    final receipts = <StoryHighlight>[];
+    for (var i = 0; i < highlightIds.length; i++) {
+      final row = _ownHighlightReceipt(json[i], owner, id: highlightIds[i]);
+      if (row.position != i) throw _highlightUnconfirmed();
+      receipts.add(row);
+    }
+    return receipts;
   }
 
-  Future<void> deleteHighlight(String highlightId) =>
-      _api.delete('/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}');
+  Future<void> deleteHighlight(String highlightId) async {
+    if (!await _api.deleteExactSessionNoContent('/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}')) {
+      throw _highlightUnconfirmed();
+    }
+  }
 
   /// Adds one of the caller's stories (live or archived) to the end of a highlight. Idempotent.
-  Future<StoryHighlight> addToHighlight(String highlightId, String storyId) async {
-    final json = await _api.post(
+  Future<StoryHighlight> addToHighlight(String highlightId, String storyId, {required String owner}) async {
+    var whole = false;
+    final json = await _api.postExactSession(
       '/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}/stories',
+      expectedStatus: 200, onHeaders: (headers) => whole = _wholeHighlightJson(headers),
       body: {'storyId': storyId},
     );
-    return StoryHighlight.fromJson(json as Map<String, dynamic>);
+    if (!whole) throw _highlightUnconfirmed();
+    return _ownHighlightReceipt(json, owner, id: highlightId);
   }
 
   /// Takes a story out of a highlight; the story itself is untouched. Idempotent.
-  Future<void> removeFromHighlight(String highlightId, String storyId) => _api.delete(
-      '/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}/stories/${Uri.encodeComponent(storyId)}');
+  Future<void> removeFromHighlight(String highlightId, String storyId) async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/stories/highlights/${Uri.encodeComponent(highlightId)}/stories/${Uri.encodeComponent(storyId)}')) {
+      throw _highlightUnconfirmed();
+    }
+  }
 
   /// Creates a story.
   ///
   /// The audience set is deliberately four values rather than six: `PRIVATE` is a note to self and
   /// `CUSTOM` needs a per-item member list that the tray's grouped read cannot batch.
   Future<Story> create({
+    required String owner,
     required String kind,
     String? mediaAssetId,
     String? textBody,
@@ -165,20 +344,44 @@ class StoryService {
     String audience = 'FOLLOWERS',
     List<StorySticker>? stickers,
   }) async {
-    final json = await _api.post('/api/v1/stories', body: {
-      'kind': kind,
-      'audience': audience,
-      'mediaAssetId': ?mediaAssetId,
-      'textBody': ?textBody,
-      'background': ?background,
+    var whole = false;
+    final json = await _api.postExactSession('/api/v1/stories', expectedStatus: 201,
+        onHeaders: (headers) => whole = _wholeHighlightJson(headers), body: {
+      'kind': kind, 'audience': audience, 'mediaAssetId': ?mediaAssetId,
+      'textBody': ?textBody, 'background': ?background,
       if (stickers != null && stickers.isNotEmpty)
         'stickers': stickers.map((sticker) => sticker.toJson()).toList(),
     });
-    return Story.fromJson(json as Map<String, dynamic>);
+    if (!whole || json is! Map<String,dynamic> || json['authorId'] != owner ||
+        json['id'] is! String || !_highlightUuid.hasMatch(json['id'] as String) ||
+        json['kind'] != kind || json['audience'] != audience ||
+        json['textBody'] != textBody?.trim() || json['background'] != background?.trim() ||
+        json['stickers'] is! List || (json['stickers'] as List).length != (stickers?.length ?? 0)) {
+      throw _storyCreateUnconfirmed();
+    }
+    final created = json['createdAt'] is String ? DateTime.tryParse(json['createdAt'] as String) : null;
+    final expires = json['expiresAt'] is String ? DateTime.tryParse(json['expiresAt'] as String) : null;
+    if (created == null || expires == null || !expires.isAfter(created)) throw _storyCreateUnconfirmed();
+    final story = Story.fromJson(json);
+    if (story.stickers.length != (stickers?.length ?? 0) ||
+        (mediaAssetId == null ? story.media != null :
+            story.media?.id != mediaAssetId ||
+            story.media?.kind != (kind == 'VIDEO' ? 'VIDEO' : 'IMAGE') ||
+            !const ['UPLOADED','PROCESSING','READY'].contains(story.media?.status))) {
+      throw _storyCreateUnconfirmed();
+    }
+    return story;
   }
 
-  Future<void> delete(String storyId) =>
-      _api.delete('/api/v1/stories/${Uri.encodeComponent(storyId)}');
+  static ApiException _storyCreateUnconfirmed() => ApiException(status: 0,
+      code: 'STORY_CREATE_UNCONFIRMED', message: 'Story creation could not be confirmed. Review your stories before posting again.');
+
+  Future<void> delete(String storyId) async {
+    if (!await _api.deleteExactSessionNoContent('/api/v1/stories/${Uri.encodeComponent(storyId)}')) {
+      throw ApiException(status: 409, code: 'STORY_DELETE_UNCONFIRMED',
+          message: 'The story deletion could not be confirmed.');
+    }
+  }
 
   /// Records that this viewer watched a story.
   ///

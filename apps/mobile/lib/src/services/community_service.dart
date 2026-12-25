@@ -210,8 +210,15 @@ class CommunityService {
   }
 
   Future<List<CommunityInvite>> invitations({int limit = 30}) async {
-    final json = await _api.get('/api/v1/communities/invites', query: {'limit': limit});
-    if (json is! List) throw const FormatException('Invalid invitations list.');
+    var complete = false;
+    final json = await _api.readExactSession('/api/v1/communities/invites?limit=$limit',
+        onHeaders: (headers) {
+      final type = headers['content-type'];
+      complete = type != null && !type.contains(',') &&
+          type.split(';').first.trim().toLowerCase() == 'application/json' &&
+          !headers.containsKey('content-range') && !headers.containsKey('x-next-cursor');
+    });
+    if (!complete || json is! List) throw const FormatException('Invalid invitations list.');
     final ids = <String>{};
     final invites = <CommunityInvite>[];
     for (final row in json) {
@@ -246,11 +253,12 @@ class CommunityService {
   Future<void> declineInvite(String inviteId) => _decideInvite(inviteId, 'decline');
 
   Future<void> _decideInvite(String inviteId, String decision) async {
-    final epoch = _api.credentialEpoch;
-    if (!_api.hasSession) throw _inviteUnconfirmed();
-    await _api.postExactSession('/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/$decision',
-      expectedStatus: 204);
-    if (!_api.hasSession || epoch != _api.credentialEpoch) throw _inviteUnconfirmed();
+    final uuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
+    if (!uuid.hasMatch(inviteId) || !await _api.postExactSessionNoContent(
+      '/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/$decision',
+    )) {
+      throw _inviteUnconfirmed();
+    }
   }
 
   static ApiException _inviteUnconfirmed() => ApiException(

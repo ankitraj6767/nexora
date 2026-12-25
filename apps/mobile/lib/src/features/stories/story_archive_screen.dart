@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -8,6 +10,7 @@ import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
+import '../../widgets/step_up.dart';
 import 'story_thumbnail.dart';
 
 /// The caller's own story archive and highlight manager.
@@ -29,6 +32,7 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   // ------------------------------------------------------------ archive state
   final List<Story> _stories = [];
   String? _cursor;
+  final _consumedArchiveCursors = <String>{};
   bool _hasMore = true;
   bool _loading = true;
   bool _loadingMore = false;
@@ -41,25 +45,88 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   bool _highlightsLoading = true;
   Object? _highlightsError;
   bool _busy = false;
+  late final Services _services;
+  String? _owner;
+  late int _session;
+  int _archiveSequence = 0;
+  int _highlightSequence = 0;
+  StreamSubscription<void>? _epoch;
+
+  bool get _ownsScope => mounted && _owner != null &&
+      _owner == _services.session.profileCacheOwner && _session == _services.api.sessionGeneration;
+  bool _sameSession(SensitiveActionScope scope) =>
+      _ownsScope && scope.actor == _owner && scope.session == _session;
+  bool _current(SensitiveActionScope scope) => _sameSession(scope) && scope.current;
+  bool _ownHighlight(StoryHighlight h) => _ownsScope && h.ownerId == _owner &&
+      _highlights.any((row) => identical(row,h));
+
+  void _syncScope() {
+    if (!mounted) return;
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    if (_owner == owner && _session == session) return;
+    _owner = owner;
+    _session = session;
+    _archiveSequence++;
+    _highlightSequence++;
+    setState(() {
+      _stories.clear();
+      _selected.clear();
+      _cursor = null;
+      _consumedArchiveCursors.clear();
+      _hasMore = true;
+      _loading = true;
+      _loadingMore = false;
+      _error = null;
+      _moreError = null;
+      _highlights = const [];
+      _highlightsLoading = true;
+      _highlightsError = null;
+      _busy = false;
+    });
+    if (owner != null) {
+      _loadArchive();
+      _loadHighlights();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_syncScope);
+    _epoch = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _loadArchive();
     _loadHighlights();
   }
 
-  String? get _meId => NexoraScope.of(context).session.me?.userId;
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _epoch?.cancel();
+    super.dispose();
+  }
+
 
   Future<void> _loadArchive() async {
+    if (!_ownsScope) return;
+    final sequence = ++_archiveSequence;
+    _consumedArchiveCursors.clear();
+    bool current() => _ownsScope && sequence == _archiveSequence;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _error = null;
       _moreError = null;
     });
     try {
-      final page = await NexoraScope.of(context).stories.archivePage();
-      if (!mounted) return;
+      final page = await _services.stories.archivePage();
+      if (!current()) return;
+      if (page.items.any((story) => story.authorId != _owner)) {
+        throw const FormatException('Invalid own story archive.');
+      }
       setState(() {
         _stories
           ..clear()
@@ -70,7 +137,7 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
         _selected.removeWhere((id) => !_stories.any((story) => story.id == id));
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -79,23 +146,31 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore || !_hasMore || _cursor == null) return;
+    if (!_ownsScope || _loading || _loadingMore || !_hasMore || _cursor == null) return;
+    final sequence = _archiveSequence;
+    final cursor = _cursor;
+    bool current() => _ownsScope && sequence == _archiveSequence && cursor == _cursor;
     setState(() {
       _loadingMore = true;
       _moreError = null;
     });
     try {
-      final page = await NexoraScope.of(context).stories.archivePage(cursor: _cursor);
-      if (!mounted) return;
+      final page = await _services.stories.archivePage(cursor: cursor);
+      if (!current()) return;
+      if (page.items.any((story) => story.authorId != _owner) || page.nextCursor == cursor ||
+          _consumedArchiveCursors.contains(page.nextCursor)) {
+        throw const FormatException('Invalid own story archive page.');
+      }
       setState(() {
+        _consumedArchiveCursors.add(cursor!);
         final known = _stories.map((story) => story.id).toSet();
-        _stories.addAll(page.items.where((story) => !known.contains(story.id)));
+        _stories.addAll(page.items.where((story) => known.add(story.id)));
         _cursor = page.nextCursor;
         _hasMore = page.hasMore;
         _loadingMore = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _moreError = error;
         _loadingMore = false;
@@ -104,21 +179,27 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   }
 
   Future<void> _loadHighlights() async {
-    final me = _meId;
-    if (me == null) return;
+    final me = _owner;
+    if (!_ownsScope || me == null) return;
+    final sequence = ++_highlightSequence;
+    bool current() => _ownsScope && sequence == _highlightSequence;
     setState(() {
       _highlightsLoading = true;
       _highlightsError = null;
     });
     try {
-      final highlights = await NexoraScope.of(context).stories.highlights(me);
-      if (!mounted) return;
+      final highlights = await _services.stories.highlights(me);
+      if (!current()) return;
+      if (highlights.any((row) => row.ownerId != me) ||
+          highlights.map((h) => h.id).toSet().length != highlights.length) {
+        throw const FormatException('Invalid own highlights.');
+      }
       setState(() {
         _highlights = highlights;
         _highlightsLoading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _highlightsError = error;
         _highlightsLoading = false;
@@ -127,102 +208,143 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   }
 
   /// Runs one highlight write with the screen marked busy, reporting the outcome.
-  Future<bool> _write(Future<void> Function() action, String done) async {
-    if (_busy) return false;
+  Future<bool> _write(SensitiveActionScope scope, Future<void> Function() action, String done) async {
+    if (_busy || !_current(scope)) return false;
     setState(() => _busy = true);
     try {
       await action();
-      if (mounted) showMessage(context, done);
+      if (!mounted || !_current(scope)) return false;
+      showMessage(context, done);
       return true;
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _current(scope)) showMessage(context, describeError(error), isError: true);
       return false;
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_sameSession(scope)) setState(() => _busy = false);
     }
   }
 
-  // ---------------------------------------------------------- add to highlight
+  Widget _retiredContent(BuildContext context) => SafeArea(child: Padding(
+    padding: const EdgeInsets.all(Space.x24), child: Text(L10n.of(context).storyUnavailableBody),
+  ));
 
   /// Selected stories in the order they were posted, which is the order a highlight plays them in.
   List<String> get _selectedInPlayOrder {
     final chosen = _stories.where((story) => _selected.contains(story.id)).toList()
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      ..sort((a, b) {
+        final order = a.createdAt.compareTo(b.createdAt);
+        return order == 0 ? a.id.compareTo(b.id) : order;
+      });
     return chosen.map((story) => story.id).toList();
   }
 
   Future<void> _addSelected() async {
+    final scope = SensitiveActionScope(_services);
+    final ids = List<String>.unmodifiable(_selectedInPlayOrder);
+    if (!_current(scope) || ids.isEmpty) return;
     final l10n = L10n.of(context);
     final choice = await showModalBottomSheet<_HighlightChoice>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => _ChooseHighlightSheet(highlights: _highlights),
+      builder: (context) => ScopedSensitiveContent(scope: scope,
+          retired: _retiredContent(context), child: _ChooseHighlightSheet(highlights: _highlights)),
     );
-    if (choice == null || !mounted) return;
-    final service = NexoraScope.of(context).stories;
-    final ids = _selectedInPlayOrder;
-    final ok = choice.existing != null
-        ? await _write(() async {
-            for (final id in ids) {
-              await service.addToHighlight(choice.existing!.id, id);
-            }
-          }, l10n.highlightAdded(choice.existing!.title))
-        : await _write(() => service.createHighlight(title: choice.newTitle!, storyIds: ids), l10n.highlightCreated);
-    if (ok && mounted) {
-      setState(_selected.clear);
+    if (choice == null || !_current(scope) ||
+        ids.any((id) => !_selected.contains(id) || !_stories.any((s) => s.id == id))) {
+      return;
+    }
+    final service = _services.stories;
+    final owner = scope.actor!;
+    final existing = choice.existing;
+    if (existing != null && !_ownHighlight(existing)) return;
+    final ok = await _write(scope, () async {
+      String highlightId;
+      if (existing != null) {
+        highlightId = existing.id;
+        for (final id in ids) {
+          // Retiring between two HTTP calls must not send the next old
+          // selected story under replacement credentials.
+          if (!_current(scope)) throw StateError('Highlight scope retired');
+          await service.addToHighlight(highlightId, id, owner: owner);
+        }
+      } else {
+        final created = await service.createHighlight(owner: owner, title: choice.newTitle!, storyIds: ids);
+        highlightId = created.id;
+      }
+      if (!_current(scope)) throw StateError('Highlight scope retired');
+      final detail = await service.ownHighlight(highlightId, owner: owner);
+      final actual = detail.stories.map((story) => story.id).toSet();
+      if (!actual.containsAll(ids) || (existing == null &&
+          (detail.stories.length != ids.length || !List.generate(ids.length, (i) => detail.stories[i].id == ids[i]).every((same) => same)))) {
+        throw const FormatException('Highlight story membership or order unconfirmed.');
+      }
+    }, existing != null ? l10n.highlightAdded(existing.title) : l10n.highlightCreated);
+    if (_sameSession(scope)) {
+      if (ok) setState(_selected.clear);
+      // A partial/ambiguous batch can already have written some rows. Refresh
+      // only this owner's actual list rather than blindly resubmitting it.
       _loadHighlights();
     }
   }
 
-  // --------------------------------------------------------- manage highlights
-
-  Future<void> _move(int index, int delta) async {
+  Future<void> _move(StoryHighlight highlight, int delta) async {
+    final scope = SensitiveActionScope(_services);
+    if (!_current(scope) || !_ownHighlight(highlight)) return;
     final l10n = L10n.of(context);
+    final index = _highlights.indexOf(highlight);
     final ids = HighlightOrder.move(_highlights.map((h) => h.id).toList(), index, delta);
-    final service = NexoraScope.of(context).stories;
     List<StoryHighlight>? reordered;
-    final ok = await _write(() async {
-      reordered = await service.reorderHighlights(ids);
+    final ok = await _write(scope, () async {
+      reordered = await _services.stories.reorderHighlights(ids, owner: scope.actor!);
     }, l10n.highlightSaved);
-    if (ok && mounted && reordered != null) setState(() => _highlights = reordered!);
+    if (ok && _current(scope) && reordered != null) setState(() => _highlights = reordered!);
   }
 
   Future<void> _rename(StoryHighlight highlight) async {
+    final scope = SensitiveActionScope(_services);
+    if (!_current(scope) || !_ownHighlight(highlight)) return;
     final l10n = L10n.of(context);
     final title = await showDialog<String>(
       context: context,
-      builder: (context) => _NameDialog(title: l10n.highlightRename, initial: highlight.title),
+      builder: (context) => ScopedSensitiveContent(scope: scope, retired: _retiredContent(context),
+          child: _NameDialog(title: l10n.highlightRename, initial: highlight.title)),
     );
-    if (title == null || title == highlight.title || !mounted) return;
-    final service = NexoraScope.of(context).stories;
-    if (await _write(() => service.updateHighlight(highlight.id, title: title), l10n.highlightSaved)) {
-      _loadHighlights();
-    }
+    if (title == null || title == highlight.title || !_current(scope) || !_ownHighlight(highlight)) return;
+    await _write(scope, () => _services.stories.updateHighlight(highlight.id, owner: scope.actor!, title: title),
+        l10n.highlightSaved);
+    if (_sameSession(scope)) _loadHighlights();
   }
 
   Future<void> _delete(StoryHighlight highlight) async {
+    final scope = SensitiveActionScope(_services);
+    if (!_current(scope) || !_ownHighlight(highlight)) return;
     final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.highlightDeleteTitle,
-      message: l10n.highlightDeleteBody,
-      confirmLabel: l10n.actionDelete,
-      cancelLabel: l10n.actionCancel,
-    );
-    if (!ok || !mounted) return;
-    final service = NexoraScope.of(context).stories;
-    if (await _write(() => service.deleteHighlight(highlight.id), l10n.highlightDeleted)) {
-      _loadHighlights();
-    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => ScopedSensitiveContent(scope: scope, retired: _retiredContent(context),
+          child: AlertDialog(title: Text(l10n.highlightDeleteTitle), content: Text(l10n.highlightDeleteBody),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.actionCancel)),
+              TextButton(onPressed: () { if (scope.current) Navigator.of(context).pop(true); },
+                  style: TextButton.styleFrom(foregroundColor: context.colors.danger), child: Text(l10n.actionDelete)),
+            ],
+          )),
+    ) ?? false;
+    if (!ok || !_current(scope) || !_ownHighlight(highlight)) return;
+    await _write(scope, () => _services.stories.deleteHighlight(highlight.id), l10n.highlightDeleted);
+    if (_sameSession(scope)) _loadHighlights();
   }
 
   Future<void> _editStories(StoryHighlight highlight) async {
+    final scope = SensitiveActionScope(_services);
+    if (!_current(scope) || !_ownHighlight(highlight)) return;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => _HighlightStoriesSheet(highlight: highlight),
+      builder: (context) => ScopedSensitiveContent(scope: scope, retired: _retiredContent(context),
+          child: _HighlightStoriesSheet(highlight: highlight, scope: scope)),
     );
-    if (mounted) _loadHighlights();
+    if (_sameSession(scope)) _loadHighlights();
   }
 
   // ---------------------------------------------------------------- build
@@ -251,7 +373,7 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   Widget _archiveTab(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    if (_loading) return const LoadingState();
+    if (!_ownsScope || _loading) return const LoadingState();
     if (_error != null) return ErrorStateView(error: _error!, onRetry: _loadArchive);
     if (_stories.isEmpty) {
       return RefreshIndicator(
@@ -304,9 +426,12 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                         excludeSemantics: true,
                         child: InkWell(
                           borderRadius: BorderRadius.circular(Radii.md),
-                          onTap: () => setState(() {
-                            if (!_selected.remove(story.id)) _selected.add(story.id);
-                          }),
+                          onTap: () {
+                            if (!_ownsScope || story.authorId != _owner || !_stories.contains(story)) return;
+                            setState(() {
+                              if (!_selected.remove(story.id)) _selected.add(story.id);
+                            });
+                          },
                           child: Column(
                             children: [
                               Expanded(
@@ -380,7 +505,14 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
               child: Row(
                 children: [
                   Expanded(child: Text(l10n.storyArchiveSelected(_selected.length))),
-                  FilledButton(onPressed: _busy ? null : _addSelected, child: Text(l10n.storyArchiveAddToHighlight)),
+                  Flexible(
+                    flex: 2,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                      onPressed: _busy ? null : _addSelected,
+                      child: Text(l10n.storyArchiveAddToHighlight, textAlign: TextAlign.center),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -392,7 +524,7 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
   Widget _highlightsTab(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    if (_highlightsLoading) return const LoadingState();
+    if (!_ownsScope || _highlightsLoading) return const LoadingState();
     if (_highlightsError != null) {
       return ErrorStateView(error: _highlightsError!, onRetry: _loadHighlights);
     }
@@ -442,12 +574,12 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                       ),
                     ),
                     IconButton(
-                      onPressed: _busy || index == 0 ? null : () => _move(index, -1),
+                      onPressed: _busy || index == 0 ? null : () => _move(highlight, -1),
                       icon: const Icon(Icons.arrow_upward),
                       tooltip: l10n.highlightMoveEarlier(highlight.title),
                     ),
                     IconButton(
-                      onPressed: _busy || index == _highlights.length - 1 ? null : () => _move(index, 1),
+                      onPressed: _busy || index == _highlights.length - 1 ? null : () => _move(highlight, 1),
                       icon: const Icon(Icons.arrow_downward),
                       tooltip: l10n.highlightMoveLater(highlight.title),
                     ),
@@ -457,7 +589,7 @@ class _StoryArchiveScreenState extends State<StoryArchiveScreen> {
                   spacing: Space.x4,
                   children: [
                     TextButton(
-                      onPressed: () => context.push('/stories/highlights/${Uri.encodeComponent(highlight.id)}'),
+                      onPressed: () { if (_ownHighlight(highlight)) context.push('/stories/highlights/${Uri.encodeComponent(highlight.id)}'); },
                       child: Text(l10n.highlightPlay),
                     ),
                     TextButton(
@@ -612,9 +744,10 @@ class _NameDialogState extends State<_NameDialog> {
 
 /// The stories in one highlight, to take out or make the cover.
 class _HighlightStoriesSheet extends StatefulWidget {
-  const _HighlightStoriesSheet({required this.highlight});
+  const _HighlightStoriesSheet({required this.highlight, required this.scope});
 
   final StoryHighlight highlight;
+  final SensitiveActionScope scope;
 
   @override
   State<_HighlightStoriesSheet> createState() => _HighlightStoriesSheetState();
@@ -625,6 +758,8 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
   String? _coverId;
   Object? _error;
   bool _busy = false;
+  int _loadSequence = 0;
+  bool get _current => mounted && widget.scope.current;
 
   @override
   void initState() {
@@ -634,36 +769,40 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
   }
 
   Future<void> _load() async {
+    if (!_current) return;
+    final sequence = ++_loadSequence;
     setState(() => _error = null);
     try {
-      final detail = await NexoraScope.of(context).stories.highlight(widget.highlight.id);
-      if (!mounted) return;
+      final detail = await widget.scope.services.stories.ownHighlight(widget.highlight.id, owner: widget.scope.actor!);
+      if (!_current || sequence != _loadSequence) return;
       setState(() {
         _stories = detail.stories;
         _coverId = detail.highlight.coverStoryId;
       });
     } catch (error) {
-      if (mounted) setState(() => _error = error);
+      if (_current && sequence == _loadSequence) setState(() => _error = error);
     }
   }
 
   Future<void> _run(Future<void> Function() action, String done) async {
-    if (_busy) return;
+    if (_busy || !_current) return;
     setState(() => _busy = true);
     try {
       await action();
-      if (mounted) showMessage(context, done);
+      if (!_current) return;
+      await _load();
+      if (mounted && _current) showMessage(context, done);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _current) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_current) setState(() => _busy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final service = NexoraScope.of(context).stories;
+    final service = widget.scope.services.stories;
     final stories = _stories;
     return SafeArea(
       child: ConstrainedBox(
@@ -714,8 +853,7 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
                                 onPressed: _busy
                                     ? null
                                     : () => _run(() async {
-                                        await service.updateHighlight(widget.highlight.id, coverStoryId: story.id);
-                                        if (mounted) setState(() => _coverId = story.id);
+                                        await service.updateHighlight(widget.highlight.id, owner: widget.scope.actor!, coverStoryId: story.id);
                                       }, l10n.highlightSaved),
                               ),
                             IconButton(
@@ -725,9 +863,6 @@ class _HighlightStoriesSheetState extends State<_HighlightStoriesSheet> {
                                   ? null
                                   : () => _run(() async {
                                       await service.removeFromHighlight(widget.highlight.id, story.id);
-                                      if (mounted) {
-                                        setState(() => _stories = stories.where((s) => s.id != story.id).toList());
-                                      }
                                     }, l10n.highlightRemoved),
                             ),
                           ],

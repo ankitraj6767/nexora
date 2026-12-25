@@ -74,12 +74,25 @@ class AboutScreen extends StatelessWidget {
                 label: l10n.settingsPasskeys,
                 available: config.webauthnAvailable,
               ),
-              _CapabilityRow(
-                label: l10n.aboutScreenPush,
-                // No provider and no device-token endpoint exist in this backend, so this is off by
-                // construction rather than by configuration. Saying so beats a silent gap.
-                available: false,
-                note: l10n.aboutScreenPushNote,
+              // Registration is an exact own device receipt, not proof a
+              // provider delivered a notification. The meta config has no
+              // provider-specific push availability flag.
+              StreamBuilder<void>(
+                stream: services.api.credentialEpochChanges,
+                builder: (context, _) => AnimatedBuilder(
+                  animation: services.session,
+                  builder: (context, _) {
+                    final registered = services.push.registered != null;
+                    final configured = Environment.pushConfigured;
+                    return _CapabilityRow(
+                      label: l10n.aboutScreenPush,
+                      available: registered ? true : configured ? null : false,
+                      note: registered
+                          ? l10n.aboutScreenPushRegisteredNote
+                          : configured ? l10n.aboutScreenPushConfiguredNote : l10n.aboutScreenPushNote,
+                    );
+                  },
+                ),
               ),
               _CapabilityRow(
                 label: l10n.aboutScreenE2ee,
@@ -124,7 +137,7 @@ class _CapabilityRow extends StatelessWidget {
   const _CapabilityRow({required this.label, required this.available, this.note});
 
   final String label;
-  final bool available;
+  final bool? available;
   final String? note;
 
   @override
@@ -133,9 +146,10 @@ class _CapabilityRow extends StatelessWidget {
     return ListTile(
       dense: true,
       leading: Icon(
-        available ? Icons.check_circle_outline : Icons.remove_circle_outline,
+        available == true ? Icons.check_circle_outline :
+            available == false ? Icons.remove_circle_outline : Icons.info_outline,
         size: 18,
-        color: available ? colors.success : colors.textSubtle,
+        color: available == true ? colors.success : colors.textSubtle,
       ),
       title: Text(label, style: const TextStyle(fontSize: 14)),
       subtitle: note == null

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/community.dart';
 import '../../services/services.dart';
@@ -115,9 +116,12 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
   }
 
   Future<void> _act(String key, Future<void> Function() action, String success, {
-    required String? owner, required int session,
+    required String? owner, required int session, bool invitationDecision = false,
   }) async {
-    if (!_ownsRow(owner, session) || _busy.contains(key)) return;
+    if (!_ownsRow(owner, session) || _busy.contains(key) ||
+        (invitationDecision && !_invites.any((row) => row.inviteId == key))) {
+      return;
+    }
     setState(() => _busy.add(key));
     try {
       await action();
@@ -125,6 +129,16 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
       await _load();
       if (mounted && _ownsRow(owner, session)) showMessage(context, success);
     } catch (error) {
+      if (!_ownsRow(owner, session)) return;
+      // Opposing decisions or a lost/unconfirmed response never imply success.
+      // Refresh only the caller's own invitation tray; do not replay a POST
+      // or probe a private community target.
+      if (invitationDecision && error is ApiException &&
+          (error.status == 409 || error.status == 404 || error.isNetwork ||
+              error.code == 'UNCONFIRMED' || error.status >= 500)) {
+        await _load();
+        if (!_ownsRow(owner, session)) return;
+      }
       if (mounted && _ownsRow(owner, session)) showMessage(context, describeError(error), isError: true);
     } finally {
       if (_ownsRow(owner, session)) setState(() => _busy.remove(key));
@@ -211,7 +225,7 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                                   () => services.communities
                                                       .acceptInvite(invite.inviteId),
                                                   l10n.communityInvitesJoined,
-                                                  owner: owner, session: session,
+                                                  owner: owner, session: session, invitationDecision: true,
                                                 ),
                                                 style: FilledButton.styleFrom(
                                                   minimumSize: const Size(0, 32),
@@ -236,7 +250,7 @@ class _CommunityInvitesScreenState extends State<CommunityInvitesScreen> {
                                                     () => services.communities
                                                         .declineInvite(invite.inviteId),
                                                     l10n.communityInvitesDeclined,
-                                                    owner: owner, session: session,
+                                                    owner: owner, session: session, invitationDecision: true,
                                                   );
                                                 },
                                                 icon: const Icon(Icons.close),

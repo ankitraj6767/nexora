@@ -25,6 +25,8 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
   Timer? _debounce;
   String _query = '';
   int? _invites;
+  bool _inviteCountFresh = false;
+  int _inviteCountGeneration = 0;
   late final Services _services;
   String? _inviteOwner;
   late int _inviteSession;
@@ -36,7 +38,11 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
     if (!mounted || (_inviteOwner == owner && _inviteSession == session)) return;
     _inviteOwner = owner;
     _inviteSession = session;
-    setState(() => _invites = null);
+    _inviteCountGeneration++;
+    setState(() {
+      _invites = null;
+      _inviteCountFresh = false;
+    });
     if (owner != null) _loadInviteCount();
   }
 
@@ -65,10 +71,16 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
     final owner = services.session.profileCacheOwner;
     final session = services.api.sessionGeneration;
     if (owner == null) return;
+    final generation = ++_inviteCountGeneration;
     final count = await services.communities.invitationCount();
     if (mounted && owner == services.session.profileCacheOwner &&
-        session == services.api.sessionGeneration) {
-      setState(() => _invites = count);
+        session == services.api.sessionGeneration && generation == _inviteCountGeneration) {
+      setState(() {
+        _inviteCountFresh = count != null;
+        // A dependency outage or malformed receipt cannot confirm a new
+        // zero; preserve only this same owner's last exact observation.
+        if (count != null) _invites = count;
+      });
     }
   }
 
@@ -99,7 +111,12 @@ class _CommunitiesScreenState extends State<CommunitiesScreen> {
               icon: (_invites ?? 0) > 0
                   ? Badge(label: Text('$_invites'), child: const Icon(Icons.mail_outline))
                   : const Icon(Icons.mail_outline),
-              tooltip: l10n.communitiesInvitations,
+              tooltip: _inviteCountFresh
+                  ? l10n.communitiesInvitations
+                  : _invites == null
+                      ? l10n.communitiesInviteCountUnavailable
+                      : l10n.communitiesInviteCountLastKnown(_invites!),
+
             ),
             IconButton(
               onPressed: () => context.push('/communities/new'),

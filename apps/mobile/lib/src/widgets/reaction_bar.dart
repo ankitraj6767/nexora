@@ -51,13 +51,14 @@ Future<String?> showReactionPicker(
   BuildContext context, {
   required List<ReactionType> types,
   String? current,
+  Widget Function(Widget child)? wrap,
 }) {
   return showModalBottomSheet<String>(
     context: context,
     backgroundColor: Colors.transparent,
     builder: (context) {
       final colors = context.colors;
-      return SafeArea(
+      final content = SafeArea(
         child: Container(
           margin: const EdgeInsets.all(Space.x12),
           padding: const EdgeInsets.symmetric(vertical: Space.x8, horizontal: Space.x4),
@@ -93,6 +94,7 @@ Future<String?> showReactionPicker(
           ),
         ),
       );
+      return wrap?.call(content) ?? content;
     },
   );
 }

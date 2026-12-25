@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
@@ -27,7 +28,9 @@ import '../../theme/brand.dart';
 /// The audience set is four values rather than six, matching the server: `PRIVATE` is a note to self and
 /// `CUSTOM` needs a per-item member list the grouped tray read cannot batch.
 class StoryCreateScreen extends StatefulWidget {
-  const StoryCreateScreen({super.key});
+  const StoryCreateScreen({super.key, this.pickPhoto});
+  // Injectable picker input for synthetic host tests; production uses the OS.
+  final Future<({Uint8List bytes, String contentType})?> Function()? pickPhoto;
 
   @override
   State<StoryCreateScreen> createState() => _StoryCreateScreenState();
@@ -48,6 +51,53 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   String _background = 'ACCENT';
   String _audience = 'FOLLOWERS';
   bool _submitting = false;
+  bool _reviewOnly = false;
+  bool _uploadVerified = false;
+  bool _retired = false;
+  int _pickGeneration = 0;
+  int _uploadGeneration = 0;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _scopeEpoch;
+
+  bool get _ownsScope => mounted && !_retired && _owner != null &&
+      _owner == _services.session.profileCacheOwner && _session == _services.api.sessionGeneration;
+  bool get _editingAllowed => _ownsScope && !_submitting && !_reviewOnly;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_retireScope);
+    _scopeEpoch = _services.api.credentialEpochChanges.listen((_) => _retireScope());
+  }
+
+  void _retireScope() {
+    if (_ownsScope || _retired || !mounted) return;
+    _retired = true;
+    _pickGeneration++;
+    _uploadGeneration++;
+    _upload?.cancel();
+    _text.clear();
+    _question.clear();
+    for (final option in _options) {
+      option.clear();
+    }
+    setState(() {
+      _bytes = null;
+      _video = null;
+      _contentType = null;
+      _assetId = null;
+      _uploadVerified = false;
+      _mentions.clear();
+      _positions.clear();
+      _pollOn = false;
+    });
+  }
+
 
   // Stickers. A mention sends only the account id — the server resolves the handle it shows.
   final List<({String userId, String handle})> _mentions = [];
@@ -108,13 +158,14 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
       ];
 
   Future<void> _addMention() async {
+    if (!_editingAllowed) return;
     final l10n = L10n.of(context);
     if (_stickerCount >= StoryStickerRules.maxStickers) {
       showMessage(context, l10n.storyStickerLimit(StoryStickerRules.maxStickers), isError: true);
       return;
     }
     final person = await showUserPicker(context, title: l10n.storyStickerMention);
-    if (person == null || !mounted) return;
+    if (person == null || !mounted || !_editingAllowed) return;
     if (_mentions.any((mention) => mention.userId == person.id)) {
       showMessage(context, l10n.storyStickerAlreadyMentioned);
       return;
@@ -130,6 +181,8 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
 
   @override
   void dispose() {
+    _services.session.removeListener(_retireScope);
+    _scopeEpoch?.cancel();
     _upload?.cancel();
     _text.dispose();
     _question.dispose();
@@ -140,101 +193,129 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   }
 
   Future<void> _pickPhoto() async {
+    if (!_editingAllowed) return;
+    final generation = ++_pickGeneration;
+    bool current() => _editingAllowed && generation == _pickGeneration;
     final l10n = L10n.of(context);
-    final config = NexoraScope.of(context).config.config;
-    final picker = ImagePicker();
-    final XFile? file;
+    final config = _services.config.config;
+    ({Uint8List bytes, String contentType})? picked;
     try {
-      file = await picker.pickImage(source: ImageSource.gallery);
+      final override = widget.pickPhoto;
+      if (override != null) {
+        picked = await override();
+      } else {
+        final file = await ImagePicker().pickImage(source: ImageSource.gallery, requestFullMetadata: false);
+        if (file == null || !current()) return;
+        picked = (bytes: await file.readAsBytes(), contentType: file.mimeType ?? 'image/jpeg');
+      }
     } catch (_) {
-      if (mounted) showMessage(context, l10n.storyCreateCantOpenPhotos, isError: true);
+      if (mounted && current()) showMessage(context, l10n.storyCreateCantOpenPhotos, isError: true);
       return;
     }
-    if (file == null || !mounted) return;
-
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
-    final contentType = file.mimeType ?? 'image/jpeg';
-
-    if (!config.allowedImageTypes.contains(contentType)) {
+    if (picked == null || !mounted || !current()) return;
+    final bytes = picked.bytes;
+    final contentType = picked.contentType;
+    // The story API's PHOTO kind accepts IMAGE, not a GIF asset.
+    if (!config.allowedImageTypes.contains(contentType) || contentType == 'image/gif') {
       showMessage(context, l10n.storyCreateUnsupportedType, isError: true);
       return;
     }
     if (bytes.length > config.maxImageBytes) {
-      showMessage(
-        context,
-        l10n.storyCreateImageTooLarge((config.maxImageBytes / (1024 * 1024)).round()),
-        isError: true,
-      );
+      showMessage(context, l10n.storyCreateImageTooLarge((config.maxImageBytes / (1024 * 1024)).round()),
+          isError: true);
       return;
     }
-
     setState(() {
       _bytes = bytes;
       _video = null;
       _contentType = contentType;
       _assetId = null;
+      _uploadVerified = false;
       _uploadError = null;
     });
     _startUpload();
   }
 
   Future<void> _pickVideo() async {
+    if (!_editingAllowed) return;
+    final generation = ++_pickGeneration;
+    bool current() => _editingAllowed && generation == _pickGeneration;
     final l10n = L10n.of(context);
     final config = NexoraScope.of(context).config.config;
     final PickedVideo? video;
     try {
       video = await pickVideo(config, maxSeconds: _storyVideoSeconds);
     } on VideoPickRefused catch (refused) {
-      if (mounted) showMessage(context, refused.message, isError: true);
+      if (mounted && current()) showMessage(context, refused.message, isError: true);
       return;
     } catch (_) {
-      if (mounted) showMessage(context, l10n.storyCreateCantOpenVideos, isError: true);
+      if (mounted && current()) showMessage(context, l10n.storyCreateCantOpenVideos, isError: true);
       return;
     }
-    if (video == null || !mounted) return;
+    if (video == null || !mounted || !current()) return;
     setState(() {
       _video = video;
       _bytes = null;
       _contentType = video!.contentType;
       _assetId = null;
+      _uploadVerified = false;
       _uploadError = null;
     });
     _startUpload();
   }
 
   void _startUpload() {
+    if (!_editingAllowed) return;
     final bytes = _bytes;
     final video = _video;
     final contentType = _contentType;
     if ((bytes == null && video == null) || contentType == null) return;
-
+    final generation = ++_uploadGeneration;
+    bool current() => _ownsScope && generation == _uploadGeneration;
+    final l10n = L10n.of(context);
     _upload?.cancel();
     setState(() {
+      _assetId = null;
+      _uploadVerified = false;
       _phase = UploadPhase.requestingTicket;
       _fraction = 0;
       _uploadError = null;
     });
-
-    final media = NexoraScope.of(context).media;
+    final media = _services.media;
     final uploads = video != null
         ? media.uploadFile(file: video.file, contentType: contentType)
         : media.upload(bytes: bytes!, contentType: contentType);
     _upload = uploads.listen((progress) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _phase = progress.phase;
         _fraction = progress.fraction;
         _assetId = progress.assetId ?? _assetId;
         _uploadError = progress.error;
+        final asset = progress.asset;
+        _uploadVerified = (progress.phase == UploadPhase.processing || progress.phase == UploadPhase.ready) &&
+            asset != null && asset.id == _assetId && asset.kind == (video != null ? 'VIDEO' : 'IMAGE') &&
+            const ['UPLOADED','PROCESSING','READY'].contains(asset.status);
+        if ((progress.phase == UploadPhase.processing || progress.phase == UploadPhase.ready) &&
+            !_uploadVerified) {
+          _uploadError = l10n.storyCreateUnsupportedType;
+        }
+      });
+    }, onError: (Object _) {
+      if (!current()) return;
+      setState(() {
+        _phase = UploadPhase.failed;
+        _uploadVerified = false;
+        _uploadError = l10n.stateErrorGeneric;
       });
     });
   }
 
   bool get _canPost {
-    if (_submitting || !_pollValid) return false;
+    if (!_editingAllowed || !_services.session.isValidated || !_pollValid) return false;
     if (_hasMedia) {
-      return _assetId != null && _uploadError == null && _phase != UploadPhase.failed;
+      return _assetId != null && _uploadVerified && _uploadError == null &&
+          (_phase == UploadPhase.processing || _phase == UploadPhase.ready);
     }
     return _text.text.trim().isNotEmpty;
   }
@@ -242,28 +323,33 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   Future<void> _post() async {
     if (!_canPost) return;
     final l10n = L10n.of(context);
+    final kind = _isVideo ? 'VIDEO' : (_isPhoto ? 'PHOTO' : 'TEXT');
+    final assetId = _hasMedia ? _assetId : null;
+    final body = _hasMedia ? null : _text.text.trim();
+    final background = _hasMedia ? null : _background;
+    final audience = _audience;
+    final stickers = _stickers;
+    final hasPoll = _pollOn;
     setState(() => _submitting = true);
-    final services = NexoraScope.of(context);
     try {
-      await services.stories.create(
-        kind: _isVideo ? 'VIDEO' : (_isPhoto ? 'PHOTO' : 'TEXT'),
-        mediaAssetId: _hasMedia ? _assetId : null,
-        textBody: _hasMedia ? null : _text.text.trim(),
-        background: _hasMedia ? null : _background,
-        audience: _audience,
-        stickers: _stickers,
-      );
-      services.analytics.record('story_created', properties: {
-        'hasStickers': _stickerCount > 0,
-        'hasPoll': _pollOn,
+      await _services.stories.create(owner: _owner!, kind: kind, mediaAssetId: assetId,
+          textBody: body, background: background, audience: audience, stickers: stickers);
+      if (!mounted || !_ownsScope) return;
+      _services.analytics.record('story_created', properties: {
+        'hasStickers': stickers.isNotEmpty, 'hasPoll': hasPoll,
       });
-      if (!mounted) return;
-      context.pop();
       showMessage(context, l10n.storyCreatePosted);
+      if (context.canPop()) {
+        context.pop();
+      } else {
+        context.go('/stories');
+      }
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      showMessage(context, describeError(error), isError: true);
+      if (!mounted || !_ownsScope) return;
+      final ambiguous = error is! ApiException || error.status == 0 || error.status >= 500 ||
+          (error.status >= 200 && error.status < 300);
+      setState(() { _submitting = false; _reviewOnly = ambiguous; });
+      showMessage(context, ambiguous ? l10n.storyCreateUnconfirmed : describeError(error), isError: true);
     }
   }
 
@@ -271,7 +357,12 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final config = NexoraScope.of(context).config.config;
+    final config = _services.config.config;
+    if (!_ownsScope) {
+      return Scaffold(appBar: AppBar(title: Text(l10n.storiesAdd)),
+          body: EmptyStateView(title: l10n.storyUnavailableTitle, message: l10n.storyUnavailableBody,
+              icon: Icons.auto_stories_outlined));
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -296,6 +387,9 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
       body: ListView(
         padding: const EdgeInsets.all(Space.x16),
         children: [
+          if (_reviewOnly)
+            NoticeBanner(message: l10n.storyCreateUnconfirmed, actionLabel: l10n.storyCreateReview,
+                onAction: () { if (_ownsScope) context.push('/stories'); }),
           AspectRatio(
             aspectRatio: 9 / 16,
             child: Container(
@@ -312,8 +406,8 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                   if (_stickerCount > 0)
                     StickerPositionLayer(
                       stickers: _placed(l10n),
-                      enabled: !_submitting,
-                      onMoved: (key, position) => setState(() => _positions[key] = position),
+                      enabled: _editingAllowed,
+                      onMoved: (key, position) { if (_editingAllowed) setState(() => _positions[key] = position); },
                     ),
                 ],
               ),
@@ -335,19 +429,22 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                   : l10n.composerUploading,
               fraction: _fraction,
               error: _uploadError,
-              onRetry: _uploadError != null ? _startUpload : null,
+              onRetry: _uploadError != null && _editingAllowed ? _startUpload : null,
             ),
           if (_hasMedia)
             Align(
               alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
-                onPressed: () {
+                onPressed: !_editingAllowed ? null : () {
+                  if (!_editingAllowed) return;
+                  _uploadGeneration++;
                   _upload?.cancel();
                   setState(() {
                     _bytes = null;
                     _video = null;
                     _contentType = null;
                     _assetId = null;
+                    _uploadVerified = false;
                     _uploadError = null;
                   });
                 },
@@ -359,13 +456,13 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             Row(
               children: [
                 IconButton(
-                  onPressed: _pickPhoto,
+                  onPressed: _editingAllowed ? _pickPhoto : null,
                   icon: const Icon(Icons.image_outlined),
                   tooltip: l10n.storyCreateAddPhoto,
                 ),
                 if (config.videoUploadAvailable)
                   IconButton(
-                    onPressed: _pickVideo,
+                    onPressed: _editingAllowed ? _pickVideo : null,
                     icon: const Icon(Icons.videocam_outlined),
                     tooltip: l10n.storyCreateAddVideo,
                   ),
@@ -377,7 +474,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                       children: [
                         for (final token in const ['ACCENT', 'SUCCESS', 'WARNING', 'DANGER', 'INK'])
                           GestureDetector(
-                            onTap: () => setState(() => _background = token),
+                            onTap: () { if (_editingAllowed) setState(() => _background = token); },
                             child: Container(
                               width: 32,
                               height: 32,
@@ -419,7 +516,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
           RadioGroup<String>(
             groupValue: _audience,
             onChanged: (value) {
-              if (_submitting) return;
+              if (!_editingAllowed) return;
               setState(() => _audience = value ?? _audience);
             },
             child: Column(
@@ -484,6 +581,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
               padding: const EdgeInsets.all(Space.x24),
               child: TextField(
                 controller: _text,
+                readOnly: !_editingAllowed,
                 maxLines: null,
                 maxLength: 280,
                 textAlign: TextAlign.center,
@@ -537,7 +635,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
               for (final mention in _mentions)
                 InputChip(
                   label: Text('@${mention.handle}', textDirection: TextDirection.ltr),
-                  onDeleted: _submitting
+                  onDeleted: !_editingAllowed
                       ? null
                       : () => setState(() {
                             _mentions.remove(mention);
@@ -551,13 +649,13 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
           spacing: Space.x8,
           children: [
             TextButton.icon(
-              onPressed: _submitting || atLimit ? null : _addMention,
+              onPressed: !_editingAllowed || atLimit ? null : _addMention,
               icon: const Icon(Icons.alternate_email, size: 18),
               label: Text(l10n.storyStickerMention),
             ),
             if (!_pollOn)
               TextButton.icon(
-                onPressed: _submitting || atLimit ? null : () => setState(() => _pollOn = true),
+                onPressed: !_editingAllowed || atLimit ? null : () => setState(() => _pollOn = true),
                 icon: const Icon(Icons.poll_outlined, size: 18),
                 label: Text(l10n.storyStickerAddPoll),
               ),
@@ -573,7 +671,7 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
           TextField(
             controller: _question,
             maxLength: StoryStickerRules.pollQuestionMax,
-            enabled: !_submitting,
+            enabled: _editingAllowed,
             decoration: InputDecoration(labelText: l10n.storyStickerPollQuestion),
             onChanged: (_) => setState(() {}),
           ),
@@ -584,16 +682,21 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
                   child: TextField(
                     controller: _options[i],
                     maxLength: StoryStickerRules.pollOptionMax,
-                    enabled: !_submitting,
+                    enabled: _editingAllowed,
                     decoration: InputDecoration(labelText: l10n.storyStickerPollOption(i + 1)),
                     onChanged: (_) => setState(() {}),
                   ),
                 ),
                 if (_options.length > StoryStickerRules.pollOptionsMin)
                   IconButton(
-                    onPressed: _submitting
+                    onPressed: !_editingAllowed
                         ? null
-                        : () => setState(() => _options.removeAt(i).dispose()),
+                        : () {
+                            if (!_editingAllowed) return;
+                            final controller = _options[i];
+                            setState(() => _options.removeAt(i));
+                            WidgetsBinding.instance.addPostFrameCallback((_) => controller.dispose());
+                          },
                     icon: const Icon(Icons.close),
                     tooltip: l10n.storyStickerRemove(l10n.storyStickerPollOption(i + 1)),
                   ),
@@ -604,11 +707,11 @@ class _StoryCreateScreenState extends State<StoryCreateScreen> {
             children: [
               if (_options.length < StoryStickerRules.pollOptionsMax)
                 TextButton(
-                  onPressed: _submitting ? null : () => setState(() => _options.add(TextEditingController())),
+                  onPressed: !_editingAllowed ? null : () => setState(() => _options.add(TextEditingController())),
                   child: Text(l10n.storyStickerAddOption),
                 ),
               TextButton(
-                onPressed: _submitting
+                onPressed: !_editingAllowed
                     ? null
                     : () => setState(() {
                           _pollOn = false;

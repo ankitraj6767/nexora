@@ -140,6 +140,7 @@ class NexoraApiClient {
   Future<dynamic> readExactSession(
     String path, {
     void Function(Map<String, String> headers)? onHeaders,
+    bool fresh = false,
   }) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return null;
@@ -150,6 +151,7 @@ class NexoraApiClient {
       retrying: true,
       exactSession: true,
       onHeaders: onHeaders,
+      freshRead: fresh,
     );
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
@@ -485,6 +487,7 @@ class NexoraApiClient {
     void Function(Map<String, String> headers)? onHeaders,
     PostResponseObservation? observation,
     bool requireEmptySuccess = false,
+    bool freshRead = false,
   }) async {
     final uri = Uri.parse('${Environment.apiBaseUrl}$path');
     final observedEpoch = observation == null ? null : _credentialEpoch;
@@ -492,6 +495,10 @@ class NexoraApiClient {
     final access = _tokens?.accessToken;
     bool retired() => !anonymous && generation != _sessionGeneration;
     final headers = <String, String>{..._clientHeaders};
+    if (freshRead) {
+      headers['Cache-Control'] = 'no-cache, no-store, max-age=0';
+      headers['Pragma'] = 'no-cache';
+    }
     if (body != null) headers['Content-Type'] = 'application/json';
     if (!anonymous && _tokens != null) {
       headers['Authorization'] = 'Bearer ${_tokens!.accessToken}';

@@ -14,6 +14,7 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import '../../widgets/step_up.dart';
 import '../../widgets/video_view.dart';
 import 'story_interactions.dart';
 import 'story_thumbnail.dart';
@@ -54,6 +55,36 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   bool _loading = true;
   Object? _error;
   final _viewed = <String>{};
+  late final Services _services;
+  late final String? _scopeOwner;
+  late final int _scopeSession;
+  StreamSubscription<void>? _scopeEpoch;
+  bool _retired = false;
+  int _loadGeneration = 0;
+
+  bool get _ownsScope => mounted && !_retired && _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  bool _ownsStory(Story story) => _ownsScope && _index >= 0 &&
+      _index < _stories.length && identical(_stories[_index], story);
+
+  void _retireIfScopeChanged() {
+    if (_ownsScope || _retired || !mounted) return;
+    _retired = true;
+    _loadGeneration++;
+    _progress.stop();
+    setState(() {
+      _stories = const [];
+      _highlightTitle = null;
+      _viewed.clear();
+      _index = 0;
+      _loading = false;
+      _unavailable = true;
+      _error = null;
+    });
+  }
+
 
   /// The highlight's title, shown above the author's name while playing a highlight.
   String? _highlightTitle;
@@ -66,48 +97,68 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
     super.initState();
     // An unavailable link may close without ever starting playback.
     _progress = AnimationController(vsync: this)..addStatusListener(_onProgressStatus);
+    _services = NexoraScope.of(context);
+    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeSession = _services.api.sessionGeneration;
+    _services.session.addListener(_retireIfScopeChanged);
+    _scopeEpoch = _services.api.credentialEpochChanges.listen((_) => _retireIfScopeChanged());
     _load();
   }
 
   @override
   void dispose() {
+    _services.session.removeListener(_retireIfScopeChanged);
+    _scopeEpoch?.cancel();
     _progress.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
+    if (!_ownsScope) return;
+    final generation = ++_loadGeneration;
+    _progress.stop();
+    bool current() => _ownsScope && generation == _loadGeneration;
     setState(() {
       _loading = true;
       _error = null;
       _unavailable = false;
     });
-    final service = NexoraScope.of(context).stories;
+    final service = _services.stories;
     try {
       final List<Story> stories;
+      String? title;
       if (widget.highlightId != null) {
         final detail = await service.highlight(widget.highlightId!);
-        _highlightTitle = detail.highlight.title;
+        if (!current()) return;
+        if (detail.highlight.id != widget.highlightId) throw const FormatException('Invalid highlight receipt.');
+        title = detail.highlight.title;
         stories = detail.stories;
       } else if (widget.storyId != null) {
-        stories = [await service.byId(widget.storyId!)];
+        final story = await service.byId(widget.storyId!);
+        if (!current()) return;
+        if (story.id != widget.storyId) throw const FormatException('Invalid story receipt.');
+        stories = [story];
       } else {
         stories = await service.byAuthor(widget.userId!);
+        if (!current()) return;
+        if (stories.any((s) => s.authorId != widget.userId)) throw const FormatException('Invalid author receipt.');
       }
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
+        _highlightTitle = title;
         _stories = stories;
         _loading = false;
         // Resume at the first unwatched story rather than restarting from the beginning — the tray
         // promised "3 new", so opening on story one would make that count meaningless. A highlight is a
         // curated sequence and always starts at its beginning.
-        _index = widget.userId == null
+        _index = widget.userId == null || stories.isEmpty
             ? 0
             : stories.indexWhere((story) => !story.viewerHasViewed).clamp(0, stories.length - 1);
         if (_index < 0) _index = 0;
       });
       if (_stories.isNotEmpty) _startCurrent();
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         final unavailable = error is ApiException &&
             ((widget.userId == null && error.status == 404) ||
@@ -124,9 +175,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   }
 
   void _startCurrent() {
-    if (_index < 0 || _index >= _stories.length) return;
+    if (!_ownsScope || _index < 0 || _index >= _stories.length) return;
     final story = _stories[_index];
-    final services = NexoraScope.of(context);
+    final services = _services;
     _progress
       ..stop()
       ..duration = story.displayDuration;
@@ -149,9 +200,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   }
 
   void _onProgressStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed) {
+    if (_ownsScope && _index >= 0 && _index < _stories.length && status == AnimationStatus.completed) {
       final story = _stories[_index];
-      NexoraScope.of(context).analytics.record(
+      _services.analytics.record(
         'story_completed',
         properties: {'storyId': story.id, 'watchedMs': story.displayDuration.inMilliseconds, 'segmentIndex': _index},
       );
@@ -160,6 +211,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   }
 
   void _advance() {
+    if (!_ownsScope || _stories.isEmpty) return;
     if (_index + 1 >= _stories.length) {
       if (context.canPop()) {
         context.pop();
@@ -173,6 +225,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   }
 
   void _back() {
+    if (!_ownsScope || _stories.isEmpty) return;
     if (_index == 0) {
       _progress.forward(from: 0);
       return;
@@ -182,14 +235,21 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   }
 
   Future<void> _showViewers(Story story) async {
+    final scope = SensitiveActionScope(_services);
+    if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) return;
     _progress.stop();
     try {
-      final viewers = await NexoraScope.of(context).stories.viewers(story.id);
-      if (!mounted) return;
+      final viewers = await _services.stories.viewers(story.id);
+      if (!mounted || !_ownsStory(story) || !scope.current) return;
       final l10n = L10n.of(context);
       await showModalBottomSheet<void>(
         context: context,
-        builder: (context) => SafeArea(
+        builder: (context) => ScopedSensitiveContent(
+          scope: scope,
+          retired: SafeArea(child: Padding(
+            padding: const EdgeInsets.all(Space.x32), child: Text(l10n.storyUnavailableBody),
+          )),
+          child: SafeArea(
           child: viewers.isEmpty
               ? Padding(
                   padding: const EdgeInsets.all(Space.x32),
@@ -216,33 +276,57 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                       ),
                   ],
                 ),
+          ),
         ),
       );
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsStory(story) && scope.current) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (mounted && _ownsStory(story)) _progress.forward();
     }
-    if (mounted) _progress.forward();
   }
 
   Future<void> _delete(Story story) async {
+    final scope = SensitiveActionScope(_services);
+    if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) return;
     _progress.stop();
     final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.storyViewerDeleteTitle,
-      message: l10n.storyViewerDeleteBody,
-      confirmLabel: l10n.actionDelete,
-      cancelLabel: l10n.actionCancel,
-    );
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => ScopedSensitiveContent(
+        scope: scope,
+        retired: AlertDialog(
+          content: Text(l10n.storyUnavailableBody),
+          actions: [TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.actionCancel))],
+        ),
+        child: AlertDialog(
+          title: Text(l10n.storyViewerDeleteTitle),
+          content: Text(l10n.storyViewerDeleteBody),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.actionCancel)),
+            TextButton(onPressed: () { if (scope.current) Navigator.of(context).pop(true); },
+                style: TextButton.styleFrom(foregroundColor: context.colors.danger), child: Text(l10n.actionDelete)),
+          ],
+        ),
+      ),
+    ) ?? false;
     if (!ok) {
-      if (mounted) _progress.forward();
+      if (mounted && _ownsStory(story)) _progress.forward();
       return;
     }
-    if (!mounted) return;
-    final stories = NexoraScope.of(context).stories;
+    if (!mounted || !_ownsStory(story)) return;
+    if (!scope.current) {
+      _progress.forward();
+      return;
+    }
+    final stories = _services.stories;
     try {
       await stories.delete(story.id);
-      if (!mounted) return;
+      if (!mounted || !_ownsStory(story)) return;
+      if (!scope.current) {
+        _progress.forward();
+        return;
+      }
       setState(() => _stories = _stories.where((s) => s.id != story.id).toList());
       if (_stories.isEmpty) {
         if (context.canPop()) {
@@ -255,13 +339,24 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
       setState(() => _index = _index.clamp(0, _stories.length - 1));
       _startCurrent();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsStory(story)) {
+        if (scope.current) showMessage(context, describeError(error), isError: true);
+        _progress.forward();
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
+    if (!_ownsScope) {
+      return Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+        body: EmptyStateView(title: l10n.storyUnavailableTitle, message: l10n.storyUnavailableBody,
+            icon: Icons.auto_stories_outlined),
+      );
+    }
     if (_loading) {
       return const Scaffold(backgroundColor: Colors.black, body: LoadingState());
     }
@@ -286,7 +381,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
     }
 
     final story = _stories[_index];
-    final isOwn = NexoraScope.of(context).session.me?.userId == story.authorId;
+    final isOwn = _scopeOwner == story.authorId;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -308,11 +403,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                 _advance();
               }
             },
-            onLongPressStart: (_) => _progress.stop(),
-            onLongPressEnd: (_) => _progress.forward(),
+            onLongPressStart: (_) { if (_ownsStory(story)) _progress.stop(); },
+            onLongPressEnd: (_) { if (_ownsStory(story)) _progress.forward(); },
             child: _content(story),
           ),
-          StoryStickerLayer(key: ValueKey('stickers-${story.id}'), story: story, onChanged: () => setState(() {})),
+          StoryStickerLayer(key: ValueKey('stickers-${story.id}'), story: story,
+              isCurrent: () => _ownsStory(story), onChanged: () { if (_ownsStory(story)) setState(() {}); }),
           SafeArea(
             child: Column(
               children: [
@@ -436,8 +532,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                   ),
                   child: StoryReplyBar(
                     story: story,
+                    isCurrent: () => _ownsStory(story),
                     // Typing or choosing a reaction holds the frame; letting go resumes it.
                     onFocusChanged: (focused) {
+                      if (!_ownsStory(story)) return;
                       if (focused) {
                         _progress.stop();
                       } else if (mounted && !_progress.isAnimating) {
@@ -480,7 +578,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
         analyticsItemId: story.id,
         onStarted: () {
           // A data-saver frame's clock starts with the tap; for an autoplaying one it is already running.
-          if (mounted && !_progress.isAnimating && _progress.value == 0) _progress.forward(from: 0);
+          if (_ownsStory(story) && !_progress.isAnimating && _progress.value == 0) _progress.forward(from: 0);
         },
       );
     }

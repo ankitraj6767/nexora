@@ -357,6 +357,32 @@ class MessageService {
     return CursorPage(items: rows, nextCursor: next as String?);
   }
 
+  /// A live deployment may opt in to durable keyed replay only after all
+  /// API replicas support it. Do not rely on startup config or a version.
+  /// An absent, stale, malformed or retired response leaves review-only.
+  Future<bool> keyedReplayAvailable() async {
+    final viewer = _viewerId?.call();
+    final epoch = _api.credentialEpoch;
+    if (viewer == null || _canSend?.call() == false || !_api.hasSession) return false;
+    try {
+      var complete = false;
+      final json = await _api.readExactSession('/api/v1/meta/config',
+          fresh: true, onHeaders: (headers) {
+        complete = _wholeConversationJson(headers) &&
+            (headers['age'] == null || headers['age'] == '0') &&
+            !headers.containsKey('warning');
+      });
+      if (!complete || viewer != _viewerId?.call() || epoch != _api.credentialEpoch ||
+          _canSend?.call() == false || json is! Map<String, dynamic> ||
+          json['capabilities'] is! Map<String, dynamic>) {
+        return false;
+      }
+      return (json['capabilities'] as Map<String, dynamic>)['keyedMessageReplay'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// One HTTP send attempt with its exact authenticated receipt. A transport
   /// failure is ambiguous, never proof that the server did not store it.
   /// Do not auto-replay just because a client key was provided.

@@ -36,6 +36,7 @@ class LocalStore {
   static const _feedPrefix = 'nx_cached_feed_';
   static const _queueKey = 'nx_mutation_queue';
   static const _draftKey = 'nx_composer_draft';
+  static const _storyRepliesKey = 'nx_story_reply_reviews';
   static const _recentSearchKey = 'nx_recent_searches';
   static const _profileCacheKey = 'nx_cached_profiles';
   static const _dataSaverKey = 'nx_data_saver';
@@ -173,6 +174,65 @@ class LocalStore {
         })
       : _writePrivatePage(_draftKey, viewerId, draft, generation);
 
+  /// A story reply has no conversation ID before its first receipt. Keep
+  /// attempted text/key per own story locally, never in the automatic outbox.
+  Future<Map<String,dynamic>?> readStoryReplyReview(String storyId, {required String viewerId}) async {
+    final generation = _privatePageGeneration;
+    await _privatePageQueue;
+    if (!_privatePagesReadable || generation != _privatePageGeneration) throw StateError('Review unavailable');
+    final raw = await _storage.read(key: _storyRepliesKey);
+    if (!_privatePagesReadable || generation != _privatePageGeneration) throw StateError('Review retired');
+    if (raw == null) return null;
+    final envelope = jsonDecode(raw);
+    if (envelope is! Map<String,dynamic>) throw const FormatException('Invalid reply review');
+    if (envelope['viewerId'] != viewerId) return null;
+    final data = envelope['data'];
+    if (data is! Map<String,dynamic>) throw const FormatException('Invalid reply review');
+    final row = data[storyId];
+    if (row == null) return null;
+    if (row is! Map<String,dynamic> || row['body'] is! String || row['clientId'] is! String) {
+      throw const FormatException('Invalid reply review');
+    }
+    return row;
+  }
+
+  Future<bool> reserveStoryReplyReview(String storyId, Map<String,dynamic> attempt, {
+    required String viewerId, required int generation,
+  }) async {
+    var reserved = false;
+    await _serialPrivatePages(() async {
+      if (generation != _privatePageGeneration || viewerId.isEmpty || !_privatePagesReadable) return;
+      // A read failure is not proof there was no previous attempt.
+      final raw = await _storage.read(key: _storyRepliesKey);
+      final envelope = raw == null ? null : jsonDecode(raw);
+      if (raw != null && envelope is! Map<String,dynamic>) return;
+      final existing = envelope is Map<String,dynamic> && envelope['viewerId'] == viewerId
+          ? envelope['data'] : null;
+      if (existing != null && existing is! Map<String,dynamic>) return;
+      final data = <String,dynamic>{if (existing is Map<String,dynamic>) ...existing};
+      if (data.containsKey(storyId) || data.length >= 50 || generation != _privatePageGeneration) return;
+      data[storyId] = attempt;
+      await _storage.write(key: _storyRepliesKey,
+          value: jsonEncode({'viewerId': viewerId, 'data': data}));
+      reserved = generation == _privatePageGeneration;
+    });
+    return reserved;
+  }
+
+  Future<void> clearStoryReplyReview(String storyId, String clientId, {
+    required String viewerId, required int generation,
+  }) => _serialPrivatePages(() async {
+    if (generation != _privatePageGeneration || !_privatePagesReadable) return;
+    final envelope = await _readJsonObject(_storyRepliesKey);
+    if (envelope?['viewerId'] != viewerId || envelope?['data'] is! Map<String,dynamic>) return;
+    final data = Map<String,dynamic>.from(envelope!['data'] as Map<String,dynamic>);
+    final row = data[storyId];
+    if (row is! Map || row['clientId'] != clientId || generation != _privatePageGeneration) return;
+    data.remove(storyId);
+    await _storage.write(key: _storyRepliesKey,
+        value: jsonEncode({'viewerId': viewerId, 'data': data}));
+  });
+
   // -------------------------------------------------------- recent searches
 
   Future<List<String>> readRecentSearches({required String viewerId}) async {
@@ -243,7 +303,7 @@ class LocalStore {
     return _serialPrivatePages(() async {
       _privatePagesReadable = false;
       var cleared = true;
-      for (final key in [_inboxKey, _notificationsKey, _draftKey, _recentSearchKey]) {
+      for (final key in [_inboxKey, _notificationsKey, _draftKey, _recentSearchKey, _storyRepliesKey]) {
         try {
           await _storage.delete(key: key);
         } catch (_) {

@@ -62,6 +62,7 @@ class MediaService {
     String? altText,
   }) =>
       _run(
+        session: _api.sessionGeneration,
         length: bytes.length,
         contentType: contentType,
         altText: altText,
@@ -85,7 +86,19 @@ class MediaService {
     required File file,
     required String contentType,
     String? altText,
-  }) async* {
+  }) => _uploadFile(file: file, contentType: contentType, altText: altText,
+      session: _api.sessionGeneration);
+
+  bool _ownsUpload(int session) => _api.hasSession && session == _api.sessionGeneration;
+  static bool _knownCompletion(MediaAsset asset) => asset.id.isNotEmpty &&
+      const ['PROCESSING','READY','FAILED','REJECTED','UPLOADED'].contains(asset.status);
+
+  Stream<UploadProgress> _uploadFile({required File file, required String contentType,
+    required String? altText, required int session}) async* {
+    if (!_ownsUpload(session)) {
+      yield const UploadProgress(phase: UploadPhase.cancelled);
+      return;
+    }
     final int length;
     try {
       length = await file.length();
@@ -93,8 +106,12 @@ class MediaService {
       yield const UploadProgress(phase: UploadPhase.failed, error: 'That file could not be read.');
       return;
     }
+    if (!_ownsUpload(session)) {
+      yield const UploadProgress(phase: UploadPhase.cancelled);
+      return;
+    }
     yield* _run(
-      length: length,
+      session: session, length: length,
       contentType: contentType,
       altText: altText,
       pollAttempts: 3,
@@ -110,6 +127,7 @@ class MediaService {
   }
 
   Stream<UploadProgress> _run({
+    required int session,
     required int length,
     required String contentType,
     required String? altText,
@@ -117,24 +135,40 @@ class MediaService {
     required Future<void> Function(UploadTicket ticket, void Function(int sent, int total) onProgress)
         send,
   }) async* {
+    bool current() => _ownsUpload(session);
+    const cancelled = UploadProgress(phase: UploadPhase.cancelled);
+    if (!current()) { yield cancelled; return; }
     yield const UploadProgress(phase: UploadPhase.requestingTicket);
+    if (!current()) { yield cancelled; return; }
 
     late UploadTicket ticket;
     try {
       ticket = await requestTicket(byteSize: length, contentType: contentType);
+      if (!current()) { yield cancelled; return; }
     } on ApiException catch (e) {
+      if (!current()) { yield cancelled; return; }
       // A refusal here is the server's own policy answer — an unsupported type, an oversized file, or a
       // deployment that cannot accept video at all. Its message is written for the user, so it is passed
       // through rather than replaced with a generic one.
       yield UploadProgress(phase: UploadPhase.failed, error: e.message);
       return;
+    } catch (_) {
+      if (!current()) { yield cancelled; return; }
+      yield const UploadProgress(phase: UploadPhase.failed, error: 'Upload ticket could not be confirmed.');
+      return;
     }
 
+    if (ticket.assetId.isEmpty) {
+      yield const UploadProgress(phase: UploadPhase.failed, error: 'Upload ticket could not be confirmed.');
+      return;
+    }
     yield UploadProgress(
       phase: UploadPhase.uploading,
       assetId: ticket.assetId,
       totalBytes: length,
     );
+
+    if (!current()) { yield cancelled; return; }
 
     // Byte progress arrives from a callback while the upload future runs, so it is relayed through a
     // controller and the future is awaited alongside it.
@@ -145,7 +179,7 @@ class MediaService {
       final percent = total <= 0 ? 0 : (sent * 100) ~/ total;
       if (percent == lastPercent) return;
       lastPercent = percent;
-      if (!progress.isClosed) {
+      if (!progress.isClosed && current()) {
         progress.add(UploadProgress(
           phase: UploadPhase.uploading,
           assetId: ticket.assetId,
@@ -157,6 +191,7 @@ class MediaService {
       failure = error;
     }).whenComplete(progress.close));
     yield* progress.stream;
+    if (!current()) { yield cancelled; return; }
 
     if (failure != null) {
       final error = failure;
@@ -175,21 +210,35 @@ class MediaService {
       totalBytes: length,
     );
 
+    if (!current()) { yield cancelled; return; }
     MediaAsset asset;
     try {
       asset = await complete(ticket.assetId);
+      if (!current()) { yield cancelled; return; }
     } on ApiException catch (e) {
+      if (!current()) { yield cancelled; return; }
       yield UploadProgress(phase: UploadPhase.failed, assetId: ticket.assetId, error: e.message);
+      return;
+    } catch (_) {
+      if (!current()) { yield cancelled; return; }
+      yield const UploadProgress(phase: UploadPhase.failed, error: 'Upload completion could not be confirmed.');
       return;
     }
 
+    if (asset.id != ticket.assetId || !_knownCompletion(asset)) {
+      yield const UploadProgress(phase: UploadPhase.failed, error: 'Upload completion could not be confirmed.');
+      return;
+    }
     if (altText != null && altText.trim().isNotEmpty) {
       try {
+        if (!current()) { yield cancelled; return; }
         await setAltText(ticket.assetId, altText.trim());
       } catch (_) {
         // Alt text is worth retrying later, not worth failing an upload over.
       }
     }
+
+    if (!current()) { yield cancelled; return; }
 
     // Poll until the worker finishes. Bounded, with a widening interval: the common case is a second or
     // two, and a fixed tight poll would hammer the API for the tail case that takes a minute.
@@ -203,14 +252,22 @@ class MediaService {
         asset: asset,
       );
       await Future<void>.delayed(Duration(milliseconds: 500 + (attempt * 350)));
+      if (!current()) { yield cancelled; return; }
       attempt++;
       try {
-        asset = await byId(asset.id);
+        final updated = await byId(asset.id);
+        if (!current()) { yield cancelled; return; }
+        if (updated.id != ticket.assetId || !_knownCompletion(updated)) {
+          yield const UploadProgress(phase: UploadPhase.failed, error: 'Upload status could not be confirmed.');
+          return;
+        }
+        asset = updated;
       } catch (_) {
         break;
       }
     }
 
+    if (!current()) { yield cancelled; return; }
     if (asset.hasFailed) {
       yield UploadProgress(
         phase: UploadPhase.failed,
@@ -268,27 +325,53 @@ class MediaService {
   /// Imports a provider GIF as the caller's own asset — `POST /media/gifs/import {providerId}` — and drives it
   /// to a terminal state like [upload] does. Only the id crosses the wire: the server fetches the file from the
   /// provider's CDN hosts (and nowhere else) and scans and re-encodes it like any upload.
-  Stream<UploadProgress> importGif(String providerId) async* {
+  Stream<UploadProgress> importGif(String providerId) =>
+      _importGif(providerId, _api.sessionGeneration);
+
+  Stream<UploadProgress> _importGif(String providerId, int session) async* {
+    bool current() => _ownsUpload(session);
+    const cancelled = UploadProgress(phase: UploadPhase.cancelled);
+    if (!current()) { yield cancelled; return; }
     yield const UploadProgress(phase: UploadPhase.finalising);
+    if (!current()) { yield cancelled; return; }
     MediaAsset asset;
     try {
       final json = await _api.post('/api/v1/media/gifs/import', body: {'providerId': providerId});
+      if (!current()) { yield cancelled; return; }
       asset = MediaAsset.fromJson(json as Map<String, dynamic>);
     } on ApiException catch (e) {
+      if (!current()) { yield cancelled; return; }
       yield UploadProgress(phase: UploadPhase.failed, error: e.message);
       return;
+    } catch (_) {
+      if (!current()) { yield cancelled; return; }
+      yield const UploadProgress(phase: UploadPhase.failed, error: 'GIF import could not be confirmed.');
+      return;
     }
+    if (!_knownCompletion(asset)) {
+      yield const UploadProgress(phase: UploadPhase.failed, error: 'GIF import could not be confirmed.');
+      return;
+    }
+    final importedId = asset.id;
     var attempt = 0;
     while (!asset.isReady && !asset.hasFailed && attempt < 12) {
       yield UploadProgress(phase: UploadPhase.processing, assetId: asset.id, asset: asset);
       await Future<void>.delayed(Duration(milliseconds: 500 + (attempt * 350)));
+      if (!current()) { yield cancelled; return; }
       attempt++;
       try {
-        asset = await byId(asset.id);
+        final updated = await byId(asset.id);
+        if (!current()) { yield cancelled; return; }
+        if (updated.id != importedId || !_knownCompletion(updated)) {
+          yield const UploadProgress(phase: UploadPhase.failed, error: 'GIF status could not be confirmed.');
+          return;
+        }
+        asset = updated;
       } catch (_) {
         break;
       }
     }
+    if (!current()) { yield cancelled; return; }
     if (asset.hasFailed) {
       yield UploadProgress(
         phase: UploadPhase.failed,

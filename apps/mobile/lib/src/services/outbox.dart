@@ -55,6 +55,8 @@ class OutboxEntry {
     this.messageOwner,
     this.messageNeverAttempted = false,
     this.mediaAssetId,
+    this.messageReviewVersion = 0,
+    this.messageReplayEligible = false,
   });
 
   /// The idempotency key. Generated once, when the entry is queued, and **never regenerated** — that is
@@ -96,8 +98,13 @@ class OutboxEntry {
   /// without a marker may already have landed; they are not replayable.
   final bool messageNeverAttempted;
 
+  /// Only newly recorded, explicitly observed ambiguous outcomes may be
+  /// considered for manual replay. Older persisted records and crashes
+  /// before an observed outcome remain review-only.
+  final int messageReviewVersion;
+  final bool messageReplayEligible;
 
-  OutboxEntry withAttempt({String? error}) => OutboxEntry(
+  OutboxEntry withAttempt({String? error, bool? replayEligible, bool increment = true}) => OutboxEntry(
         key: key,
         kind: kind,
         body: body,
@@ -110,13 +117,15 @@ class OutboxEntry {
         targetId: targetId,
         parentCommentId: parentCommentId,
         reactionType: reactionType,
-        attempts: attempts + 1,
+        attempts: attempts + (increment ? 1 : 0),
         lastError: error,
         feeling: feeling,
         locationName: locationName,
         replyToMessageId: replyToMessageId,
         messageOwner: messageOwner,
         mediaAssetId: mediaAssetId,
+        messageReviewVersion: messageReviewVersion,
+        messageReplayEligible: replayEligible ?? messageReplayEligible,
       );
 
   Map<String, Object?> toJson() => {
@@ -140,6 +149,8 @@ class OutboxEntry {
         if (kind == OutboxKind.message) 'messageOwner': messageOwner,
         if (kind == OutboxKind.message) 'messageNeverAttempted': messageNeverAttempted,
         if (mediaAssetId != null) 'mediaAssetId': mediaAssetId,
+        if (kind == OutboxKind.message) 'messageReviewVersion': messageReviewVersion,
+        if (kind == OutboxKind.message) 'messageReplayEligible': messageReplayEligible,
       };
 
   static OutboxEntry? tryFromJson(Map<String, dynamic> json) {
@@ -172,6 +183,8 @@ class OutboxEntry {
       messageOwner: json['messageOwner'] as String?,
       messageNeverAttempted: json['messageNeverAttempted'] == true && json['mediaAssetId'] == null,
       mediaAssetId: json['mediaAssetId'] as String?,
+      messageReviewVersion: json['messageReviewVersion'] is int && json['messageReviewVersion'] == 1 ? 1 : 0,
+      messageReplayEligible: json['messageReplayEligible'] == true,
     );
   }
 }
@@ -216,6 +229,7 @@ class Outbox extends ChangeNotifier {
     ReactionService? reactions,
     MessageService? messages,
     int Function()? sessionGeneration,
+    int Function()? credentialEpoch,
     String? Function()? messageOwner,
     bool Function()? messageCanDispatch,
   })  : _store = store,
@@ -224,6 +238,7 @@ class Outbox extends ChangeNotifier {
         _reactions = reactions,
         _messages = messages,
         _sessionGeneration = sessionGeneration,
+        _credentialEpoch = credentialEpoch,
         _messageOwner = messageOwner,
         _messageCanDispatch = messageCanDispatch;
 
@@ -233,6 +248,7 @@ class Outbox extends ChangeNotifier {
   final ReactionService? _reactions;
   final MessageService? _messages;
   final int Function()? _sessionGeneration;
+  final int Function()? _credentialEpoch;
   final String? Function()? _messageOwner;
   final bool Function()? _messageCanDispatch;
 
@@ -252,6 +268,7 @@ class Outbox extends ChangeNotifier {
   bool _draining = false;
   int _generation = 0;
   Future<void> _queueWrites = Future.value();
+  final _manualReplays = <String, Object>{};
 
   /// Everything waiting to be sent, oldest first.
   List<OutboxEntry> get entries => List.unmodifiable(_entries.where(_dispatchable));
@@ -417,12 +434,87 @@ class Outbox extends ChangeNotifier {
       createdAt: DateTime.now().toUtc(), targetType: 'CONVERSATION',
       targetId: conversationId, replyToMessageId: replyToMessageId,
       messageOwner: owner, messageNeverAttempted: neverAttempted, mediaAssetId: mediaAssetId,
+      messageReviewVersion: 1,
     );
     // Do not mark an in-flight online bubble failed until its receipt arrives.
     _entries = [..._entries, entry];
     await _persist();
     if (neverAttempted) notifyListeners();
     return entry;
+  }
+
+  bool canConsiderManualReplay(OutboxEntry entry) => _ownedMessage(entry) &&
+      !entry.messageNeverAttempted && entry.messageReviewVersion == 1 &&
+      entry.messageReplayEligible && _messageCanDispatch?.call() != false &&
+      _entries.any((e) => identical(e, entry)) && !_manualReplays.containsKey(entry.key);
+
+  /// A confirmed 4xx is terminal (especially a 409). Only an actual
+  /// ambiguous result of this attempt can enable a later explicit review.
+  Future<void> recordMessageFailure(OutboxEntry attempt, Object error) async {
+    if (!_ownedMessage(attempt) || attempt.messageReviewVersion != 1 ||
+        !_entries.any((e) => identical(e, attempt))) {
+      return;
+    }
+    final eligible = error is ApiException &&
+        (error.status == 0 || error.status >= 500 ||
+            (error.status >= 200 && error.status < 300 && error.code == 'UNCONFIRMED'));
+    final replacement = attempt.withAttempt(replayEligible: eligible, increment: false);
+    _entries = _entries.map((e) => identical(e, attempt) ? replacement : e).toList(growable: false);
+    try {
+      await _persist();
+    } catch (_) {
+      // No durable outcome marker means there is no replay eligibility.
+      _entries = _entries.map((e) => identical(e, replacement)
+          ? attempt.withAttempt(replayEligible: false, increment: false) : e).toList(growable: false);
+    }
+    notifyListeners();
+  }
+
+  /// This is never called from drain, reconnect, startup or a timer.
+  /// The conversation offers it only after an explicit read-only review;
+  /// we independently recheck the exact live server capability immediately
+  /// before dispatch and disarm the durable marker before touching the network.
+  Future<Message?> manuallyReplayReviewed(OutboxEntry entry) async {
+    final messages = _messages;
+    if (messages == null || !canConsiderManualReplay(entry)) return null;
+    final generation = _generation;
+    final session = _sessionGeneration?.call();
+    final credential = _credentialEpoch?.call();
+    final token = Object();
+    _manualReplays[entry.key] = token;
+    bool current() => generation == _generation && session == _sessionGeneration?.call() &&
+        credential == _credentialEpoch?.call() && _ownedMessage(entry) &&
+        _messageCanDispatch?.call() != false && identical(_manualReplays[entry.key], token);
+    OutboxEntry? dispatch;
+    var dispatched = false;
+    try {
+      if (!await messages.keyedReplayAvailable() || !current() ||
+          !_entries.any((e) => identical(e, entry))) {
+        return null;
+      }
+      final armed = entry.withAttempt(replayEligible: false);
+      dispatch = armed;
+      _entries = _entries.map((e) => identical(e, entry) ? armed : e).toList(growable: false);
+      await _persist();
+      if (!current() || !_entries.any((e) => identical(e, armed))) return null;
+      dispatched = true;
+      final receipt = await messages.send(armed.targetId!, body: armed.body,
+          clientId: armed.key, replyToMessageId: armed.replyToMessageId,
+          mediaAssetId: armed.mediaAssetId);
+      if (!current()) return null;
+      await reconcileMessage(receipt);
+      return current() ? receipt : null;
+    } catch (error) {
+      if (current() && dispatch != null && dispatched) {
+        await recordMessageFailure(dispatch, error);
+      }
+      rethrow;
+    } finally {
+      if (identical(_manualReplays[entry.key], token)) {
+        _manualReplays.remove(entry.key);
+        notifyListeners();
+      }
+    }
   }
 
   /// Accept an exact current-owner history/echo/HTTP confirmation only.
@@ -506,17 +598,20 @@ class Outbox extends ChangeNotifier {
           if (_messages == null || _messageCanDispatch?.call() == false) continue;
           // Commit review-only before touching the network. Even a crash
           // between this write and the response must not re-dispatch it.
-          final reviewed = entry.withAttempt();
+          final reviewed = entry.withAttempt(replayEligible: false);
+          var dispatched = false;
           _entries = _entries.map((e) => identical(e, entry) ? reviewed : e).toList(growable: false);
           try {
             await _persist();
             if (retired() || !_ownedMessage(reviewed) || _messageCanDispatch?.call() == false) return;
+            dispatched = true;
             await _send(reviewed, retired);
             if (retired()) return;
             _entries = _entries.where((e) => !identical(e, reviewed)).toList(growable: false);
             await _persist();
-          } catch (_) {
+          } catch (error) {
             if (retired()) return;
+            if (dispatched) await recordMessageFailure(reviewed, error);
             // Keep the exact text and key for read-only reconciliation.
             break;
           }
@@ -646,6 +741,7 @@ class Outbox extends ChangeNotifier {
     _generation++;
     _draining = false;
     _entries = const [];
+    _manualReplays.clear();
     failed.clear();
     await _persist();
     notifyListeners();

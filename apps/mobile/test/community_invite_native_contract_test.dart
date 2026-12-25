@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/core/api_exception.dart';
 import 'package:nexora_mobile/src/core/token_store.dart';
 import 'package:nexora_mobile/src/features/communities/communities_screen.dart';
@@ -65,6 +66,11 @@ void main() {
     await expectLater(h.services.communities.invitations(),throwsFormatException);
     h.backend.on('POST','/api/v1/communities/invites/$inviteId/accept',(_) => {});
     await expectLater(h.services.communities.acceptInvite(inviteId),throwsA(isA<ApiException>()));
+    h.backend.on('POST','/api/v1/communities/invites/$inviteId/accept',(_) => http.Response('unexpected',204));
+    await expectLater(h.services.communities.acceptInvite(inviteId),throwsA(isA<ApiException>()));
+    h.backend.on('POST','/api/v1/communities/invites/$inviteId/accept',(_) => http.Response('',204));
+    await h.services.communities.acceptInvite(inviteId);
+
   });
 
   testWidgets('notification opens own invite tray and exact acceptance, never private target probe', (tester) async {
@@ -76,7 +82,7 @@ void main() {
       ..on('GET','/api/v1/communities/join-requests/mine',(_) => <Object>[])
       ..on('POST','/api/v1/communities/invites/$inviteId/accept',(_) {
         accepted=true;
-        return FakeBackend.json(null,204);
+        return http.Response('',204);
       });
     await bootApp(tester,h);
     final words=await english();
@@ -96,6 +102,67 @@ void main() {
     expect(accepted,isTrue);
     expect(h.backend.calls('POST','/api/v1/communities/invites/$inviteId/accept'),hasLength(1));
     expect(h.backend.calls('POST','/api/v1/communities/invites/$communityId/accept'),isEmpty);
+    expect(find.text('Private fixture community'),findsNothing);
+  });
+
+  for (final decision in ['accept', 'decline']) {
+    testWidgets('invitation $decision conflict refreshes only own tray, never replay or private target', (tester) async {
+      final h=TestHarness();
+      var pending=true;
+      final mutation='/api/v1/communities/invites/$inviteId/$decision';
+      h.backend
+        ..on('GET','/api/v1/communities/invites',(_) => pending ? [invite()] : <Object>[])
+        ..on('GET','/api/v1/communities/join-requests/mine',(_) => <Object>[])
+        ..on('POST',mutation,(_) {
+          pending=false;
+          return FakeBackend.json({'error':{'code':'CONFLICT','message':'Review current invitation'}},409);
+        });
+      await h.boot();
+      await pumpScreen(tester,h,const CommunityInvitesScreen());
+      await tester.pumpAndSettle();
+      final l10n=await english();
+      if (decision=='accept') {
+        await tester.tap(find.widgetWithText(FilledButton,l10n.actionJoin));
+      } else {
+        await tester.tap(find.byTooltip(l10n.requestsDecline));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton,l10n.requestsDecline));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Private fixture community'),findsNothing);
+      expect(find.text(decision=='accept' ? l10n.communityInvitesJoined : l10n.communityInvitesDeclined),findsNothing);
+      expect(h.backend.calls('POST',mutation),hasLength(1));
+      expect(h.backend.calls('GET','/api/v1/communities/invites'),hasLength(2));
+      expect(h.backend.calls('GET','/api/v1/communities/$communityId'),isEmpty);
+    });
+  }
+
+  testWidgets('late conflict from retired invite decision never refreshes replacement owner', (tester) async {
+    final h=TestHarness();
+    final held=Completer<Object?>();
+    final mutation='/api/v1/communities/invites/$inviteId/accept';
+    h.backend
+      ..on('GET','/api/v1/communities/invites',(r) =>
+        r.headers['Authorization']=='Bearer access' ? [invite()] : <Object>[])
+      ..on('GET','/api/v1/communities/join-requests/mine',(_) => <Object>[])
+      ..on('POST',mutation,(_) => held.future);
+    await h.boot();
+    await pumpScreen(tester,h,const CommunityInvitesScreen());
+    await tester.pumpAndSettle();
+    final l10n=await english();
+    await tester.tap(find.widgetWithText(FilledButton,l10n.actionJoin));
+    await tester.pump();
+    expect(h.backend.calls('POST',mutation),hasLength(1));
+    await h.services.api.setTokens(const TokenPair(accessToken:'replacement-invite',refreshToken:'replacement-invite-r'));
+    h.backend.on('GET','/api/v1/users/me',(_) => {...viewerProfile,'userId':'replacement-invite-owner'});
+    await h.services.session.refreshProfile();
+    await tester.pumpAndSettle();
+    final before=h.backend.calls('GET','/api/v1/communities/invites').length;
+    held.complete(FakeBackend.json({'error':{'code':'CONFLICT','message':'Old owner conflict'}},409));
+    await tester.pumpAndSettle();
+    expect(h.backend.calls('GET','/api/v1/communities/invites'),hasLength(before));
+    expect(h.backend.calls('POST',mutation),hasLength(1));
+    expect(find.text('Old owner conflict'),findsNothing);
     expect(find.text('Private fixture community'),findsNothing);
   });
 

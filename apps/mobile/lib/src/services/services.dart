@@ -171,6 +171,7 @@ class Services {
       reactions: reactions,
       messages: messages,
       sessionGeneration: () => api.sessionGeneration,
+      credentialEpoch: () => api.credentialEpoch,
       messageOwner: () => session.profileCacheOwner,
       messageCanDispatch: () => session.status == AuthStatus.signedIn && session.isValidated,
     );
@@ -318,7 +319,7 @@ class Services {
       notifications: notifications,
       messages: messages,
       media: MediaService(api),
-      stories: StoryService(api),
+      stories: StoryService(api, store, () => session.profileCacheOwner),
       communities: CommunityService(api),
       events: EventService(api),
       pages: PageService(api),
