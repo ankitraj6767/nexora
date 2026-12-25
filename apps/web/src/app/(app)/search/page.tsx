@@ -214,13 +214,9 @@ export default async function SearchPage({
         {origin ? <BackToOnboarding t={t} /> : null}
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-base text-text">{t('search.repeatedSettings')}</p>
-          <Link
-            href={searchPath(new URLSearchParams(), origin)}
-            prefetch={false}
-            className="nx-btn-secondary mt-16"
-          >
+          <a href={searchPath(new URLSearchParams(), origin)} className="nx-btn-secondary mt-16">
             {t('search.startOver')}
-          </Link>
+          </a>
         </div>
       </div>
     );

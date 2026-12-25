@@ -1,7 +1,6 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { api } from '@/lib/api';
-import type { CommunityInviteView, JoinRequestView, ProfileView } from '@/lib/types';
+import { readCommunityInviteTray } from './invite-tray';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { visibilityExplanation, visibilityLabel } from '@/lib/communities';
 import { getT } from '@/i18n/server';
@@ -31,20 +30,7 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 export default async function CommunityInvitesPage() {
   const t = await getT();
-  const [invites, requests, me] = await Promise.all([
-    api<CommunityInviteView[]>('/api/v1/communities/invites?limit=50'),
-    // The caller's own pending join requests, across every community. Allowed to fail alone — it is the second
-    // list on the page and its absence should not cost the first.
-    api<JoinRequestView[]>('/api/v1/communities/join-requests/mine?limit=50').catch(() => null),
-    api<ProfileView>('/api/v1/users/me', { expectedStatus: 200, rejectRedirect: true }).catch(
-      () => null,
-    ),
-  ]);
-  const viewerId =
-    typeof me?.userId === 'string' &&
-    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(me.userId)
-      ? me.userId
-      : null;
+  const { invites, requests, viewerId } = await readCommunityInviteTray();
 
   return (
     <div className="space-y-24">
@@ -74,7 +60,14 @@ export default async function CommunityInvitesPage() {
           {t('communities.invites.toYou')}
         </h2>
 
-        {invites.length === 0 ? (
+        {invites === null ? (
+          <div role="alert" className="nx-card space-y-8 p-16 text-xs text-danger">
+            <p>{t('communities.invites.incomingUnavailable')}</p>
+            <a href="/communities/invites" className="nx-btn-secondary">
+              {t('common.retry')}
+            </a>
+          </div>
+        ) : invites.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
             {t('communities.invites.none')}
           </p>
@@ -149,9 +142,12 @@ export default async function CommunityInvitesPage() {
         </h2>
 
         {requests === null ? (
-          <p role="alert" className="nx-card p-16 text-xs text-danger">
-            {t('communities.invites.sentError')}
-          </p>
+          <div role="alert" className="nx-card space-y-8 p-16 text-xs text-danger">
+            <p>{t('communities.invites.sentError')}</p>
+            <a href="/communities/invites" className="nx-btn-secondary">
+              {t('common.retry')}
+            </a>
+          </div>
         ) : requests.length === 0 ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
             {t('communities.invites.sentNone')}

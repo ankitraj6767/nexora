@@ -790,7 +790,7 @@
       "title": "Edit profile",
       "identity": "Identity",
       "about": "About you",
-      "clearNote": "Clearing a field and saving removes it. There is no avatar or cover image yet — the platform has no way to upload one.",
+      "clearNote": "Clearing a field and saving removes it. Only changed profile fields are sent.",
       "field": {
         "bio": {
           "label": "Bio",
@@ -2602,7 +2602,8 @@
       "inviteUnconfirmed": "We could not confirm that invitation. Do not send it again until you know whether it was sent.",
       "inviteAccountChanged": "Your signed-in account changed. Reopen this community with the current account.",
       "decisionUnconfirmed": "We could not confirm this change. Review your invitations and requests before trying again.",
-      "reviewInvitations": "Review invitations and requests"
+      "reviewInvitations": "Review invitations and requests",
+      "incomingUnavailable": "We could not load invitations right now. Your pending requests may still be available below."
     },
     "membership": {
       "joinError": "We could not join that community.",
