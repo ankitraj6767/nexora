@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { API_URL, clearRateLimits, createVerifiedAccount, signIn } from './helpers/account';
+import { apiAs } from './helpers/api';
+import { tokenFor } from './helpers/graph';
 
 /**
  * Google and Apple sign-in through the web app, against `scripts/dev/mock-oauth-provider.py` (the API must be
@@ -138,6 +140,15 @@ test.describe('oauth', () => {
       .last()
       .click();
     await expect(panel.getByRole('status')).toContainText(/google was disconnected/i);
+    await expect(panel.getByTestId('connected-google')).toHaveText('Not connected');
+    const token = await tokenFor(account);
+    const persisted = await apiAs<{ connected: { provider: string }[] }>(
+      token,
+      'GET',
+      '/api/v1/auth/oauth',
+    );
+    expect(persisted.connected.map((row) => row.provider.toLowerCase())).not.toContain('google');
+    await page.reload();
     await expect(panel.getByTestId('connected-google')).toHaveText('Not connected');
   });
 });

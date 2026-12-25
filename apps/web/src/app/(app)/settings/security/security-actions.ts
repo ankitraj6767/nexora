@@ -468,15 +468,28 @@ export async function disconnect(
   provider: 'google' | 'apple',
   currentPassword: string | undefined,
 ): Promise<ActionResult> {
+  const unconfirmed = { ok: false, code: 'UNLINK_UNCONFIRMED' } as const;
+  if (provider !== 'google' && provider !== 'apple') return unconfirmed;
   try {
     await api<void>(`/api/v1/auth/oauth/${provider}/unlink`, {
       method: 'POST',
       body: { currentPassword: blankToUndefined(currentPassword) },
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    revalidatePath(PATH);
+    // Exact native no-content receipt. The panel applies its scoped confirmed projection;
+    // later ordinary reads are no-store, so no competing Flight invalidation is required.
     return { ok: true };
   } catch (error) {
-    return phoneFailure(error, 'We could not disconnect that account.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+    )
+      return phoneFailure(error, 'We could not disconnect that account.');
+    return unconfirmed;
   }
 }
 

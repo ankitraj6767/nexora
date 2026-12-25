@@ -10,6 +10,7 @@ import { PhonePanel } from './PhonePanel';
 import { ConnectedAccountsPanel } from './ConnectedAccountsPanel';
 import { readSecuritySettings } from './security-read';
 import { oauthErrorMessage } from '@/lib/oauth';
+import { getViewer } from '@/lib/viewer';
 import { getT } from '@/i18n/server';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -47,12 +48,13 @@ async function SecurityPanels({
 }: {
   searchParams: Promise<{ connected?: string; oauth?: string }>;
 }) {
-  const [t, { connected: justConnected, oauth }, settings] = await Promise.all([
+  const [t, { connected: justConnected, oauth }, settings, viewer] = await Promise.all([
     getT(),
     searchParams,
     readSecuritySettings((path, options) =>
       api<unknown>(path, { ...options, signal: AbortSignal.timeout(READ_DEADLINE_MS) }),
     ),
+    getViewer().catch(() => null),
   ]);
   const retry = t('common.retry');
   const sectionError = t('security.sectionLoadError');
@@ -92,8 +94,11 @@ async function SecurityPanels({
           retry={retry}
         />
       )}
-      {connected.kind === 'ready' ? (
+      {connected.kind === 'ready' &&
+      viewer?.kind === 'signed-in' &&
+      typeof viewer.me.userId === 'string' ? (
         <ConnectedAccountsPanel
+          key={viewer.me.userId}
           status={connected.value}
           factors={factors}
           notice={

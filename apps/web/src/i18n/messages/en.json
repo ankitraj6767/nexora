@@ -3363,6 +3363,7 @@
       "justConnected": "{provider} is connected. You can now use it to sign in.",
       "startError": "We could not start connecting that account.",
       "disconnectError": "We could not disconnect that account.",
+      "disconnectUnconfirmed": "We could not confirm the disconnection. Reload security settings to check before trying again.",
       "disconnected": "{provider} was disconnected.",
       "heading": "Connected accounts",
       "lead": "Sign in with Google or Apple instead of your password. We tell your email address whenever one is connected or removed.",

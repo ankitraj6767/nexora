@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { beginConnect, disconnect } from './security-actions';
 import { useStepUp, type Factors } from './useStepUp';
 import { useT } from '@/i18n/client';
@@ -36,7 +36,13 @@ export function ConnectedAccountsPanel({
   const [active, setActive] = useState<{
     provider: Provider;
     action: 'connect' | 'disconnect';
+    previousLink?: string;
   } | null>(null);
+  const [unlinked, setUnlinked] = useState<Partial<Record<Provider, string>>>({});
+  const [uncertain, setUncertain] = useState<Provider | null>(null);
+  const lock = useRef(false);
+  const identity = (row: ConnectedAccountsStatus['connected'][number]) =>
+    JSON.stringify([row.provider.toLowerCase(), row.linkedAt, row.email ?? null]);
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(initialNotice);
@@ -51,8 +57,10 @@ export function ConnectedAccountsPanel({
     return null;
   }
 
-  const connectedFor = (provider: Provider) =>
-    status.connected.find((row) => row.provider.toLowerCase() === provider);
+  const connectedFor = (provider: Provider) => {
+    const row = status.connected.find((entry) => entry.provider.toLowerCase() === provider);
+    return row && unlinked[provider] !== identity(row) ? row : undefined;
+  };
 
   const reset = () => {
     setActive(null);
@@ -61,28 +69,49 @@ export function ConnectedAccountsPanel({
   };
 
   const run = () => {
-    if (!active) {
-      return;
-    }
+    if (!active || lock.current || uncertain === active.provider) return;
+    const decision = active;
+    lock.current = true;
     setError(null);
     startTransition(async () => {
-      const secret = needsPassword ? password : undefined;
-      if (active.action === 'connect') {
-        const result = await guard(() => beginConnect(active.provider, secret));
-        if (!result.ok || !result.url) {
-          setError(result.error ?? t('security.connected.startError'));
+      let retainLock = false;
+      try {
+        const secret = needsPassword ? password : undefined;
+        if (decision.action === 'connect') {
+          const result = await guard(() => beginConnect(decision.provider, secret));
+          if (!result.ok || !result.url) {
+            setError(result.error ?? t('security.connected.startError'));
+            return;
+          }
+          window.location.assign(result.url);
           return;
         }
-        window.location.assign(result.url);
-        return;
+        const row = connectedFor(decision.provider);
+        if (!row || identity(row) !== decision.previousLink) {
+          setError(t('security.connected.disconnectError'));
+          return;
+        }
+        const result = await guard(() => disconnect(decision.provider, secret));
+        if (!result.ok) {
+          if (result.code === 'UNLINK_UNCONFIRMED') {
+            setUncertain(decision.provider);
+            retainLock = true;
+          } else setError(result.error ?? t('security.connected.disconnectError'));
+          return;
+        }
+        // The receipt covers this exact old provider/link, not a newly relinked identity.
+        // An equivalent stale server snapshot cannot undo the known unlink.
+        setUnlinked((previous) => ({ ...previous, [decision.provider]: identity(row) }));
+        reset();
+        setNotice(t('security.connected.disconnected', { provider: NAMES[decision.provider] }));
+      } catch {
+        if (decision.action === 'disconnect') {
+          setUncertain(decision.provider);
+          retainLock = true;
+        } else setError(t('security.connected.startError'));
+      } finally {
+        if (!retainLock) lock.current = false;
       }
-      const result = await guard(() => disconnect(active.provider, secret));
-      if (!result.ok) {
-        setError(result.error ?? t('security.connected.disconnectError'));
-        return;
-      }
-      reset();
-      setNotice(t('security.connected.disconnected', { provider: NAMES[active.provider] }));
     });
   };
 
@@ -130,8 +159,9 @@ export function ConnectedAccountsPanel({
                 <button
                   type="button"
                   className="nx-btn-ghost"
+                  disabled={pending || uncertain !== null}
                   onClick={() => {
-                    setActive({ provider, action: 'disconnect' });
+                    setActive({ provider, action: 'disconnect', previousLink: identity(row) });
                     setNotice(null);
                   }}
                 >
@@ -141,6 +171,7 @@ export function ConnectedAccountsPanel({
                 <button
                   type="button"
                   className="nx-btn-secondary"
+                  disabled={pending || uncertain !== null}
                   onClick={() => {
                     setActive({ provider, action: 'connect' });
                     setNotice(null);
@@ -154,7 +185,20 @@ export function ConnectedAccountsPanel({
         })}
       </ul>
 
-      {active ? (
+      {uncertain !== null ? (
+        <div role="alert" className="mt-12 space-y-8 text-sm text-danger">
+          <p>{t('security.connected.disconnectUnconfirmed')}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="nx-btn-secondary"
+          >
+            {t('security.totp.reloadSettings')}
+          </button>
+        </div>
+      ) : null}
+
+      {active && uncertain === null ? (
         <div className="mt-12 space-y-12">
           <p className="text-sm text-text">
             {active.action === 'connect'
