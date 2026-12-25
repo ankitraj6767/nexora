@@ -6,6 +6,7 @@ import { hydratePeople } from '@/lib/people';
 import { hasConfirmedEmptyGraphSuggestions, worthShowing } from '@/lib/recommendations';
 import { compactCount } from '@/lib/format';
 import { getT } from '@/i18n/server';
+import { getViewer } from '@/lib/viewer';
 import { PersonSuggestion } from './PersonSuggestion';
 import { CommunitySuggestion } from './CommunitySuggestion';
 import { RecommendedPost } from './RecommendedPost';
@@ -52,7 +53,8 @@ export async function generateMetadata(): Promise<Metadata> {
 const PER_SECTION = 6;
 
 export default async function DiscoverPage() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer()]);
+  const viewerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
   const [trending, people, creators, communityPicks, recommended] = await Promise.all([
     api<Trending>('/api/v1/search/trending?limit=10').catch(() => null),
     api<RecommendationView[]>(`/api/v1/recommendations/people?limit=${PER_SECTION}`).catch(
@@ -237,7 +239,12 @@ export default async function DiscoverPage() {
           <ul className="nx-card divide-y divide-border">
             {resolvedCommunities.map(({ pick, community }) => (
               <li key={pick.candidateId}>
-                <CommunitySuggestion recommendation={pick} community={community} />
+                <CommunitySuggestion
+                  key={(viewerId ?? 'unavailable') + ':' + community.id}
+                  viewerId={viewerId}
+                  recommendation={pick}
+                  community={community}
+                />
               </li>
             ))}
           </ul>

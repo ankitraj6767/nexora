@@ -258,7 +258,13 @@ export default async function CommunityPage({
               {t('public.signInToJoin')}
             </Link>
           ) : (
-            <MembershipButton community={community} />
+            <MembershipButton
+              key={
+                (viewer.kind === 'signed-in' ? viewer.me.userId : 'anonymous') + ':' + community.id
+              }
+              community={community}
+              viewerId={viewer.kind === 'signed-in' ? viewer.me.userId : undefined}
+            />
           )}
         </div>
 

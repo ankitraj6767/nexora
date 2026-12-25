@@ -1,9 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { CommunityView, RecommendationView } from '@/lib/types';
-import { memberCountLabel, visibilityExplanation, visibilityLabel } from '@/lib/communities';
+import {
+  memberCountLabel,
+  viewerStanding,
+  visibilityExplanation,
+  visibilityLabel,
+} from '@/lib/communities';
 import { reasonSentence } from '@/lib/recommendations';
 import { joinCommunity } from '../communities/community-actions';
 import { acceptSuggestion, dismissSuggestion } from './discover-actions';
@@ -27,16 +32,36 @@ import { useT } from '@/i18n/client';
 export function CommunitySuggestion({
   recommendation,
   community,
+  viewerId,
 }: {
   recommendation: RecommendationView;
   community: CommunityView;
+  viewerId?: string;
 }) {
   const t = useT();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const [joined, setJoined] = useState<'no' | 'joined' | 'requested'>('no');
+  const standing = viewerStanding(community);
+  const [joined, setJoined] = useState<'no' | 'joined' | 'requested' | 'uncertain'>('no');
+  const lock = useRef(false);
   const [dismissed, setDismissed] = useState(false);
+  useEffect(() => {
+    if ((standing === 'member' || standing === 'pending') && joined !== 'no') {
+      // A fresh authorized read now owns the label; do not retain a receipt on a later genuine leave.
+      setJoined('no');
+      setError(null);
+      lock.current = false;
+    }
+  }, [standing, joined]);
 
+  const shown =
+    standing === 'member'
+      ? 'joined'
+      : standing === 'pending'
+        ? 'requested'
+        : standing === 'joinable'
+          ? joined
+          : 'no';
   const reason = reasonSentence(recommendation);
 
   if (dismissed) {
@@ -96,36 +121,54 @@ export function CommunitySuggestion({
       </div>
 
       <div className="flex shrink-0 items-center gap-4">
-        {joined === 'no' ? (
+        {shown === 'no' && standing === 'joinable' && viewerId ? (
           <button
             type="button"
             disabled={isPending}
             onClick={() => {
+              if (lock.current) return;
+              lock.current = true;
               setError(null);
               startTransition(async () => {
-                const result = await joinCommunity(community.id, community.slug);
-                if (!result.ok) {
-                  setError(result.error ?? t('discover.joinError'));
-                  return;
+                try {
+                  const result = await joinCommunity(community.id, viewerId);
+                  if (result.ok && (result.state === 'JOINED' || result.state === 'REQUESTED')) {
+                    setJoined(result.state === 'JOINED' ? 'joined' : 'requested');
+                    void acceptSuggestion('COMMUNITIES', recommendation.candidateId);
+                  } else if (
+                    result.ok ||
+                    result.code === 'COMMUNITY_DECISION_UNCONFIRMED' ||
+                    result.code?.startsWith('COMMUNITY_SCOPE_')
+                  ) {
+                    setJoined('uncertain');
+                    setError(t('communities.membership.unconfirmed'));
+                  } else {
+                    setError(result.error ?? t('discover.joinError'));
+                    lock.current = false;
+                  }
+                } catch {
+                  setJoined('uncertain');
+                  setError(t('communities.membership.unconfirmed'));
                 }
-                // The server's answer, not our guess. See the note at the top of this file.
-                setJoined(result.state === 'REQUESTED' ? 'requested' : 'joined');
-                void acceptSuggestion('COMMUNITIES', recommendation.candidateId);
               });
             }}
             className="nx-btn-primary px-12 text-xs"
           >
             {t('onboarding.join')}
           </button>
-        ) : (
+        ) : shown === 'joined' || shown === 'requested' ? (
           <span className="text-xs font-medium text-text-muted">
-            {joined === 'requested' ? t('onboarding.requested') : t('onboarding.joined')}
+            {shown === 'requested' ? t('onboarding.requested') : t('onboarding.joined')}
           </span>
-        )}
+        ) : shown === 'uncertain' ? (
+          <a href={`/c/${encodeURIComponent(community.slug)}`} className="nx-btn-secondary text-xs">
+            {t('communities.membership.reviewCommunity')}
+          </a>
+        ) : null}
 
         <button
           type="button"
-          disabled={isPending}
+          disabled={isPending || !viewerId}
           aria-label={t('discover.notInterestedIn', { name: community.name })}
           title={t('discover.notInterested')}
           onClick={() => {

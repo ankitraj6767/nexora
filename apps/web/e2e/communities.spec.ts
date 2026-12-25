@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { API_URL, clearRateLimits, createVerifiedAccount, signIn } from './helpers/account';
 import type { TestAccount } from './helpers/account';
+import { apiAs } from './helpers/api';
 
 /**
  * The communities surface.
@@ -216,14 +217,16 @@ test.describe('communities', () => {
     }
   });
 
-  test('joining a public community makes the viewer a member', async ({ browser }) => {
+  test('joining and leaving a public community confirms current membership', async ({
+    browser,
+  }) => {
     test.slow();
 
     const owner = await createVerifiedAccount('cmjoinown');
     const joiner = await createVerifiedAccount('cmjoiner');
     const slug = uniqueSlug('joinable');
 
-    await createCommunity(owner, {
+    const community = await createCommunity(owner, {
       slug,
       name: 'Joinable Test Community',
       visibility: 'PUBLIC',
@@ -246,6 +249,19 @@ test.describe('communities', () => {
       await page.reload();
       await expect(page.getByRole('main').getByText('You are a member')).toBeVisible();
       await expect(page.getByRole('button', { name: 'Leave' })).toBeVisible();
+      const token = await tokenFor(joiner);
+      const read = () =>
+        apiAs<{ viewerRole?: string }>(token, 'GET', `/api/v1/communities/${community.id}`);
+      expect((await read()).viewerRole).toBe('MEMBER');
+      await page.getByRole('button', { name: 'Leave', exact: true }).click();
+      await expect(page.getByText('Leave this community?', { exact: true })).toBeVisible();
+      expect((await read()).viewerRole).toBe('MEMBER');
+      await page.getByRole('button', { name: 'Leave', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+      expect((await read()).viewerRole ?? null).toBeNull();
+      await page.reload();
+      await expect(page.getByRole('button', { name: 'Join', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Leave', exact: true })).toHaveCount(0);
     } finally {
       await context.close();
     }

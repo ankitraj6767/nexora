@@ -2618,7 +2618,9 @@
       "leave": "Leave",
       "stay": "Stay",
       "askToJoin": "Ask to join",
-      "join": "Join"
+      "join": "Join",
+      "unconfirmed": "We could not confirm this membership change. Review the community before trying again.",
+      "reviewCommunity": "Review community"
     },
     "textKept": "Your text is still here.",
     "announcements": {

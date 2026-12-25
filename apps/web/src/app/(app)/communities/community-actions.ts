@@ -68,37 +68,63 @@ function refresh(slug?: string) {
  */
 export async function joinCommunity(
   communityId: string,
-  slug: string,
+  expectedViewerId: string,
   message?: string,
 ): Promise<ActionResult & { state?: 'JOINED' | 'REQUESTED' }> {
+  if (!communityUuid(communityId) || (message !== undefined && typeof message !== 'string'))
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  const scope = await communityViewer(expectedViewerId);
+  if (scope) return scope;
   try {
-    const outcome = await api<JoinOutcome>(`/api/v1/communities/${communityId}/join`, {
+    const result = await api<JoinOutcome>(`/api/v1/communities/${communityId}/join`, {
       method: 'POST',
-      // A body only when there is a message. The endpoint takes an optional body, and sending
-      // `{message: undefined}` would serialise to `{}` — harmless, but sending nothing is closer to the intent.
-      ...(message && message.trim() !== '' ? { body: { message: message.trim() } } : {}),
+      ...(message?.trim() ? { body: { message: message.trim() } } : {}),
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    refresh(slug);
-    return { ok: true, state: outcome.state };
+    if (
+      result?.state === 'JOINED' &&
+      result.community?.id === communityId &&
+      ['MEMBER', 'MODERATOR', 'OWNER'].includes(result.community.viewerRole ?? '') &&
+      result.community.canRead === true &&
+      result.community.viewerRequestPending === false &&
+      result.community.viewerBanned === false &&
+      result.requestId == null
+    ) {
+      return { ok: true, state: 'JOINED' };
+    }
+    if (
+      result?.state === 'REQUESTED' &&
+      communityUuid(result.requestId) &&
+      result.community == null
+    ) {
+      return { ok: true, state: 'REQUESTED' };
+    }
+    return DECISION_UNCONFIRMED;
   } catch (error) {
-    return failure(error, 'We could not join that community.');
+    return communityDecisionFailure(error, 'We could not join that community.');
   }
 }
 
-/**
- * Leaves a community.
- *
- * The owner is refused with a 422 carrying a field error (`ownership` / `TRANSFER_FIRST`) whose message is
- * directly presentable: leaving would strand the community with an `owner_id` nobody can act as, so no member
- * could ever change its settings again. Surfaced as-is rather than reworded.
- */
-export async function leaveCommunity(communityId: string, slug: string): Promise<ActionResult> {
+/** A confirmed own leave is exactly 204. The owner must transfer or close first. */
+export async function leaveCommunity(
+  communityId: string,
+  expectedViewerId: string,
+): Promise<ActionResult> {
+  if (!communityUuid(communityId)) return { ok: false, code: 'VALIDATION_FAILED' };
+  const scope = await communityViewer(expectedViewerId);
+  if (scope) return scope;
   try {
-    await api<void>(`/api/v1/communities/${communityId}/leave`, { method: 'POST' });
-    refresh(slug);
+    await api<void>(`/api/v1/communities/${communityId}/leave`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not leave that community.');
+    return communityDecisionFailure(error, 'We could not leave that community.');
   }
 }
 

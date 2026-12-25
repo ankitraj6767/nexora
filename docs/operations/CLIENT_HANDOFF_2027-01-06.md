@@ -110,7 +110,7 @@ App Store/Play review guarantee; signed-build availability and public listing ar
 
 The verified source through V1084 included two additive indexes checked on disposable PostgreSQL
 16; all 77 migrations applied from an empty synthetic database. No real data was migrated.
-The dated follow-up below records V1085 separately.
+The dated follow-ups below record V1085 and V1086 separately.
 
 - V1083 enforces one open deletion request per account. Before the migration, the authorized
   operator should check the duplicate count on a protected staging/target snapshot:
@@ -164,6 +164,30 @@ The dated follow-up below records V1085 separately.
   `GET /api/v1/meta/config` reports `capabilities.keyedMessageReplay: true` before relying
   on replay; absent or false keeps clients in status-review-only mode. This is a manual
   rollout gate, not automatic enablement by schema migration.
+
+- **V1086 follow-up, 26 December 2026 (IST).** Exact migration blob
+  `898abe562fc02fcab8f80bec792402bf1edcd4bb` adds the partial
+  `communities_invite_pending_keyset_idx` on
+  `(invitee_id, created_at DESC, id DESC)` for `state = 'PENDING'`.
+  The old timestamp index is retained; there is no update, deduplication or backfill of
+  historical invitations. On disposable PostgreSQL, an upgrade from V1085 (78 migrations)
+  preserved the exact count and signature of 3,000 tied synthetic pending and terminal
+  rows, and the new index was valid and ready. An independent fresh database applied all
+  79 migrations through V1086. Local query plans changed from a top-N sort to use the
+  composite index for the first and continuation pages; this is not a production
+  scalability or latency claim.
+  The authorized operator should assess the ordinary `CREATE INDEX` build's lock,
+  storage and write overhead on representative protected staging data and plan a
+  maintenance window. Review rollback separately: if appropriate, remove only the new
+  index under an approved plan, preserving existing rows and older indexes; do not roll
+  back or delete invitation history to repair an index issue. No production migration
+  was applied.
+  The related invitation list and pending-count gate scans at most 1,000 raw owner-pending
+  candidate rows to exclude unavailable communities and inviter relationships before
+  presentation; if an exact count or tray result cannot be determined within the bound,
+  it reports dependency unavailable instead of guessing. Verify retention of the prior
+  known badge and clear retry behavior under that condition; this is not an invitation
+  limit or a claim that large inboxes always return a complete count.
 
 ### External dependencies that cannot be closed by coding alone
 

@@ -4,6 +4,7 @@ import type { Metadata } from 'next';
 import { api } from '@/lib/api';
 import type { CommunityView, RecommendationView } from '@/lib/types';
 import { getT } from '@/i18n/server';
+import { getViewer } from '@/lib/viewer';
 import { OnboardingShell } from '../OnboardingShell';
 import { CommunitySuggestion } from '../../discover/CommunitySuggestion';
 
@@ -20,7 +21,8 @@ export async function generateMetadata(): Promise<Metadata> {
  * points at the full directory instead of reading as a fault.
  */
 export default async function OnboardingCommunities() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer()]);
+  const viewerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
   const picks = await api<RecommendationView[]>(
     '/api/v1/recommendations/communities?limit=6',
   ).catch(() => null);
@@ -60,7 +62,12 @@ export default async function OnboardingCommunities() {
         <ul className="nx-card divide-y divide-border">
           {rows.map(({ pick, community }) => (
             <li key={community.id}>
-              <CommunitySuggestion recommendation={pick} community={community} />
+              <CommunitySuggestion
+                key={(viewerId ?? 'unavailable') + ':' + community.id}
+                viewerId={viewerId}
+                recommendation={pick}
+                community={community}
+              />
             </li>
           ))}
         </ul>
