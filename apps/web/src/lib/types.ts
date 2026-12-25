@@ -1605,8 +1605,10 @@ export interface BookmarkCollection {
 
 /** `PUT /api/v1/posts/{id}/bookmark` — `BookmarkService.Saved`. */
 export interface BookmarkSaved {
+  postId: string;
+  savedAt: string;
   created: boolean;
-  collection?: string;
+  collection?: string | null;
 }
 
 // ---------------------------------------------------------------------------- pages

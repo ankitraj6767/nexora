@@ -1,49 +1,100 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { BookmarkSaved } from '@/lib/types';
+import type { BookmarkSaved, ProfileView } from '@/lib/types';
 
-/**
- * Saving and unsaving posts.
- *
- * A bookmark is private — no other surface reports that a post was saved — so these mutate only the
- * caller's own list. Both endpoints are idempotent on the server, so a double click cannot produce a
- * conflict. Each returns the shared `ActionResult` shape rather than throwing, so a rate-limit reply
- * renders as an inline message instead of Next's error boundary.
- */
-
+/** Saving and unsaving are private current-owner mutations, not a public post counter. */
 export interface ActionResult {
   ok: boolean;
   error?: string;
   code?: string;
 }
 
-export async function savePost(postId: string, collection?: string): Promise<ActionResult> {
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const unconfirmed = { ok: false, code: 'BOOKMARK_UNCONFIRMED' } as const;
+const scopeChanged = { ok: false, code: 'BOOKMARK_SCOPE_CHANGED' } as const;
+
+async function currentBookmarkOwner(postId: string, viewerId: string): Promise<boolean> {
+  if (
+    typeof postId !== 'string' ||
+    !UUID.test(postId) ||
+    typeof viewerId !== 'string' ||
+    !UUID.test(viewerId)
+  )
+    return false;
   try {
-    await api<BookmarkSaved>(`/api/v1/posts/${encodeURIComponent(postId)}/bookmark`, {
-      method: 'PUT',
-      body: collection ? { collection } : {},
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
     });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false, error: 'We could not save that. Try again.' };
+    return me?.userId === viewerId;
+  } catch {
+    return false;
   }
-  revalidatePath('/saved');
-  return { ok: true };
 }
 
-export async function unsavePost(postId: string): Promise<ActionResult> {
-  try {
-    await api<void>(`/api/v1/posts/${encodeURIComponent(postId)}/bookmark`, { method: 'DELETE' });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false, error: 'We could not remove that. Try again.' };
+function mutationFailure(error: unknown): ActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![401, 404, 408, 409].includes(error.status)
+  ) {
+    return { ok: false, error: error.message, code: error.code };
   }
-  revalidatePath('/saved');
-  return { ok: true };
+  return unconfirmed;
+}
+
+export async function savePost(
+  postId: string,
+  viewerId: string,
+  collection?: string,
+): Promise<ActionResult> {
+  if (collection !== undefined && (typeof collection !== 'string' || collection.trim().length > 60))
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  if (!(await currentBookmarkOwner(postId, viewerId))) return scopeChanged;
+  try {
+    // Ordinary save must never move an existing bookmark into the default collection, even
+    // if another device saved it after this post was rendered. An explicit collection choice
+    // is the legacy deliberate move operation.
+    const ordinary = collection === undefined;
+    const cleaned = collection?.trim();
+    const requested = cleaned === undefined || cleaned === '' ? null : cleaned;
+    const receipt = await api<BookmarkSaved>(`/api/v1/posts/${postId}/bookmark`, {
+      method: 'PUT',
+      body: ordinary ? { preserveExisting: true } : { collection: requested },
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    const actual = receipt?.collection ?? null;
+    if (
+      receipt?.postId !== postId ||
+      typeof receipt.created !== 'boolean' ||
+      typeof receipt.savedAt !== 'string' ||
+      !Number.isFinite(Date.parse(receipt.savedAt)) ||
+      (actual !== null && (typeof actual !== 'string' || !actual.trim() || actual.length > 60)) ||
+      (!ordinary && actual !== requested) ||
+      (ordinary && receipt.created && actual !== null)
+    )
+      return unconfirmed;
+    return { ok: true };
+  } catch (error) {
+    return mutationFailure(error);
+  }
+}
+
+export async function unsavePost(postId: string, viewerId: string): Promise<ActionResult> {
+  if (!(await currentBookmarkOwner(postId, viewerId))) return scopeChanged;
+  try {
+    await api<void>(`/api/v1/posts/${postId}/bookmark`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    return { ok: true };
+  } catch (error) {
+    return mutationFailure(error);
+  }
 }

@@ -3671,6 +3671,9 @@
     "end": "That is everything you saved.",
     "removed": "Removed from saved.",
     "removeFailed": "We could not remove that.",
+    "statusUnavailable": "We couldn’t load your saved status. Review the post before making changes.",
+    "changeUnconfirmed": "We couldn’t confirm this change to your saved posts. Review your saved list before trying again.",
+    "reviewSaved": "Review saved posts",
     "removing": "Removing…"
   },
   "discover": {

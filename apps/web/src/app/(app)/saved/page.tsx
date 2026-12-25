@@ -3,8 +3,10 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { BookmarkCollection, Page, PostView } from '@/lib/types';
 import { getT } from '@/i18n/server';
+import { getViewer } from '@/lib/viewer';
 import { PostCard } from '../PostCard';
 import { UnsaveButton } from './UnsaveButton';
+import { SavedOwnerScope } from './SavedOwnerScope';
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -28,7 +30,8 @@ export default async function SavedPage({
   searchParams: Promise<{ collection?: string | string[]; cursor?: string | string[] }>;
 }) {
   const { collection: requestedCollection, cursor: requestedCursor } = await searchParams;
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer()]);
+  const viewerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
   const malformed = Array.isArray(requestedCollection) || Array.isArray(requestedCursor);
   const collection = typeof requestedCollection === 'string' ? requestedCollection : undefined;
   const cursor = typeof requestedCursor === 'string' ? requestedCursor : undefined;
@@ -37,11 +40,11 @@ export default async function SavedPage({
 
   let page: Page<PostView> | null = null;
   let collections: BookmarkCollection[] = [];
-  let error: string | null = malformed ? t('saved.loadError') : null;
+  let error: string | null = malformed || !viewerId ? t('saved.loadError') : null;
   let retryHref: string | null = null;
   let resetUnsortedCursor = false;
 
-  if (!malformed) {
+  if (!malformed && viewerId) {
     try {
       const query = new URLSearchParams({ limit: '20' });
       // Missing means All; explicitly empty means the server's default collection.
@@ -100,7 +103,7 @@ export default async function SavedPage({
       }).toString()}`
     : null;
 
-  return (
+  const content = (
     <div className="space-y-16">
       <header>
         <h1 className="text-xl">{t('saved.title')}</h1>
@@ -194,7 +197,13 @@ export default async function SavedPage({
             <li key={post.id} className="space-y-4">
               <PostCard post={post} />
               <div className="flex justify-end px-4">
-                <UnsaveButton postId={post.id} />
+                {viewerId ? (
+                  <UnsaveButton
+                    key={`${viewerId}:${post.id}`}
+                    postId={post.id}
+                    viewerId={viewerId}
+                  />
+                ) : null}
               </div>
             </li>
           ))}
@@ -215,5 +224,12 @@ export default async function SavedPage({
         <p className="pb-32 text-center text-sm text-text-muted">{t('saved.end')}</p>
       ) : null}
     </div>
+  );
+  return viewerId ? (
+    <SavedOwnerScope key={viewerId} viewerId={viewerId}>
+      {content}
+    </SavedOwnerScope>
+  ) : (
+    content
   );
 }

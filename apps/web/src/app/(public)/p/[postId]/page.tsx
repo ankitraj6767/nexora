@@ -339,7 +339,14 @@ export default async function PostPage({
 
             {anonymous ? null : (
               <div className="ms-auto flex items-center gap-4">
-                <SaveButton postId={post.id} />
+                {viewer.kind === 'signed-in' && viewer.me.userId ? (
+                  <SaveButton
+                    key={`${viewer.me.userId}:${post.id}`}
+                    postId={post.id}
+                    viewerId={viewer.me.userId}
+                    initialSaved={post.viewerBookmarked}
+                  />
+                ) : null}
                 {post.isOwn ? (
                   <PostOwnerActions
                     postId={post.id}
