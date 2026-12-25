@@ -71,6 +71,42 @@ test.describe('accessibility', () => {
     await expect(page.locator('#main')).toBeFocused();
   });
 
+  test('keyboard users can skip the feed composer without changing tabs or pages', async ({
+    page,
+  }) => {
+    const account = await createVerifiedAccount('e2efeedskip');
+    await signIn(page, account);
+    const before = '2025-01-01T00:00:00Z';
+    const query = '/feed?' + new URLSearchParams({ tab: 'following', before }).toString();
+    await page.goto(query);
+
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: /skip to content/i })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('main')).toBeFocused();
+
+    await page.keyboard.press('Tab');
+    const skipFeed = page.getByRole('link', { name: 'Skip to feed tabs', exact: true });
+    await expect(skipFeed).toBeFocused();
+    expect((await skipFeed.boundingBox())?.x).toBeGreaterThanOrEqual(0);
+    await page.keyboard.press('Enter');
+
+    const feedTabs = page.getByRole('navigation', { name: 'Feed', exact: true });
+    await expect(feedTabs).toBeFocused();
+    const url = new URL(page.url());
+    expect(url.pathname).toBe('/feed');
+    expect(url.searchParams.get('tab')).toBe('following');
+    expect(url.searchParams.get('before')).toBe(before);
+    expect(url.hash).toBe('#feed-tabs');
+    await expect(feedTabs.getByRole('link', { name: 'Following' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+
+    await page.keyboard.press('Tab');
+    await expect(feedTabs.getByRole('link', { name: 'For you', exact: true })).toBeFocused();
+  });
+
   test('form controls are reachable by their visible label', async ({ page }) => {
     await page.goto('/register');
 
