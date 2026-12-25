@@ -15,6 +15,13 @@ import java.util.UUID;
 @Repository
 public interface MessageRequestRepository extends JpaRepository<MessageRequestEntity, UUID> {
 
+    /** Lock only a request addressed to the authenticated recipient before deciding it. */
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM MessageRequestEntity r WHERE r.id = :id AND r.recipientId = :recipientId")
+    Optional<MessageRequestEntity> findOwnedForDecision(@Param("id") UUID id,
+                                                        @Param("recipientId") UUID recipientId);
+
+
     /**
      * The request row for a conversation, if there is one.
      *

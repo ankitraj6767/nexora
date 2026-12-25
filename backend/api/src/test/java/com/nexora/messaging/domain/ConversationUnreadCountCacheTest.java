@@ -159,7 +159,7 @@ class ConversationUnreadCountCacheTest {
         MessageRequestRepository requests = Mockito.mock(MessageRequestRepository.class);
         MessageRequestEntity request =
                 MessageRequestEntity.pending(Uuid7.generate(), group.getId(), other, me, NOW.minusSeconds(60));
-        when(requests.findById(request.getId())).thenReturn(Optional.of(request));
+        when(requests.findOwnedForDecision(request.getId(), me)).thenReturn(Optional.of(request));
         when(participants.findActive(group.getId(), me))
                 .thenReturn(Optional.of(ParticipantEntity.member(group.getId(), me, NOW.minusSeconds(60))));
 

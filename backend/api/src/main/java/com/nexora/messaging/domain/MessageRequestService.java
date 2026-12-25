@@ -124,11 +124,11 @@ public class MessageRequestService {
         MessageRequestEntity request = ownedRequest(actor, requestId);
         Instant now = clock.instant();
 
-        if (!request.accept(now)) {
-            // Already decided. Idempotent for an accept that already happened; a declined request cannot be
-            // accepted, and returning the conversation rather than an error keeps a double tap harmless.
-            log.debug("Request {} was already {}", requestId, request.getState());
+        if (request.getState() == com.nexora.messaging.api.MessageRequestState.ACCEPTED) {
             return projectConversation(actor, request.getConversationId());
+        }
+        if (!request.accept(now)) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This request was already declined. Refresh your requests.");
         }
         requests.save(request);
 
@@ -155,9 +155,11 @@ public class MessageRequestService {
         MessageRequestEntity request = ownedRequest(actor, requestId);
         Instant now = clock.instant();
 
-        if (!request.decline(now)) {
-            log.debug("Request {} was already {}", requestId, request.getState());
+        if (request.getState() == com.nexora.messaging.api.MessageRequestState.DECLINED) {
             return;
+        }
+        if (!request.decline(now)) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This request was already accepted. Refresh your requests.");
         }
         requests.save(request);
 
@@ -175,14 +177,8 @@ public class MessageRequestService {
     }
 
     private MessageRequestEntity ownedRequest(NexoraPrincipal actor, UUID requestId) {
-        MessageRequestEntity request = requests.findById(requestId)
+        return requests.findOwnedForDecision(requestId, actor.userId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
-        if (!request.getRecipientId().equals(actor.userId())) {
-            // 404, not 403: the requester must not be able to confirm a request exists by probing ids, and nor must
-            // anybody else.
-            throw NexoraException.notFound(ErrorCode.NOT_FOUND);
-        }
-        return request;
     }
 
     private ConversationView projectConversation(NexoraPrincipal actor, UUID conversationId) {
