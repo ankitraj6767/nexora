@@ -1,8 +1,11 @@
 package com.nexora.users.infrastructure;
 
 import com.nexora.users.domain.DataRequestEntity;
+import jakarta.persistence.LockModeType;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -14,6 +17,19 @@ import java.util.UUID;
 
 @Repository
 public interface DataRequestRepository extends JpaRepository<DataRequestEntity, UUID> {
+
+    /** The partial unique index from V1083, distinguished from unrelated integrity failures. */
+    String OPEN_DELETION_INDEX = "privacy_data_request_one_open_deletion_idx";
+
+    static boolean isOpenDeletionConflict(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ConstraintViolationException violation
+                    && OPEN_DELETION_INDEX.equals(violation.getConstraintName())) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * An account's open deletion request, if any.
@@ -33,6 +49,28 @@ public interface DataRequestRepository extends JpaRepository<DataRequestEntity, 
     default Optional<DataRequestEntity> findOpenDeletion(UUID userId) {
         return findOpenDeletions(userId, Limit.of(1)).stream().findFirst();
     }
+
+    /**
+     * The owner's cancellation must lock the same row as the deletion worker before inspecting its state.
+     * Selection and locking are one read, not a stale read followed by a lock on an already-loaded entity.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT r FROM DataRequestEntity r
+            WHERE r.userId = :userId AND r.requestType = 'DELETION'
+              AND r.status IN ('RECEIVED', 'VERIFIED', 'IN_PROGRESS')
+            ORDER BY r.createdAt DESC
+            """)
+    List<DataRequestEntity> findOpenDeletionsForUpdate(@Param("userId") UUID userId, Limit limit);
+
+    default Optional<DataRequestEntity> findOpenDeletionForUpdate(UUID userId) {
+        return findOpenDeletionsForUpdate(userId, Limit.of(1)).stream().findFirst();
+    }
+
+    /** Serialize destructive request claims and state changes across worker and API transactions. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM DataRequestEntity r WHERE r.id = :id")
+    Optional<DataRequestEntity> findByIdForUpdate(@Param("id") UUID id);
 
     @Query("""
             SELECT r FROM DataRequestEntity r

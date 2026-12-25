@@ -14,6 +14,7 @@ import com.nexora.users.infrastructure.DataRequestRepository;
 import com.nexora.users.infrastructure.ExportPartStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -203,7 +204,17 @@ public class AccountLifecycleService {
         requireAccount(actor.userId());
 
         DataRequestEntity request = DataRequestEntity.deletion(Uuid7.generate(), actor.userId(), now);
-        requests.save(request);
+        try {
+            // The read above is a friendly fast path, not a concurrency guarantee. Flush the partial
+            // unique index check here, before deactivation or session revocation.
+            requests.saveAndFlush(request);
+        } catch (DataIntegrityViolationException failure) {
+            if (!DataRequestRepository.isOpenDeletionConflict(failure)) {
+                throw failure;
+            }
+            // This transaction must roll back; do not query the winning row in an aborted transaction.
+            throw new NexoraException(ErrorCode.CONFLICT, "Your account is already scheduled for deletion.");
+        }
 
         // Deactivate now. The effect the person wants — being gone — happens immediately; only the
         // irreversible part waits.
@@ -232,7 +243,9 @@ public class AccountLifecycleService {
      */
     @Transactional
     public void cancelDeletion(NexoraPrincipal actor) {
-        DataRequestEntity request = requests.findOpenDeletion(actor.userId())
+        // Hold the deletion row until cancellation and account reactivation commit together. If the
+        // worker acquired it first, the current status below refuses cancellation.
+        DataRequestEntity request = requests.findOpenDeletionForUpdate(actor.userId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
         if (!request.isCancellable()) {

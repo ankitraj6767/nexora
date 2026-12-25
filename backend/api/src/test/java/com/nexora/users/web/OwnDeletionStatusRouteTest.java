@@ -42,6 +42,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -101,6 +102,46 @@ class OwnDeletionStatusRouteTest {
         assertThat(body.request().phase()).isEqualTo(OpenDeletionPhase.IN_PROGRESS);
         assertThat(body.request().cancellable()).isFalse();
         verifyReadOnly(OWNER);
+    }
+
+    @Test
+    void pendingDeletionCancellationUsesLockedCurrentRow() {
+        var row = deletion(OWNER);
+        when(requests.findOpenDeletionForUpdate(OWNER)).thenReturn(Optional.of(row));
+        CurrentPrincipal.set(principal(OWNER, AccountState.DELETION_PENDING, true));
+
+        controller.cancelDeletion();
+
+        assertThat(row.getStatus()).isEqualTo(DataRequestEntity.Status.CANCELLED);
+        verify(requests).findOpenDeletionForUpdate(OWNER);
+        verify(requests).save(row);
+        verifyNoMoreInteractions(requests);
+        verify(accounts).transitionState(OWNER, AccountState.ACTIVE, "deletion cancelled by owner", NOW);
+        verifyNoMoreInteractions(accounts);
+    }
+
+    @Test
+    void workerClaimOrStaffRerunCannotBeCancelledOrReactivateAccount() {
+        var row = deletion(OWNER);
+        row.markInProgress(NOW);
+        when(requests.findOpenDeletionForUpdate(OWNER)).thenReturn(Optional.of(row));
+        CurrentPrincipal.set(principal(OWNER, AccountState.DELETION_PENDING, true));
+
+        assertThatThrownBy(controller::cancelDeletion)
+                .isInstanceOfSatisfying(NexoraException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.GONE));
+
+        row.resetForRerun();
+        assertThat(row.getStatus()).isEqualTo(DataRequestEntity.Status.VERIFIED);
+        assertThat(row.getStartedAt()).isEqualTo(NOW);
+        assertThat(row.isCancellable()).isFalse();
+        assertThatThrownBy(controller::cancelDeletion)
+                .isInstanceOfSatisfying(NexoraException.class,
+                        e -> assertThat(e.code()).isEqualTo(ErrorCode.GONE));
+
+        verify(requests, times(2)).findOpenDeletionForUpdate(OWNER);
+        verifyNoMoreInteractions(requests);
+        verifyNoInteractions(accounts, security, events);
     }
 
     @Test

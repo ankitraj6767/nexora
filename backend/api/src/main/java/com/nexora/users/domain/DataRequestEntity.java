@@ -213,7 +213,7 @@ public class DataRequestEntity {
     /**
      * Cancels the request at its owner's request.
      *
-     * <p>The whole reason the grace period exists. Only valid while {@link Status#isCancellable()}; once the
+     * <p>The whole reason the grace period exists. Only valid while {@link #isCancellable()}; once the
      * saga has started, the data is already going.
      */
     public void cancel() {
@@ -234,12 +234,16 @@ public class DataRequestEntity {
     }
 
     /**
-     * Puts a stalled or failed request back in the due queue: {@code VERIFIED}, with the start time and failure
-     * cleared. The workers' queries ({@code findDueExports}, {@code findDueDeletions}) pick it up from there.
+     * Puts a stalled or failed request back in the due queue: {@code VERIFIED}, with the failure cleared.
+     * Keep a deletion's start time: an earlier attempt may already have erased data, so requeuing it must
+     * never restore the owner's right to cancel and reactivate a partially erased account. An export has
+     * no destructive participant and clears its start time normally.
      */
     public void resetForRerun() {
         this.status = Status.VERIFIED.name();
-        this.startedAt = null;
+        if (getRequestType() != RequestType.DELETION) {
+            this.startedAt = null;
+        }
         this.failureReason = null;
     }
 
@@ -276,7 +280,8 @@ public class DataRequestEntity {
     }
 
     public boolean isCancellable() {
-        return getStatus().isCancellable();
+        return getStatus().isCancellable()
+                && (getRequestType() != RequestType.DELETION || startedAt == null);
     }
 
     public boolean isExportDownloadable(Instant now) {
