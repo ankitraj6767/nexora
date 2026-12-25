@@ -123,6 +123,8 @@
   "actionUnmute": "अनम्यूट करें",
   "actionFollow": "फ़ॉलो करें",
   "actionRequested": "अनुरोध भेजा गया",
+  "profileCancelFriendRequestTitle": "{name} को भेजा मित्रता अनुरोध रद्द करें?",
+  "profileCancelFriendRequestBody": "इससे आपका लंबित मित्रता अनुरोध हट जाएगा।",
   "profileCancelFollowRequestTitle": "{name} को भेजा फॉलो अनुरोध रद्द करें?",
   "profileCancelFollowRequestBody": "इससे आपका लंबित अनुरोध हट जाएगा। उन्हें रद्द करने की सूचना नहीं मिलेगी।",
   "profileCancelFollowRequest": "अनुरोध रद्द करें",

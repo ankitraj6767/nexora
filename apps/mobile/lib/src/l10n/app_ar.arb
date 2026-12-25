@@ -123,6 +123,8 @@
   "actionUnmute": "إلغاء الكتم",
   "actionFollow": "متابعة",
   "actionRequested": "تم الطلب",
+  "profileCancelFriendRequestTitle": "هل تريد إلغاء طلب صداقة {name}؟",
+  "profileCancelFriendRequestBody": "سيؤدي ذلك إلى إزالة طلب الصداقة المعلق.",
   "profileCancelFollowRequestTitle": "هل تريد إلغاء طلب متابعة {name}؟",
   "profileCancelFollowRequestBody": "سيؤدي ذلك إلى إزالة طلبك المعلق، ولن يتم إبلاغه بإلغائه.",
   "profileCancelFollowRequest": "إلغاء الطلب",

@@ -168,10 +168,24 @@ class SocialService {
   /// A reciprocal send auto-accepts: if they had already asked you, asking them back creates the
   /// friendship immediately rather than a second pending request. So the caller reloads rather than
   /// assuming a pending state.
-  Future<void> sendFriendRequest(String targetId, {String? note}) => _api.post(
-        '/api/v1/graph/friend-requests/${Uri.encodeComponent(targetId)}',
-        body: note == null ? null : {'note': note},
-      );
+  Future<FriendRequestOutcome> sendFriendRequest(String targetId, {String? note}) async {
+    var complete = false;
+    final json = await _api.postExactSession(
+      '/api/v1/graph/friend-requests/${Uri.encodeComponent(targetId)}',
+      expectedStatus: 201,
+      body: note == null ? null : {'message': note},
+      onHeaders: (headers) => complete = _wholeFollowRequestJson(headers),
+    );
+    if (!complete || json is! Map<String, dynamic> ||
+        json['requestId'] is! String || !_ownListId.hasMatch(json['requestId'] as String)) {
+      throw _graphRequestUnconfirmed();
+    }
+    return switch (json['state']) {
+      'PENDING' => FriendRequestOutcome.pending,
+      'ACCEPTED' => FriendRequestOutcome.accepted,
+      _ => throw _graphRequestUnconfirmed(),
+    };
+  }
 
   /// One exact caller-owned window. Identities are deliberately hydrated
   /// separately; never use names or aliases included in an unexpected row.

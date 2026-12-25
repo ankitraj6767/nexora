@@ -16,7 +16,7 @@ const targetName='Synthetic profile';
 
 Map<String,Object?> relation({bool following=false,bool? pending=false}) => {
   'following':following, 'followPending': ?pending,
-  'followedBy':false,'friends':false,'closeFriend':false,'muted':false,
+  'followedBy':false,'friends':false,'friendRequestPending':false,'outgoingFriendRequestId':null,'closeFriend':false,'muted':false,
 };
 TestHarness fixture() {
   final h=TestHarness();

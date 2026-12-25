@@ -98,10 +98,14 @@ class GraphCursor {
 /// is not an active follow and must not increment active-follow UI or analytics.
 enum FollowOutcome { following, pending }
 
+enum FriendRequestOutcome { pending, accepted }
+
 class Relationship {
   const Relationship({
     required this.following,
     this.followPending,
+    this.friendRequestPending,
+    this.outgoingFriendRequestId,
     required this.followedBy,
     required this.friends,
     required this.closeFriend,
@@ -111,6 +115,9 @@ class Relationship {
   final bool following;
   // Only the viewer’s own live outgoing request. Null is an older or unknown response.
   final bool? followPending;
+  // Own live outgoing pending request only. Null indicates an unknown legacy receipt.
+  final bool? friendRequestPending;
+  final String? outgoingFriendRequestId;
   final bool followedBy;
   final bool friends;
   final bool closeFriend;
@@ -121,6 +128,17 @@ class Relationship {
   factory Relationship.fromJson(Map<String, dynamic> json) {
     final following = json['following'];
     final pending = json['followPending'];
+    final friendPending = json['friendRequestPending'];
+    final requestId = json['outgoingFriendRequestId'];
+    final isFriend = json['friends'];
+    final uuid = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+    if ((friendPending != null && (friendPending is! bool || isFriend is! bool)) ||
+        (requestId != null && (requestId is! String || !uuid.hasMatch(requestId))) ||
+        (friendPending == true && (requestId == null || isFriend != false)) ||
+        (friendPending != true && requestId != null) ||
+        (friendPending == false && !json.containsKey('outgoingFriendRequestId'))) {
+      throw const FormatException('Unconfirmed friend relationship.');
+    }
     if (following is! bool || (pending != null && pending is! bool) ||
         (following && pending == true)) {
       throw const FormatException('Unconfirmed follow relationship.');
@@ -128,6 +146,8 @@ class Relationship {
     return Relationship(
       following: following,
       followPending: pending as bool?,
+      friendRequestPending: friendPending as bool?,
+      outgoingFriendRequestId: requestId as String?,
       followedBy: json['followedBy'] as bool? ?? false,
       friends: json['friends'] as bool? ?? false,
       closeFriend: json['closeFriend'] as bool? ?? false,
@@ -146,6 +166,8 @@ class Relationship {
       Relationship(
         following: following ?? this.following,
         followPending: followPending ?? this.followPending,
+        friendRequestPending: friendRequestPending,
+        outgoingFriendRequestId: outgoingFriendRequestId,
         followedBy: followedBy ?? this.followedBy,
         friends: friends ?? this.friends,
         closeFriend: closeFriend ?? this.closeFriend,

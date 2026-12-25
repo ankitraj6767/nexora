@@ -233,6 +233,57 @@ class _ProfileScreenState extends State<ProfileScreen> {
         success: words.followRequestsCancelled);
   }
 
+  Future<void> _requestFriend(Profile profile) async {
+    if (!_ownsScope || !identical(_profile, profile) ||
+        _relationship?.friendRequestPending != false || _relationship?.friends != false) {
+      return;
+    }
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final words = L10n.of(context);
+    await _runAction(() async {
+      final outcome = await _services.social.sendFriendRequest(profile.userId);
+      if (!mounted || !_ownsAction(owner, session)) return;
+      if (outcome == FriendRequestOutcome.pending) {
+        _services.analytics.record('friend_request_sent', properties: {
+          'targetUserId': profile.userId,
+          'source': 'profile',
+        });
+        showMessage(context, words.profileRequestSent);
+      } else {
+        _services.analytics.record('friend_request_accepted', properties: {
+          'targetUserId': profile.userId,
+          'source': 'profile',
+        });
+        showMessage(context, words.followRequestsNowFriends);
+      }
+    });
+  }
+
+  Future<void> _cancelFriend(Profile profile) async {
+    final request = _relationship?.outgoingFriendRequestId;
+    if (!_ownsScope || !identical(_profile, profile) ||
+        _relationship?.friendRequestPending != true || request == null) {
+      return;
+    }
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final words = L10n.of(context);
+    final confirmed = await confirmDestructive(
+      context,
+      title: words.profileCancelFriendRequestTitle(profile.title),
+      message: words.profileCancelFriendRequestBody,
+      confirmLabel: words.profileCancelFollowRequest,
+    );
+    if (!confirmed || !_ownsAction(owner, session) ||
+        _relationship?.outgoingFriendRequestId != request ||
+        _relationship?.friendRequestPending != true) {
+      return;
+    }
+    await _runAction(() => _services.social.cancelFriendRequest(request),
+        success: words.followRequestsCancelled);
+  }
+
   Future<void> _openOverflow() async {
     final owner = _scopeOwner;
     final session = _scopeSession;
@@ -667,6 +718,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final owner = _scopeOwner;
     final session = _scopeSession;
     final friends = relationship?.friends ?? false;
+    final friendPending = relationship?.friendRequestPending;
 
     return Row(
       children: [
@@ -716,20 +768,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         );
                         if (ok && _ownsAction(owner, session)) await _runAction(() => services.social.unfriend(profile.userId));
                       }
-                    : () {
-                        if (!_ownsAction(owner, session)) return;
-                        _runAction(
-                          () async {
-                            await services.social.sendFriendRequest(profile.userId);
-                            services.analytics.record('friend_request_sent', properties: {
-                              'targetUserId': profile.userId,
-                              'source': 'profile',
-                            });
-                          },
-                          success: l10n.profileRequestSent,
-                        );
-                      },
-            child: Text(friends ? l10n.profileFriends : l10n.actionAddFriend),
+                    : friendPending == true
+                        ? () {
+                            if (_ownsAction(owner, session)) _cancelFriend(profile);
+                          }
+                        : friendPending == false
+                            ? () {
+                                if (_ownsAction(owner, session)) _requestFriend(profile);
+                              }
+                            : _load,
+            key: const Key('profile-friend-action'),
+            child: Text(friends ? l10n.profileFriends
+                : friendPending == true ? l10n.actionRequested
+                : friendPending == false ? l10n.actionAddFriend : l10n.actionRetry),
           ),
         ),
         const SizedBox(width: Space.x8),
