@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../core/token_store.dart';
 import '../models/auth.dart';
 
@@ -248,7 +249,22 @@ class AuthService {
   /// Re-asserts a second factor for this session, opening the server's step-up window for sensitive
   /// changes. The window lives on the session server-side, so nothing is stored here.
   Future<void> stepUp(String code) async {
-    await _api.post('/api/v1/auth/step-up', body: {'code': code.replaceAll(RegExp(r'\s'), '')});
+    var whole = false;
+    final response = await _api.postExactSession('/api/v1/auth/step-up', expectedStatus: 200,
+        body: {'code': code.replaceAll(RegExp(r'\s'), '')},
+        onHeaders: (headers) {
+          final type = headers['content-type'];
+          whole = type != null && !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() == 'application/json' &&
+              !headers.containsKey('content-range');
+        });
+    if (!whole || response is! Map<String, dynamic> ||
+        response['steppedUpAt'] is! String ||
+        DateTime.tryParse(response['steppedUpAt'] as String) == null ||
+        response['validForSeconds'] is! int || (response['validForSeconds'] as int) <= 0) {
+      throw ApiException(status: 409, code: 'STEP_UP_UNCONFIRMED',
+          message: 'The confirmation could not be verified. Please try again.');
+    }
   }
 
   /// Starts a password reset. The response is uniform for known and unknown addresses.

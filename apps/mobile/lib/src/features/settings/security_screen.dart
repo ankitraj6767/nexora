@@ -50,6 +50,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
   _HistoryScope? _historyScope;
   int _historyGeneration = 0;
   bool _historyLoading = false;
+  _HistoryScope? _contactScope;
+  int _securityGeneration = 0;
   PhoneStatus? _phone;
   ConnectedAccounts? _connected;
   Object? _error;
@@ -78,8 +80,24 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final current = _currentHistoryScope(_totpServices);
     final retireTotp = _totpScope != null && _totpScope != current;
     final retirePasskeys = _passkeyScope != null && _passkeyScope != current;
-    if (!retireTotp && !retirePasskeys) return;
+    final retireContact = _contactScope != null && _contactScope != current;
+    final retireHistory = _historyScope != null && _historyScope != current;
+    if (!retireTotp && !retirePasskeys && !retireContact && !retireHistory) return;
     setState(() {
+      if (retireContact) {
+        _securityGeneration++;
+        _contactScope = null;
+        _phone = null;
+        _connected = null;
+        _loading = false;
+        _error = null;
+      }
+      if (retireHistory) {
+        _historyGeneration++;
+        _historyScope = null;
+        _historyLoading = false;
+        _signIns = null;
+      }
       if (retireTotp) {
         _totpGeneration++;
         _totpScope = null;
@@ -129,42 +147,43 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _load() async {
+    final services = _totpServices;
+    final historyScope = _currentHistoryScope(services);
+    final generation = ++_securityGeneration;
+    bool current() => mounted && generation == _securityGeneration &&
+        historyScope == _currentHistoryScope(services);
     setState(() {
       _loading = true;
       _error = null;
+      _contactScope = historyScope;
+      _phone = null;
+      _connected = null;
     });
-    final services = NexoraScope.of(context);
-    final historyScope = _currentHistoryScope(services);
     try {
       if (historyScope == null) throw StateError('Current session unavailable');
       await _loadTotp(initial: true);
-      if (!mounted) return;
-      if (historyScope != _currentHistoryScope(services)) {
-        setState(() => _loading = false);
-        return;
-      }
+      if (!current()) return;
       await _loadPasskeys();
-      if (!mounted) return;
-      if (historyScope == _currentHistoryScope(NexoraScope.of(context))) {
-        await _loadSignIns();
-      }
-      // Optional sections: absent rather than fatal if the server predates them.
+      if (!current()) return;
+      await _loadSignIns();
+      if (!current()) return;
       PhoneStatus? phone;
       ConnectedAccounts? connected;
       try {
         phone = await services.account.phoneStatus();
       } catch (_) {}
+      if (!current()) return;
       try {
         connected = await services.account.connectedAccounts();
       } catch (_) {}
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _phone = phone;
         _connected = connected;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -173,7 +192,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   _HistoryScope? _currentHistoryScope(Services services) {
-    final actor = services.session.me?.userId;
+    final actor = services.session.profileCacheOwner;
     if (actor == null ||
         services.session.status != AuthStatus.signedIn ||
         !services.session.isValidated ||
@@ -225,73 +244,115 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _changePassword() async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current) return;
     final l10n = L10n.of(context);
     final result = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => const _ChangePasswordSheet(),
+      builder: (context) => _scopedSheet(context, scope, _ChangePasswordSheet(scope: scope)),
     );
-    if (result == true && mounted) {
+    if (result == true && mounted && scope.current) {
       showMessage(context, l10n.securityScreenPasswordChanged);
       await _load();
     }
   }
 
+  /// A retired modal is still dismissible but no longer contains sensitive inputs or material.
+  Widget _scopedSheet(BuildContext context, SensitiveActionScope scope, Widget child) =>
+      ScopedSensitiveContent(scope: scope,
+          retired: SafeArea(child: Padding(
+            padding: const EdgeInsets.all(Space.x16),
+            child: TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(L10n.of(context).actionCancel),
+            ),
+          )), child: child);
+
   Future<void> _enrolTotp() async {
-    final services = NexoraScope.of(context);
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current || _totpScope != _currentHistoryScope(_totpServices) ||
+        _verifiedTotp != false) {
+      return;
+    }
     try {
-      final enrolment = await services.account.beginTotpEnrolment();
-      if (!mounted) return;
+      final enrolment = await scope.services.account.beginTotpEnrolment();
+      if (!mounted || !scope.current) return;
       final codes = await showModalBottomSheet<List<String>>(
         context: context,
         isScrollControlled: true,
-        builder: (context) => _TotpEnrolmentSheet(enrolment: enrolment),
+        builder: (context) => _scopedSheet(context, scope,
+            _TotpEnrolmentSheet(enrolment: enrolment, scope: scope)),
       );
-      if (codes != null && mounted) {
-        await _showRecoveryCodes(codes);
-        await _load();
+      if (codes != null && mounted && scope.current) {
+        await _showRecoveryCodes(codes, scope);
+        if (mounted && scope.current) await _load();
       }
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && scope.current) showMessage(context, describeError(error), isError: true);
     }
   }
 
-  Future<void> _showRecoveryCodes(List<String> codes) async {
-    if (codes.isEmpty) return;
+  Future<void> _regenerateRecoveryCodes() async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current || _totpScope != _currentHistoryScope(_totpServices) ||
+        _verifiedTotp != true) {
+      return;
+    }
+    try {
+      final codes = await withStepUp(context, scope.services.account.regenerateRecoveryCodes);
+      if (codes != null && mounted && scope.current) await _showRecoveryCodes(codes, scope);
+    } catch (error) {
+      if (mounted && scope.current) showMessage(context, describeError(error), isError: true);
+    }
+  }
+
+  Future<void> _showRecoveryCodes(List<String> codes, SensitiveActionScope scope) async {
+    if (codes.isEmpty || !scope.current || !mounted) return;
     final l10n = L10n.of(context);
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.securityScreenSaveCodesTitle),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              l10n.securityScreenSaveCodesBody,
-              style: const TextStyle(fontSize: 13, height: 1.4),
+      builder: (context) => ScopedSensitiveContent(
+        scope: scope,
+        retired: AlertDialog(
+          content: Text(l10n.stateErrorGeneric),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
+          ],
+        ),
+        child: AlertDialog(
+          title: Text(l10n.securityScreenSaveCodesTitle),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.securityScreenSaveCodesBody,
+                style: const TextStyle(fontSize: 13, height: 1.4),
+              ),
+              const SizedBox(height: Space.x12),
+              SelectableText(
+                codes.join('\n'),
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.6),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                if (!scope.current) return;
+                await Clipboard.setData(ClipboardData(text: codes.join('\n')));
+                if (context.mounted && scope.current) Navigator.of(context).pop();
+              },
+              child: Text(l10n.securityScreenCopyAndClose),
             ),
-            const SizedBox(height: Space.x12),
-            SelectableText(
-              codes.join('\n'),
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.6),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(l10n.securityScreenSavedThem),
             ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: codes.join('\n')));
-              if (context.mounted) Navigator.of(context).pop();
-            },
-            child: Text(l10n.securityScreenCopyAndClose),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(l10n.securityScreenSavedThem),
-          ),
-        ],
       ),
     );
   }
@@ -336,9 +397,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
                           ),
                         ],
                       ),
-                      if (_phone != null && (_phone!.available || _phone!.hasNumber))
+                      if (current != null && current == _contactScope && _phone != null && (_phone!.available || _phone!.hasNumber))
                         _phoneSection(context, _phone!),
-                      if (_connected != null && _connectedSectionVisible(_connected!))
+                      if (current != null && current == _contactScope && _connected != null && _connectedSectionVisible(_connected!))
                         _connectedSection(context, _connected!),
                       SettingsSection(
                         title: l10n.settingsTwoFactor,
@@ -391,18 +452,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                                 ),
                                 trailing: TextButton(
-                                  onPressed: () async {
-                                    final account = NexoraScope.of(context).account;
-                                    try {
-                                      final codes =
-                                          await withStepUp(context, account.regenerateRecoveryCodes);
-                                      if (codes != null && mounted) await _showRecoveryCodes(codes);
-                                    } catch (error) {
-                                      if (context.mounted) {
-                                        showMessage(context, describeError(error), isError: true);
-                                      }
-                                    }
-                                  },
+                                  onPressed: _regenerateRecoveryCodes,
                                   child: Text(l10n.securityScreenRegenerate),
                                 ),
                               ),
@@ -549,7 +599,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
           ? l10n.securityScreenPhoneFootnote
           : l10n.securityScreenPhoneUnavailable,
       children: [
-        ListTile(
+        Material(
+          type: MaterialType.transparency,
+          child: ListTile(
           leading: Icon(Icons.phone_iphone, color: phone.hasNumber ? colors.success : colors.textMuted),
           title: Text(phone.hasNumber ? phone.number! : l10n.securityScreenNoNumber),
           subtitle: Text(
@@ -562,31 +614,45 @@ class _SecurityScreenState extends State<SecurityScreen> {
                   child: Text(phone.hasNumber ? l10n.securityScreenChange : l10n.securityScreenAdd),
                 )
               : null,
+          ),
         ),
         if (phone.hasNumber)
-          ListTile(
+          Material(
+            type: MaterialType.transparency,
+            child: ListTile(
             leading: Icon(Icons.phonelink_erase, color: colors.danger),
             title: Text(l10n.securityScreenRemoveNumber, style: TextStyle(color: colors.danger)),
             onTap: () => _removePhone(phone),
+            ),
           ),
       ],
     );
   }
 
   Future<void> _changePhone(PhoneStatus phone) async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current || _contactScope != _currentHistoryScope(_totpServices) ||
+        !identical(_phone, phone)) {
+      return;
+    }
     final l10n = L10n.of(context);
     final changed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => _PhoneSheet(status: phone),
+      builder: (context) => _scopedSheet(context, scope, _PhoneSheet(status: phone, scope: scope)),
     );
-    if (changed == true && mounted) {
+    if (changed == true && mounted && scope.current) {
       showMessage(context, l10n.securityScreenNumberSaved);
       await _load();
     }
   }
 
   Future<void> _removePhone(PhoneStatus phone) async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current || _contactScope != _currentHistoryScope(_totpServices) ||
+        !identical(_phone, phone)) {
+      return;
+    }
     final l10n = L10n.of(context);
     String? password;
     if (phone.needsPassword) {
@@ -606,17 +672,17 @@ class _SecurityScreenState extends State<SecurityScreen> {
       );
       if (!ok) return;
     }
-    if (!mounted) return;
+    if (!mounted || !scope.current) return;
     try {
       final done = await withStepUp(context, () async {
         await NexoraScope.of(context).account.removePhone(currentPassword: password);
         return true;
       });
-      if (done != true) return;
+      if (done != true || !scope.current || !mounted) return;
       await _load();
-      if (mounted) showMessage(context, l10n.securityScreenNumberRemoved);
+      if (mounted && scope.current) showMessage(context, l10n.securityScreenNumberRemoved);
     } catch (error) {
-      if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
+      if (mounted && scope.current) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
     }
   }
 
@@ -654,7 +720,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
           Builder(builder: (context) {
             final linked = accounts.linked(provider);
             final name = _providerNames[provider] ?? provider;
-            return ListTile(
+            return Material(
+              type: MaterialType.transparency,
+              child: ListTile(
               leading: Icon(
                 provider == 'APPLE' ? Icons.apple : Icons.g_mobiledata,
                 color: linked != null ? colors.success : colors.textMuted,
@@ -676,6 +744,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       onPressed: () => _link(provider, accounts),
                       child: Text(l10n.securityScreenConnect),
                     ),
+              ),
             );
           }),
       ],
@@ -683,6 +752,11 @@ class _SecurityScreenState extends State<SecurityScreen> {
   }
 
   Future<void> _link(String provider, ConnectedAccounts accounts) async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current || _contactScope != _currentHistoryScope(_totpServices) ||
+        !identical(_connected, accounts)) {
+      return;
+    }
     final l10n = L10n.of(context);
     final name = _providerNames[provider] ?? provider;
     String? password;
@@ -694,24 +768,30 @@ class _SecurityScreenState extends State<SecurityScreen> {
       );
       if (password == null) return;
     }
-    if (!mounted) return;
-    final services = NexoraScope.of(context);
+    if (!mounted || !scope.current) return;
+    final services = scope.services;
     final path = provider.toLowerCase();
     try {
       final nonce = await withStepUp(
           context, () => services.account.linkNonce(path, currentPassword: password));
-      if (nonce == null) return;
+      if (nonce == null || !scope.current || !mounted) return;
       final credential = await services.providers.credential(path, nonce);
-      if (credential == null) return;
+      if (credential == null || !scope.current || !mounted) return;
       await services.account.link(path, idToken: credential.idToken, nonce: nonce);
+      if (!scope.current || !mounted) return;
       await _load();
-      if (mounted) showMessage(context, l10n.securityScreenProviderConnected(name));
+      if (mounted && scope.current) showMessage(context, l10n.securityScreenProviderConnected(name));
     } catch (error) {
-      if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
+      if (mounted && scope.current) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
     }
   }
 
   Future<void> _unlink(String provider, ConnectedAccounts accounts) async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current || _contactScope != _currentHistoryScope(_totpServices) ||
+        !identical(_connected, accounts)) {
+      return;
+    }
     final l10n = L10n.of(context);
     final name = _providerNames[provider] ?? provider;
     String? password;
@@ -732,17 +812,17 @@ class _SecurityScreenState extends State<SecurityScreen> {
       );
       if (!ok) return;
     }
-    if (!mounted) return;
+    if (!mounted || !scope.current) return;
     try {
       final done = await withStepUp(context, () async {
         await NexoraScope.of(context).account.unlink(provider.toLowerCase(), currentPassword: password);
         return true;
       });
-      if (done != true) return;
+      if (done != true || !scope.current || !mounted) return;
       await _load();
-      if (mounted) showMessage(context, l10n.securityScreenProviderDisconnected(name));
+      if (mounted && scope.current) showMessage(context, l10n.securityScreenProviderDisconnected(name));
     } catch (error) {
-      if (mounted) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
+      if (mounted && scope.current) showMessage(context, _fieldOrMessage(error, 'currentPassword'), isError: true);
     }
   }
 
@@ -754,11 +834,18 @@ class _SecurityScreenState extends State<SecurityScreen> {
     required String message,
     required String confirmLabel,
   }) async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current) return null;
     final l10n = L10n.of(context);
     final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (context) => ScopedSensitiveContent(
+        scope: scope,
+        retired: AlertDialog(actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
+        ]),
+        child: AlertDialog(
         title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -777,14 +864,15 @@ class _SecurityScreenState extends State<SecurityScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
           TextButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
+            onPressed: () { if (scope.current) Navigator.of(context).pop(controller.text); },
             child: Text(confirmLabel),
           ),
         ],
+        ),
       ),
     );
     controller.dispose();
-    return password == null || password.isEmpty ? null : password;
+    return !scope.current || password == null || password.isEmpty ? null : password;
   }
 
   String _formatDate(DateTime when) =>
@@ -797,6 +885,11 @@ class _SecurityScreenState extends State<SecurityScreen> {
   /// query parameter, which the server ignored — the removal only worked inside the step-up window that
   /// signing in happens to open.)
   Future<void> _disableTotp() async {
+    final scope = SensitiveActionScope(_totpServices);
+    if (!scope.current || _totpScope != _currentHistoryScope(_totpServices) ||
+        _verifiedTotp != true) {
+      return;
+    }
     final l10n = L10n.of(context);
     final ok = await confirmDestructive(
       context,
@@ -805,17 +898,17 @@ class _SecurityScreenState extends State<SecurityScreen> {
       confirmLabel: l10n.notificationSettingsScreenTurnOff,
       cancelLabel: l10n.actionCancel,
     );
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || !scope.current) return;
     try {
       final done = await withStepUp(context, () async {
         await NexoraScope.of(context).account.disableTotp();
         return true;
       });
-      if (done != true) return;
+      if (done != true || !scope.current || !mounted) return;
       await _load();
-      if (mounted) showMessage(context, l10n.securityScreenTotpTurnedOff);
+      if (mounted && scope.current) showMessage(context, l10n.securityScreenTotpTurnedOff);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && scope.current) showMessage(context, describeError(error), isError: true);
     }
   }
 
@@ -848,7 +941,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
 }
 
 class _ChangePasswordSheet extends StatefulWidget {
-  const _ChangePasswordSheet();
+  const _ChangePasswordSheet({required this.scope});
+  final SensitiveActionScope scope;
 
   @override
   State<_ChangePasswordSheet> createState() => _ChangePasswordSheetState();
@@ -870,16 +964,16 @@ class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
   }
 
   Future<void> _submit() async {
+    if (!widget.scope.current) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     setState(() => _busy = true);
     try {
-      await NexoraScope.of(context)
-          .account
+      await widget.scope.services.account
           .changePassword(currentPassword: _current.text, newPassword: _next.text);
-      if (!mounted) return;
+      if (!mounted || !widget.scope.current) return;
       Navigator.of(context).pop(true);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !widget.scope.current) return;
       setState(() => _busy = false);
       showMessage(context, describeError(error), isError: true);
     }
@@ -953,7 +1047,8 @@ class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
 /// Two steps on purpose. A one-step enrolment activates a secret the user may have mistyped into their
 /// authenticator, and the first they learn of it is being locked out of their own account.
 class _TotpEnrolmentSheet extends StatefulWidget {
-  const _TotpEnrolmentSheet({required this.enrolment});
+  const _TotpEnrolmentSheet({required this.enrolment, required this.scope});
+  final SensitiveActionScope scope;
 
   final Map<String, dynamic> enrolment;
 
@@ -972,15 +1067,16 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
   }
 
   Future<void> _confirm() async {
+    if (!widget.scope.current) return;
     final code = _code.text.trim();
     if (code.isEmpty) return;
     setState(() => _busy = true);
     try {
-      final codes = await NexoraScope.of(context).account.confirmTotp(code);
-      if (!mounted) return;
+      final codes = await widget.scope.services.account.confirmTotp(code);
+      if (!mounted || !widget.scope.current) return;
       Navigator.of(context).pop(codes);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !widget.scope.current) return;
       setState(() => _busy = false);
       showMessage(context, describeError(error), isError: true);
     }
@@ -991,9 +1087,7 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final secret = (widget.enrolment['secret'] as String?) ?? '';
-    final uri = (widget.enrolment['otpauthUri'] as String?) ??
-        (widget.enrolment['uri'] as String?) ??
-        '';
+    final uri = (widget.enrolment['provisioningUri'] as String?) ?? '';
 
     return SafeArea(
       child: Padding(
@@ -1034,8 +1128,9 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
                       padding: const EdgeInsetsDirectional.only(top: Space.x8),
                       child: TextButton.icon(
                         onPressed: () async {
+                          if (!widget.scope.current) return;
                           await Clipboard.setData(ClipboardData(text: uri));
-                          if (context.mounted) showMessage(context, l10n.securityScreenSetupLinkCopied);
+                          if (context.mounted && widget.scope.current) showMessage(context, l10n.securityScreenSetupLinkCopied);
                         },
                         icon: const Icon(Icons.copy, size: 14),
                         label: Text(l10n.securityScreenCopySetupLink, style: const TextStyle(fontSize: 12)),
@@ -1074,7 +1169,8 @@ class _TotpEnrolmentSheetState extends State<_TotpEnrolmentSheet> {
 
 /// Adds or replaces the phone number: the number (and the password when asked for), then the texted code.
 class _PhoneSheet extends StatefulWidget {
-  const _PhoneSheet({required this.status});
+  const _PhoneSheet({required this.status, required this.scope});
+  final SensitiveActionScope scope;
 
   final PhoneStatus status;
 
@@ -1104,6 +1200,7 @@ class _PhoneSheetState extends State<_PhoneSheet> {
   String? get _confirmingPassword => widget.status.needsPassword ? _password.text : null;
 
   Future<void> _send() async {
+    if (!widget.scope.current) return;
     final l10n = L10n.of(context);
     final phone = _phone.text.trim();
     if (!phone.startsWith('+')) {
@@ -1119,7 +1216,7 @@ class _PhoneSheetState extends State<_PhoneSheet> {
         context,
         () => NexoraScope.of(context).account.requestPhone(phone: phone, currentPassword: _confirmingPassword),
       );
-      if (requested == null || !mounted) return;
+      if (requested == null || !mounted || !widget.scope.current) return;
       setState(() {
         _codeSent = true;
         _changeId = requested.changeId;
@@ -1129,6 +1226,7 @@ class _PhoneSheetState extends State<_PhoneSheet> {
   }
 
   Future<void> _confirm() async {
+    if (!widget.scope.current) return;
     final l10n = L10n.of(context);
     final code = _code.text.trim();
     if (code.length < 4) {
@@ -1145,7 +1243,7 @@ class _PhoneSheetState extends State<_PhoneSheet> {
             );
         return true;
       });
-      if (done == true && mounted) Navigator.of(context).pop(true);
+      if (done == true && mounted && widget.scope.current) Navigator.of(context).pop(true);
     });
   }
 

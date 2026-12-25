@@ -238,37 +238,58 @@ class AccountService {
   /// authenticator actually produces a matching code. A one-step enrolment locks people out of their own
   /// accounts when they mistype the secret.
   Future<Map<String, dynamic>> beginTotpEnrolment() async {
-    final json = await _api.post('/api/v1/auth/mfa/totp');
-    return json as Map<String, dynamic>;
-  }
-
-  Future<List<String>> confirmTotp(String code) async {
-    final json = await _api.post('/api/v1/auth/mfa/totp/confirm', body: {'code': code});
-    if (json is Map<String, dynamic>) {
-      return _codes(json);
+    final json = await _exactSensitiveReceipt('/api/v1/auth/mfa/totp');
+    final secret = json['secret'];
+    final uri = json['provisioningUri'];
+    final issuer = json['issuer'];
+    if (secret is! String || secret.isEmpty || secret.length > 512 ||
+        uri is! String || uri.isEmpty || uri.length > 8192 ||
+        issuer is! String || issuer.isEmpty) {
+      throw _sensitiveUnconfirmed();
     }
-    return const [];
+    final parsed = Uri.tryParse(uri);
+    if (parsed == null || parsed.scheme != 'otpauth' || parsed.host != 'totp') {
+      throw _sensitiveUnconfirmed();
+    }
+    return {'secret': secret, 'provisioningUri': uri, 'issuer': issuer};
   }
 
-  /// Removes the authenticator app. Step-up protected server-side (`STEP_UP_REQUIRED` outside the
-  /// window), so callers wrap it in `withStepUp`; no password is involved.
-  Future<void> disableTotp() => _api.delete('/api/v1/auth/mfa/totp');
+  Future<List<String>> confirmTotp(String code) async =>
+      _codes(await _exactSensitiveReceipt('/api/v1/auth/mfa/totp/confirm', body: {'code': code}));
 
-  /// `RecoveryCodesResponse.codes`. (`recoveryCodes` was read here before and never matched, so enrolment
-  /// on mobile showed no codes at all.)
-  static List<String> _codes(Map<String, dynamic> json) =>
-      ((json['codes'] ?? json['recoveryCodes']) as List<dynamic>? ?? const [])
-          .whereType<String>()
-          .toList(growable: false);
+  /// Removes the authenticator app. Step-up protected server-side.
+  Future<void> disableTotp() async {
+    if (!await _api.deleteExactSessionNoContent('/api/v1/auth/mfa/totp')) {
+      throw _sensitiveUnconfirmed();
+    }
+  }
+
+  /// Recovery material is available only from the whole, exact shown-once receipt.
+  static List<String> _codes(Map<String, dynamic> json) {
+    final codes = json['codes'];
+    if (json['shownOnce'] != true || codes is! List || codes.isEmpty || codes.length > 100 ||
+        codes.any((code) => code is! String || code.isEmpty || code.length > 128) ||
+        codes.toSet().length != codes.length) {
+      throw _sensitiveUnconfirmed();
+    }
+    return List<String>.unmodifiable(codes.cast<String>());
+  }
+
+  Future<Map<String, dynamic>> _exactSensitiveReceipt(String path, {Object? body}) async {
+    var complete = false;
+    final json = await _api.postExactSession(path, expectedStatus: 200, body: body,
+        onHeaders: (headers) => complete = _completeDeviceResponse(headers));
+    if (!complete || json is! Map<String, dynamic>) throw _sensitiveUnconfirmed();
+    return json;
+  }
+
+  static ApiException _sensitiveUnconfirmed() => ApiException(
+      status: 409, code: 'SECURITY_RECEIPT_UNCONFIRMED',
+      message: 'The security change could not be confirmed. Refresh security settings before retrying.');
 
   /// Issues a fresh set of recovery codes, invalidating the old ones.
-  Future<List<String>> regenerateRecoveryCodes() async {
-    final json = await _api.post('/api/v1/auth/mfa/recovery-codes');
-    if (json is Map<String, dynamic>) {
-      return _codes(json);
-    }
-    return const [];
-  }
+  Future<List<String>> regenerateRecoveryCodes() async =>
+      _codes(await _exactSensitiveReceipt('/api/v1/auth/mfa/recovery-codes'));
 
   /// Passkeys registered on this account.
   ///
@@ -343,8 +364,14 @@ class AccountService {
   // ----------------------------------------------------------------- phone number
 
   Future<PhoneStatus> phoneStatus() async {
-    final json = await _api.get('/api/v1/auth/contact/phone');
-    return PhoneStatus.fromJson(json as Map<String, dynamic>);
+    var complete = false;
+    final json = await _api.readExactSession('/api/v1/auth/contact/phone',
+        onHeaders: (headers) => complete = _completeDeviceResponse(headers));
+    if (!complete || json is! Map<String, dynamic> || json['available'] is! bool ||
+        !const ['password', 'step-up'].contains(json['confirmWith'])) {
+      throw _sensitiveUnconfirmed();
+    }
+    return PhoneStatus.fromJson(json);
   }
 
   /// Texts a code to [phone] to add it, or to replace the current number. Returns the change id that
@@ -384,8 +411,15 @@ class AccountService {
   // ----------------------------------------------------------------- connected accounts
 
   Future<ConnectedAccounts> connectedAccounts() async {
-    final json = await _api.get('/api/v1/auth/oauth');
-    return ConnectedAccounts.fromJson(json as Map<String, dynamic>);
+    var complete = false;
+    final json = await _api.readExactSession('/api/v1/auth/oauth',
+        onHeaders: (headers) => complete = _completeDeviceResponse(headers));
+    if (!complete || json is! Map<String, dynamic> || json['providers'] is! List ||
+        json['connected'] is! List || json['hasPassword'] is! bool ||
+        !const ['password', 'step-up'].contains(json['confirmWith'])) {
+      throw _sensitiveUnconfirmed();
+    }
+    return ConnectedAccounts.fromJson(json);
   }
 
   /// A nonce bound to this account, for linking [provider] (`google` | `apple`). Owner-confirmed.
