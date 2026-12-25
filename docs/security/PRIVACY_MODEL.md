@@ -521,7 +521,8 @@ each transition audited. The user can see the state and an honest ETA.
 
 The table is the design. `DataExportWorker` now exists and produces real archives, and this
 subsection records where it does something different, so that the document is not read as a
-description of behaviour nobody wrote. Every divergence below is also in `TODO.md`.
+description of behaviour nobody wrote. The following scope is source-level implementation evidence,
+not a certification of deployed behaviour or legal completeness.
 
 **Matches the design.** The ZIP layout (NDJSON per category + `index.html` + `manifest.json` +
 `README.txt`), SHA-256 per file in the manifest, the manifest's own digest stored on
@@ -538,24 +539,57 @@ is no `blocker_id` column anywhere in it.
 
 | Design says                                                            | As built                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Export trigger                                                         | `POST /users/me/export` is the implemented caller-owned audited request (202); the download is a separate password-confirmed request.                                                                                                                                                                                                                                                                                                                                                       |
 | Download requires a **stepped-up** session                             | Requires a **password confirmation**. `MfaService.stepUp` verifies a second factor, and an ordinary account may have none — so requiring step-up would refuse most people with an error telling them to do something they cannot do. That is the unsatisfiable-control failure already found once in the staff MFA gate. The password buys the same property (a stolen access token alone is not enough) and every account can satisfy it. Revisit when step-up is universally satisfiable. |
 | `backend/workers` hosts the worker                                     | `backend/api`, alongside `AccountDeletionWorker`, `FeedMaintenanceWorker` and the rest. `backend/workers` is still a skeleton, and splitting one worker out ahead of the others would mean two deployables to run an export.                                                                                                                                                                                                                                                                |
 | `ExportReaperWorker` deletes expired archives                          | `DataExportWorker.deleteExpiredArchives()`. One lifecycle, one class; two schedulers owning halves of it is how the object delete and the row update come to disagree.                                                                                                                                                                                                                                                                                                                      |
 | Exports over 2 GiB are split into parts; no export is refused for size | **Split** into numbered ZIPs past `nexora.users.export.max-part-bytes` (1 GiB), each with its own manifest and its own password-checked download URL (`POST /users/me/export/{id}/download?part=N`, V1047). Still **refused**, with a reason, above `nexora.limits.max-export-archive-bytes` of records (2 GiB) or `nexora.users.export.max-file-bytes` of media originals (50 GiB) — `ExportArchiveBuilder` never truncates.                                                               |
 | A failed category completes the export as `PARTIALLY_FULFILLED`        | A failed participant fails the whole export, which stays `IN_PROGRESS` and is retried, with the reason visible on `GET /users/me/data-requests`. Same reasoning as above: no archive is handed over with an unexplained hole in it.                                                                                                                                                                                                                                                         |
 | `media/` contains original-quality files                               | **Implemented** as `files/media/<assetId>.<ext>`: the full-size original rendition the pipeline keeps (metadata such as GPS stripped at upload — the uploaded byte stream itself is deleted after processing), streamed from storage into the ZIP, with each part's `manifest.json` mapping asset ids to files and SHA-256s. Videos keep no original and are stated as an omission.                                                                                                         |
-| Email notification when the archive is ready                           | **Not implemented.** In-product only, via `GET /users/me/data-requests`, which reports `downloadable` and `downloadExpiresAt`. The same gap as every other notification channel: there is no provider.                                                                                                                                                                                                                                                                                      |
-| `analytics_summary.ndjson`                                             | Absent, because the `analytics` module is not built. Nothing is collected, so there is nothing to summarise.                                                                                                                                                                                                                                                                                                                                                                                |
-| `stories`, `shortvideo`, `communities`, `pages`, `events` datasets     | Absent, because those modules do not exist. They arrive with their own `AccountExport` participant, and `AccountExportCoverage` reports at startup if a module erases without exporting.                                                                                                                                                                                                                                                                                                    |
-| Notifications limited to a 90-day window                               | Whatever partitions exist are exported. The notification retention job does not exist yet, so a window would be a claim rather than a behaviour.                                                                                                                                                                                                                                                                                                                                            |
+| Email notification when the archive is ready                           | Implemented through `DataExportReadyMailer` with a verified primary email and configured mail provider, plus the in-product `DATA_REQUEST_READY` notification and request status. Actual external delivery must be verified against the deployment configuration.                                                                                                                                                                                                                           |
+| `analytics_summary.ndjson`                                             | Not yet exported. Consent-gated analytics events use pseudonymous versioned actor keys; erasure resolves configured versions and retained linkages. The summary participant remains an explicit scope gap.                                                                                                                                                                                                                                                                                  |
+| `stories`, `shortvideo`, `communities`, `pages`, `events` datasets     | Present through their own `AccountExport` participants. Community exports are subject-scoped, not a copy of the community or its moderation records; see scope below.                                                                                                                                                                                                                                                                                                                       |
+| Notifications limited to a 90-day window                               | Exports retained recipient-owned rows and groups. `PartitionRetentionWorker` has a three-month partition horizon (monthly granularity, up to four drops per pass), not an exact per-export 90-day filter; scheduled operation and live-tray block-filter parity remain verification items.                                                                                                                                                                                                  |
 | Sessions with "IP addresses truncated"                                 | Full IP is exported on `auth_session` and `security_login_event`. Both are already shown in the product's own sessions screen, and truncating them in the archive would make the dataset useless for the purpose people actually use it for — recognising a sign-in from somewhere they have never been.                                                                                                                                                                                    |
 
 **What the checksums do and do not prove.** `README.txt` says this in the archive itself, and it
 belongs here too: the manifest hashes the datasets and the database holds the manifest's hash, so
 the chain proves the archive has not been altered since it was built. It proves nothing about
-completeness, because the platform computed both ends. Completeness is what
-`AccountExportCoverage` is for — it pairs every `AccountErasure` participant against an
-`AccountExport` one at startup and names any module that erases data it will not disclose.
+completeness, because the platform computed both ends. `AccountExportCoverage` checks declared columns and pairs erasure and export participants at startup; it
+does not prove every personal-data record is covered. This snapshot has 21 export and 24 erasure
+participants. Erase-only modules are admin (announcement dismissals and the account's own
+staff invitation/disablement history), analytics (the proposed summary), and recommendations
+(derived cache, intentionally omitted). The first two remain scope gaps.
+
+**Subject-scoped archive policy.**
+
+- Communities: owned group metadata/settings and aggregate counts, the subject's memberships and
+  join requests, sent and received invites, authored announcements, own ban dates, and minimal
+  actions performed as a moderator. Other members' records, inviter/invitee and decider identities,
+  sent-invite decisions, internal safety-case identifiers, moderation targets/reasons/private notes,
+  and shared rules without per-author ownership are omitted.
+- Messaging: only messages in the retained membership interval (joined time inclusive, left time
+  exclusive), excluding messages hidden by the subject. Rejoining resets the persisted interval;
+  earlier intervals cannot be reconstructed. Hidden/inaccessible reply references and forwarded
+  source identifiers are withheld; the archive retains a forwarding indicator. Attachments are
+  limited to disclosed content and stale unsent records are omitted. If content was edited after
+  departure, its historical version is unavailable; current edited body, assets and reply references
+  are withheld, as are post-departure mutation times and current reaction counts. A former
+  group's current title is withheld; creator attribution is limited to the subject and message count
+  and activity derive from the retained visible interval. Sent request decisions and decision times
+  are withheld; the recipient retains their own decision.
+- Social graph: a sent friend request's unanswered and silently declined states both yield null
+  state and decision time. Explicitly notified acceptance and the sender's own cancellation are
+  retained; the recipient retains their own decision. The block list remains restricted to blocks
+  made by the account, not blocks made against it.
+
+The community, messaging and graph participants have synthetic PostgreSQL cross-account
+regressions, including membership boundaries, withheld references and silent decisions. Archive
+worker, download and architecture checks were also exercised on disposable data. No production
+migration or provider delivery was performed by those tests. The deployment still needs configured
+object storage, key management, mail delivery, scheduled retention and end-to-end archive
+generation/download/expiration verification. A checksum, coverage check or synthetic test is not
+a blanket data completeness or regulatory compliance claim.
 
 ### 6.2 Deletion — the nine-step workflow
 
