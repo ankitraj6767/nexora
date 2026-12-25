@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import {
   approveJoinRequest,
   approvePendingPost,
@@ -24,30 +24,54 @@ import {
 function useDecision() {
   const [result, setResult] = useState<ModerationResult | null>(null);
   const [pending, startTransition] = useTransition();
+  const gate = useRef(false);
   const decide = (action: () => Promise<ModerationResult>) => {
+    if (gate.current) return;
+    gate.current = true;
     setResult(null);
     startTransition(async () => {
-      setResult(await action());
+      let outcome: ModerationResult;
+      try {
+        outcome = await action();
+      } catch {
+        outcome = {
+          error:
+            'The moderation decision could not be confirmed. Refresh the queue before trying again.',
+          check: true,
+        };
+      }
+      setResult(outcome);
+      if (!outcome.success && !outcome.check) gate.current = false;
     });
   };
   return { result, pending, decide };
 }
 
 function Outcome({ result }: { result: ModerationResult | null }) {
-  if (result?.success) {
+  if (result?.success || result?.check) {
     return (
-      <p role="status" className="text-sm text-success">
-        {result.success}
-      </p>
+      <div className="space-y-8">
+        {result.success ? (
+          <p role="status" className="text-sm text-success">
+            {result.success}
+          </p>
+        ) : (
+          <p role="alert" className="text-sm text-danger">
+            {result.error}
+          </p>
+        )}
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          {result.success ? 'Refresh queue' : 'Check current queue'}
+        </button>
+      </div>
     );
   }
-  if (result?.error) {
+  if (result?.error)
     return (
       <p role="alert" className="text-sm text-danger">
         {result.error}
       </p>
     );
-  }
   return null;
 }
 
@@ -64,7 +88,7 @@ export function JoinRequestControls({
   const [confirming, setConfirming] = useState<'approve' | 'deny' | null>(null);
   const [reason, setReason] = useState('');
 
-  if (result?.success) {
+  if (result?.success || result?.check) {
     return <Outcome result={result} />;
   }
 
@@ -98,6 +122,7 @@ export function JoinRequestControls({
                 className="nx-input"
                 rows={2}
                 maxLength={500}
+                disabled={pending}
                 value={reason}
                 onChange={(event) => setReason(event.target.value)}
               />
@@ -143,7 +168,7 @@ export function PendingPostControls({
   const { result, pending, decide } = useDecision();
   const [confirming, setConfirming] = useState<'approve' | 'reject' | null>(null);
 
-  if (result?.success) {
+  if (result?.success || result?.check) {
     return <Outcome result={result} />;
   }
 

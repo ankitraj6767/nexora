@@ -16,20 +16,28 @@ import { api, ApiError } from '@/lib/api';
 export interface ModerationResult {
   error?: string;
   success?: string;
+  check?: true;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function failure(error: unknown): ModerationResult {
-  if (error instanceof ApiError) {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  ) {
     if (error.isForbidden) {
-      return {
-        error: `${error.message} Only this community's moderators and owner can do this.`,
-      };
+      return { error: `${error.message} Only this community's moderators and owner can do this.` };
     }
-    return { error: error.message };
+    return { error: error.readable };
   }
-  return { error: 'We could not reach the API. Try again.' };
+  return {
+    error:
+      'The moderation decision could not be confirmed. Refresh the queue to check its current state before trying again.',
+    check: true,
+  };
 }
 
 async function run(
@@ -39,11 +47,20 @@ async function run(
   body: unknown,
   success: string,
 ): Promise<ModerationResult> {
-  if (!UUID.test(communityId) || !UUID.test(itemId)) {
+  if (
+    typeof communityId !== 'string' ||
+    typeof itemId !== 'string' ||
+    !UUID.test(communityId) ||
+    !UUID.test(itemId)
+  ) {
     return { error: 'That is not a valid reference.' };
   }
   try {
-    await api<void>(path, { method: 'POST', ...(body === undefined ? {} : { body }) });
+    await api<void>(path, {
+      method: 'POST',
+      ...(body === undefined ? {} : { body }),
+      expectedStatus: 204,
+    });
   } catch (error) {
     return failure(error);
   }
@@ -80,6 +97,7 @@ export async function denyJoinRequest(
   requestId: string,
   reason: string,
 ): Promise<ModerationResult> {
+  if (typeof reason !== 'string') return { error: 'The moderator note is invalid.' };
   const trimmed = reason.trim();
   if (trimmed.length > 500) {
     return { error: 'The note can be at most 500 characters.' };
