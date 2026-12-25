@@ -240,6 +240,8 @@ export async function MessageBubble({
           ) : null}
 
           <MessageActions
+            key={viewerId + ':' + message.id}
+            viewerId={viewerId}
             conversationId={message.conversationId}
             messageId={message.id}
             isOwn={isOwn}

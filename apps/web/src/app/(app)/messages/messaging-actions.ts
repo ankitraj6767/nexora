@@ -13,6 +13,8 @@ import type {
 import type { ActionResult } from '../actions';
 import { messageDraftScope } from './new/message-draft-scope';
 import { canonicalInboxBefore } from '@/lib/inbox-navigation';
+import type { ShareTarget } from '@/app/_post/post-actions';
+import { conversationTitle, isIncomingRequest } from '@/lib/conversations';
 
 /**
  * Messaging mutations.
@@ -103,119 +105,211 @@ export async function sendMessage(
   }
 }
 
-/**
- * Forwards a message into up to five conversations — `POST /conversations/{id}/messages/{messageId}/forward`.
- *
- * Each target is an ordinary send server-side (membership, blocks, message requests, rate limits), so the result
- * is per target. Only `sent` and `errorCode` are passed back: `delivered: false` means a target's copy went into
- * a message request, and the forwarder must not learn that — the same rule `sendMessage` applies.
- */
+const MESSAGE_WRITE_UNCONFIRMED = { ok: false, code: 'MESSAGE_WRITE_UNCONFIRMED' } as const;
+
+function messageWriteFailure(error: unknown, fallback: string): ActionResult {
+  return error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 409
+    ? failure(error, fallback)
+    : MESSAGE_WRITE_UNCONFIRMED;
+}
+
+async function requireMessageViewer(expectedViewerId: string): Promise<ActionResult | null> {
+  const scope = await messageDraftScope(expectedViewerId);
+  return scope === 'current'
+    ? null
+    : {
+        ok: false,
+        code: scope === 'changed' ? 'DRAFT_SCOPE_CHANGED' : 'DRAFT_SCOPE_UNAVAILABLE',
+      };
+}
+
+/** Only this rendered viewer's eligible destinations; never replace an old viewer's list with another account's. */
+export async function forwardTargets(
+  conversationId: string,
+  expectedViewerId: string,
+): Promise<ActionResult & { targets?: ShareTarget[] }> {
+  if (!isMessageUuid(conversationId)) return { ok: false, code: 'VALIDATION_FAILED' };
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  if (scopeError) return scopeError;
+  try {
+    const conversations = await api<ConversationView[]>('/api/v1/conversations?limit=20', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (!Array.isArray(conversations)) return { ok: false, code: 'DRAFT_SCOPE_UNAVAILABLE' };
+    return {
+      ok: true,
+      targets: conversations
+        .filter((c) => isMessageUuid(c.id) && c.id !== conversationId && !isIncomingRequest(c))
+        .map((c) => ({ id: c.id, title: conversationTitle(c, expectedViewerId) })),
+    };
+  } catch (error) {
+    return failure(error, 'We could not load your conversations.');
+  }
+}
+
+/** Forward acknowledges exactly one outcome per selected destination. Never disclose delivery or requests. */
 export async function forwardMessage(
   conversationId: string,
   messageId: string,
   targetConversationIds: string[],
-): Promise<
-  ActionResult & { outcomes?: { conversationId: string; sent: boolean; errorCode?: string }[] }
-> {
-  const targets = [...new Set(targetConversationIds)]
-    .filter((id) => id !== conversationId)
-    .slice(0, 5);
-  if (targets.length === 0) {
-    return { ok: false, error: 'Choose a conversation to forward to.' };
+  expectedViewerId: string,
+): Promise<ActionResult & { outcomes?: { conversationId: string; sent: boolean }[] }> {
+  if (
+    !isMessageUuid(conversationId) ||
+    !isMessageUuid(messageId) ||
+    !Array.isArray(targetConversationIds) ||
+    !targetConversationIds.every(isMessageUuid)
+  ) {
+    return { ok: false, code: 'VALIDATION_FAILED' };
   }
+  const targets = [...new Set(targetConversationIds)].filter((id) => id !== conversationId);
+  if (targets.length === 0 || targets.length > 5) {
+    return { ok: false, error: 'Choose up to five other conversations.' };
+  }
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  if (scopeError) return scopeError;
   try {
     const result = await api<ForwardResult>(
       `/api/v1/conversations/${conversationId}/messages/${messageId}/forward`,
-      { method: 'POST', body: { conversationIds: targets } },
+      {
+        method: 'POST',
+        body: { conversationIds: targets },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+      },
     );
-    revalidatePath('/messages');
+    if (!Array.isArray(result?.items) || result.items.length !== targets.length)
+      return MESSAGE_WRITE_UNCONFIRMED;
+    const outcomes = new Map<string, boolean>();
     for (const item of result.items) {
-      if (item.sent) {
-        revalidatePath(`/messages/${item.conversationId}`);
-      }
+      if (
+        !item ||
+        !targets.includes(item.conversationId) ||
+        outcomes.has(item.conversationId) ||
+        typeof item.sent !== 'boolean'
+      )
+        return MESSAGE_WRITE_UNCONFIRMED;
+      if (
+        item.sent &&
+        (!isMessageUuid(item.message?.id) ||
+          item.message?.conversationId !== item.conversationId ||
+          item.message?.senderId !== expectedViewerId ||
+          item.message?.deletedForEveryone !== false)
+      )
+        return MESSAGE_WRITE_UNCONFIRMED;
+      if (!item.sent && item.message != null) return MESSAGE_WRITE_UNCONFIRMED;
+      outcomes.set(item.conversationId, item.sent);
+    }
+    revalidatePath('/messages');
+    for (const [target, sent] of outcomes) {
+      if (sent) revalidatePath(`/messages/${target}`);
     }
     return {
       ok: true,
-      outcomes: result.items.map((item) => ({
-        conversationId: item.conversationId,
-        sent: item.sent,
-        ...(item.errorCode ? { errorCode: item.errorCode } : {}),
+      outcomes: targets.map((conversationId) => ({
+        conversationId,
+        sent: outcomes.get(conversationId) === true,
       })),
     };
   } catch (error) {
-    return failure(error, 'We could not forward that message.');
+    return messageWriteFailure(error, 'We could not confirm that forward.');
   }
 }
 
-/**
- * Edits a message.
- *
- * The server sets `editedFlag` on the response and on every later read, and this client renders it.
- * That marker is not optional — an edit a reader cannot see is indistinguishable from being gaslit.
- */
+/** Edit confirms the same own message, exact text and backend edit marker; route reads reconcile the bubble. */
 export async function editMessage(
   conversationId: string,
   messageId: string,
   body: string,
-): Promise<ActionResult & { message?: MessageView }> {
+  expectedViewerId: string,
+): Promise<ActionResult> {
+  if (!isMessageUuid(conversationId) || !isMessageUuid(messageId) || typeof body !== 'string') {
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  }
   const trimmed = body.trim();
   if (trimmed === '') {
-    // The server requires at least one character here, unlike send: clearing a message is an unsend,
-    // which is a different endpoint with a different meaning and its own window.
     return { ok: false, error: 'An edited message cannot be empty. Unsend it instead.' };
   }
-
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  if (scopeError) return scopeError;
   try {
     const message = await api<MessageView>(
       `/api/v1/conversations/${conversationId}/messages/${messageId}`,
-      { method: 'PATCH', body: { body: trimmed } },
+      {
+        method: 'PATCH',
+        body: { body: trimmed },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+      },
     );
+    if (
+      message?.id !== messageId ||
+      message.conversationId !== conversationId ||
+      message.senderId !== expectedViewerId ||
+      message.body !== trimmed ||
+      message.editedFlag !== true ||
+      message.deletedForEveryone !== false
+    )
+      return MESSAGE_WRITE_UNCONFIRMED;
     refresh(conversationId);
-    return { ok: true, message };
+    return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not edit that message.');
+    return messageWriteFailure(error, 'We could not confirm that edit.');
   }
 }
 
-/**
- * Unsends a message for everyone. Sender only, inside the server's window.
- *
- * The row survives as a tombstone rather than disappearing, which is why the conversation still shows
- * "This message was unsent" afterwards instead of silently closing the gap.
- */
+/** Sender-only tombstone: confirmation is the server's exact 204, not generic success. */
 export async function unsendMessage(
   conversationId: string,
   messageId: string,
+  expectedViewerId: string,
 ): Promise<ActionResult> {
+  if (!isMessageUuid(conversationId) || !isMessageUuid(messageId))
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  if (scopeError) return scopeError;
   try {
     await api<void>(`/api/v1/conversations/${conversationId}/messages/${messageId}`, {
       method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
     refresh(conversationId);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not unsend that message.');
+    return messageWriteFailure(error, 'We could not confirm that unsend.');
   }
 }
 
-/**
- * Hides a message for the caller only.
- *
- * Valid on somebody else's message — "delete for me" on a message you did not send is the normal case.
- * Their copy is untouched, because it is theirs.
- */
+/** Durable hide affects the current member only; the other participant's copy remains unchanged. */
 export async function hideMessage(
   conversationId: string,
   messageId: string,
+  expectedViewerId: string,
 ): Promise<ActionResult> {
+  if (!isMessageUuid(conversationId) || !isMessageUuid(messageId))
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  if (scopeError) return scopeError;
   try {
     await api<void>(`/api/v1/conversations/${conversationId}/messages/${messageId}/hide`, {
       method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
     refresh(conversationId);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not hide that message.');
+    return messageWriteFailure(error, 'We could not confirm that hide.');
   }
 }
 
