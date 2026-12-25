@@ -35,7 +35,7 @@ const OUTCOMES: { value: AppealOutcome; label: string; note: string }[] = [
   {
     value: 'MODIFIED',
     label: 'Modify',
-    note: 'Reverse the original and reopen the case so a lesser decision can be recorded. A note is required.',
+    note: 'Reverse the original and reopen the case. An independent reviewer must record a lower action without increasing the strike weight or extending a timed restriction. A note is required.',
   },
   {
     value: 'INVALID',
@@ -65,6 +65,11 @@ export function AppealReview({
     return (
       <div className="space-y-8">
         <Feedback result={result} />
+        {result?.decided?.outcome === 'MODIFIED' ? (
+          <a href="/queues" className="nx-btn-secondary">
+            Continue to moderation queues
+          </a>
+        ) : null}
         {result?.reloadRequired ? (
           <button
             type="button"

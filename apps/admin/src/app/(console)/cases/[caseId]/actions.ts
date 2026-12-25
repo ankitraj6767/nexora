@@ -60,7 +60,12 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
         return { lockLost: true, error: error.message };
       }
       if (error.status < 500) {
-        return { error: error.message };
+        const correction = error.fieldErrors.find(
+          (field) =>
+            field.code === 'APPEAL_REDUCTION_REQUIRED' ||
+            (field.field === 'supersedesDecisionId' && field.code === 'MISMATCH'),
+        );
+        return { error: correction?.message ?? error.message };
       }
     }
     return { error: DECISION_UNCONFIRMED, unconfirmed: true };

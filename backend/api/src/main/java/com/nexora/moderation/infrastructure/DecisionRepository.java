@@ -37,6 +37,23 @@ public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> 
         Integer getDurationSeconds();
     }
 
+    /**
+     * A MODIFIED appeal leaves one original awaiting an append-only, lesser replacement. Derive it from
+     * persisted appeal/reversal state, not the caller's optional supersedes id or the transient case status.
+     * A normal queue claim changes REOPENED to IN_REVIEW, but may never remove this restriction.
+     */
+    @Query("""
+            SELECT d FROM DecisionEntity d, AppealEntity a
+            WHERE d.caseId = :caseId AND d.reversedAt IS NOT NULL
+              AND a.id = d.reversedByAppealId AND a.decisionId = d.id
+              AND a.status = 'DECIDED' AND a.outcome = 'MODIFIED'
+              AND NOT EXISTS (SELECT r.id FROM DecisionEntity r
+                              WHERE r.caseId = :caseId AND r.supersedesDecisionId = d.id
+                                AND r.createdAt >= d.reversedAt)
+            ORDER BY d.createdAt DESC, d.id DESC
+            """)
+    List<DecisionEntity> findPendingAppealCorrections(@Param("caseId") UUID caseId);
+
     @Query("SELECT d FROM DecisionEntity d WHERE d.caseId = :caseId ORDER BY d.createdAt DESC")
     List<DecisionEntity> findByCase(@Param("caseId") UUID caseId);
 

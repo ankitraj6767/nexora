@@ -60,6 +60,14 @@ describe('authorized original review context', () => {
 });
 
 describe('appeal action receipts', () => {
+  it('does not claim the lesser decision has already been recorded after modification', async () => {
+    const receipt = { appealId, outcome: 'MODIFIED', originalReversed: true };
+    vi.mocked(api).mockResolvedValueOnce(receipt);
+    const result = await decideAppeal(appealId, 'MODIFIED', 'Synthetic reduction.');
+    expect(result.decided).toEqual(receipt);
+    expect(result.success).toContain('lesser decision is still pending');
+  });
+
   it('accepts exactly the requested appeal and outcome, including its reversal flag', async () => {
     const receipt = { appealId, outcome: 'OVERTURNED', originalReversed: true };
     vi.mocked(api).mockResolvedValueOnce(receipt);

@@ -111,6 +111,25 @@ describe('decision preview and command', () => {
 });
 
 describe('decision receipt and stale claim', () => {
+  it('shows the specific correction constraint so the independent reviewer can choose a lower penalty', async () => {
+    const message = 'The replacement restriction must end no later than the original restriction.';
+    vi.mocked(api).mockRejectedValueOnce(
+      new ApiError(
+        400,
+        {
+          error: {
+            code: 'VALIDATION_FAILED',
+            message: 'Some of the information you entered is not valid.',
+            details: [{ field: 'durationSeconds', code: 'APPEAL_REDUCTION_REQUIRED', message }],
+          },
+        },
+        '',
+      ),
+    );
+    expect(await decide({}, form())).toEqual({ error: message });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
   it.each([
     new ApiError(409, { error: { code: 'CASE_LOCKED', message: 'Locked' } }, ''),
     new ApiError(403, { error: { code: 'CASE_NOT_ASSIGNED', message: 'Not assigned' } }, ''),

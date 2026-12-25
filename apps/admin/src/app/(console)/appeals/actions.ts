@@ -107,7 +107,7 @@ export async function decideAppeal(
     decided,
     success:
       decided.outcome === 'MODIFIED'
-        ? 'Appeal modified. The original decision was reversed; the case was reopened for a lesser decision.'
+        ? 'Appeal modified. The original decision was reversed. The lesser decision is still pending in the reopened case.'
         : decided.originalReversed
           ? `Appeal ${decided.outcome.toLowerCase()}. The original decision was reversed.`
           : `Appeal ${decided.outcome.toLowerCase()}. The original decision stands.`,

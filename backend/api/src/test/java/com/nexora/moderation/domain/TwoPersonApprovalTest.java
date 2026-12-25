@@ -77,6 +77,7 @@ class TwoPersonApprovalTest {
         when(moderationCase.getReason()).thenReturn(ReportReason.HARASSMENT_OR_BULLYING);
         when(moderationCase.getSeverity()).thenReturn(4);
         when(moderationCase.getPolicyVersion()).thenReturn(1);
+        when(cases.findByIdForUpdate(CASE_ID)).thenReturn(Optional.of(moderationCase));
         when(cases.findById(CASE_ID)).thenReturn(Optional.of(moderationCase));
 
         when(enforcement.apply(any(), any(), any())).thenReturn(new EnforcementService.Applied(

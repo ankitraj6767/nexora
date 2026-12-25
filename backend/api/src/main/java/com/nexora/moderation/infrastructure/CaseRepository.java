@@ -19,6 +19,12 @@ import java.util.UUID;
 @Repository
 public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
 
+    /** Serializes the case decision and a successful appeal reopening the same case. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM CaseEntity c WHERE c.id = :caseId")
+    Optional<CaseEntity> findByIdForUpdate(@Param("caseId") UUID caseId);
+
+
     /**
      * Claims the next case from a queue. <b>The most important query in this module.</b>
      *

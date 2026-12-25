@@ -102,7 +102,7 @@ public class DecisionService {
      */
     @Transactional
     public Outcome decide(NexoraPrincipal reviewer, UUID caseId, Command command) {
-        CaseEntity moderationCase = cases.findById(caseId)
+        CaseEntity moderationCase = cases.findByIdForUpdate(caseId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
 
         Instant now = clock.instant();
@@ -137,6 +137,54 @@ public class DecisionService {
                 ? action.defaultStrikeWeight(moderationCase.getSeverity())
                 : Math.max(0, Math.min(4, command.strikeDelta()));
 
+        UUID supersedesDecisionId = command.supersedesDecisionId();
+        List<DecisionEntity> corrections = decisions.findPendingAppealCorrections(caseId);
+        if (corrections.size() > 1) {
+            // Do not guess which legacy appeal a new decision should correct.
+            throw new NexoraException(ErrorCode.CONFLICT,
+                    "This case has multiple unresolved appeal corrections. Resolve the history before deciding.");
+        }
+        if (corrections.isEmpty() && supersedesDecisionId != null) {
+            throw NexoraException.validation("supersedesDecisionId", "MISMATCH",
+                    "There is no unresolved appeal correction for this case.");
+        }
+        if (!corrections.isEmpty()) {
+            DecisionEntity original = corrections.getFirst();
+            if (reviewer.userId().equals(original.getDecidedBy())) {
+                throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+            }
+            if (supersedesDecisionId != null && !supersedesDecisionId.equals(original.getId())) {
+                throw NexoraException.validation("supersedesDecisionId", "MISMATCH",
+                        "The decision must replace the original decision modified on appeal.");
+            }
+            supersedesDecisionId = original.getId();
+            // §7 orders the action ladder; §9.3 requires a lesser rung and never increased strike weight.
+            if (action.ordinal() >= original.getAction().ordinal()) {
+                throw NexoraException.validation("action", "APPEAL_REDUCTION_REQUIRED",
+                        "An appeal correction must use a lower action than the original decision.");
+            }
+            int maximumStrike = Math.min(original.getStrikeDelta(),
+                    action.defaultStrikeWeight(moderationCase.getSeverity()));
+            if (command.strikeDelta() != null && strikeDelta > maximumStrike) {
+                throw NexoraException.validation("strikeDelta", "APPEAL_REDUCTION_REQUIRED",
+                        "An appeal correction cannot increase the strike weight or exceed the lower action's weight.");
+            }
+            strikeDelta = Math.min(strikeDelta, maximumStrike);
+
+            // Duration is measured from when enforcement is applied. Starting a new timed action with
+            // the original duration after weeks of review would extend the original penalty. Never
+            // restart the clock, and never introduce an indefinite timed restriction in its place.
+            if (original.getDurationSeconds() != null && original.getDurationSeconds() > 0
+                    && (action.requiresDuration() || action == DecisionEntity.Action.CONTENT_REACH_LIMIT)) {
+                Instant originalEnd = original.getCreatedAt().plusSeconds(original.getDurationSeconds());
+                if (durationSeconds == null || durationSeconds <= 0
+                        || now.plusSeconds(durationSeconds).isAfter(originalEnd)) {
+                    throw NexoraException.validation("durationSeconds", "APPEAL_REDUCTION_REQUIRED",
+                            "The replacement restriction must end no later than the original restriction.");
+                }
+            }
+        }
+
         DecisionEntity decision = new DecisionEntity(
                 Uuid7.generate(),
                 caseId,
@@ -148,7 +196,7 @@ public class DecisionService {
                 durationSeconds,
                 strikeDelta,
                 moderationCase.getSubjectUserId(),
-                command.supersedesDecisionId(),
+                supersedesDecisionId,
                 now);
         decisions.save(decision);
 

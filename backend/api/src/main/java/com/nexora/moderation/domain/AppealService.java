@@ -270,6 +270,21 @@ public class AppealService {
                     "Explain what changed. The appellant sees this.");
         }
 
+        // Lock the case before reversing or reopening it. A replacement decision uses the same lock.
+        CaseEntity correctionCase = null;
+        if (outcome == AppealEntity.Outcome.MODIFIED) {
+            if (decision.getAction() == DecisionEntity.Action.NO_ACTION) {
+                throw NexoraException.validation("outcome", "APPEAL_REDUCTION_REQUIRED",
+                        "There is no lower action. Choose the outcome that reflects the review.");
+            }
+            correctionCase = cases.findByIdForUpdate(decision.getCaseId())
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+            if (!decisions.findPendingAppealCorrections(decision.getCaseId()).isEmpty()) {
+                throw new NexoraException(ErrorCode.CONFLICT,
+                        "This case already has an unresolved appeal correction.");
+            }
+        }
+
         Instant now = clock.instant();
         appeal.decide(reviewer.userId(), outcome, explanation, now);
         appeals.save(appeal);
@@ -284,11 +299,9 @@ public class AppealService {
 
             // Reopen the case on a modification so the reviewer can record the lesser decision against it. An
             // overturn needs no reopening: the answer is that nothing should have happened.
-            if (outcome == AppealEntity.Outcome.MODIFIED) {
-                cases.findById(decision.getCaseId()).ifPresent(moderationCase -> {
-                    moderationCase.reopen();
-                    cases.save(moderationCase);
-                });
+            if (correctionCase != null) {
+                correctionCase.reopen();
+                cases.save(correctionCase);
             }
         }
 
