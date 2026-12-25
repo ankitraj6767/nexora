@@ -80,6 +80,9 @@ export default async function LandingPage() {
           ) : (
             <p>{t('landing.legalUnpublished')}</p>
           )}
+          <Link href="/account-deletion" className="nx-focusable rounded-sm hover:underline">
+            {t('accountDeletion.metadataTitle')}
+          </Link>
           <Link href="/transparency" className="nx-focusable rounded-sm hover:underline">
             {t('landing.transparency')}
           </Link>

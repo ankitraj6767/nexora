@@ -49,6 +49,21 @@ test.describe('public pages for signed-out visitors', () => {
     await expect(deletionButton).toHaveCount(0);
   });
 
+  test('the account deletion guide is discoverable and keyboard accessible', async ({ page }) => {
+    await page.goto('/');
+    const entry = page.getByRole('link', { name: 'Account deletion', exact: true });
+    await expect(entry).toHaveAttribute('href', '/account-deletion');
+    await entry.click();
+    await expect(page).toHaveURL(/\/account-deletion$/);
+
+    // Start a fresh document, so a pointer click has not set the sequential-focus starting point.
+    await page.goto('/account-deletion');
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: /skip to content/i })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('main')).toBeFocused();
+  });
+
   test('a public post renders in the public shell with canonical and noindex for an unindexed author', async ({
     page,
   }) => {
@@ -190,7 +205,9 @@ test.describe('public pages for signed-out visitors', () => {
     expect(shard).toBeDefined();
     const staticShard = await request.get(shard ?? '/sitemap/static.xml');
     expect(staticShard.ok()).toBe(true);
-    expect(await staticShard.text()).toContain('<urlset');
+    const staticXml = await staticShard.text();
+    expect(staticXml).toContain('<urlset');
+    expect(staticXml).toMatch(/<loc>[^<]*\/account-deletion<\/loc>/);
   });
 
   test('a signed-in reader gets the app shell on the same public route', async ({ page }) => {

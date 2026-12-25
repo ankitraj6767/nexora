@@ -11,7 +11,7 @@ export default async function AccountDeletionGuide() {
   const t = await getT();
 
   return (
-    <main id="main" className="mx-auto max-w-xl space-y-16 p-24">
+    <main id="main" tabIndex={-1} className="mx-auto max-w-xl space-y-16 p-24">
       <h1 className="text-xl">{t('accountDeletion.title', { app: brand.name })}</h1>
       <p className="text-sm text-text-muted">{t('accountDeletion.intro')}</p>
 

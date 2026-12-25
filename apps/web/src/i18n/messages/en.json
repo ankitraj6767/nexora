@@ -246,6 +246,7 @@
   "feed": {
     "title": "Home",
     "tabs": "Feed",
+    "skipToTabs": "Skip to feed tabs",
     "forYou": "For you",
     "following": "Following",
     "friends": "Friends",

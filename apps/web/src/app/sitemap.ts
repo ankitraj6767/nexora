@@ -144,6 +144,7 @@ function staticEntries(): MetadataRoute.Sitemap {
   const entries: MetadataRoute.Sitemap = [
     { url: absoluteUrl('/'), changeFrequency: 'weekly', priority: 1 },
     { url: absoluteUrl('/transparency'), changeFrequency: 'monthly', priority: 0.3 },
+    { url: absoluteUrl('/account-deletion'), changeFrequency: 'yearly', priority: 0.2 },
   ];
   if (brand.legal.published) {
     entries.push(
