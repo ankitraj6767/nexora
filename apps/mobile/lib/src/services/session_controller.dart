@@ -54,9 +54,16 @@ class SessionController extends ChangeNotifier {
   AuthStatus _status = AuthStatus.unknown;
   Profile? _me;
   bool _validated = false;
+  int? _profileScopeGeneration;
+  bool _mayRestoreProfile = true;
 
   AuthStatus get status => _status;
   Profile? get me => _me;
+
+  /// Only the identity attached to this live session can own a profile cache.
+  /// A newly adopted token pair has no known viewer until /users/me answers.
+  String? get profileCacheOwner =>
+      _profileScopeGeneration == _api.sessionGeneration ? _me?.userId : null;
 
   /// Whether the current profile came from the server this launch, as opposed to the on-device cache.
   ///
@@ -91,6 +98,9 @@ class SessionController extends ChangeNotifier {
 
   /// Adopts a fresh token pair (from sign-in, MFA completion or verification) and loads the profile.
   Future<void> adoptSession(TokenPair tokens) async {
+    // A successful authentication can identify a different account. Its
+    // fresh credentials cannot inherit the previous account's cached identity.
+    _mayRestoreProfile = false;
     final adopting = _api.setTokens(tokens);
     final generation = _api.sessionGeneration;
     await adopting;
@@ -107,6 +117,8 @@ class SessionController extends ChangeNotifier {
       final profile = Profile.fromJson(json as Map<String, dynamic>);
       _me = profile;
       _validated = true;
+      _profileScopeGeneration = generation;
+      _mayRestoreProfile = true;
       await _cache(profile);
       if (generation != _api.sessionGeneration) return;
       notifyListeners();
@@ -161,6 +173,7 @@ class SessionController extends ChangeNotifier {
       final profile = Profile.fromJson(json as Map<String, dynamic>);
       await _cache(profile);
       if (generation != _api.sessionGeneration) return;
+      _mayRestoreProfile = true;
       _set(AuthStatus.signedIn, profile, validated: true);
     } on ApiException catch (e) {
       // Old requests must not sign out a replacement account, or render the
@@ -171,7 +184,7 @@ class SessionController extends ChangeNotifier {
         // to the last profile this device saw so the app opens into its shell. Any subsequent request
         // that does reach the server will resolve the question: a genuinely revoked token produces a
         // 401, the refresh fails, and `onAuthLost` signs out for real.
-        final cached = await _store.readProfile();
+        final cached = _mayRestoreProfile ? await _store.readProfile() : null;
         if (generation != _api.sessionGeneration) return;
         if (cached != null) {
           try {
@@ -217,6 +230,7 @@ class SessionController extends ChangeNotifier {
     // already cleared there; the cached profile is this side's responsibility.
     _me = null;
     _validated = false;
+    _profileScopeGeneration = null;
     _status = AuthStatus.signedOut;
     notifyListeners();
     _store.clearSessionScoped();
@@ -226,6 +240,7 @@ class SessionController extends ChangeNotifier {
     _status = status;
     _me = me;
     _validated = validated;
+    _profileScopeGeneration = me == null ? null : _api.sessionGeneration;
     notifyListeners();
   }
 }

@@ -20,9 +20,10 @@ import '../models/user_summary.dart';
 ///    edges in both directions*. Unblocking does not restore them; unblocking is not undo.
 ///  - **unfriend** — ends a mutual friendship, leaving any follow relationship alone.
 class SocialService {
-  SocialService(this._api);
+  SocialService(this._api, [this._profileStore]);
 
   final NexoraApiClient _api;
+  final LocalStore? _profileStore;
 
   // ---------------------------------------------------------------- following
 
@@ -531,8 +532,13 @@ class SocialService {
 
   /// Blocks an account. Destructive to the follow graph in both directions and **not reversible by
   /// unblocking**, so any UI calling this must confirm first and say so.
-  Future<void> block(String targetId) =>
-      _api.post('/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}');
+  Future<void> block(String targetId) async {
+    final generation = _api.sessionGeneration;
+    await _api.post('/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}');
+    if (generation == _api.sessionGeneration) {
+      await _profileStore?.forgetCachedProfile(targetId);
+    }
+  }
 
   Future<void> unblock(String targetId) =>
       _api.delete('/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}');
@@ -640,9 +646,10 @@ class SocialService {
 
 /// Profiles: reading one, editing your own, and batch-hydrating ids into names.
 class ProfileService {
-  ProfileService(this._api, [this._store]);
+  ProfileService(this._api, [this._store, this._viewerId]);
 
   final NexoraApiClient _api;
+  final String? Function()? _viewerId;
 
   /// Where recently viewed profiles are kept for offline reading. Optional so a unit test can build the
   /// service without a store.
@@ -662,23 +669,42 @@ class ProfileService {
   /// instead. `fromCache` lets the screen say it is showing a saved copy rather than pass it off as live.
   Future<({Map<String, dynamic> json, bool fromCache})> byHandleCached(String handle) async {
     final store = _store;
+    final viewer = _viewerId?.call();
+    final session = _api.sessionGeneration;
+    final profileGeneration = store?.profileGeneration;
+    bool viewerRetired() => session != _api.sessionGeneration || viewer != _viewerId?.call();
+    bool retired() => viewerRetired() || profileGeneration != store?.profileGeneration;
+    ApiException retiredError() => ApiException(
+      status: 409,
+      code: 'PROFILE_SCOPE_RETIRED',
+      message: 'This profile changed. Refresh to try again.',
+    );
     try {
       final json = await byHandle(handle);
-      if (store != null && json['isSelf'] != true) {
-        // Written under the key it was opened with *and* the user id, so a deep link by id and a tap on a
-        // handle both find it.
-        store.writeCachedProfile(handle, json).ignore();
+      if (retired()) throw retiredError();
+      if (store != null && viewer != null && json['isSelf'] != true) {
+        // Cache only for the viewer who received authorization. Legacy
+        // unscoped cache values are never shown to a signed-in account.
+        store.writeCachedProfile(handle, json, viewerId: viewer).ignore();
         final id = json['userId'];
-        if (id is String && id != handle) store.writeCachedProfile(id, json).ignore();
+        if (id is String && id != handle) {
+          store.writeCachedProfile(id, json, viewerId: viewer).ignore();
+        }
       }
       return (json: json, fromCache: false);
     } on ApiException catch (error) {
-      if (store != null && error.isNetwork) {
-        final cached = await store.readCachedProfile(handle);
-        if (cached != null) return (json: cached, fromCache: true);
-      }
+      if (viewerRetired()) rethrow;
       if (store != null && (error.status == 404 || error.status == 403)) {
+        // A second concurrent denial still retires its own aliases, even if
+        // a different profile has already advanced the invalidation fence.
         await store.forgetCachedProfile(handle);
+        rethrow;
+      }
+      if (retired()) rethrow;
+      if (store != null && viewer != null && error.isNetwork) {
+        final cached = await store.readCachedProfile(handle, viewerId: viewer);
+        if (retired()) throw retiredError();
+        if (cached != null) return (json: cached, fromCache: true);
       }
       rethrow;
     }

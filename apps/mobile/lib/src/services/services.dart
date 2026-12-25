@@ -201,9 +201,14 @@ class Services {
         // A direct replacement also retires the previous account's queue,
         // even if the session never went through the signed-out status.
         outbox.clear();
+        unawaited(store.clearCachedProfiles());
         badges.reset();
       }
-      badgeOwner = nextBadgeOwner;
+      // Preserve the known queue owner across transient unreachable status;
+      // a later validation may resolve to a different account.
+      if (nextBadgeOwner != null || session.status == AuthStatus.signedOut) {
+        badgeOwner = nextBadgeOwner;
+      }
       final enteredSignedIn = session.status == AuthStatus.signedIn && previous != AuthStatus.signedIn;
       previous = session.status;
       if (session.status == AuthStatus.signedIn) {
@@ -278,9 +283,9 @@ class Services {
       outbox: outbox,
       comments: comments,
       reactions: reactions,
-      social: SocialService(api),
+      social: SocialService(api, store),
       invites: InviteService(api),
-      profiles: ProfileService(api, store),
+      profiles: ProfileService(api, store, () => session.profileCacheOwner),
       notifications: notifications,
       messages: messages,
       media: MediaService(api),

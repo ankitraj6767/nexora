@@ -95,7 +95,9 @@ endpoint behind it exists in `packages/contracts/openapi.json`.
   fields.
 - **Profile.**
   - Tabs: Posts (`/posts/by/{id}`), Media (`/posts/by/{id}/media`) and Tagged (`/posts/tagged/{id}`). Each tab loads the first time it opens.
-  - Other people's profiles are kept in a 20-entry LRU for offline viewing, labelled as a saved copy.
+  - Other people's profiles are kept in a 20-entry, viewer-owned LRU for offline viewing, labelled as a saved
+    copy. A confirmed block or an authorization denial purges every cached alias (handle and user id); a late
+    response from before the invalidation cannot recreate it. Unscoped legacy records are never shown.
   - Followers, following and friends lists scroll through every page on the graph's `before` + `beforeId`
     keyset; friends rows are hydrated through `/users/summaries`.
 - **Account standing.** `/settings/standing` shows restrictions, strikes and decisions (`GET /account-status`)

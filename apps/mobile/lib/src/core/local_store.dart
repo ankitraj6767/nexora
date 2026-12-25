@@ -202,11 +202,15 @@ class LocalStore {
   static const profileCacheCapacity = 20;
 
   /// A recently viewed profile, keyed by the handle *or* user id it was opened with.
-  Future<Map<String, dynamic>?> readCachedProfile(String handleOrId) async {
+  Future<Map<String, dynamic>?> readCachedProfile(String handleOrId, {String? viewerId}) async {
+    final generation = _profileGeneration;
+    await _profileQueue;
+    if (!_profileCacheReadable || generation != _profileGeneration) return null;
     final cache = await _readProfileCache();
+    if (!_profileCacheReadable || generation != _profileGeneration) return null;
     final key = handleOrId.toLowerCase();
     for (final entry in cache) {
-      if (entry['key'] == key) {
+      if (entry['key'] == key && entry['viewerId'] == viewerId) {
         final profile = entry['profile'];
         return profile is Map<String, dynamic> ? profile : null;
       }
@@ -219,25 +223,77 @@ class LocalStore {
   /// A least-recently-*used* order rather than insertion order, so a profile somebody keeps returning to is
   /// the one that survives. The whole list is one secure-store value: a key per profile would leave no
   /// cheap way to enumerate and evict them, and twenty small profiles is a few kilobytes.
-  Future<void> writeCachedProfile(String handleOrId, Map<String, dynamic> profile) =>
-      _serialProfiles(() async {
+  Future<void> writeCachedProfile(
+    String handleOrId,
+    Map<String, dynamic> profile, {
+    String? viewerId,
+  }) => _serialProfiles(() async {
         final key = handleOrId.toLowerCase();
         final cache = await _readProfileCache();
         final next = [
-          {'key': key, 'profile': profile},
-          ...cache.where((entry) => entry['key'] != key),
+          {'key': key, 'profile': profile, 'viewerId': ?viewerId},
+          ...cache.where((entry) => entry['key'] != key || entry['viewerId'] != viewerId),
         ].take(profileCacheCapacity).toList(growable: false);
         await _storage.write(key: _profileCacheKey, value: jsonEncode(next));
       });
 
-  /// Drops one cached profile — used when the person turns out to be blocked or gone.
-  Future<void> forgetCachedProfile(String handleOrId) => _serialProfiles(() async {
+  // Explicit denial, block or session replacement retires reads that began
+  // before it, including writes queued by those reads.
+  int _profileGeneration = 0;
+  int get profileGeneration => _profileGeneration;
+  bool _profileCacheReadable = true;
+
+  /// Drop every cached alias of a profile, not only the route that revealed
+  /// the denial. A handle lookup and a deep link by user id name the same person.
+  Future<void> forgetCachedProfile(String handleOrId) {
+    _profileGeneration++;
+    return _serialProfiles(() async {
+      try {
         final key = handleOrId.toLowerCase();
-        final cache = await _readProfileCache();
-        final next = cache.where((entry) => entry['key'] != key).toList(growable: false);
-        if (next.length == cache.length) return;
-        await _storage.write(key: _profileCacheKey, value: jsonEncode(next));
-      });
+        final cache = await _readProfileCache(strictRead: true);
+        String? field(Map<String, dynamic> entry, String field) {
+          final profile = entry['profile'];
+          final value = profile is Map<String, dynamic> ? profile[field] : null;
+          return value is String ? value.toLowerCase() : null;
+        }
+
+        final ids = <String>{key};
+        for (final entry in cache) {
+          if (entry['key'] == key || field(entry, 'handle') == key || field(entry, 'userId') == key) {
+            final id = field(entry, 'userId');
+            if (id != null) ids.add(id);
+          }
+        }
+        final next = cache.where((entry) =>
+          entry['key'] != key &&
+          field(entry, 'handle') != key &&
+          !ids.contains(field(entry, 'userId')),
+        ).toList(growable: false);
+        if (next.length != cache.length) {
+          await _storage.write(key: _profileCacheKey, value: jsonEncode(next));
+        }
+      } catch (_) {
+        // If selective removal is unavailable, prefer losing an offline
+        // convenience to retaining a known-denied profile.
+        await _eraseProfileCache();
+      }
+    });
+  }
+
+  Future<void> clearCachedProfiles() {
+    _profileGeneration++;
+    return _serialProfiles(_eraseProfileCache);
+  }
+
+  Future<void> _eraseProfileCache() async {
+    _profileCacheReadable = false;
+    try {
+      await _storage.delete(key: _profileCacheKey);
+      _profileCacheReadable = true;
+    } catch (_) {
+      // A failed purge disables offline profile reads for this process.
+    }
+  }
 
   /// The LRU is one value rewritten whole, so two writes in flight would each read the old list and the
   /// second would silently drop the first's entry — which is exactly what writing a profile under both its
@@ -250,8 +306,8 @@ class LocalStore {
     return next;
   }
 
-  Future<List<Map<String, dynamic>>> _readProfileCache() async {
-    final raw = await _read(_profileCacheKey);
+  Future<List<Map<String, dynamic>>> _readProfileCache({bool strictRead = false}) async {
+    final raw = strictRead ? await _storage.read(key: _profileCacheKey) : await _read(_profileCacheKey);
     if (raw == null) return const [];
     try {
       final decoded = jsonDecode(raw);
@@ -272,11 +328,11 @@ class LocalStore {
   /// search history — is content and goes.
   Future<void> clearSessionScoped() async {
     unawaited(removeLegacyFeedSnapshots());
+    await clearCachedProfiles();
     await _storage.delete(key: _profileKey);
     await _storage.delete(key: _queueKey);
     await _storage.delete(key: _draftKey);
     await _storage.delete(key: _recentSearchKey);
-    await _storage.delete(key: _profileCacheKey);
     await _storage.delete(key: _inboxKey);
     await _storage.delete(key: _notificationsKey);
   }
