@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
@@ -22,7 +23,8 @@ import '../../theme/brand.dart';
 /// The duration sent is measured on the device because the create request needs one; the server probes
 /// the upload itself and its own measurement is what is stored and capped.
 class ReelCreateScreen extends StatefulWidget {
-  const ReelCreateScreen({super.key});
+  const ReelCreateScreen({super.key, this.pickClip});
+  final Future<PickedVideo?> Function()? pickClip;
 
   @override
   State<ReelCreateScreen> createState() => _ReelCreateScreenState();
@@ -43,27 +45,71 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
   StreamSubscription<UploadProgress>? _upload;
   String _audience = 'PUBLIC';
   bool _submitting = false;
+  bool _reviewOnly = false;
+  bool _uploadVerified = false;
+  bool _retired = false;
+  int _pickGeneration = 0;
+  int _uploadGeneration = 0;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _epoch;
+
+  bool get _ownsScope => mounted && !_retired && _owner != null &&
+      _owner == _services.session.profileCacheOwner && _session == _services.api.sessionGeneration;
+  bool get _editingAllowed => _ownsScope && !_submitting && !_reviewOnly;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_retireScope);
+    _epoch = _services.api.credentialEpochChanges.listen((_) => _retireScope());
+  }
+
+  void _retireScope() {
+    if (_ownsScope || _retired || !mounted) return;
+    _retired = true;
+    _pickGeneration++;
+    _uploadGeneration++;
+    _upload?.cancel();
+    _caption.clear();
+    setState(() {
+      _video = null;
+      _assetId = null;
+      _uploadVerified = false;
+    });
+  }
+
 
   @override
   void dispose() {
+    _services.session.removeListener(_retireScope);
+    _epoch?.cancel();
     _upload?.cancel();
     _caption.dispose();
     super.dispose();
   }
 
   Future<void> _pick() async {
+    if (!_editingAllowed) return;
+    final generation = ++_pickGeneration;
+    bool current() => _editingAllowed && generation == _pickGeneration;
     final config = NexoraScope.of(context).config.config;
     final PickedVideo? video;
     try {
-      video = await pickVideo(config, maxSeconds: _maxSeconds);
+      final override = widget.pickClip;
+      video = override == null ? await pickVideo(config, maxSeconds: _maxSeconds) : await override();
     } on VideoPickRefused catch (refused) {
-      if (mounted) showMessage(context, refused.message, isError: true);
+      if (mounted && current()) showMessage(context, refused.message, isError: true);
       return;
     } catch (_) {
-      if (mounted) showMessage(context, L10n.of(context).reelCreatePickFailed, isError: true);
+      if (mounted && current()) showMessage(context, L10n.of(context).reelCreatePickFailed, isError: true);
       return;
     }
-    if (video == null || !mounted) return;
+    if (video == null || !mounted || !current()) return;
     setState(() {
       _video = video;
       _assetId = null;
@@ -74,55 +120,69 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
 
   void _startUpload() {
     final video = _video;
-    if (video == null) return;
+    if (video == null || !_editingAllowed) return;
+    final generation = ++_uploadGeneration;
+    bool current() => _ownsScope && generation == _uploadGeneration;
+    final l10n = L10n.of(context);
     _upload?.cancel();
     setState(() {
       _phase = UploadPhase.requestingTicket;
       _fraction = 0;
+      _assetId = null;
+      _uploadVerified = false;
       _uploadError = null;
     });
-    _upload = NexoraScope.of(context)
-        .media
-        .uploadFile(file: video.file, contentType: video.contentType)
+    _upload = _services.media.uploadFile(file: video.file, contentType: video.contentType)
         .listen((progress) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _phase = progress.phase;
         _fraction = progress.fraction;
         _assetId = progress.assetId ?? _assetId;
         _uploadError = progress.error;
+        final asset = progress.asset;
+        _uploadVerified = (progress.phase == UploadPhase.processing || progress.phase == UploadPhase.ready) &&
+            asset != null && asset.id == _assetId && asset.kind == 'VIDEO' &&
+            const ['UPLOADED','PROCESSING','READY'].contains(asset.status);
+        if ((progress.phase == UploadPhase.processing || progress.phase == UploadPhase.ready) &&
+            !_uploadVerified) {
+          _uploadError = l10n.stateErrorGeneric;
+        }
       });
+    }, onError: (Object _) {
+      if (!current()) return;
+      setState(() { _phase = UploadPhase.failed; _uploadVerified = false; _uploadError = l10n.stateErrorGeneric; });
     });
   }
 
-  /// Publishable once the bytes are in storage and the server has taken the asset — `processing` counts.
-  bool get _canPost =>
-      !_submitting &&
-      _video != null &&
-      _assetId != null &&
-      _uploadError == null &&
+  bool get _canPost => _editingAllowed && _services.session.isValidated && _video != null &&
+      _assetId != null && _uploadVerified && _uploadError == null &&
       (_phase == UploadPhase.processing || _phase == UploadPhase.ready);
 
   Future<void> _post() async {
     if (!_canPost) return;
+    final l10n = L10n.of(context);
+    final caption = _caption.text.trim();
+    final assetId = _assetId!;
+    final durationMs = _video!.durationMs;
+    final audience = _audience;
     setState(() => _submitting = true);
-    final services = NexoraScope.of(context);
     try {
-      final caption = _caption.text.trim();
-      await services.stories.createReel(
-        mediaAssetId: _assetId!,
-        caption: caption.isEmpty ? null : caption,
-        durationMs: _video!.durationMs,
-        audience: _audience,
-      );
-      // No `reel_created` in the server's registry, so nothing is recorded rather than a refused name.
-      if (!mounted) return;
-      context.pop(true);
-      showMessage(context, L10n.of(context).reelCreatePosted);
+      await _services.stories.createReel(owner: _owner!, mediaAssetId: assetId,
+          caption: caption.isEmpty ? null : caption, durationMs: durationMs, audience: audience);
+      if (!mounted || !_ownsScope) return;
+      showMessage(context, l10n.reelCreatePosted);
+      if (context.canPop()) {
+        context.pop(true);
+      } else {
+        context.go('/reels');
+      }
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      showMessage(context, describeError(error), isError: true);
+      if (!mounted || !_ownsScope) return;
+      final ambiguous = error is! ApiException || error.status == 0 || error.status >= 500 ||
+          (error.status >= 200 && error.status < 300);
+      setState(() { _submitting = false; _reviewOnly = ambiguous; });
+      showMessage(context, ambiguous ? l10n.reelCreateUnconfirmed : describeError(error), isError: true);
     }
   }
 
@@ -131,6 +191,11 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
     final colors = context.colors;
     final l10n = L10n.of(context);
     final video = _video;
+    if (!_ownsScope) {
+      return Scaffold(appBar: AppBar(title: Text(l10n.reelCreateTitle)),
+          body: EmptyStateView(title: l10n.storyUnavailableTitle, message: l10n.storyUnavailableBody,
+              icon: Icons.movie_outlined));
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -155,9 +220,11 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
       body: ListView(
         padding: const EdgeInsets.all(Space.x16),
         children: [
+          if (_reviewOnly) NoticeBanner(message: l10n.reelCreateUnconfirmed,
+              actionLabel: l10n.reelCreateReview, onAction: () { if (_ownsScope) context.push('/me'); }),
           if (video == null)
             OutlinedButton.icon(
-              onPressed: _pick,
+              onPressed: _editingAllowed ? _pick : null,
               icon: const Icon(Icons.video_library_outlined),
               label: Text(l10n.reelCreateChooseVideo),
               style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(96)),
@@ -173,7 +240,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
               ),
               trailing: TextButton(
-                onPressed: _submitting ? null : _pick,
+                onPressed: _editingAllowed ? _pick : null,
                 child: Text(l10n.reelCreateChange),
               ),
             ),
@@ -186,12 +253,13 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
                 },
                 fraction: _fraction,
                 error: _uploadError,
-                onRetry: _uploadError != null ? _startUpload : null,
+                onRetry: _uploadError != null && _editingAllowed ? _startUpload : null,
               ),
           ],
           const SizedBox(height: Space.x16),
           TextField(
             controller: _caption,
+            readOnly: !_editingAllowed,
             maxLines: 4,
             minLines: 2,
             maxLength: _captionMax,
@@ -211,7 +279,7 @@ class _ReelCreateScreenState extends State<ReelCreateScreen> {
           RadioGroup<String>(
             groupValue: _audience,
             onChanged: (value) {
-              if (_submitting) return;
+              if (!_editingAllowed) return;
               setState(() => _audience = value ?? _audience);
             },
             child: Column(

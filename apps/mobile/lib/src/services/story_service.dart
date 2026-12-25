@@ -426,6 +426,7 @@ class StoryService {
   }
 
   Future<ShortVideo> createReel({
+    required String owner,
     required String mediaAssetId,
     String? caption,
     String? coverMediaId,
@@ -433,15 +434,31 @@ class StoryService {
     String audience = 'PUBLIC',
     String? language,
   }) async {
-    final json = await _api.post('/api/v1/shortvideos', body: {
-      'mediaAssetId': mediaAssetId,
-      'audience': audience,
-      'caption': ?caption,
-      'coverMediaId': ?coverMediaId,
-      'durationMs': ?durationMs,
-      'language': ?language,
+    var whole = false;
+    final json = await _api.postExactSession('/api/v1/shortvideos', expectedStatus: 201,
+        onHeaders: (h) => whole = _wholeHighlightJson(h), body: {
+      'mediaAssetId': mediaAssetId, 'audience': audience, 'caption': ?caption,
+      'coverMediaId': ?coverMediaId, 'durationMs': ?durationMs, 'language': ?language,
     });
-    return ShortVideo.fromJson(json as Map<String, dynamic>);
+    ApiException unconfirmed() => ApiException(status:0,code:'REEL_CREATE_UNCONFIRMED',
+        message:'Reel publishing could not be confirmed. Review your reels before posting again.');
+    final normalized = caption?.trim();
+    if (!whole || json is! Map<String,dynamic> || json['authorId'] != owner ||
+        json['id'] is! String || !_highlightUuid.hasMatch(json['id'] as String) ||
+        json['postId'] is! String || !_highlightUuid.hasMatch(json['postId'] as String) ||
+        json['audience'] != audience || json['caption'] != (normalized == '' ? null : normalized) ||
+        json['durationMs'] is! int || (json['durationMs'] as int) <= 0 ||
+        (json['durationMs'] as int) > 180000 || json['createdAt'] is! String ||
+        DateTime.tryParse(json['createdAt'] as String) == null) {
+      throw unconfirmed();
+    }
+    final reel = ShortVideo.fromJson(json);
+    if (reel.media?.id != mediaAssetId || reel.media?.kind != 'VIDEO' ||
+        !const ['UPLOADED','PROCESSING','READY'].contains(reel.media?.status) ||
+        (coverMediaId != null && reel.cover?.id != coverMediaId)) {
+      throw unconfirmed();
+    }
+    return reel;
   }
 
   Future<void> deleteReel(String itemId) =>

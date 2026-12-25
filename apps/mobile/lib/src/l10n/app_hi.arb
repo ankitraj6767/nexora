@@ -1284,6 +1284,8 @@
   "forgotPasswordEmailInvalid": "यह ईमेल पता सही नहीं लगता।",
   "forgotPasswordSubmit": "रीसेट कोड भेजें",
   "reelCreatePickFailed": "आपके वीडियो नहीं खुल सके।",
+  "reelCreateUnconfirmed": "रील पोस्ट होने की पुष्टि नहीं हुई। दोबारा पोस्ट करने से पहले अपनी रील देखें। आपका ड्राफ़्ट यहीं है।",
+  "reelCreateReview": "रील देखें",
   "reelCreatePosted": "रील पोस्ट हो गई। प्रोसेसिंग पूरी होते ही यह दिखने लगेगी।",
   "reelCreateTitle": "नई रील",
   "reelCreateChooseVideo": "वीडियो चुनें",

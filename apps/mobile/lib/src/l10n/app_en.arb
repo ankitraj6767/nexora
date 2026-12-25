@@ -2283,6 +2283,8 @@
   "forgotPasswordEmailInvalid": "That doesn’t look like an email address.",
   "forgotPasswordSubmit": "Send reset code",
   "reelCreatePickFailed": "Could not open your videos.",
+  "reelCreateUnconfirmed": "Reel publishing could not be confirmed. Review your reels before posting again. Your draft is still here.",
+  "reelCreateReview": "Review reels",
   "reelCreatePosted": "Reel posted. It appears once processing finishes.",
   "reelCreateTitle": "New reel",
   "reelCreateChooseVideo": "Choose a video",

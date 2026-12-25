@@ -1284,6 +1284,8 @@
   "forgotPasswordEmailInvalid": "لا يبدو هذا عنوان بريد إلكتروني.",
   "forgotPasswordSubmit": "إرسال رمز إعادة التعيين",
   "reelCreatePickFailed": "تعذّر فتح مقاطع الفيديو.",
+  "reelCreateUnconfirmed": "لم يتم تأكيد نشر المقطع. راجع مقاطعك قبل النشر مرة أخرى. مسودتك ما زالت هنا.",
+  "reelCreateReview": "راجع المقاطع",
   "reelCreatePosted": "تم نشر مقطع الريلز. سيظهر بعد انتهاء المعالجة.",
   "reelCreateTitle": "مقطع ريلز جديد",
   "reelCreateChooseVideo": "اختر فيديو",
