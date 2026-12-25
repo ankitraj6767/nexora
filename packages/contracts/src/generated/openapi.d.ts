@@ -9436,6 +9436,7 @@ export interface components {
         };
         readonly RelationshipResponse: {
             readonly closeFriend?: boolean;
+            readonly followPending?: boolean;
             readonly followedBy?: boolean;
             readonly following?: boolean;
             readonly friends?: boolean;

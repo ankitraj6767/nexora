@@ -168,6 +168,22 @@ public class SocialGraphService implements SocialGraph {
     }
 
     @Override
+    @Transactional
+    public OutgoingFollowState outgoingFollowState(UUID viewerId, UUID targetId) {
+        if (viewerId == null || targetId == null || viewerId.equals(targetId)) {
+            return OutgoingFollowState.NONE;
+        }
+        // Primary, even when a read replica is configured. A pending follow can be cancelled immediately
+        // after the write receipt, and a committed block must not expose an old pending edge.
+        if (blocks.existsEitherDirection(viewerId, targetId)) return OutgoingFollowState.BLOCKED;
+        return follows.findByFollowerIdAndFolloweeId(viewerId, targetId)
+                .map(edge -> edge.isActive() ? OutgoingFollowState.ACTIVE
+                        : FollowEntity.State.PENDING.name().equals(edge.getState())
+                            ? OutgoingFollowState.PENDING : OutgoingFollowState.NONE)
+                .orElse(OutgoingFollowState.NONE);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public boolean blockedEitherWay(UUID a, UUID b) {
         if (a == null || b == null || a.equals(b)) {

@@ -8163,6 +8163,9 @@
           "closeFriend": {
             "type": "boolean"
           },
+          "followPending": {
+            "type": "boolean"
+          },
           "followedBy": {
             "type": "boolean"
           },

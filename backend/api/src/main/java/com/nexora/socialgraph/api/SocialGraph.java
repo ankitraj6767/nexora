@@ -35,6 +35,15 @@ public interface SocialGraph {
      */
     Map<UUID, Relationship> relationships(UUID viewerId, Collection<UUID> targetIds);
 
+    /**
+     * Authoritative state of this viewer's <em>own outgoing</em> follow edge, for the single
+     * relationship receipt. A pending edge grants no access and is not part of batch visibility.
+     * Incoming requests and declined/never-requested distinctions are deliberately absent.
+     */
+    OutgoingFollowState outgoingFollowState(UUID viewerId, UUID targetId);
+
+    enum OutgoingFollowState { NONE, PENDING, ACTIVE, BLOCKED }
+
     /** True when either account has blocked the other. The cheapest possible gate. */
     boolean blockedEitherWay(UUID a, UUID b);
 

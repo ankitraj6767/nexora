@@ -358,12 +358,20 @@ public class GraphController {
         }
 
         var relationship = socialGraph.relationship(viewer.userId(), targetId);
+        var ownFollow = socialGraph.outgoingFollowState(viewer.userId(), targetId);
+        // A block can commit between the profile gate and this primary read. Preserve the identical
+        // not-found response rather than exposing a stale relationship or pending edge.
+        if (relationship.blocked() || ownFollow == SocialGraph.OutgoingFollowState.BLOCKED) {
+            throw com.nexora.platform.error.NexoraException.notFound(
+                    com.nexora.platform.error.ErrorCode.USER_NOT_FOUND);
+        }
         return new RelationshipResponse(
-                relationship.viewerFollowsTarget(),
+                ownFollow == SocialGraph.OutgoingFollowState.ACTIVE,
                 relationship.targetFollowsViewer(),
                 relationship.friends(),
                 relationship.targetListsViewerAsCloseFriend(),
-                relationship.viewerMutedTarget());
+                relationship.viewerMutedTarget(),
+                ownFollow == SocialGraph.OutgoingFollowState.PENDING);
         // Two fields are deliberately absent.
         //
         // targetRestrictsViewer, because restriction is invisible by design and an API that reports it
@@ -505,13 +513,15 @@ public class GraphController {
      *
      * <p>There is no {@code blocked} field. Reaching this response at all means the pair is not blocked; a
      * blocked pair gets 404 from the gate. See {@link #relationship}.
+     * {@code followPending} is only the caller's unapproved outgoing edge, never an incoming request.
      */
     public record RelationshipResponse(
             boolean following,
             boolean followedBy,
             boolean friends,
             boolean closeFriend,
-            boolean muted
+            boolean muted,
+            boolean followPending
     ) {
     }
 
