@@ -204,9 +204,14 @@ test.describe('comments: sort and pin', () => {
     );
     // Distinct creation instants, so oldest and newest cannot tie.
     await new Promise((resolve) => setTimeout(resolve, 50));
-    await apiAs(commenterToken, 'POST', `/api/v1/posts/${post.id}/comments`, {
-      body: 'The second comment',
-    });
+    const second = await apiAs<{ id: string }>(
+      commenterToken,
+      'POST',
+      `/api/v1/posts/${post.id}/comments`,
+      {
+        body: 'The second comment',
+      },
+    );
 
     await signIn(page, author);
     await page.goto(`/p/${post.id}`);
@@ -247,17 +252,20 @@ test.describe('comments: sort and pin', () => {
     await expect(firstArticle.getByText('Pinned', { exact: true })).toBeVisible({
       timeout: 15_000,
     });
-    await expect(commentBodies(page).first()).toHaveText('The first comment');
+    const persistedThread = () =>
+      apiAs<{ id: string; pinned: boolean }[]>(
+        authorToken,
+        'GET',
+        `/api/v1/posts/${post.id}/comments?sort=NEWEST`,
+      );
     await expect
-      .poll(async () => {
-        const thread = await apiAs<{ id: string; pinned: boolean }[]>(
-          authorToken,
-          'GET',
-          `/api/v1/posts/${post.id}/comments?sort=NEWEST`,
-        );
-        return thread.find((comment) => comment.id === first.id)?.pinned;
-      })
-      .toBe(true);
+      .poll(async () => (await persistedThread()).map(({ id, pinned }) => ({ id, pinned })))
+      .toEqual([
+        { id: first.id, pinned: true },
+        { id: second.id, pinned: false },
+      ]);
+    await expect(commentBodies(page)).toHaveText(['The first comment', 'The second comment']);
+    await expect(firstArticle.getByText('Pinned', { exact: true })).toBeVisible();
 
     // And unpin.
     await firstArticle.getByRole('button', { name: 'Unpin' }).click();
@@ -269,7 +277,13 @@ test.describe('comments: sort and pin', () => {
       'aria-pressed',
       'false',
     );
-    await expect(commentBodies(page).first()).toHaveText('The second comment');
+    await expect
+      .poll(async () => (await persistedThread()).map(({ id, pinned }) => ({ id, pinned })))
+      .toEqual([
+        { id: second.id, pinned: false },
+        { id: first.id, pinned: false },
+      ]);
+    await expect(commentBodies(page)).toHaveText(['The second comment', 'The first comment']);
     await expect(page).toHaveURL(`/p/${post.id}?sort=NEWEST`);
 
     // Replacing one pinned root clears the old root without losing the active order.
@@ -286,7 +300,13 @@ test.describe('comments: sort and pin', () => {
       'false',
     );
     await expect(commentThread(page).getByText('Pinned', { exact: true })).toHaveCount(1);
-    await expect(commentBodies(page).first()).toHaveText('The second comment');
+    await expect
+      .poll(async () => (await persistedThread()).map(({ id, pinned }) => ({ id, pinned })))
+      .toEqual([
+        { id: second.id, pinned: true },
+        { id: first.id, pinned: false },
+      ]);
+    await expect(commentBodies(page)).toHaveText(['The second comment', 'The first comment']);
     await expect(page).toHaveURL(`/p/${post.id}?sort=NEWEST`);
   });
 

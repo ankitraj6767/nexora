@@ -33,16 +33,16 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
 
   if (confirming) {
     return (
-      <div className="flex flex-col items-end gap-4">
-        <p aria-live="polite" className="max-w-56 text-end text-xs text-text">
+      <div className="flex min-w-0 max-w-full flex-col items-end gap-4">
+        <p aria-live="polite" className="max-w-full break-words text-end text-xs text-text">
           {t('settings.blockedPage.confirm')}
         </p>
-        <div className="flex items-center gap-4">
+        <div className="flex max-w-full flex-wrap items-center justify-end gap-4">
           <button
             type="button"
             onClick={() => setConfirming(false)}
             disabled={isPending}
-            className="nx-btn-ghost px-12 text-xs"
+            className="nx-btn-ghost max-w-full whitespace-normal px-12 text-xs"
           >
             {t('settings.blockedPage.keep')}
           </button>
@@ -61,7 +61,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
               })
             }
             disabled={isPending}
-            className="nx-btn-secondary px-12 text-xs"
+            className="nx-btn-secondary max-w-full whitespace-normal px-12 text-xs"
           >
             <span aria-live="polite">
               {isPending ? t('settings.blockedPage.unblocking') : t('settings.blockedPage.unblock')}
@@ -78,11 +78,11 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
   }
 
   return (
-    <div className="flex flex-col items-end gap-4">
+    <div className="flex min-w-0 max-w-full flex-col items-end gap-4">
       <button
         type="button"
         onClick={() => setConfirming(true)}
-        className="nx-btn-secondary px-12 text-xs"
+        className="nx-btn-secondary max-w-full whitespace-normal px-12 text-xs"
       >
         {t('settings.blockedPage.unblock')}
       </button>

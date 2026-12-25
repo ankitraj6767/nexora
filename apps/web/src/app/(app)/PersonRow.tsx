@@ -34,6 +34,7 @@ export function PersonRow({
   /** Rendered on the right: follow buttons, accept/decline, unblock. */
   action,
   unavailableAction,
+  stackActionOnMobile = false,
 }: {
   summary: ProfileSummary | undefined;
   since?: string;
@@ -41,18 +42,26 @@ export function PersonRow({
   action?: React.ReactNode;
   /** Only for an authorized owner of a relationship record; never a control needing a profile read. */
   unavailableAction?: React.ReactNode;
+  /** Expand a multi-control confirmation on its own row at narrow widths. */
+  stackActionOnMobile?: boolean;
 }) {
   const t = useT();
+  const rowClass = stackActionOnMobile
+    ? 'flex flex-wrap items-center gap-12 p-12 sm:flex-nowrap'
+    : 'flex items-center gap-12 p-12';
+  const actionClass = stackActionOnMobile
+    ? 'w-full min-w-0 sm:w-auto sm:max-w-[60%] sm:shrink-0'
+    : 'shrink-0';
   if (!summary) {
     return (
-      <div className="flex items-center gap-12 p-12">
+      <div className={rowClass}>
         <Avatar displayName="?" size="md" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium text-text-muted">{t('people.unavailable')}</p>
           <p className="text-xs text-text-subtle">{t('people.unavailableBody')}</p>
         </div>
         {/* Never reuse ordinary actions or links. Only the caller's explicit relationship-owned undo. */}
-        {unavailableAction ? <div className="shrink-0">{unavailableAction}</div> : null}
+        {unavailableAction ? <div className={actionClass}>{unavailableAction}</div> : null}
       </div>
     );
   }
@@ -60,7 +69,7 @@ export function PersonRow({
   const name = summary.displayName ?? summary.handle;
 
   return (
-    <div className="flex items-center gap-12 p-12">
+    <div className={rowClass}>
       <Link
         href={`/u/${summary.handle}`}
         className="nx-focusable rounded-full"
@@ -100,7 +109,7 @@ export function PersonRow({
         </p>
       </div>
 
-      {action ? <div className="shrink-0">{action}</div> : null}
+      {action ? <div className={actionClass}>{action}</div> : null}
     </div>
   );
 }

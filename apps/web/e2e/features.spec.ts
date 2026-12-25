@@ -137,21 +137,30 @@ test.describe('onboarding', () => {
     // Ten steps (ONBOARDING_STEPS): welcome, languages, profile, photo, interests, people, communities,
     // privacy, notifications, done.
     await page.goto('/onboarding/photo');
-    await expect(page.getByText('Step 4 of 10')).toBeVisible();
-    await expect(page.getByRole('button', { name: /add profile photo/i })).toBeVisible();
-    await page.getByRole('button', { name: 'Skip for now' }).click();
+    // Streaming Suspense staging buffers can repeat a label outside the actual app main.
+    const currentStep = page.locator('main#main');
+    async function assertProgress(step: number) {
+      const label = `Step ${step} of 10`;
+      const progress = currentStep.getByText(label, { exact: true });
+      await expect(progress).toHaveCount(1);
+      await expect(progress).toBeVisible();
+      await expect(page.getByText(label, { exact: true }).filter({ visible: true })).toHaveCount(1);
+    }
+    await assertProgress(4);
+    await expect(currentStep.getByRole('button', { name: /add profile photo/i })).toBeVisible();
+    await currentStep.getByRole('button', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/interests$/);
-    await page.getByRole('button', { name: 'Skip for now' }).click();
+    await currentStep.getByRole('button', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/people$/);
-    await page.getByRole('button', { name: 'Skip', exact: true }).click();
+    await currentStep.getByRole('button', { name: 'Skip', exact: true }).click();
     await expect(page).toHaveURL(/\/onboarding\/communities$/);
-    await expect(page.getByText('Step 7 of 10')).toBeVisible();
-    await page.getByRole('button', { name: 'Skip for now' }).click();
+    await assertProgress(7);
+    await currentStep.getByRole('button', { name: 'Skip for now' }).click();
     await expect(page).toHaveURL(/\/onboarding\/privacy$/);
 
     // The privacy step writes only what changes, through the real endpoint.
-    await page.getByLabel(/^Private/).check();
-    await page.getByRole('button', { name: 'Continue' }).click();
+    await currentStep.getByLabel(/^Private/).check();
+    await currentStep.getByRole('button', { name: 'Continue' }).click();
     await expect(page).toHaveURL(/\/onboarding\/notifications$/);
     const token = await tokenFor(account);
     const settings = await apiAs<{ settings: { key: string; value: string }[] }>(
@@ -163,8 +172,7 @@ test.describe('onboarding', () => {
       'FRIENDS',
     );
 
-    const currentStep = page.locator('#main');
-    await expect(currentStep.getByText('Step 9 of 10', { exact: true })).toBeVisible();
+    await assertProgress(9);
     await currentStep.getByRole('button', { name: 'Continue', exact: true }).click();
     await expect(page).toHaveURL(/\/onboarding\/done$/);
     const guide = () =>
@@ -180,7 +188,7 @@ test.describe('onboarding', () => {
     });
     await page.reload();
     expect((await guide()).state).toBe('IN_PROGRESS');
-    await page.getByRole('button', { name: 'Go to your feed', exact: true }).click();
+    await currentStep.getByRole('button', { name: 'Go to your feed', exact: true }).click();
     await expect(page).toHaveURL(/\/feed$/);
     expect((await guide()).state).toBe('COMPLETED');
   });

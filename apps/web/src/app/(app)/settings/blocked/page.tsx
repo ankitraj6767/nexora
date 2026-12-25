@@ -98,6 +98,7 @@ export default async function BlockedPage() {
                     sinceLabel={t('settings.blockedPage.since')}
                     action={action}
                     unavailableAction={action}
+                    stackActionOnMobile
                   />
                 </li>
               );

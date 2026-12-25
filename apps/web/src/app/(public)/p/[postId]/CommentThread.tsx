@@ -118,6 +118,9 @@ export function CommentThread({
   const routeSort = currentRouteSort();
   const [threadSnapshot, setThreadSnapshot] = useState<{
     source: string;
+    // The server may catch up to an already selected local sort with the exact pre-pin rows.
+    // Only this semantic handoff is compatible, not any arbitrary changed server projection.
+    handoffSource?: string;
     postId: string;
     sort: CommentSort;
     thread: CommentView[];
@@ -139,13 +142,22 @@ export function CommentThread({
       requestId.current += 1;
     };
   }, [postId, source]);
-  // A server navigation (including a different sort) supersedes snapshots for older props.
+  // A delayed server render may catch up to the locally selected sort using precisely the
+  // unpinned/pre-mutation rows that were visible before the confirmed write. That exact
+  // handoff is not a new authoritative comment state. Any other viewer-filtered change,
+  // permission change, actual acknowledgment, or route change retires the projection.
   const snapshot =
-    threadSnapshot?.source === source &&
+    threadSnapshot &&
+    (threadSnapshot.source === source || threadSnapshot.handoffSource === source) &&
     threadSnapshot.postId === postId &&
     threadSnapshot.sort === routeSort
       ? threadSnapshot
       : null;
+  if (threadSnapshot && !snapshot) {
+    // Retire permanently rather than allowing an old snapshot to reappear if props later
+    // return to their previous values (for example a genuine later unpin in another tab).
+    setThreadSnapshot(null);
+  }
   const activeSort = snapshot?.sort ?? sort;
   const rows = snapshot?.thread ?? comments;
   const total = countComments(rows);
@@ -203,17 +215,34 @@ export function CommentThread({
     pinInFlight.current = true;
     setPinning(true);
     const initialPath = window.location.pathname;
+    // The active rows can be a confirmed read of a new sort while server props still describe the
+    // previous sort. Remember both exact authorized sources before submitting the pin.
+    const prePinSource = commentThreadFingerprint(
+      postId,
+      activeSort,
+      interactive,
+      canComment,
+      canPin,
+      rows,
+    );
+    const compatible = (candidate: string) => candidate === source || candidate === prePinSource;
     try {
       const result = await pinComment(commentId, pinned, activeSort, pageSize);
       if (
         result.ok &&
         scope.current.postId === postId &&
-        scope.current.source === source &&
+        compatible(scope.current.source) &&
         window.location.pathname === initialPath &&
         currentRouteSort() === activeSort
       ) {
         if (result.thread) {
-          setThreadSnapshot({ source, postId, sort: activeSort, thread: result.thread });
+          setThreadSnapshot({
+            source,
+            handoffSource: prePinSource,
+            postId,
+            sort: activeSort,
+            thread: result.thread,
+          });
         } else {
           router.refresh();
         }

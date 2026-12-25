@@ -112,11 +112,18 @@ function fixture() {
     },
     { location, history },
   );
-  function render(comments = initial, id = postId) {
+  function render(
+    comments = initial,
+    id = postId,
+    serverSort: CommentSort = 'OLDEST',
+    canPin = false,
+  ) {
     cursor = 0;
     const tree = exports.CommentThread({
       postId: id,
       comments,
+      sort: serverSort,
+      canPin,
       canComment: true,
       sorts: ['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'],
     });
@@ -220,4 +227,59 @@ it('retains the genuine confirmed pin projection across an equivalent new RSC co
   ];
   expect(f.render(changed).ids).toEqual(['second', 'first']);
   expect(f.render(changed).pinned).not.toContain(true);
+});
+
+it('keeps a confirmed pin when a delayed NEWEST render contains exactly the pre-pin active rows; retires on acknowledgment', async () => {
+  const f = fixture();
+  f.render().click('comments.sortNewest');
+  await f.resolve(0, { ok: true, sort: 'NEWEST', thread: [second, first] });
+  expect(f.render().ids).toEqual(['second', 'first']);
+  await f.render().pin();
+  const oldNewest = [second, first].map((row) => ({ ...row, replies: [...(row.replies ?? [])] }));
+  expect(f.render(oldNewest, postId, 'NEWEST').ids).toEqual(['first', 'second']);
+  expect(f.render(oldNewest, postId, 'NEWEST').pinned).toEqual([true, false]);
+  const acknowledged = [
+    { ...first, pinned: true },
+    { ...second, pinned: false },
+  ];
+  expect(f.render(acknowledged, postId, 'NEWEST').pinned).toEqual([true, false]);
+  // The fresh server acknowledgment retires the local receipt. A later legitimate unpin
+  // is no longer confused with the earlier stale handoff.
+  expect(f.render(oldNewest, postId, 'NEWEST').ids).toEqual(['second', 'first']);
+  expect(f.render(oldNewest, postId, 'NEWEST').pinned).not.toContain(true);
+});
+
+it('accepts the pin receipt when the equivalent sorted server handoff arrives during the write', async () => {
+  const f = fixture();
+  f.render().click('comments.sortNewest');
+  await f.resolve(0, { ok: true, sort: 'NEWEST', thread: [second, first] });
+  let resolve!: (result: { ok: boolean; thread: CommentView[] }) => void;
+  f.pin.mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  const pin = f.render().pin();
+  expect(f.render([second, first], postId, 'NEWEST').ids).toEqual(['second', 'first']);
+  resolve({
+    ok: true,
+    thread: [
+      { ...first, pinned: true },
+      { ...second, pinned: false },
+    ],
+  });
+  await pin;
+  expect(f.render([second, first], postId, 'NEWEST').ids).toEqual(['first', 'second']);
+  expect(f.render([second, first], postId, 'NEWEST').pinned).toEqual([true, false]);
+});
+
+it('a changed permission or collapsed viewer-filtered row permanently supersedes a local pin receipt', async () => {
+  const f = fixture();
+  f.render(initial, postId, 'OLDEST', true).click('comments.sortNewest');
+  await f.resolve(0, { ok: true, sort: 'NEWEST', thread: [second, first] });
+  await f.render(initial, postId, 'OLDEST', true).pin();
+  const stale = [second, first];
+  expect(f.render(stale, postId, 'NEWEST', true).pinned).toEqual([true, false]);
+  expect(f.render(stale, postId, 'NEWEST', false).pinned).not.toContain(true);
+  expect(f.render(stale, postId, 'NEWEST', true).pinned).not.toContain(true);
 });

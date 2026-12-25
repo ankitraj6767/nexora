@@ -140,11 +140,53 @@ test('blocking hides both profiles and recommendations, and an unavailable block
   await expect(unblock).toBeVisible();
   await unblock.click();
   await expect(row.getByText(/Unblock\? They will be able to see/)).toBeVisible();
+  // The two confirmation targets must fit the actual card and viewport with no horizontal
+  // overflow or overlapping hit boxes. The normal pointer clicks below must remain usable.
+  const confirmFits = () =>
+    row.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const doc = element.ownerDocument.documentElement;
+      const buttons = Array.from(element.querySelectorAll('button'))
+        .filter((button) => button.getClientRects().length > 0)
+        .map((button) => button.getBoundingClientRect());
+      const inside = buttons.every(
+        (button) =>
+          button.left >= bounds.left - 1 &&
+          button.right <= bounds.right + 1 &&
+          button.top >= bounds.top - 1 &&
+          button.bottom <= bounds.bottom + 1 &&
+          button.left >= -1 &&
+          button.right <= doc.clientWidth + 1,
+      );
+      const [first, second] = buttons;
+      const disjoint =
+        !!first &&
+        !!second &&
+        (first.right <= second.left + 1 ||
+          second.right <= first.left + 1 ||
+          first.bottom <= second.top + 1 ||
+          second.bottom <= first.top + 1);
+      return {
+        count: buttons.length,
+        inside,
+        disjoint,
+        noHorizontalOverflow: doc.scrollWidth <= doc.clientWidth + 1,
+      };
+    });
+  await expect.poll(confirmFits).toEqual({
+    count: 2,
+    inside: true,
+    disjoint: true,
+    noHorizontalOverflow: true,
+  });
   await row.getByRole('button', { name: 'Keep blocked', exact: true }).click();
   expect(
     (await apiAs<Block[]>(ownerToken, 'GET', '/api/v1/graph/blocks')).map(({ userId }) => userId),
   ).toEqual([otherId]);
   await unblock.click();
+  await expect
+    .poll(confirmFits)
+    .toEqual({ count: 2, inside: true, disjoint: true, noHorizontalOverflow: true });
   await unblock.click();
   await expect.poll(() => apiAs<Block[]>(ownerToken, 'GET', '/api/v1/graph/blocks')).toEqual([]);
   await page.reload();

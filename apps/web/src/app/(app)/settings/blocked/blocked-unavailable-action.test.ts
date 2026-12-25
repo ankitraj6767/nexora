@@ -85,6 +85,7 @@ it('ordinary unavailable profile rows do not reveal or render their ordinary act
   expect(html).not.toContain('Ordinary contact action');
   expect(html).not.toContain('<a ');
   expect(html).not.toContain('<button');
+  expect(html).not.toContain('sm:flex-nowrap');
 });
 
 it('unavailable rows may render the explicit relationship-owned undo, never an ordinary action', () => {
@@ -109,6 +110,8 @@ it('the owner can unblock the exact own block record when its profile is omitted
   expect(html).toContain('Not available');
   expect(html).toContain(`data-fixture-target="${blockedId}"`);
   expect(html).toContain('>Unblock</button>');
+  expect(html).toContain('flex flex-wrap items-center gap-12 p-12 sm:flex-nowrap');
+  expect(html).toContain('w-full min-w-0 sm:w-auto sm:max-w-[60%] sm:shrink-0');
   expect(html).not.toContain('data-fixture-handle');
   expect(html).not.toContain('/u/');
 });
@@ -124,4 +127,6 @@ it('does not duplicate the undo control when a visible row has both action props
   expect(html.match(/>Unblock<\/button>/g)).toHaveLength(1);
   expect(html).toContain('data-fixture-handle="visible-fixture"');
   expect(html).toContain('href="/u/visible-fixture"');
+  expect(html).toContain('flex flex-wrap items-center gap-12 p-12 sm:flex-nowrap');
+  expect(html).toContain('w-full min-w-0 sm:w-auto sm:max-w-[60%] sm:shrink-0');
 });
