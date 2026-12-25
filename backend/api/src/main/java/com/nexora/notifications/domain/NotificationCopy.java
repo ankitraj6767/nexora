@@ -100,6 +100,9 @@ final class NotificationCopy {
             // The settings page, never the archive: the download link is minted there after a password check.
             case DATA_REQUEST_READY -> "/settings/account";
             case FRIEND_REQUEST, FOLLOW_REQUEST -> "/requests";
+            // An invite is actionable before membership grants access to a private community.
+            // Always open the recipient's own invitations inbox rather than a community detail route.
+            case COMMUNITY_INVITE -> "/communities/invites";
             case MESSAGE, MESSAGE_REQUEST_ACCEPTED ->
                     targetId != null && "CONVERSATION".equals(targetType) ? "/messages/" + targetId : "/messages";
             case EVENT_INVITE, EVENT_REMINDER -> targetId != null ? "/e/" + targetId : "/events";
