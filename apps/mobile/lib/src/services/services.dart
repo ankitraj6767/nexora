@@ -187,7 +187,12 @@ class Services {
       locale: () => (settings.locale ?? WidgetsBinding.instance.platformDispatcher.locale).toLanguageTag(),
       timers: analyticsTimers,
     );
-    final badges = BadgeCounts(messages: messages, notifications: notifications);
+    final badges = BadgeCounts(messages: messages, notifications: notifications,
+        identity: () => (
+          owner: session.status == AuthStatus.signedIn && session.isValidated ? session.profileCacheOwner : null,
+          session: api.sessionGeneration,
+        ),
+        scopeChanges: api.credentialEpochChanges);
     final translation = TranslationService(api);
     // Unregistered while the session can still authenticate the request.
     session.beforeSignOut = push.unregister;
@@ -200,6 +205,7 @@ class Services {
     ({String actor, int generation})? pushSession;
     session.addListener(() {
       push.retireIfScopeChanged();
+      badges.retireIfScopeChanged();
       final nextBadgeOwner = session.me?.userId;
       if (badgeOwner != null && nextBadgeOwner != null && badgeOwner != nextBadgeOwner) {
         // A direct replacement also retires the previous account's queue,

@@ -253,18 +253,25 @@ class MessageService {
       status: 409, code: 'CONVERSATION_OUTCOME_UNCONFIRMED',
       message: 'The conversation change could not be confirmed. Refresh before retrying.');
 
-  Future<int> unreadCount() async {
+  /// Null means the caller's exact unread conversation count is unavailable.
+  /// A transport or dependency error cannot represent a confirmed zero.
+  Future<int?> unreadCount() async {
+    final viewer = _viewerId?.call();
+    if (_viewerId != null && viewer == null) return null;
+    final session = _api.sessionGeneration;
     try {
-      final json = await _api.get('/api/v1/conversations/unread-count');
-      if (json is Map<String, dynamic>) {
-        return (json['conversations'] as num?)?.toInt() ??
-            (json['count'] as num?)?.toInt() ??
-            0;
+      var whole = false;
+      final json = await _api.readExactSession('/api/v1/conversations/unread-count',
+          onHeaders: (headers) => whole = _wholeConversationJson(headers));
+      if (!whole || json is! Map<String, dynamic> ||
+          session != _api.sessionGeneration || viewer != _viewerId?.call()) {
+        return null;
       }
+      final count = json['conversations'];
+      return count is int && count >= 0 && count <= 9007199254740991 ? count : null;
     } catch (_) {
-      // Non-fatal: a badge should not fail a screen.
+      return null;
     }
-    return 0;
   }
 
   // ----------------------------------------------------------------- search

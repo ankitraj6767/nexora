@@ -177,11 +177,40 @@ class NotificationService {
     return null;
   }
 
+  static ApiException _readUnconfirmed() => ApiException(
+      status: 409, code: 'NOTIFICATION_READ_UNCONFIRMED',
+      message: 'The notification read status could not be confirmed. Refresh to check it.');
+
+  bool _readScopeCurrent(String? viewer, int epoch) => _api.hasSession &&
+      epoch == _api.credentialEpoch && viewer == _viewerId?.call() &&
+      (_viewerId == null || viewer != null);
+
   Future<void> markRead(String id) async {
-    await _api.post('/api/v1/notifications/${Uri.encodeComponent(id)}/read');
+    final viewer = _viewerId?.call();
+    final epoch = _api.credentialEpoch;
+    if (!_readScopeCurrent(viewer, epoch)) throw _readUnconfirmed();
+    await _api.postExactSession('/api/v1/notifications/${Uri.encodeComponent(id)}/read',
+        expectedStatus: 204);
+    if (!_readScopeCurrent(viewer, epoch)) throw _readUnconfirmed();
   }
 
-  Future<void> markAllRead() async {
-    await _api.post('/api/v1/notifications/read-all');
+  Future<int> markAllRead() async {
+    final viewer = _viewerId?.call();
+    final epoch = _api.credentialEpoch;
+    if (!_readScopeCurrent(viewer, epoch)) throw _readUnconfirmed();
+    var whole = false;
+    final json = await _api.postExactSession('/api/v1/notifications/read-all',
+        expectedStatus: 200, onHeaders: (headers) {
+      final type = headers['content-type'];
+      whole = type != null && !type.contains(',') &&
+          type.split(';').first.trim().toLowerCase() == 'application/json' &&
+          !headers.containsKey('content-range');
+    });
+    if (!_readScopeCurrent(viewer, epoch) || !whole || json is! Map<String,dynamic>) {
+      throw _readUnconfirmed();
+    }
+    final marked = json['marked'];
+    if (marked is! int || marked < 0 || marked > 9007199254740991) throw _readUnconfirmed();
+    return marked;
   }
 }

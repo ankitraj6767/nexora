@@ -54,6 +54,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   int _loadGeneration = 0;
   String? _nextCursor;
   bool _loadingMore = false;
+  bool _markingAll = false;
+  final _markingRead = <String>{};
+  final _confirmedRead = <String>{};
 
   @override
   void initState() {
@@ -95,6 +98,9 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       _loading = true;
       _nextCursor = null;
       _loadingMore = false;
+      _markingAll = false;
+      _markingRead.clear();
+      _confirmedRead.clear();
     });
     if (viewer != null) _load();
   }
@@ -125,7 +131,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       // happened to finish last while this hydration was in flight.
       if (tab == 'ALL') services.notifications.remember(page, actors).ignore();
       setState(() {
-        _items = items;
+        _items = items.map(_confirmedReadItem).toList();
         _nextCursor = page.nextCursor;
         _actors = actors;
         _discussions = discussions;
@@ -139,7 +145,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         if (!current()) return;
         if (cached != null && cached.items.isNotEmpty) {
           setState(() {
-            _items = cached.items;
+            _items = cached.items.map(_confirmedReadItem).toList();
             _actors = cached.actors;
             _discussions = EventDiscussionLabels.empty;
             _offlineCopy = true;
@@ -173,7 +179,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
       if (!current()) return;
       setState(() {
         final known = _items.map((item) => item.id).toSet();
-        _items = [..._items, ...page.items.where((item) => known.add(item.id))];
+        _items = [..._items, ...page.items.where((item) => known.add(item.id)).map(_confirmedReadItem)];
         _actors = {..._actors, ...actors};
         _discussions = EventDiscussionLabels(
           titles: {..._discussions.titles, ...discussions.titles},
@@ -189,45 +195,58 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   }
 
   Future<void> _markAllRead() async {
-    if (!_ownsScope) return;
+    if (!_ownsScope || _markingAll) return;
     final session = _scopeSession;
     final viewer = _scopeViewer;
+    bool current() => mounted && _ownsScope && session == _scopeSession && viewer == _scopeViewer;
+    setState(() => _markingAll = true);
     try {
       final services = _services;
       await services.notifications.markAllRead();
-      if (!mounted || !_ownsScope || session != _scopeSession || viewer != _scopeViewer) return;
-      // Home's bell shows the same count; clear it now rather than on the next two-minute poll.
+      if (!current()) return;
+      // The exact mark-all receipt is the only authority to clear the old
+      // badge. Refresh now for arrivals after that request.
       services.badges.clearActivity();
+      services.badges.refresh().ignore();
       await _load();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (current()) setState(() => _markingAll = false);
+    }
+  }
+
+  AppNotification _confirmedReadItem(AppNotification item) =>
+      !item.read && _confirmedRead.contains(item.id)
+          ? AppNotification(id: item.id, category: item.category, actorId: item.actorId,
+              groupId: item.groupId, targetType: item.targetType, targetId: item.targetId,
+              read: true, createdAt: item.createdAt)
+          : item;
+
+  Future<void> _markReadConfirmed(AppNotification notification) async {
+    if (!_ownsScope || !_markingRead.add(notification.id)) return;
+    final session = _scopeSession;
+    final viewer = _scopeViewer;
+    bool current() => mounted && _ownsScope && session == _scopeSession && viewer == _scopeViewer;
+    try {
+      await _services.notifications.markRead(notification.id);
+      if (!current()) return;
+      setState(() {
+        _confirmedRead.add(notification.id);
+        _items = _items.map(_confirmedReadItem).toList();
+      });
+      _services.badges.refreshAfterActivityMutation().ignore();
+    } catch (_) {
+      // The item can still open; without an exact receipt it remains unread.
+    } finally {
+      if (current()) _markingRead.remove(notification.id);
     }
   }
 
   Future<void> _open(AppNotification notification) async {
     if (!_ownsScope) return;
     final services = _services;
-    // Marked read on open rather than on render: a notification the user scrolled past has not been
-    // dealt with, and clearing it would lose the only pointer to whatever it was about.
-    if (!notification.read) {
-      services.notifications.markRead(notification.id).ignore();
-      setState(() {
-        _items = _items
-            .map((item) => item.id == notification.id
-                ? AppNotification(
-                    id: item.id,
-                    category: item.category,
-                    actorId: item.actorId,
-                    groupId: item.groupId,
-                    targetType: item.targetType,
-                    targetId: item.targetId,
-                    read: true,
-                    createdAt: item.createdAt,
-                  )
-                : item)
-            .toList();
-      });
-    }
+    if (!notification.read) _markReadConfirmed(notification).ignore();
     services.analytics.record('notification_opened', properties: {
       'notificationId': notification.id,
       'category': notification.category,
@@ -315,7 +334,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         actions: [
           if (unread)
             TextButton(
-              onPressed: _markAllRead,
+              onPressed: _markingAll ? null : _markAllRead,
               child: Text(l10n.notificationsMarkAllRead),
             ),
         ],

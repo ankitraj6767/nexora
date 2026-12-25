@@ -1,35 +1,61 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'message_service.dart';
 import 'notification_service.dart';
 
-/// Unread counts for the two places that carry a badge: the Messages tab and Home's notification bell.
-///
-/// A listenable in the services container rather than state inside the shell, because the two badges now
-/// live on different widgets — the tab bar belongs to the shell, the bell belongs to the Home app bar — and
-/// both must show the same number. The shell still owns *when* to refresh (socket frames, a slow poll);
-/// anything that changes a count, like marking everything read, calls [refresh] so the other surface
-/// catches up without waiting for the poll.
+typedef _BadgeIdentity = ({String? owner, int session});
+
+/// Last confirmed unread counts for the current authenticated account only.
+/// An absent response never fabricates a zero; an old session never owns a badge.
 class BadgeCounts extends ChangeNotifier {
-  // Private fields, public parameter names — the same trade-off as NexoraApiClient and Outbox.
   // ignore_for_file: prefer_initializing_formals
-  BadgeCounts({required MessageService messages, required NotificationService notifications})
-      : _messages = messages,
-        _notifications = notifications;
+  BadgeCounts({
+    required MessageService messages,
+    required NotificationService notifications,
+    ({String? owner, int session}) Function()? identity,
+    Stream<void>? scopeChanges,
+  }) : _messages = messages,
+       _notifications = notifications,
+       _identity = identity,
+       _scope = identity?.call() {
+    _scopeChanges = scopeChanges?.listen((_) => retireIfScopeChanged());
+  }
 
   final MessageService _messages;
   final NotificationService _notifications;
+  final _BadgeIdentity Function()? _identity;
+  _BadgeIdentity? _scope;
+  StreamSubscription<void>? _scopeChanges;
+  bool _disposed = false;
 
   int _unreadMessages = 0;
   int _unreadActivity = 0;
   Future<void>? _inFlight;
   int _generation = 0;
 
-  int get unreadMessages => _unreadMessages;
-  int get unreadActivity => _unreadActivity;
+  bool get _ownsScope => !_disposed && (_identity == null ||
+      (_scope?.owner != null && _scope == _identity.call()));
 
-  /// Refreshes both counts. Concurrent callers in the same account share one poll.
+  int get unreadMessages => _ownsScope ? _unreadMessages : 0;
+  int get unreadActivity => _ownsScope ? _unreadActivity : 0;
+
+  /// Clears the old account even while replacement credentials have not yet
+  /// been resolved to a viewer. A routine credential refresh of the same
+  /// viewer/session does not invalidate an otherwise confirmed count.
+  void retireIfScopeChanged() {
+    if (_disposed || _identity == null) return;
+    final next = _identity.call();
+    if (next == _scope) return;
+    _scope = next;
+    reset();
+  }
+
+  /// Concurrent callers in one owner/session share one current poll.
   Future<void> refresh() {
+    retireIfScopeChanged();
+    if (!_ownsScope) return Future.value();
     final generation = _generation;
     return _inFlight ??= _load(generation).whenComplete(() {
       if (generation == _generation) _inFlight = null;
@@ -40,29 +66,53 @@ class BadgeCounts extends ChangeNotifier {
     final messageRead = _messages.unreadCount();
     final activity = await _notifications.unreadCount();
     final messages = await messageRead;
-    if (generation != _generation) return;
+    if (!_ownsScope || generation != _generation) return;
     final nextActivity = activity ?? _unreadActivity;
-    final changed = messages != _unreadMessages || nextActivity != _unreadActivity;
-    _unreadMessages = messages;
+    final nextMessages = messages ?? _unreadMessages;
+    final changed = nextMessages != _unreadMessages || nextActivity != _unreadActivity;
+    _unreadMessages = nextMessages;
     _unreadActivity = nextActivity;
     if (changed) notifyListeners();
   }
 
-  /// Zeroes the activity badge immediately after the person marks everything read, before the server's
-  /// count is re-fetched — the one optimistic update here, because it only ever hides a number the person
-  /// has just acted on.
+  /// The caller invokes this only after an exact mark-all receipt. An earlier
+  /// poll cannot resurrect the previous unread number. A new poll can reveal
+  /// notifications that arrived after the user's explicit action.
   void clearActivity() {
-    if (_unreadActivity == 0) return;
+    retireIfScopeChanged();
+    if (!_ownsScope) return;
+    ++_generation;
+    _inFlight = null;
+    final changed = _unreadActivity != 0;
     _unreadActivity = 0;
-    notifyListeners();
+    if (changed) notifyListeners();
   }
 
-  /// The next account must not inherit the last counts or an outstanding poll.
+  /// A confirmed item-read changes the source count, not necessarily to
+  /// zero. Discard a pre-action poll and get the current server count.
+  Future<void> refreshAfterActivityMutation() {
+    retireIfScopeChanged();
+    if (!_ownsScope) return Future.value();
+    ++_generation;
+    _inFlight = null;
+    return refresh();
+  }
+
+  /// The next account never inherits the previous counts or an outstanding poll.
   void reset() {
+    if (_disposed) return;
     _generation++;
     _inFlight = null;
     _unreadMessages = 0;
     _unreadActivity = 0;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    ++_generation;
+    _scopeChanges?.cancel();
+    super.dispose();
   }
 }

@@ -1,5 +1,6 @@
 import '../core/api_client.dart';
 import '../models/conversation.dart';
+import 'message_service.dart';
 
 /// The messaging inbox. `GET /conversations` returns a bare array; the conversation view and history
 /// live behind their own endpoints, which the thread screen consumes.
@@ -16,16 +17,6 @@ class ConversationService {
         .toList(growable: false);
   }
 
-  /// Conversations, not messages. Returns 0 on failure — a badge should not fail a screen.
-  Future<int> unreadCount() async {
-    try {
-      final json = await _api.get('/api/v1/conversations/unread-count');
-      if (json is Map<String, dynamic>) {
-        return (json['conversations'] as num?)?.toInt() ?? 0;
-      }
-    } catch (_) {
-      // Non-fatal.
-    }
-    return 0;
-  }
+  /// Conversations, not messages. Unknown never means zero.
+  Future<int?> unreadCount() => MessageService(_api).unreadCount();
 }
