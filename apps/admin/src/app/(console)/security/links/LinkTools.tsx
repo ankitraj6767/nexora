@@ -1,13 +1,20 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
 import { JUSTIFICATION_MIN, NOTE_MIN, REASON_MAX } from '@/lib/limits';
 import type { LinkCheckResult, LinkReputationEntry, LinkVerdict } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../../Confirm';
 import { NoteAction } from '../../NoteAction';
-import { addLinkEntry, checkLink, deleteLinkEntry, updateLinkEntry } from '../actions';
+import {
+  addLinkEntry,
+  checkLink,
+  deleteLinkEntry,
+  readLinkEntry,
+  updateLinkEntry,
+  type LinkActionResult,
+} from '../actions';
 
 const VERDICTS: { value: LinkVerdict; label: string; note: string }[] = [
   {
@@ -41,7 +48,7 @@ function toInstant(local: string): string {
     return '';
   }
   const date = new Date(local);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  return Number.isNaN(date.getTime()) ? local : date.toISOString();
 }
 
 /** "What would this link be judged as right now, and which entry decides it." Read-only. */
@@ -122,10 +129,64 @@ export function AddLinkEntry() {
   const [reason, setReason] = useState('');
   const [expires, setExpires] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
+  const [blocked, setBlocked] = useState(false);
+  const [review, setReview] = useState<LinkCheckResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const [reviewDomain, setReviewDomain] = useState('');
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const response = await checkLink(reviewDomain);
+      if (
+        !response.check?.host ||
+        !Array.isArray(response.check.candidates) ||
+        response.check.candidates[0] !== response.check.host
+      ) {
+        setResult({
+          error: response.error ?? 'The current domain could not be read. Try the read again.',
+        });
+        return;
+      }
+      setReview(response.check);
+      setResult({
+        error:
+          'The earlier write is not confirmed. Review the current reputation and retained draft before deciding.',
+      });
+      locked.current = false;
+      setBlocked(false);
+      router.refresh();
+    } catch {
+      setResult({ error: 'The current reputation could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-12 p-16">
       <Feedback result={result} />
+      {blocked ? (
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={busy}
+          onClick={() => void readCurrent()}
+        >
+          Read current reputation
+        </button>
+      ) : null}
+      {review ? (
+        <p role="status" className="text-xs text-text-muted">
+          Current reputation for <code>{review.host}</code>: {review.verdict}
+          {review.matched ? ` (by ${review.matched.domain})` : ''}. This is a read only, not
+          confirmation of the earlier write.
+        </p>
+      ) : null}
       <div className="grid gap-12 sm:grid-cols-2">
         <div>
           <label htmlFor={`${id}-domain`} className="nx-label">
@@ -202,16 +263,36 @@ export function AddLinkEntry() {
         title={`Mark ${domain.trim()} as ${verdict.toLowerCase()}?`}
         confirmLabel="Add"
         pendingLabel="Adding…"
-        disabled={!domain.trim() || reason.trim().length < NOTE_MIN}
+        disabled={blocked || busy || !domain.trim() || reason.trim().length < NOTE_MIN}
         onConfirm={async () => {
+          if (locked.current || inFlight.current) return;
+          inFlight.current = true;
+          setBusy(true);
+          setReview(null);
           setResult(null);
-          const outcome = await addLinkEntry(domain, verdict, reason, toInstant(expires));
+          setReviewDomain(domain);
+          let outcome: LinkActionResult;
+          try {
+            outcome = await addLinkEntry(domain, verdict, reason, toInstant(expires));
+          } catch {
+            outcome = {
+              check: true,
+              error:
+                'The entry action could not be confirmed. Read the current reputation before another decision.',
+            };
+          } finally {
+            inFlight.current = false;
+            setBusy(false);
+          }
           setResult(outcome);
-          if (outcome.success) {
+          if (outcome.success && outcome.entry) {
             setDomain('');
             setReason('');
             setExpires('');
             router.refresh();
+          } else if (outcome.check) {
+            locked.current = true;
+            setBlocked(true);
           }
         }}
       >
@@ -232,12 +313,82 @@ export function EditLinkEntry({ entry }: { entry: LinkReputationEntry }) {
   const [verdict, setVerdict] = useState<LinkVerdict>(entry.verdict);
   const [reason, setReason] = useState(entry.reason);
   const [expires, setExpires] = useState(toLocalInput(entry.expiresAt));
+  const [expiryEdited, setExpiryEdited] = useState(false);
   const [result, setResult] = useState<ActionResult | null>(null);
+  const [current, setCurrent] = useState(entry);
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const run = async (action: () => Promise<LinkActionResult>) => {
+    if (locked.current || inFlight.current)
+      return { error: 'Read the current entry before another decision.' };
+    inFlight.current = true;
+    setBusy(true);
+    let outcome: LinkActionResult;
+    try {
+      outcome = await action();
+    } catch {
+      outcome = {
+        check: true,
+        error:
+          'The entry action could not be confirmed. Read the current entry before another decision.',
+      };
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+    if (outcome.success || outcome.check) {
+      locked.current = true;
+      setBlocked(true);
+    }
+    if (outcome.entry) setCurrent(outcome.entry);
+    return outcome;
+  };
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const response = await readLinkEntry(current);
+      if (!response.entry) {
+        setResult({ error: response.error ?? 'The current entry could not be read.' });
+        return;
+      }
+      setCurrent(response.entry);
+      if (!expiryEdited) setExpires(toLocalInput(response.entry.expiresAt));
+      setResult({ success: 'Current entry read. Review the retained draft before deciding.' });
+      locked.current = false;
+      setBlocked(false);
+    } catch {
+      setResult({ error: 'The current entry could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+      router.refresh();
+    }
+  };
 
   return (
     <div className="grid gap-24 md:grid-cols-2">
       <div className="space-y-12">
         <Feedback result={result} />
+        <p className="text-xs text-text-muted">
+          Current: {current.verdict} · {current.reason}
+          {current.expiresAt
+            ? ` · expires ${new Date(current.expiresAt).toLocaleString()}`
+            : ' · no expiry'}
+        </p>
+        {blocked ? (
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            disabled={busy}
+            onClick={() => void readCurrent()}
+          >
+            Read current entry
+          </button>
+        ) : null}
         <div>
           <label htmlFor={`${id}-verdict`} className="nx-label">
             Verdict
@@ -264,7 +415,10 @@ export function EditLinkEntry({ entry }: { entry: LinkReputationEntry }) {
             type="datetime-local"
             className="nx-input"
             value={expires}
-            onChange={(event) => setExpires(event.target.value)}
+            onChange={(event) => {
+              setExpires(event.target.value);
+              setExpiryEdited(true);
+            }}
           />
         </div>
         <div>
@@ -286,10 +440,17 @@ export function EditLinkEntry({ entry }: { entry: LinkReputationEntry }) {
           title={`Save ${entry.domain}?`}
           confirmLabel="Save"
           pendingLabel="Saving…"
-          disabled={reason.trim().length < NOTE_MIN}
+          disabled={blocked || busy || reason.trim().length < NOTE_MIN}
           onConfirm={async () => {
             setResult(null);
-            const outcome = await updateLinkEntry(entry.id, verdict, reason, toInstant(expires));
+            const outcome = await run(() =>
+              updateLinkEntry(
+                current,
+                verdict,
+                reason,
+                expiryEdited ? toInstant(expires) : undefined,
+              ),
+            );
             setResult(outcome);
             if (outcome.success) {
               router.refresh();
@@ -297,9 +458,14 @@ export function EditLinkEntry({ entry }: { entry: LinkReputationEntry }) {
           }}
         >
           <p>
-            <code>{entry.domain}</code> goes from <strong>{entry.verdict}</strong> to{' '}
+            <code>{entry.domain}</code> goes from <strong>{current.verdict}</strong> to{' '}
             <strong>{verdict}</strong>
-            {expires ? `, until ${new Date(expires).toLocaleString()}` : ', with no expiry'}.
+            {!expiryEdited
+              ? ', retaining the current expiry'
+              : expires
+                ? `, until ${new Date(expires).toLocaleString()}`
+                : ', with no expiry'}
+            .
           </p>
         </ConfirmButton>
       </div>
@@ -319,7 +485,8 @@ export function EditLinkEntry({ entry }: { entry: LinkReputationEntry }) {
               allowed if none does.
             </p>
           }
-          run={(note) => deleteLinkEntry(entry.id, note)}
+          disabled={blocked || busy}
+          run={(note) => run(() => deleteLinkEntry(current, note))}
           onDone={() => router.refresh()}
         />
       </div>

@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import {
@@ -36,6 +35,7 @@ import {
   riskView,
   type RiskTarget,
 } from './risk-receipt';
+import { VERDICTS, checkView, entryView, exactChange, sameEntry } from './link-receipt';
 
 /**
  * Security review writes: signal triage, account risk, trust overrides and the link reputation list.
@@ -43,8 +43,6 @@ import {
  * Each maps to one route on `SecurityReviewController`; the permission named in a refusal is that route's.
  * Every write is audited by the server in its own transaction.
  */
-
-const VERDICTS: readonly LinkVerdict[] = ['BLOCKED', 'SUSPICIOUS', 'ALLOWED'];
 
 function noteProblem(note: string, min = NOTE_MIN): ActionResult | null {
   const length = note.trim().length;
@@ -304,111 +302,186 @@ export async function checkLink(url: string): Promise<ActionResult & { check?: L
     return { error: 'Enter a link or a domain.' };
   }
   try {
-    const check = await api<LinkCheckResult>(
-      `/api/v1/admin/security/link-reputation/check?url=${encodeURIComponent(trimmed)}`,
+    const check = checkView(
+      await api<unknown>(`${LINK_PATH}/check?url=${encodeURIComponent(trimmed)}`, LINK_READ),
     );
-    return { check };
+    return check ? { check } : { error: 'The current reputation could not be confirmed.' };
   } catch (error) {
     return describeFailure(error, 'security:blocklist:write');
   }
 }
 
+export type LinkActionResult = ActionResult & { entry?: LinkReputationEntry; check?: true };
+const LINK_PATH = '/api/v1/admin/security/link-reputation';
+const LINK_READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+function linkUnconfirmed(written: boolean): LinkActionResult {
+  return {
+    check: true,
+    error: written
+      ? 'The entry action could not be confirmed. Review the current entries before another decision.'
+      : 'The current entry or actor could not be confirmed. No change was attempted. Review the current entries.',
+  };
+}
+function linkFailure(error: unknown, written: boolean): LinkActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  )
+    return describeFailure(error, 'security:blocklist:write');
+  return linkUnconfirmed(written);
+}
+function validLinkDraft(
+  verdict: LinkVerdict,
+  reason: string,
+  expiresAt: string,
+): ActionResult | null {
+  if (!VERDICTS.includes(verdict)) return { error: 'Choose BLOCKED, SUSPICIOUS or ALLOWED.' };
+  if (typeof reason !== 'string') return { error: 'Write a valid reason.' };
+  const invalid = noteProblem(reason);
+  if (invalid) return invalid;
+  if (typeof expiresAt !== 'string' || (expiresAt && !Number.isFinite(Date.parse(expiresAt))))
+    return { error: 'That expiry is not a valid time.' };
+  return null;
+}
 export async function addLinkEntry(
   domain: string,
   verdict: LinkVerdict,
   reason: string,
   expiresAt: string,
-): Promise<ActionResult & { entry?: LinkReputationEntry }> {
-  const trimmed = domain.trim();
+): Promise<LinkActionResult> {
+  const trimmed = typeof domain === 'string' ? domain.trim() : '';
   if (trimmed === '' || trimmed.length > 2048) {
     return { error: 'Enter a domain.', fieldErrors: { domain: 'Enter a domain or a link.' } };
   }
-  if (!VERDICTS.includes(verdict)) {
-    return { error: 'Choose BLOCKED, SUSPICIOUS or ALLOWED.' };
-  }
-  const invalid = noteProblem(reason);
-  if (invalid) {
-    return invalid;
-  }
-  if (expiresAt && Number.isNaN(new Date(expiresAt).getTime())) {
-    return { error: 'That expiry is not a valid time.' };
-  }
-  let entry: LinkReputationEntry;
+  const invalid = validLinkDraft(verdict, reason, expiresAt);
+  if (invalid) return invalid;
+  let actor: string, canonical: string;
   try {
-    entry = await api<LinkReputationEntry>('/api/v1/admin/security/link-reputation', {
-      method: 'POST',
-      body: {
-        domain: trimmed,
-        verdict,
-        reason: reason.trim(),
-        ...(expiresAt ? { expiresAt: new Date(expiresAt).toISOString() } : {}),
-      },
-    });
+    const me = await api<ProfileView>('/api/v1/users/me', LINK_READ);
+    if (!isUuid(me?.userId)) return linkUnconfirmed(false);
+    actor = me.userId;
+    // This existing endpoint parses locally and consults the stored ledger; it does not fetch the URL.
+    const check = checkView(
+      await api<unknown>(`${LINK_PATH}/check?url=${encodeURIComponent(trimmed)}`, LINK_READ),
+    );
+    if (!check) return linkUnconfirmed(false);
+    canonical = check.host;
   } catch (error) {
-    return describeFailure(error, 'security:blocklist:write');
+    return linkFailure(error, false);
   }
-  revalidatePath('/security/links');
-  return { entry, success: `${entry.domain} is now ${entry.verdict}.` };
+  try {
+    const entry = entryView(
+      await api<unknown>(LINK_PATH, {
+        method: 'POST',
+        expectedStatus: 201,
+        body: {
+          domain: trimmed,
+          verdict,
+          reason: reason.trim(),
+          ...(expiresAt ? { expiresAt: new Date(expiresAt).toISOString() } : {}),
+        },
+      }),
+    );
+    if (
+      entry?.domain !== canonical ||
+      entry.createdBy !== actor ||
+      !exactChange(entry, verdict, reason.trim(), expiresAt)
+    )
+      return linkUnconfirmed(true);
+    return { entry, success: `${entry.domain} is now ${entry.verdict}.` };
+  } catch (error) {
+    return linkFailure(error, true);
+  }
+}
+
+export async function readLinkEntry(displayed: LinkReputationEntry): Promise<LinkActionResult> {
+  const target = entryView(displayed);
+  if (!target) return { error: 'That is not a valid entry.' };
+  try {
+    const entry = entryView(
+      await api<unknown>(`${LINK_PATH}/${encodeURIComponent(target.id)}`, LINK_READ),
+    );
+    if (entry?.id !== target.id || entry.domain !== target.domain) return linkUnconfirmed(false);
+    return { entry };
+  } catch (error) {
+    return linkFailure(error, false);
+  }
 }
 
 export async function updateLinkEntry(
-  entryId: string,
+  displayed: LinkReputationEntry,
   verdict: LinkVerdict,
   reason: string,
-  expiresAt: string,
-): Promise<ActionResult & { entry?: LinkReputationEntry }> {
-  if (!isUuid(entryId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  if (!VERDICTS.includes(verdict)) {
-    return { error: 'Choose BLOCKED, SUSPICIOUS or ALLOWED.' };
-  }
-  const invalid = noteProblem(reason);
-  if (invalid) {
-    return invalid;
-  }
-  if (expiresAt && Number.isNaN(new Date(expiresAt).getTime())) {
-    return { error: 'That expiry is not a valid time.' };
-  }
-  let entry: LinkReputationEntry;
+  expiresAt: string | undefined,
+): Promise<LinkActionResult> {
+  const target = entryView(displayed);
+  if (!target) return { error: 'That is not a valid entry.' };
+  const invalid = validLinkDraft(verdict, reason, expiresAt ?? '');
+  if (invalid) return invalid;
+  const path = `${LINK_PATH}/${encodeURIComponent(target.id)}`;
   try {
-    entry = await api<LinkReputationEntry>(
-      `/api/v1/admin/security/link-reputation/${encodeURIComponent(entryId)}`,
-      {
+    const current = entryView(await api<unknown>(path, LINK_READ));
+    if (!current || !sameEntry(current, target)) return linkUnconfirmed(false);
+  } catch (error) {
+    return linkFailure(error, false);
+  }
+  try {
+    const entry = entryView(
+      await api<unknown>(path, {
         method: 'PATCH',
+        expectedStatus: 200,
         body: {
           verdict,
           reason: reason.trim(),
-          ...(expiresAt ? { expiresAt: new Date(expiresAt).toISOString() } : { clearExpiry: true }),
+          ...(expiresAt === undefined
+            ? {}
+            : expiresAt
+              ? { expiresAt: new Date(expiresAt).toISOString() }
+              : { clearExpiry: true }),
         },
-      },
+      }),
     );
+    if (
+      entry?.id !== target.id ||
+      entry.domain !== target.domain ||
+      entry.createdBy !== target.createdBy ||
+      entry.createdAt !== target.createdAt ||
+      !exactChange(entry, verdict, reason.trim(), expiresAt ?? target.expiresAt ?? '') ||
+      (expiresAt === undefined && entry.expiresAt !== target.expiresAt)
+    )
+      return linkUnconfirmed(true);
+    return { entry, success: `${entry.domain} is now ${entry.verdict}.` };
   } catch (error) {
-    return describeFailure(error, 'security:blocklist:write');
+    return linkFailure(error, true);
   }
-  revalidatePath('/security/links');
-  return { entry, success: `${entry.domain} is now ${entry.verdict}.` };
 }
 
 export async function deleteLinkEntry(
-  entryId: string,
+  displayed: LinkReputationEntry,
   justification: string,
-): Promise<ActionResult> {
-  if (!isUuid(entryId)) {
-    return { error: 'That is not a valid id.' };
-  }
+): Promise<LinkActionResult> {
+  const target = entryView(displayed);
+  if (!target) return { error: 'That is not a valid entry.' };
+  if (typeof justification !== 'string') return { error: 'Write a valid justification.' };
   const invalid = noteProblem(justification, JUSTIFICATION_MIN);
-  if (invalid) {
-    return invalid;
+  if (invalid) return invalid;
+  const path = `${LINK_PATH}/${encodeURIComponent(target.id)}`;
+  try {
+    const current = entryView(await api<unknown>(path, LINK_READ));
+    if (!current || !sameEntry(current, target)) return linkUnconfirmed(false);
+  } catch (error) {
+    return linkFailure(error, false);
   }
   try {
-    await api<void>(`/api/v1/admin/security/link-reputation/${encodeURIComponent(entryId)}`, {
+    await api<void>(path, {
       method: 'DELETE',
+      expectedStatus: 204,
       justification: justification.trim(),
     });
+    return { success: 'Removed. Links to that domain are judged by the remaining entries.' };
   } catch (error) {
-    return describeFailure(error, 'security:blocklist:write');
+    return linkFailure(error, true);
   }
-  revalidatePath('/security/links');
-  return { success: 'Removed. Links to that domain are judged by the remaining entries.' };
 }
