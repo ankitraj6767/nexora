@@ -31,6 +31,7 @@ import java.util.UUID;
  * re-adding a former member clears the timestamp rather than inserting.
  */
 @Entity
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "messaging_participant")
 @IdClass(ParticipantEntity.Key.class)
 public class ParticipantEntity {
@@ -118,6 +119,10 @@ public class ParticipantEntity {
     public void rejoin(Instant now) {
         this.leftAt = null;
         this.joinedAt = now;
+        // A new membership starts as a member; any admin role must be granted again explicitly.
+        this.role = Role.MEMBER.name();
+        this.lastReadMessageId = null;
+        this.lastReadAt = null;
     }
 
     public void promote() {

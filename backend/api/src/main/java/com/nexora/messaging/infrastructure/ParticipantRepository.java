@@ -41,7 +41,7 @@ public interface ParticipantRepository
     @Query("""
             SELECT p FROM ParticipantEntity p
              WHERE p.conversationId = :conversationId AND p.leftAt IS NULL
-             ORDER BY p.joinedAt ASC
+             ORDER BY p.joinedAt ASC, p.userId ASC
             """)
     List<ParticipantEntity> findActiveMembers(@Param("conversationId") UUID conversationId);
 

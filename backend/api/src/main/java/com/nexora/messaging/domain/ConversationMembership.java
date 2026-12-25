@@ -104,6 +104,24 @@ public class ConversationMembership {
         return resolved;
     }
 
+    /** Roster/lifecycle writers lock first, then recheck active membership in the same transaction. */
+    @Transactional
+    public Resolved requireWithConversationForUpdate(NexoraPrincipal actor, UUID conversationId) {
+        if (actor == null || actor.isAnonymous() || conversationId == null
+                || conversations.lockMemberConversation(conversationId, actor.userId()).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.CONVERSATION_NOT_FOUND);
+        }
+        return requireWithConversation(actor, conversationId);
+    }
+
+    @Transactional
+    public Resolved requireGroupAdminForUpdate(NexoraPrincipal actor, UUID conversationId) {
+        Resolved resolved = requireWithConversationForUpdate(actor, conversationId);
+        if (!resolved.conversation().isGroup()) throw new NexoraException(ErrorCode.UNPROCESSABLE);
+        if (!resolved.participant().isAdmin()) throw new NexoraException(ErrorCode.FORBIDDEN);
+        return resolved;
+    }
+
     public record Resolved(ConversationEntity conversation, ParticipantEntity participant) {
     }
 }

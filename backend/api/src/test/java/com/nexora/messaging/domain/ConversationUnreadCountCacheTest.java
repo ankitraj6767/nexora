@@ -111,7 +111,7 @@ class ConversationUnreadCountCacheTest {
     void leaveEvicts() {
         cached(me, 1);
         ParticipantEntity self = ParticipantEntity.member(group.getId(), me, NOW.minusSeconds(3600));
-        when(membership.requireWithConversation(any(), eq(group.getId())))
+        when(membership.requireWithConversationForUpdate(any(), eq(group.getId())))
                 .thenReturn(new ConversationMembership.Resolved(group, self));
         when(participants.findActiveMembers(group.getId()))
                 .thenReturn(List.of(ParticipantEntity.admin(group.getId(), other, NOW.minusSeconds(7200))));
@@ -123,7 +123,7 @@ class ConversationUnreadCountCacheTest {
         CachePort broken = Mockito.mock(CachePort.class);
         doThrow(new CachePort.CacheEvictionFailedException("down", null)).when(broken).evictAll(any(), any());
         ParticipantEntity again = ParticipantEntity.member(group.getId(), me, NOW.minusSeconds(3600));
-        when(membership.requireWithConversation(any(), eq(group.getId())))
+        when(membership.requireWithConversationForUpdate(any(), eq(group.getId())))
                 .thenReturn(new ConversationMembership.Resolved(group, again));
         assertThatThrownBy(() -> conversations(broken).leave(principal(me), group.getId()))
                 .isInstanceOf(CachePort.CacheEvictionFailedException.class);

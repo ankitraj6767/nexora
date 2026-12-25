@@ -278,19 +278,23 @@ public class ConversationService {
     /** Adds people to an existing group. Admin only, same filtering rules as creation. */
     @Transactional
     public GroupCreated addMembers(NexoraPrincipal actor, UUID conversationId, List<UUID> memberIds) {
-        ConversationMembership.Resolved resolved = membership.requireGroupAdmin(actor, conversationId);
+        ConversationMembership.Resolved resolved = membership.requireGroupAdminForUpdate(actor, conversationId);
         Instant now = clock.instant();
 
-        long current = participants.countActiveMembers(conversationId);
         Set<UUID> requested = new LinkedHashSet<>(memberIds == null ? List.of() : memberIds);
         requested.remove(actor.userId());
-
-        if (current + requested.size() > MAX_GROUP_MEMBERS) {
+        if (requested.size() > MAX_GROUP_MEMBERS) {
+            throw NexoraException.validation("memberIds", "TOO_MANY",
+                    "A group can have up to %d people.".formatted(MAX_GROUP_MEMBERS));
+        }
+        var active = participants.findActiveMembers(conversationId);
+        active.forEach(member -> requested.remove(member.getUserId()));
+        Addable addable = partitionAddable(actor, requested);
+        if (active.size() + addable.allowed().size() > MAX_GROUP_MEMBERS) {
             throw NexoraException.validation("memberIds", "TOO_MANY",
                     "A group can have up to %d people.".formatted(MAX_GROUP_MEMBERS));
         }
 
-        Addable addable = partitionAddable(actor, requested);
         int added = 0;
         for (UUID memberId : addable.allowed()) {
             Optional<ParticipantEntity> previous =
@@ -312,8 +316,8 @@ public class ConversationService {
         }
 
         if (added > 0) {
-            messages.save(MessageEntity.system(Uuid7.generate(), conversationId, actor.userId(),
-                    systemText(actor.userId(), added, "added"), now));
+            appendGroupSystemMessage(resolved.conversation(), actor.userId(),
+                    systemText(actor.userId(), added, "added"), now);
             evictUnread(conversationId, false);
         }
 
@@ -331,7 +335,7 @@ public class ConversationService {
      */
     @Transactional
     public void removeMember(NexoraPrincipal actor, UUID conversationId, UUID memberId) {
-        membership.requireGroupAdmin(actor, conversationId);
+        ConversationMembership.Resolved resolved = membership.requireGroupAdminForUpdate(actor, conversationId);
         if (memberId.equals(actor.userId())) {
             // Leaving is the other endpoint. Removing yourself as an admin has different consequences for
             // succession, so it is not silently aliased.
@@ -347,8 +351,7 @@ public class ConversationService {
         Instant now = clock.instant();
         target.leave(now);
         participants.save(target);
-        messages.save(MessageEntity.system(Uuid7.generate(), conversationId, actor.userId(),
-                systemText(memberId, 1, "removed"), now));
+        appendGroupSystemMessage(resolved.conversation(), actor.userId(), systemText(memberId, 1, "removed"), now);
         // The removed member can no longer open this conversation, so their badge must stop counting it.
         evictUnread(conversationId, true, memberId);
 
@@ -360,7 +363,7 @@ public class ConversationService {
     /** Promotes a member to admin. Admin only. */
     @Transactional
     public void promote(NexoraPrincipal actor, UUID conversationId, UUID memberId) {
-        membership.requireGroupAdmin(actor, conversationId);
+        membership.requireGroupAdminForUpdate(actor, conversationId);
         ParticipantEntity target = participants.findActive(conversationId, memberId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         target.promote();
@@ -371,7 +374,7 @@ public class ConversationService {
     /** Renames a group. Admin only. */
     @Transactional
     public ConversationView rename(NexoraPrincipal actor, UUID conversationId, String title) {
-        ConversationMembership.Resolved resolved = membership.requireGroupAdmin(actor, conversationId);
+        ConversationMembership.Resolved resolved = membership.requireGroupAdminForUpdate(actor, conversationId);
         String cleanTitle = title == null ? "" : title.trim();
         if (cleanTitle.isBlank() || cleanTitle.length() > 120) {
             throw NexoraException.validation("title", "INVALID",
@@ -380,8 +383,7 @@ public class ConversationService {
         resolved.conversation().rename(cleanTitle);
         conversations.save(resolved.conversation());
         Instant now = clock.instant();
-        messages.save(MessageEntity.system(Uuid7.generate(), conversationId, actor.userId(),
-                "renamed the group", now));
+        appendGroupSystemMessage(resolved.conversation(), actor.userId(), "renamed the group", now);
         evictUnread(conversationId, false);
         return projectOne(actor, resolved.conversation());
     }
@@ -400,7 +402,7 @@ public class ConversationService {
     @Transactional
     public void leave(NexoraPrincipal actor, UUID conversationId) {
         ConversationMembership.Resolved resolved =
-                membership.requireWithConversation(actor, conversationId);
+                membership.requireWithConversationForUpdate(actor, conversationId);
         Instant now = clock.instant();
 
         ParticipantEntity self = resolved.participant();
@@ -409,8 +411,7 @@ public class ConversationService {
         participants.save(self);
 
         if (resolved.conversation().isGroup()) {
-            messages.save(MessageEntity.system(Uuid7.generate(), conversationId, actor.userId(),
-                    "left the group", now));
+            appendGroupSystemMessage(resolved.conversation(), actor.userId(), "left the group", now);
 
             if (wasAdmin && participants.findAdmins(conversationId).isEmpty()) {
                 participants.findActiveMembers(conversationId).stream()
@@ -429,6 +430,14 @@ public class ConversationService {
         // The leaver's badge must stop counting it; a group's remaining members got a system message.
         evictUnread(conversationId, true, actor.userId());
         log.info("{} left conversation {}", actor.userId(), conversationId);
+    }
+
+    /** A system line is a real history entry, so maintain the same denormalized receipt as a normal send. */
+    private void appendGroupSystemMessage(ConversationEntity conversation, UUID actorId, String text, Instant now) {
+        UUID messageId = Uuid7.generate();
+        messages.save(MessageEntity.system(messageId, conversation.getId(), actorId, text, now));
+        conversation.recordMessage(messageId, now);
+        conversations.save(conversation);
     }
 
     // ------------------------------------------------------------------ read

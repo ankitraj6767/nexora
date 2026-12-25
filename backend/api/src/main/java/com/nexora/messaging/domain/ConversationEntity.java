@@ -29,6 +29,7 @@ import java.util.UUID;
  * without a rollback having occurred.
  */
 @Entity
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "messaging_conversation")
 public class ConversationEntity {
 
@@ -123,10 +124,17 @@ public class ConversationEntity {
      */
     public void recordMessage(UUID messageId, Instant sentAt) {
         this.messageCount = this.messageCount + 1;
-        if (this.lastMessageAt == null || sentAt.isAfter(this.lastMessageAt)) {
+        if (this.lastMessageAt == null || sentAt.isAfter(this.lastMessageAt)
+                || (sentAt.equals(this.lastMessageAt) && laterId(messageId, this.lastMessageId))) {
             this.lastMessageAt = sentAt;
             this.lastMessageId = messageId;
         }
+    }
+
+    private static boolean laterId(UUID candidate, UUID existing) {
+        if (existing == null) return true;
+        int high = Long.compareUnsigned(candidate.getMostSignificantBits(),existing.getMostSignificantBits());
+        return high > 0 || (high == 0 && Long.compareUnsigned(candidate.getLeastSignificantBits(),existing.getLeastSignificantBits()) > 0);
     }
 
     /**

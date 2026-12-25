@@ -24,6 +24,17 @@ public interface ConversationRepository extends JpaRepository<ConversationEntity
     @Query("SELECT c FROM ConversationEntity c WHERE c.directKey = :directKey")
     Optional<ConversationEntity> findByDirectKey(@Param("directKey") String directKey);
 
+    /** Serialize changes to an active member's conversation roster and group state. */
+    @Query(value = """
+            SELECT c.id FROM messaging_conversation c
+             WHERE c.id=:id AND EXISTS (
+                 SELECT 1 FROM messaging_participant p
+                  WHERE p.conversation_id=c.id AND p.user_id=:userId AND p.left_at IS NULL
+             )
+             FOR UPDATE
+            """, nativeQuery = true)
+    List<UUID> lockMemberConversation(@Param("id") UUID id, @Param("userId") UUID userId);
+
     @Query("SELECT c FROM ConversationEntity c WHERE c.id IN :ids")
     List<ConversationEntity> findAllByIdIn(@Param("ids") Collection<UUID> ids);
 }
