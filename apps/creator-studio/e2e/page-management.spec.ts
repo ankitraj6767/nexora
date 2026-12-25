@@ -50,7 +50,9 @@ test('creates an own private draft, edits, explicitly publishes and withdraws it
   const evidence = page.getByLabel('Supporting evidence');
   await evidence.fill(Array.from({ length: 11 }, (_, i) => `reference ${i}`).join('\n'));
   await page.getByRole('button', { name: 'Request verification' }).click();
-  await expect(page.getByRole('alert')).toContainText('No request was sent');
+  await expect(page.getByRole('alert').filter({ hasText: 'No request was sent' })).toContainText(
+    'No request was sent',
+  );
   const empty = await call(`/api/v1/pages/${id}/verification`, { token: creator.accessToken });
   expect(empty.status).toBe(200);
   expect(empty.json).toEqual([]);
