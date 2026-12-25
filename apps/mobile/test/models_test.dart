@@ -538,6 +538,8 @@ void main() {
       final status = AccountStatus.fromJson({
         'inGoodStanding': false,
         'activeStrikes': 1,
+        'activeStrikeWeight': 1,
+        'notices': <Object>[],
         'restrictions': [
           {'capability': 'COMMENT_CREATE'},
         ],
@@ -546,8 +548,8 @@ void main() {
       expect(status.restricts('POST_CREATE'), isFalse);
     });
 
-    test('defaults to good standing when the server says nothing', () {
-      expect(AccountStatus.fromJson(const {}).inGoodStanding, isTrue);
+    test('absence is unavailable, not good standing', () {
+      expect(() => AccountStatus.fromJson(const {}), throwsFormatException);
     });
   });
 }

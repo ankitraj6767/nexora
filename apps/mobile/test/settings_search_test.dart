@@ -13,11 +13,11 @@ const clear=Key('settings-hub-clear-search');
 const status='/api/v1/account-status';
 
 Map<String,Object?> limited(String reason)=> {
-  'inGoodStanding':false,'activeStrikes':1,'restrictions':<Object>[],
-  'notices':[{'decisionId':'00000000-0000-4000-8000-000000000701',
+  'inGoodStanding':false,'activeStrikes':1,'activeStrikeWeight':1,'restrictions':<Object>[],
+  'notices':[{'decisionId':'00000000-0000-4000-8000-000000000701','enforcementId':'00000000-0000-4000-8000-000000000702','action':'WARN',
     'appealable':true,'reason':reason,'policyRule':'SYNTHETIC','createdAt':'2026-12-01T00:00:00Z'}],
 };
-Map<String,Object?> good()=> {'inGoodStanding':true,'activeStrikes':0,'restrictions':<Object>[],'notices':<Object>[]};
+Map<String,Object?> good()=> {'inGoodStanding':true,'activeStrikes':0,'activeStrikeWeight':0,'restrictions':<Object>[],'notices':<Object>[]};
 
 void main(){
   testWidgets('local settings search matches visible titles and descriptions and keeps navigation', (tester) async {

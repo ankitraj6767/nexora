@@ -23,7 +23,7 @@ void main() {
     final h = TestHarness();
     h.backend
       ..on('GET', '/api/v1/feed', (_) => {'items': <Object>[], 'nextCursor': null})
-      ..on('GET', '/api/v1/account-status', (_) => {'inGoodStanding': true, 'activeStrikes': 0})
+      ..on('GET', '/api/v1/account-status', (_) => {'inGoodStanding': true, 'activeStrikes': 0, 'activeStrikeWeight':0, 'restrictions':<Object>[], 'notices':<Object>[]})
       ..on('GET', '/api/v1/appeals', (_) => <Object>[])
       ..on('GET', '/api/v1/conversations', (_) => <Object>[])
       ..on('GET', '/api/v1/conversations/c1', (_) => {'id': 'c1', 'type': 'DIRECT', 'participants': <Object>[]})

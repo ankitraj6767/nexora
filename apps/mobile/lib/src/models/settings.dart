@@ -432,20 +432,81 @@ class AccountStatus {
   bool restricts(String capability) =>
       restrictions.any((restriction) => restriction.capability == capability);
 
-  factory AccountStatus.fromJson(Map<String, dynamic> json) => AccountStatus(
-        inGoodStanding: json['inGoodStanding'] as bool? ?? true,
-        activeStrikes: (json['activeStrikes'] as num?)?.toInt() ?? 0,
-        activeStrikeWeight: (json['activeStrikeWeight'] as num?)?.toDouble() ?? 0,
-        nextStrikeExpiry: _date(json['nextStrikeExpiry']),
-        notices: (json['notices'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(EnforcementNotice.fromJson)
-            .toList(growable: false),
-        restrictions: (json['restrictions'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(CapabilityRestriction.fromJson)
-            .toList(growable: false),
-      );
+  static final _standingUuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
+  static final _standingUtc = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+
+  static bool _validId(Object? value) =>
+      value is String && value.length == 36 && _standingUuid.hasMatch(value);
+
+  static DateTime? _instant(Object? raw) {
+    if (raw == null) return null;
+    if (raw is! String || _standingUtc.firstMatch(raw)?.end != raw.length) {
+      throw const FormatException('Unconfirmed standing timestamp.');
+    }
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null || !parsed.isUtc ||
+        parsed.toIso8601String().substring(0,19) != raw.substring(0,19)) {
+      throw const FormatException('Unconfirmed standing timestamp.');
+    }
+    return parsed;
+  }
+
+  /// An absent or malformed standing receipt is unavailable, never good standing.
+  factory AccountStatus.fromJson(Map<String, dynamic> json) {
+    final good = json['inGoodStanding'];
+    final strikes = json['activeStrikes'];
+    final weight = json['activeStrikeWeight'];
+    final rawNotices = json['notices'];
+    final rawRestrictions = json['restrictions'];
+    if (good is! bool || strikes is! int || strikes < 0 ||
+        weight is! num || !weight.isFinite || weight < 0 ||
+        rawNotices is! List || rawNotices.length > 20 || rawRestrictions is! List ||
+        good != (rawNotices.isEmpty && rawRestrictions.isEmpty)) {
+      throw const FormatException('Unconfirmed account standing.');
+    }
+    final notices = <EnforcementNotice>[];
+    final ids = <String>{};
+    for (final row in rawNotices) {
+      if (row is! Map<String, dynamic>) throw const FormatException('Invalid enforcement notice.');
+      final id = row['enforcementId'];
+      final action = row['action'];
+      final reason = row['reason'];
+      final rule = row['policyRule'];
+      final appealable = row['appealable'];
+      final decision = row['decisionId'];
+      final created = _instant(row['createdAt']);
+      if (!_validId(id) || !ids.add(id as String) ||
+          action is! String || action.isEmpty ||
+          reason is! String || reason.isEmpty ||
+          (rule != null && rule is! String) ||
+          appealable is! bool ||
+          (decision != null && !_validId(decision)) ||
+          (appealable && decision == null) || created == null) {
+        throw const FormatException('Invalid enforcement notice.');
+      }
+      notices.add(EnforcementNotice(
+        enforcementId: id, action: action, reason: reason,
+        policyRule: rule as String?, appealable: appealable, decisionId: decision as String?,
+        createdAt: created, expiresAt: _instant(row['expiresAt']),
+      ));
+    }
+    final restrictions = <CapabilityRestriction>[];
+    for (final row in rawRestrictions) {
+      if (row is! Map<String, dynamic> || row['capability'] is! String ||
+          (row['capability'] as String).isEmpty) {
+        throw const FormatException('Invalid capability restriction.');
+      }
+      restrictions.add(CapabilityRestriction(
+        capability: row['capability'] as String,
+        expiresAt: _instant(row['expiresAt']),
+      ));
+    }
+    return AccountStatus(
+      inGoodStanding: good, activeStrikes: strikes, activeStrikeWeight: weight.toDouble(),
+      nextStrikeExpiry: _instant(json['nextStrikeExpiry']),
+      notices: List.unmodifiable(notices), restrictions: List.unmodifiable(restrictions),
+    );
+  }
 }
 
 /// A data export or deletion request — the API's `RequestResponse` on `GET /users/me/data-requests`.

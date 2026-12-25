@@ -13,12 +13,14 @@ import 'support/harness.dart';
 Map<String, Object?> limitedStatus() => {
       'inGoodStanding': false,
       'activeStrikes': 1,
+      'activeStrikeWeight': 1,
       'restrictions': [
         {'capability': 'POST_CREATE', 'expiresAt': '2026-12-01T00:00:00Z'},
       ],
       'notices': [
         {
           'decisionId': '019b9b68-71b1-7a3b-8dd1-40d3a9c41001',
+          'enforcementId':'019b9b68-71b1-7a3b-8dd1-40d3a9c41003', 'action':'WARN',
           'appealable': true,
           'reason': 'Spam in comments',
           'policyRule': 'SPAM.1',
@@ -44,7 +46,7 @@ void main() {
             'createdAt': '2026-09-02T00:00:00Z',
             'slaDeadline': '2026-09-09T00:00:00Z',
           });
-          return {'appealId': '019b9b68-71b1-7a3b-8dd1-40d3a9c41002', 'slaDeadline': '2026-09-09T00:00:00Z'};
+          return FakeBackend.json({'appealId': '019b9b68-71b1-7a3b-8dd1-40d3a9c41002', 'slaDeadline': '2026-09-09T00:00:00Z'},201);
         });
       await harness.boot();
       final l10n = await english();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -33,6 +35,9 @@ class _StandingScreenState extends State<StandingScreen> {
   OwnAppealHistory? _appeals;
   _StandingScope? _loadedScope;
   _StandingScope? _errorScope;
+  _StandingScope? _observedScope;
+  late final Services _services;
+  StreamSubscription<void>? _credentials;
   int _loadGeneration = 0;
   bool _appealsLoading = false;
   Object? _error;
@@ -41,12 +46,37 @@ class _StandingScreenState extends State<StandingScreen> {
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _services.session.addListener(_retireScope);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _retireScope());
     _load();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_retireScope);
+    _credentials?.cancel();
+    super.dispose();
+  }
+
+  void _retireScope() {
+    if (!mounted || _observedScope == _scope()) return;
+    _observedScope = _scope();
+    _loadGeneration++;
+    setState(() {
+      _status = null;
+      _appeals = null;
+      _loadedScope = null;
+      _error = null;
+      _errorScope = null;
+      _appealsLoading = false;
+      _loading = false;
+    });
+  }
+
   _StandingScope? _scope() {
-    final services = NexoraScope.of(context);
-    final actor = services.session.me?.userId;
+    final services = _services;
+    final actor = services.session.profileCacheOwner;
     if (actor == null ||
         !services.session.isValidated ||
         services.session.status != AuthStatus.signedIn ||
@@ -58,6 +88,7 @@ class _StandingScreenState extends State<StandingScreen> {
 
   Future<void> _load() async {
     final scope = _scope();
+    _observedScope = scope;
     final generation = ++_loadGeneration;
     setState(() {
       _loading = scope != null;
@@ -115,12 +146,19 @@ class _StandingScreenState extends State<StandingScreen> {
   }
 
   Future<void> _appeal(EnforcementNotice notice) async {
+    final scope = _scope();
+    if (scope == null || scope != _loadedScope || notice.decisionId == null) return;
     final filed = await showModalBottomSheet<FiledAppeal>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => AppealForm(decisionId: notice.decisionId!),
+      builder: (context) => AppealForm(
+        decisionId: notice.decisionId!,
+        expectedOwner: scope.actor,
+        expectedEpoch: scope.epoch,
+        expectedSession: scope.services.api.sessionGeneration,
+      ),
     );
-    if (filed == null || !mounted) return;
+    if (filed == null || !mounted || _scope() != scope || _loadedScope != scope) return;
     final l10n = L10n.of(context);
     showMessage(
       context,
@@ -357,9 +395,13 @@ class _AppealTile extends StatelessWidget {
 /// Pops with the [FiledAppeal] on success. On failure the text stays in the field, because an appeal is
 /// often the most carefully written thing a person sends us.
 class AppealForm extends StatefulWidget {
-  const AppealForm({super.key, required this.decisionId});
+  const AppealForm({super.key, required this.decisionId, required this.expectedOwner,
+    required this.expectedEpoch, required this.expectedSession});
 
   final String decisionId;
+  final String expectedOwner;
+  final int expectedEpoch;
+  final int expectedSession;
 
   @override
   State<AppealForm> createState() => _AppealFormState();
@@ -370,27 +412,55 @@ class _AppealFormState extends State<AppealForm> {
   String? _reason;
   bool _sending = false;
   String? _error;
+  late final Services _services;
+  StreamSubscription<void>? _credentials;
+
+  bool get _current => _services.session.profileCacheOwner == widget.expectedOwner &&
+      _services.session.isValidated && _services.session.status == AuthStatus.signedIn &&
+      _services.api.hasSession && _services.api.credentialEpoch == widget.expectedEpoch &&
+      _services.api.sessionGeneration == widget.expectedSession;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _services.session.addListener(_retire);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _retire());
+  }
+
+  void _retire() {
+    if (!mounted || _current) return;
+    _statement.clear();
+    setState(() {
+      _reason = null;
+      _sending = false;
+      _error = null;
+    });
+  }
 
   @override
   void dispose() {
+    _services.session.removeListener(_retire);
+    _credentials?.cancel();
     _statement.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (!_current || _sending) return;
     setState(() {
       _sending = true;
       _error = null;
     });
     try {
-      final filed = await NexoraScope.of(context).moderation.appeal(
+      final filed = await _services.moderation.appeal(
             decisionId: widget.decisionId,
             statement: _statement.text,
             structuredReason: _reason,
           );
-      if (mounted) Navigator.of(context).pop(filed);
+      if (mounted && _current) Navigator.of(context).pop(filed);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       setState(() {
         _sending = false;
         _error = describeError(error);
@@ -429,12 +499,12 @@ class _AppealFormState extends State<AppealForm> {
                 for (final reason in appealReasons)
                   DropdownMenuItem(value: reason, child: Text(appealReasonLabel(l10n, reason))),
               ],
-              onChanged: _sending ? null : (value) => setState(() => _reason = value),
+              onChanged: _sending || !_current ? null : (value) => setState(() => _reason = value),
             ),
             const SizedBox(height: Space.x12),
             TextField(
               controller: _statement,
-              enabled: !_sending,
+              enabled: !_sending && _current,
               minLines: 3,
               maxLines: 8,
               maxLength: 2000,
@@ -451,7 +521,7 @@ class _AppealFormState extends State<AppealForm> {
                 child: Text(_error!, style: TextStyle(color: colors.danger)),
               ),
             FilledButton(
-              onPressed: _sending ? null : _submit,
+              onPressed: _sending || !_current ? null : _submit,
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
               child: _sending
                   ? const SizedBox(

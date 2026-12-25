@@ -563,8 +563,17 @@ class AccountService {
 
   /// The account's standing, strikes and live restrictions.
   Future<AccountStatus> status() async {
-    final json = await _api.get('/api/v1/account-status');
-    return AccountStatus.fromJson(json as Map<String, dynamic>);
+    var complete = false;
+    final json = await _api.readExactSession('/api/v1/account-status', onHeaders: (headers) {
+      final type = headers['content-type'];
+      complete = type != null && !type.contains(',') &&
+          type.split(';').first.trim().toLowerCase() == 'application/json' &&
+          !headers.containsKey('content-range');
+    });
+    if (!complete || json is! Map<String, dynamic>) {
+      throw const FormatException('Account standing unavailable.');
+    }
+    return AccountStatus.fromJson(json);
   }
 
   /// Data export and deletion requests.
@@ -885,14 +894,30 @@ class ModerationService {
     String? structuredReason,
   }) async {
     final trimmed = statement?.trim();
-    final json = await _api.post('/api/v1/appeals', body: {
-      'decisionId': decisionId,
-      if (trimmed != null && trimmed.isNotEmpty)
-        'statement': trimmed.length > 2000 ? trimmed.substring(0, 2000) : trimmed,
-      'structuredReason': ?structuredReason,
-    });
-    return FiledAppeal.fromJson(json as Map<String, dynamic>);
+    if (!_appealUuid.hasMatch(decisionId)) throw _appealUnconfirmed();
+    var complete = false;
+    final json = await _api.postExactSession('/api/v1/appeals', expectedStatus: 201,
+      onHeaders: (headers) => complete = _appealJson(headers),
+      body: {
+        'decisionId': decisionId,
+        if (trimmed != null && trimmed.isNotEmpty)
+          'statement': trimmed.length > 2000 ? trimmed.substring(0, 2000) : trimmed,
+        'structuredReason': ?structuredReason,
+      },
+    );
+    if (!complete || json is! Map<String, dynamic>) throw _appealUnconfirmed();
+    final id = json['appealId'];
+    final deadline = _appealInstant(json['slaDeadline']);
+    if (id is! String || id.length != 36 || !_appealUuid.hasMatch(id) || deadline == null) {
+      throw _appealUnconfirmed();
+    }
+    return FiledAppeal(appealId: id, slaDeadline: deadline);
   }
+
+  static ApiException _appealUnconfirmed() => ApiException(
+    status: 409, code: 'APPEAL_OUTCOME_UNCONFIRMED',
+    message: 'The appeal receipt could not be confirmed. Check your appeal history before retrying.',
+  );
 
   /// The signed-in account's ordinary first appeal-history slice. Unknown is not empty.
   Future<OwnAppealHistory?> ownAppealHistory() async {
