@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 # Current minimum source-declared cases by class, including nested cases. Deleting a class or tests is
 # not a green run. Discover additional opt-in classes/cases from source without editing this list.
 REQUIRED = {
+    "com.nexora.admin.domain.AnnouncementConcurrencyDbTest": 3,
     "com.nexora.admin.domain.ApprovalCreationConcurrencyDbTest": 4,
     "com.nexora.admin.domain.DeadLetterResolutionConcurrencyDbTest": 5,
     "com.nexora.admin.domain.StaffAccountServiceDbTest": 7,
