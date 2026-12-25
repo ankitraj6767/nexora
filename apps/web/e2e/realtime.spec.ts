@@ -6,7 +6,8 @@ import { befriend, tokenFor, userIdFor } from './helpers/graph';
  * Live updates through the server-side realtime relay (`/api/realtime` → gateway on :8081).
  *
  * Each assertion waits less than the 6-second polling fallback, and the page must report `live`, so a pass means
- * the event arrived over the stream rather than on the next poll. Skipped when the gateway is not running.
+ * the event arrived over the stream rather than on the next poll. Optional for local runs without the
+ * gateway; the hosted browser jobs require it and fail on missing readiness.
  */
 
 const GATEWAY = process.env.NEXORA_WS_HTTP ?? 'http://localhost:8081';
@@ -18,10 +19,14 @@ const HEADERS = {
 
 test.describe('realtime', () => {
   test.beforeAll(async () => {
-    const up = await fetch(`${GATEWAY}/actuator/health`)
+    const up = await fetch(`${GATEWAY}/actuator/health`, { signal: AbortSignal.timeout(3000) })
       .then((r) => r.ok)
       .catch(() => false);
-    test.skip(!up, 'the realtime gateway is not running');
+    if (process.env.NEXORA_REQUIRE_REALTIME === '1') {
+      expect(up, 'the mandatory realtime gateway is not running').toBe(true);
+    } else {
+      test.skip(!up, 'the realtime gateway is not running');
+    }
   });
 
   test('a message, typing and a notification arrive without a reload', async ({ page }) => {

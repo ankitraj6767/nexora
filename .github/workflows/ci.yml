@@ -490,6 +490,83 @@ jobs:
           echo "no unhandled exceptions"
 
   # --------------------------------------------------------------------------
+  # Opt-in PostgreSQL cases deliberately truncate their own tables. Never run them against
+  # the API smoke database or any deployed environment. This job keeps its own runner/server
+  # so failures cannot suppress the ordinary API, browser or mobile verification jobs.
+  postgres-qa:
+    name: Disposable PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: static
+    permissions:
+      contents: read
+
+    services:
+      postgresqa:
+        image: postgres:16
+        env:
+          # MigrateOnlyTaskDbTest uses these documented throwaway credentials and creates databases.
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: x
+          POSTGRES_DB: nexora_ci_db_tests
+        ports:
+          - 55998:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nexora_ci_db_tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: maven
+
+      - name: Verify the disposable PostgreSQL service identity
+        env:
+          NEXORA_QA_PG_CONTAINER: ${{ job.services.postgresqa.id }}
+        run: |
+          set -euo pipefail
+          [[ "$NEXORA_QA_PG_CONTAINER" =~ ^[a-f0-9]{64}$ ]]
+          mapped="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$NEXORA_QA_PG_CONTAINER")"
+          identity="$(docker exec "$NEXORA_QA_PG_CONTAINER" psql -U postgres -d nexora_ci_db_tests -XAtq \
+            -c "SELECT current_database() || ':' || current_user")"
+          if [[ "$mapped" != 55998 || "$identity" != nexora_ci_db_tests:postgres ]]; then
+            echo "::error::expected the dedicated throwaway PostgreSQL test service"
+            exit 1
+          fi
+
+      - name: Check the PostgreSQL evidence verifier itself
+        run: python3 -B -m unittest discover -s scripts -p test_ci_postgres_test_reports.py -v
+
+      - name: Run opt-in SQL tests sequentially against the dedicated service
+        env:
+          NEXORA_TEST_PG_URL: jdbc:postgresql://127.0.0.1:55998/nexora_ci_db_tests
+          NEXORA_TEST_PG_USER: postgres
+          NEXORA_TEST_PG_PASSWORD: x
+        run: |
+          set -euo pipefail
+          [[ "$NEXORA_TEST_PG_URL" == jdbc:postgresql://127.0.0.1:55998/nexora_ci_db_tests &&
+             "$NEXORA_TEST_PG_USER" == postgres && "$NEXORA_TEST_PG_PASSWORD" == x ]]
+          classes="$(python3 -I scripts/ci_postgres_test_reports.py select)"
+          [[ -n "$classes" ]]
+          # A fresh checkout has no test reports. Fail rather than accepting stale files.
+          reports=backend/api/target/surefire-reports
+          if [[ -d "$reports" && -n "$(find "$reports" -maxdepth 1 -name 'TEST-*.xml' -print -quit)" ]]; then
+            echo "::error::unexpected existing API Surefire reports in the disposable SQL job"
+            exit 1
+          fi
+          (cd backend && mvn -B --no-transfer-progress -pl api -am test \
+            -Dtest="$classes" -Dsurefire.failIfNoSpecifiedTests=false \
+            -DforkCount=1 -DreuseForks=true -Djunit.jupiter.execution.parallel.enabled=false)
+          python3 -I scripts/ci_postgres_test_reports.py verify
+
+  # --------------------------------------------------------------------------
   # Dependency vulnerabilities. Brief §37 and §53.
   #
   # OSV rather than OWASP Dependency-Check: OSV reads the Maven and pnpm graphs from
@@ -1429,6 +1506,13 @@ jobs:
         working-directory: apps/mobile
         run: flutter test --reporter expanded
 
+      - name: Synthetic app integration (host)
+        # This app-level journey uses synthetic repository/provider fixtures on flutter-tester.
+        # It does not prove physical device, production backend, or provider connectivity.
+        if: steps.probe.outputs.found == 'true'
+        working-directory: apps/mobile
+        run: flutter test --no-pub --reporter expanded integration_test/app_test.dart -d flutter-tester
+
       - name: Feed scroll performance (host)
         # integration_test/ is outside `flutter test`'s default test/ directory, so it
         # needs naming. On flutter-tester (no GPU, debug JIT) the test asserts only what
@@ -1686,6 +1770,8 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       source-sha: ${{ steps.stage.outputs.source-sha }}
       jar-sha256: ${{ steps.stage.outputs.jar-sha256 }}
+      realtime-artifact-id: ${{ steps.upload-realtime.outputs.artifact-id }}
+      realtime-sha256: ${{ steps.stage.outputs.realtime-sha256 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -1696,26 +1782,34 @@ jobs:
           distribution: temurin
           cache: maven
 
-      - name: Package the browser API once
-        run: bash scripts/ci-build-web-browser-backend.sh
+      - name: Package the browser API and realtime gateway once
+        run: |
+          bash scripts/ci-build-web-browser-backend.sh --browser-realtime-package
+          python3 scripts/ci-verify-reactor-jars.py
 
-      - name: Stage the exact checkout's executable API JAR
+      - name: Stage the exact checkout's API and realtime JARs
         id: stage
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$sha" == "$GITHUB_SHA" ]]
-          shopt -s nullglob
-          jars=(backend/api/target/nexora-api-*-app.jar)
-          if [[ "${#jars[@]}" -ne 1 || ! -f "${jars[0]:-}" || -L "${jars[0]:-}" || ! -s "${jars[0]:-}" ]]; then
-            echo "::error::expected exactly one nonempty executable Nexora API JAR"
-            exit 1
-          fi
+          # The reactor verifier checked entry points and hashes of both nested library sets.
+          # Keep the API artifact's established name and location for admin/studio consumers.
+          for jar in "${NEXORA_VERIFY_API_JAR:?}" "${NEXORA_VERIFY_REALTIME_JAR:?}"; do
+            if [[ ! -f "$jar" || -L "$jar" || ! -s "$jar" ]]; then
+              echo "::error::missing verified browser reactor JAR"
+              exit 1
+            fi
+          done
           out="$RUNNER_TEMP/nexora-browser-api-upload"
-          mkdir -m 0700 "$out"
-          cp -- "${jars[0]}" "$out/nexora-api.jar"
+          rt="$RUNNER_TEMP/nexora-browser-realtime-upload"
+          mkdir -m 0700 "$out" "$rt"
+          cp -- "$NEXORA_VERIFY_API_JAR" "$out/nexora-api.jar"
+          cp -- "$NEXORA_VERIFY_REALTIME_JAR" "$rt/nexora-realtime.jar"
           digest="$(sha256sum -- "$out/nexora-api.jar")"
-          printf 'source-sha=%s\njar-sha256=%s\n' "$sha" "${digest%% *}" >> "$GITHUB_OUTPUT"
+          realtime_digest="$(sha256sum -- "$rt/nexora-realtime.jar")"
+          printf 'source-sha=%s\njar-sha256=%s\nrealtime-sha256=%s\n' \
+            "$sha" "${digest%% *}" "${realtime_digest%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Upload the executable API JAR for this run only
         id: upload
@@ -1723,6 +1817,16 @@ jobs:
         with:
           name: browser-api-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nexora-browser-api-upload/nexora-api.jar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload the executable realtime JAR for browser projects only
+        id: upload-realtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-realtime-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nexora-browser-realtime-upload/nexora-realtime.jar
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -1779,6 +1883,9 @@ jobs:
       NEXORA_WEB_BASE_URL: http://localhost:3100
 
       NEXORA_API_URL: http://localhost:8080
+      # The relay is server-side; the browser itself never connects to the gateway.
+      NEXORA_REALTIME_URL: ws://127.0.0.1:8081/ws
+      NEXORA_WS_HTTP: http://127.0.0.1:8081
       # The suite reads verification codes from the API's own log, because there is
       # no mail provider here and the server writes the message through
       # LoggingMailSender. The alternative — a test-only endpoint that hands out
@@ -1868,11 +1975,13 @@ jobs:
         # brand constants, so its dist/ has to exist before `next build`.
         run: pnpm build:packages
 
-      - name: Validate the same-run browser API package selection
+      - name: Validate the same-run browser API and realtime package selection
         env:
           BROWSER_API_ARTIFACT_ID: ${{ needs.browser-api-package.outputs.artifact-id }}
           BROWSER_API_SOURCE: ${{ needs.browser-api-package.outputs.source-sha }}
           BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+          BROWSER_REALTIME_ARTIFACT_ID: ${{ needs.browser-api-package.outputs.realtime-artifact-id }}
+          BROWSER_REALTIME_SHA256: ${{ needs.browser-api-package.outputs.realtime-sha256 }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -1880,8 +1989,11 @@ jobs:
                 ! "$BROWSER_API_SOURCE" =~ ^[0-9a-f]{40}$ ||
                 "$BROWSER_API_SOURCE" != "$GITHUB_SHA" ||
                 "$BROWSER_API_SOURCE" != "$sha" ||
-                ! "$BROWSER_API_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::missing or mismatched same-run browser API package metadata"
+                ! "$BROWSER_API_SHA256" =~ ^[0-9a-f]{64}$ ||
+                ! "$BROWSER_REALTIME_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ||
+                "$BROWSER_REALTIME_ARTIFACT_ID" == "$BROWSER_API_ARTIFACT_ID" ||
+                ! "$BROWSER_REALTIME_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::missing or mismatched same-run browser reactor package metadata"
             exit 1
           fi
 
@@ -1891,6 +2003,13 @@ jobs:
           artifact-ids: ${{ needs.browser-api-package.outputs.artifact-id }}
           path: ${{ runner.temp }}/nexora-browser-api
           # The producer supplies exactly one validated artifact ID.
+          merge-multiple: true
+
+      - name: Download the exact realtime package from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.browser-api-package.outputs.realtime-artifact-id }}
+          path: ${{ runner.temp }}/nexora-browser-realtime
           merge-multiple: true
 
       - name: Validate synthetic account fixtures
@@ -1929,6 +2048,49 @@ jobs:
           tail -120 /tmp/boot.log
           exit 1
 
+      - name: Start the exact realtime gateway for the browser suite
+        # The API already migrated this job's disposable database. Both processes use its Redis.
+        env:
+          BROWSER_REALTIME_SHA256: ${{ needs.browser-api-package.outputs.realtime-sha256 }}
+          SERVER_ADDRESS: 127.0.0.1
+          SERVER_PORT: '8081'
+          NEXORA_BOOTSTRAP_ADMIN_ENABLED: 'false'
+        run: |
+          set -euo pipefail
+          jar="$RUNNER_TEMP/nexora-browser-realtime/nexora-realtime.jar"
+          if [[ ! -f "$jar" || -L "$jar" || ! -s "$jar" ]] ||
+             ! printf '%s  %s\n' "$BROWSER_REALTIME_SHA256" "$jar" | sha256sum --check --status; then
+            echo "::error::missing or mismatched executable realtime JAR"
+            exit 1
+          fi
+          [[ "$NEXORA_WS_HTTP" == http://127.0.0.1:8081 &&
+             "$NEXORA_REALTIME_URL" == ws://127.0.0.1:8081/ws ]]
+          # Do not mistake an existing service on this port for the packaged gateway.
+          if curl --silent --noproxy '*' --output /dev/null --max-time 2 \
+              "$NEXORA_WS_HTTP/actuator/health"; then
+            echo "::error::a service was already answering on the isolated realtime port"
+            exit 1
+          fi
+          node -e 'if (typeof WebSocket !== "function") process.exit(1)'
+          umask 077
+          nohup java -jar "$jar" > "$RUNNER_TEMP/nexora-browser-realtime.log" 2>&1 &
+          pid=$!
+          for _ in $(seq 1 90); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::the isolated realtime gateway exited before readiness"
+              exit 1
+            fi
+            code="$(curl --silent --noproxy '*' --output /dev/null --write-out '%{http_code}' \
+                    --max-time 3 "$NEXORA_WS_HTTP/actuator/health" || true)"
+            if [[ "$code" == 200 ]]; then
+              echo "isolated realtime gateway healthy"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the isolated realtime gateway did not become healthy"
+          exit 1
+
       - name: Every endpoint the web app calls exists on the server
         # Cheap existence check, not a behaviour test. It catches the specific failure of a control
         # wired to a route nobody implemented — a button that cannot work, which is exactly what
@@ -1960,6 +2122,8 @@ jobs:
         # or critical findings) both run here, because testDir is ./e2e.
         env:
           NEXORA_BROWSER_PROJECT: ${{ matrix.project }}
+          # A missing gateway must fail mandatory CI, never silently skip its browser journey.
+          NEXORA_REQUIRE_REALTIME: '1'
         run: pnpm --filter @nexora/web test:e2e --project="$NEXORA_BROWSER_PROJECT"
 
       - name: Verify candidate comment recovery on disposable loopback

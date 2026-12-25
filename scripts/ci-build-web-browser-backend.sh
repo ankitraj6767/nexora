@@ -23,7 +23,7 @@ if (( $# != 0 )); then
       build=(mvn -B --no-transfer-progress "$artifact:$version:makeAggregateBom"
              -DskipTests -DoutputFormat=json -DoutputName=bom)
       ;;
-    --k6-package)
+    --k6-package|--browser-realtime-package)
       build=(mvn -B --no-transfer-progress -pl realtime -am package -DskipTests)
       ;;
     *) unknown_task ;;

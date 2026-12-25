@@ -23,7 +23,7 @@ if [ "$MODE" = sbom ]; then
   [ ! -e target/bom.json ] || exit 92
 else
   reactor=api
-  if [ "$MODE" = k6 ]; then reactor=realtime; fi
+  if [[ "$MODE" == k6 || "$MODE" == browser-realtime ]]; then reactor=realtime; fi
   [ "$#" = 7 ]
   [[ "$3" == -pl && "$4" == "$reactor" && "$5" == -am && "$6" == package && "$7" == -DskipTests ]]
 fi
@@ -116,6 +116,7 @@ test_case() {
   case "$mode" in
     sbom) args=(--cyclonedx-sbom) ;;
     k6) args=(--k6-package) ;;
+    browser-realtime) args=(--browser-realtime-package) ;;
   esac
   rm -rf -- "$sandbox/repo/backend/target"
   if [[ "$name" == stale-missing ]]; then
@@ -185,3 +186,6 @@ test_case mixed 1 1 0 0 k6
 test_case fatal 1 1 0 0 k6
 test_case killed 143 1 0 0 k6
 test_case log-error 1 1 0 0 k6
+test_case success 0 1 0 0 browser-realtime
+test_case exact-429 0 2 1 0 browser-realtime
+test_case compile 1 1 0 0 browser-realtime
