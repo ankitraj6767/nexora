@@ -547,7 +547,7 @@ is no `blocker_id` column anywhere in it.
 | A failed category completes the export as `PARTIALLY_FULFILLED`        | A failed participant fails the whole export, which stays `IN_PROGRESS` and is retried, with the reason visible on `GET /users/me/data-requests`. Same reasoning as above: no archive is handed over with an unexplained hole in it.                                                                                                                                                                                                                                                         |
 | `media/` contains original-quality files                               | **Implemented** as `files/media/<assetId>.<ext>`: the full-size original rendition the pipeline keeps (metadata such as GPS stripped at upload — the uploaded byte stream itself is deleted after processing), streamed from storage into the ZIP, with each part's `manifest.json` mapping asset ids to files and SHA-256s. Videos keep no original and are stated as an omission.                                                                                                         |
 | Email notification when the archive is ready                           | Implemented through `DataExportReadyMailer` with a verified primary email and configured mail provider, plus the in-product `DATA_REQUEST_READY` notification and request status. Actual external delivery must be verified against the deployment configuration.                                                                                                                                                                                                                           |
-| `analytics_summary.ndjson`                                             | Not yet exported. Consent-gated analytics events use pseudonymous versioned actor keys; erasure resolves configured versions and retained linkages. The summary participant remains an explicit scope gap.                                                                                                                                                                                                                                                                                  |
+| `analytics_summary.ndjson`                                             | Implemented as a distinct set of registered telemetry category names from the subject’s retained attributable events (necessary and consent-gated categories). The summary does not disclose event rows, counts, timestamps, properties, actor keys, or linkage material.                                                                                                                                                                                                                   |
 | `stories`, `shortvideo`, `communities`, `pages`, `events` datasets     | Present through their own `AccountExport` participants. Community exports are subject-scoped, not a copy of the community or its moderation records; see scope below.                                                                                                                                                                                                                                                                                                                       |
 | Notifications limited to a 90-day window                               | Exports retained recipient-owned rows and groups. `PartitionRetentionWorker` has a three-month partition horizon (monthly granularity, up to four drops per pass), not an exact per-export 90-day filter; scheduled operation and live-tray block-filter parity remain verification items.                                                                                                                                                                                                  |
 | Sessions with "IP addresses truncated"                                 | Full IP is exported on `auth_session` and `security_login_event`. Both are already shown in the product's own sessions screen, and truncating them in the archive would make the dataset useless for the purpose people actually use it for — recognising a sign-in from somewhere they have never been.                                                                                                                                                                                    |
@@ -556,10 +556,9 @@ is no `blocker_id` column anywhere in it.
 belongs here too: the manifest hashes the datasets and the database holds the manifest's hash, so
 the chain proves the archive has not been altered since it was built. It proves nothing about
 completeness, because the platform computed both ends. `AccountExportCoverage` checks declared columns and pairs erasure and export participants at startup; it
-does not prove every personal-data record is covered. This snapshot has 21 export and 24 erasure
-participants. Erase-only modules are admin (announcement dismissals and the account's own
-staff invitation/disablement history), analytics (the proposed summary), and recommendations
-(derived cache, intentionally omitted). The first two remain scope gaps.
+does not prove every personal-data record is covered. This snapshot has 23 export and 24 erasure
+participants. Recommendations remains erase-only (derived cache, intentionally omitted).
+That structural pairing does not establish that all data-subject scope has been implemented.
 
 **Subject-scoped archive policy.**
 
@@ -583,8 +582,18 @@ staff invitation/disablement history), analytics (the proposed summary), and rec
   retained; the recipient retains their own decision. The block list remains restricted to blocks
   made by the account, not blocks made against it.
 
-The community, messaging and graph participants have synthetic PostgreSQL cross-account
-regressions, including membership boundaries, withheld references and silent decisions. Archive
+- Admin: identifiers and dates of announcements the account dismissed, role and dates of staff
+  invitations the account accepted, and its staff disablement dates and revoked-session count.
+  No credential hashes, address hints, internal justifications, staff identity or review details,
+  retained staff attribution or records concerning other accounts are disclosed.
+- Analytics: one registered category name per distinct retained telemetry category attributable
+  to the subject, using the same configured version and retained active-key linkage scope as
+  erasure. Anonymous, expired, unlinked and unregistered events are not reconstructed. Raw events,
+  properties, context, identifiers, keys, linkage and event counts are excluded.
+
+The community, messaging, graph, admin and analytics participants have synthetic PostgreSQL
+cross-account regressions, including membership boundaries, withheld references, silent decisions,
+staff record scope, analytics salt-version linkage and removal of expired categories. Archive
 worker, download and architecture checks were also exercised on disposable data. No production
 migration or provider delivery was performed by those tests. The deployment still needs configured
 object storage, key management, mail delivery, scheduled retention and end-to-end archive
