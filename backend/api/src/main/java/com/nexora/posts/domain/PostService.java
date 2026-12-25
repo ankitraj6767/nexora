@@ -1699,7 +1699,30 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
 
         requireAuthor(author, post);
+        return editResolved(author, post, command);
+    }
 
+    /**
+     * Updates a caption only while the post is still scheduled and matches the editor's snapshot.
+     * Uses the same row lock as publication, rescheduling and cancellation; the legacy edit route
+     * intentionally continues to support already published posts within its edit window.
+     */
+    @Transactional
+    public PostView editScheduledCaption(NexoraPrincipal author, UUID postId, String body,
+                                         String expectedBody, Instant expectedScheduledFor) {
+        PostEntity post = lockedScheduledOwnedBy(author, postId);
+        if (body == null || expectedBody == null || expectedScheduledFor == null) {
+            throw NexoraException.validation("body", "REQUIRED", "Reload the scheduled post before editing.");
+        }
+        String existing = post.getBody() == null ? "" : post.getBody();
+        if (!existing.equals(expectedBody) || !expectedScheduledFor.equals(post.getScheduledFor())) {
+            throw new NexoraException(ErrorCode.CONFLICT, "This scheduled post changed. Reload before editing.");
+        }
+        return editResolved(author, post, new EditPostCommand(body, null, false, null, false));
+    }
+
+    private PostView editResolved(NexoraPrincipal author, PostEntity post, EditPostCommand command) {
+        UUID postId = post.getId();
         Instant now = clock.instant();
         if (!post.isScheduled() && !post.withinEditWindow(now, limits().postEditWindow())) {
             throw new NexoraException(ErrorCode.GONE,

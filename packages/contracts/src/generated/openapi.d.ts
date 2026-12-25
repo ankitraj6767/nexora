@@ -5444,6 +5444,22 @@ export interface paths {
         readonly patch: operations["reschedule"];
         readonly trace?: never;
     };
+    readonly "/api/v1/posts/{postId}/scheduled-caption": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch: operations["editScheduledCaption"];
+        readonly trace?: never;
+    };
     readonly "/api/v1/posts/{postId}/share": {
         readonly parameters: {
             readonly query?: never;
@@ -9710,6 +9726,12 @@ export interface components {
             /** Format: date-time */
             readonly savedAt?: string;
         };
+        readonly ScheduledCaptionRequest: {
+            readonly body: string;
+            readonly expectedBody: string;
+            /** Format: date-time */
+            readonly expectedScheduledFor: string;
+        };
         readonly SealCheck: {
             readonly archiveChecked?: boolean;
             /** Format: int64 */
@@ -10839,6 +10861,7 @@ export type SchemaRulesRequest = components['schemas']['RulesRequest'];
 export type SchemaRulesView = components['schemas']['RulesView'];
 export type SchemaSaveRequest = components['schemas']['SaveRequest'];
 export type SchemaSaved = components['schemas']['Saved'];
+export type SchemaScheduledCaptionRequest = components['schemas']['ScheduledCaptionRequest'];
 export type SchemaSealCheck = components['schemas']['SealCheck'];
 export type SchemaSearchResults = components['schemas']['SearchResults'];
 export type SchemaSendMessageRequest = components['schemas']['SendMessageRequest'];
@@ -20266,6 +20289,32 @@ export interface operations {
         readonly requestBody: {
             readonly content: {
                 readonly "application/json": components["schemas"]["RescheduleRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PostView"];
+                };
+            };
+        };
+    };
+    readonly editScheduledCaption: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                readonly postId: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ScheduledCaptionRequest"];
             };
         };
         readonly responses: {

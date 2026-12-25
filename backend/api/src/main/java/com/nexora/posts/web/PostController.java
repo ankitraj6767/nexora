@@ -125,6 +125,15 @@ public class PostController {
         return posts.publishNow(CurrentPrincipal.require(), postId);
     }
 
+    /** Updates only a still-scheduled caption matching the editor's snapshot. */
+    @PatchMapping("/{postId}/scheduled-caption")
+    @RequiresPermission(Permission.POSTS_POST_UPDATE_OWN)
+    public PostView editScheduledCaption(@PathVariable UUID postId,
+                                         @Valid @RequestBody ScheduledCaptionRequest request) {
+        return posts.editScheduledCaption(CurrentPrincipal.require(), postId, request.body(),
+                request.expectedBody(), request.expectedScheduledFor());
+    }
+
     /** Cancels the caller's own scheduled post only. An account that lost the creator role may still cancel. */
     @DeleteMapping("/{postId}/schedule")
     @RequiresPermission(value = Permission.POSTS_POST_DELETE_OWN, audited = true)
@@ -580,6 +589,15 @@ public class PostController {
                     .formatted(body == null ? 0 : body.length(), location != null, clearLocation, feeling,
                             clearFeeling);
         }
+    }
+
+    /** The exact prior caption and publish time prevent stale scheduled-editor writes. */
+    public record ScheduledCaptionRequest(
+            @jakarta.validation.constraints.NotBlank @Size(max = 5000) String body,
+            @jakarta.validation.constraints.NotNull @Size(max = 5000) String expectedBody,
+            @jakarta.validation.constraints.NotNull Instant expectedScheduledFor
+    ) {
+        @Override public String toString() { return "ScheduledCaptionRequest[body withheld]"; }
     }
 
     public record ChangeAudienceRequest(

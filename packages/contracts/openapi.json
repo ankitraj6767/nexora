@@ -8941,6 +8941,30 @@
         },
         "type": "object"
       },
+      "ScheduledCaptionRequest": {
+        "properties": {
+          "body": {
+            "maxLength": 5000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "expectedBody": {
+            "maxLength": 5000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "expectedScheduledFor": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "expectedBody",
+          "expectedScheduledFor"
+        ],
+        "type": "object"
+      },
       "SealCheck": {
         "properties": {
           "archiveChecked": {
@@ -25584,6 +25608,47 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RescheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/{postId}/scheduled-caption": {
+      "patch": {
+        "operationId": "editScheduledCaption",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "postId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduledCaptionRequest"
               }
             }
           },
