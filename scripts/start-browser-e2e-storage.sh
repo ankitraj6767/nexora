@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
-# Ephemeral GitHub browser job only. Same pinned image releases as the verify job.
+# Ephemeral GitHub web/creator browser jobs only. Same pinned releases as the verify job.
 set -euo pipefail
-# GITHUB_JOB is the workflow job id, not the displayed project or aggregate name.
-if [[ ${GITHUB_ACTIONS:-} != true || ${GITHUB_JOB:-} != browser-projects ]]; then
-  echo 'Browser test storage requires the isolated browser project job.' >&2
+# GITHUB_JOB is the workflow job id, not the display name. Bind the actual test origin
+# to its exact job so a caller cannot turn the private fixture into an arbitrary CORS relay.
+if [[ ${GITHUB_ACTIONS:-} != true ]]; then
+  echo 'Browser test storage requires an isolated GitHub browser job.' >&2
   exit 1
 fi
+case "${GITHUB_JOB:-}" in
+  browser-projects)
+    [[ ${NEXORA_WEB_BASE_URL:-} == http://localhost:3100 ]]
+    ;;
+  studio-e2e)
+    [[ ${NEXORA_WEB_BASE_URL:-} == http://localhost:3301 &&
+       ${PLAYWRIGHT_STUDIO_PORT:-} == 3301 ]]
+    ;;
+  *)
+    echo 'Browser test storage requires an isolated web or Creator Studio job.' >&2
+    exit 1
+    ;;
+esac
 [[ ${NEXORA_STORAGE_PROVIDER:-} == s3 && ${NEXORA_S3_ENDPOINT:-} == http://127.0.0.1:9000 ]]
-[[ ${NEXORA_WEB_BASE_URL:-} == http://localhost:3100 ]]
 [[ ${NEXORA_S3_ACCESS_KEY:-} == nexora_ci_minio && ${NEXORA_S3_SECRET_KEY:-} == nexora_ci_minio_only ]]
 
 docker run -d --name nexora-browser-ci-storage \

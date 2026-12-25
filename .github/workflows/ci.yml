@@ -2475,8 +2475,13 @@ jobs:
       SPRING_DATASOURCE_PASSWORD: nexora_ci_only
       REDIS_HOST: localhost
       REDIS_PORT: '6379'
-      NEXORA_STORAGE_PROVIDER: local
-      NEXORA_STORAGE_LOCAL_PATH: /tmp/nexora-media
+      # Like the user browser jobs, Creator Studio uploads without an API bearer.
+      # Exercise a real signed PUT into the job's private, loopback object store.
+      NEXORA_STORAGE_PROVIDER: s3
+      NEXORA_S3_ENDPOINT: http://127.0.0.1:9000
+      NEXORA_S3_ACCESS_KEY: nexora_ci_minio
+      NEXORA_S3_SECRET_KEY: nexora_ci_minio_only
+      PLAYWRIGHT_STUDIO_PORT: '3301'
 
       NEXORA_API_URL: http://localhost:8080
       NEXORA_API_LOG: /tmp/boot.log
@@ -2559,6 +2564,12 @@ jobs:
           path: ${{ runner.temp }}/nexora-browser-api
           # The producer supplies exactly one validated artifact ID.
           merge-multiple: true
+
+      - name: Start private Creator Studio test object storage
+        if: steps.probe.outputs.found == 'true'
+        env:
+          NEXORA_WEB_BASE_URL: http://localhost:3301
+        run: bash scripts/start-browser-e2e-storage.sh
 
       - name: Start the API
         if: steps.probe.outputs.found == 'true'
