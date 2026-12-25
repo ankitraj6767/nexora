@@ -470,7 +470,7 @@ class AccountService {
   Future<NotificationPreferences> notificationPreferencesForSettings() async {
     String? contentType;
     var hasContentRange = false;
-    final json = await _api.get(
+    final json = await _api.readExactSession(
       '/api/v1/users/me/notification-preferences',
       onHeaders: (headers) {
         contentType = headers['content-type'];
@@ -531,14 +531,39 @@ class AccountService {
     int? quietHoursEnd,
     bool clearQuietHours = false,
   }) async {
-    final json = await _api.patch('/api/v1/users/me/notification-preferences', body: {
-      'categories': ?categories,
+    // The native write contract replaces the enabled channel set for each
+    // mentioned category. The read DTO uses booleans; never send that DTO back.
+    Map<String, List<String>>? channels;
+    if (categories != null) {
+      channels = {};
+      for (final entry in categories.entries) {
+        if (!RegExp(r'^[A-Z][A-Z0-9_]{0,63}$').hasMatch(entry.key) ||
+            const ['SECURITY_ALERT', 'ENFORCEMENT_NOTICE'].contains(entry.key) ||
+            entry.value.length != 3 ||
+            !entry.value.keys.toSet().containsAll(const ['inApp', 'push', 'email'])) {
+          throw _sensitiveUnconfirmed();
+        }
+        channels[entry.key] = [
+          if (entry.value['inApp'] == true) 'IN_APP',
+          if (entry.value['push'] == true) 'PUSH',
+          if (entry.value['email'] == true) 'EMAIL',
+        ];
+      }
+    }
+    String? contentType;
+    var hasContentRange = false;
+    final json = await _api.patchExactSession('/api/v1/users/me/notification-preferences', body: {
+      'categories': ?channels,
       'previewMode': ?previewMode,
       'quietHoursStart': ?quietHoursStart,
       'quietHoursEnd': ?quietHoursEnd,
       if (clearQuietHours) 'clearQuietHours': true,
+    }, onHeaders: (headers) {
+      contentType = headers['content-type'];
+      hasContentRange = headers.containsKey('content-range');
     });
-    return NotificationPreferences.fromJson(json as Map<String, dynamic>);
+    return NotificationPreferences.fromSettingsRead(
+      json, contentType: contentType, hasContentRange: hasContentRange);
   }
 
   // ------------------------------------------------------------- account state

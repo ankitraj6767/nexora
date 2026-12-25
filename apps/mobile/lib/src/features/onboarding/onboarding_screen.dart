@@ -1430,17 +1430,50 @@ class _NotificationsStepState extends State<_NotificationsStep> {
   final Map<String, bool> _choices = {};
   bool _working = false;
   bool _loaded = false;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _scopeChanges;
+  bool _retired = false;
+
+  bool get _ownsScope => !_retired && _owner != null &&
+      _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration;
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_retireScope);
+    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _retireScope());
     _load();
   }
 
+  @override
+  void dispose() {
+    _scopeChanges?.cancel();
+    _services.session.removeListener(_retireScope);
+    super.dispose();
+  }
+
+  void _retireScope() {
+    if (!mounted || _retired || _ownsScope) return;
+    _retired = true;
+    setState(() {
+      _preferences = null;
+      _choices.clear();
+      _working = false;
+      _loaded = true;
+    });
+  }
+
   Future<void> _load() async {
+    if (!_ownsScope) return;
     try {
-      final preferences = await NexoraScope.of(context).account.notificationPreferences();
-      if (!mounted) return;
+      final preferences = await _services.account.notificationPreferencesForSettings();
+      if (!mounted || !_ownsScope) return;
       setState(() {
         _preferences = preferences;
         for (final category in preferences.categories) {
@@ -1452,37 +1485,62 @@ class _NotificationsStepState extends State<_NotificationsStep> {
       });
     } catch (_) {
       // Without preferences the step still explains and can still ask for permission.
-      if (mounted) setState(() => _loaded = true);
+      if (mounted && _ownsScope) setState(() => _loaded = true);
     }
   }
 
-  bool get _pushPossible => Environment.pushConfigured && (_preferences?.pushAvailable ?? true);
+  bool get _pushPossible => Environment.pushConfigured && _preferences?.pushAvailable == true;
 
   Future<void> _turnOn() async {
+    if (!_ownsScope || _working) return;
     final l10n = L10n.of(context);
-    final services = NexoraScope.of(context);
+    final choices = Map<String, bool>.of(_choices);
     setState(() => _working = true);
-    final preferences = _preferences;
     try {
-      if (preferences != null && _choices.isNotEmpty) {
-        await services.account.updateNotificationPreferences(categories: {
-          for (final category in preferences.categories)
-            if (_choices.containsKey(category.category))
+      if (_preferences != null && choices.isNotEmpty) {
+        final fresh = await _services.account.notificationPreferencesForSettings();
+        if (!mounted || !_ownsScope) return;
+        final canPromptPush = Environment.pushConfigured && fresh.pushAvailable;
+        final changes = {
+          for (final category in fresh.categories)
+            if (choices.containsKey(category.category))
               category.category: {
-                'inApp': _choices[category.category]!,
-                'push': _pushPossible && _choices[category.category]!,
+                'inApp': choices[category.category]!,
+                'push': canPromptPush ? choices[category.category]! : category.push,
                 'email': category.email,
               },
-        });
+        };
+        if (changes.isNotEmpty) {
+          final updated = await _services.account.updateNotificationPreferences(categories: changes);
+          if (!mounted || !_ownsScope) return;
+          final actual = {for (final category in updated.categories) category.category: category};
+          for (final entry in changes.entries) {
+            final category = actual[entry.key];
+            if (category == null || category.inApp != entry.value['inApp'] ||
+                category.push != entry.value['push'] || category.email != entry.value['email']) {
+              throw const FormatException('Notification preferences unconfirmed.');
+            }
+          }
+          setState(() => _preferences = updated);
+        } else {
+          setState(() => _preferences = fresh);
+        }
       }
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsScope) {
+        setState(() => _working = false);
+        showMessage(context, describeError(error), isError: true);
+      }
+      return;
     }
-    // Only now, after the explanation and an explicit tap, may the OS dialog appear.
-    final granted = _pushPossible ? await services.push.register(prompt: true) : false;
-    if (!mounted) return;
+    if (!mounted || !_ownsScope) return;
+    // Only after a current exact preference receipt and the explicit tap
+    // may this build request optional OS permission.
+    final canPrompt = _pushPossible;
+    final granted = canPrompt ? await _services.push.register(prompt: true) : false;
+    if (!mounted || !_ownsScope) return;
     setState(() => _working = false);
-    if (_pushPossible) {
+    if (canPrompt) {
       showMessage(context, granted ? l10n.onboardingNotificationsOn : l10n.onboardingNotificationsDeclined);
     }
     widget.onNext();
@@ -1515,7 +1573,7 @@ class _NotificationsStepState extends State<_NotificationsStep> {
                           value: entry.value,
                           contentPadding: EdgeInsets.zero,
                           title: Text(notificationCategoryLabel(l10n, entry.key)),
-                          onChanged: _working
+                          onChanged: !_ownsScope || _working
                               ? null
                               : (value) => setState(() => _choices[entry.key] = value),
                         ),
@@ -1540,7 +1598,7 @@ class _NotificationsStepState extends State<_NotificationsStep> {
                   ),
           ),
           FilledButton(
-            onPressed: _working ? null : _turnOn,
+            onPressed: !_ownsScope || _working ? null : _turnOn,
             child: _working
                 ? const SizedBox(
                     width: 18,
@@ -1549,7 +1607,7 @@ class _NotificationsStepState extends State<_NotificationsStep> {
                   )
                 : Text(_pushPossible ? l10n.onboardingNotificationsTurnOn : l10n.actionNext),
           ),
-          _NotNow(onPressed: _working ? null : widget.onSkip),
+          _NotNow(onPressed: !_ownsScope || _working ? null : widget.onSkip),
         ],
       ),
     );

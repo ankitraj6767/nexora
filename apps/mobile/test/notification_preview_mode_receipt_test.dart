@@ -108,6 +108,14 @@ void main() {
       _noExtraWork(harness, reads: 1, writes: 1);
       expect(_selection(tester), 'GENERIC');
       expect(_channelValues(tester), channels);
+      // Quiet-hours controls extend the list; return to the top to verify the
+      // unchanged channel availability notices rather than relying on offscreen layout.
+      final scroll = tester.state<ScrollableState>(
+        find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
+      );
+      scroll.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      _noExtraWork(harness, reads: 1, writes: 1);
       expect(find.text(l10n.settingsPushUnavailable), findsOneWidget);
       expect(find.text(l10n.settingsEmailUnavailable), findsOneWidget);
       expect(

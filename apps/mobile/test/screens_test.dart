@@ -221,20 +221,30 @@ void main() {
   group('onboarding', () {
     TestHarness onboardingHarness() {
       final harness = TestHarness();
+      final categories = <Map<String,Object?>>[
+        {'category': 'MESSAGE', 'inApp': true, 'push': true, 'email': false},
+        {'category': 'REPLY', 'inApp': false, 'push': false, 'email': false},
+        {'category': 'REACTION', 'inApp': true, 'push': false, 'email': false},
+      ];
+      Map<String,Object?> preferences() => {
+        'pushAvailable': true, 'emailAvailable': false, 'customised': true,
+        'previewMode': 'GENERIC', 'quietHoursStart':null, 'quietHoursEnd':null,
+        'categories': categories,
+      };
       harness.backend
-        ..on('GET', '/api/v1/users/me/notification-preferences', (_) => {
-              'pushAvailable': true,
-              'emailAvailable': false,
-              'categories': [
-                {'category': 'MESSAGE', 'inApp': true, 'push': true, 'email': false},
-                {'category': 'REPLY', 'inApp': false, 'push': false, 'email': false},
-                {'category': 'REACTION', 'inApp': true, 'push': false, 'email': false},
-              ],
-            })
-        ..on('PATCH', '/api/v1/users/me/notification-preferences', (request) => {
-              'pushAvailable': true,
-              'categories': <Object>[],
-            });
+        ..on('GET', '/api/v1/users/me/notification-preferences', (_) => preferences())
+        ..on('PATCH', '/api/v1/users/me/notification-preferences', (request) {
+          final changed = jsonDecode(request.body)['categories'] as Map<String,dynamic>;
+          for (final row in categories) {
+            final channels = changed[row['category']];
+            if (channels is List) {
+              row['inApp'] = channels.contains('IN_APP');
+              row['push'] = channels.contains('PUSH');
+              row['email'] = channels.contains('EMAIL');
+            }
+          }
+          return preferences();
+        });
       return harness;
     }
 
@@ -317,7 +327,8 @@ void main() {
       final body = jsonDecode(harness.backend.calls('PATCH', '/api/v1/users/me/notification-preferences').single.body)
           as Map<String, dynamic>;
       final categories = body['categories'] as Map<String, dynamic>;
-      expect((categories['REPLY'] as Map)['inApp'], isTrue);
+      expect(categories['REPLY'], contains('IN_APP'));
+      expect(categories['MESSAGE'], contains('PUSH'), reason: 'unavailable push preference is preserved');
       expect(categories.containsKey('REACTION'), isFalse, reason: 'not offered here, so not touched');
       expect(find.text(l10n.onboardingPrivacyTitle), findsOneWidget);
     });

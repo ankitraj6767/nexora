@@ -1669,7 +1669,12 @@
   "notificationSettingsScreenPreviewGeneric": "Show a generic alert",
   "notificationPreviewUpdateUnconfirmed": "Couldn’t verify the preview change. The last checked setting is still shown.",
   "notificationPreviewCheckCurrent": "Check current setting",
-  "notificationSettingsScreenQuietHoursBody": "Notifications are held during these hours",
+  "notificationPreferencesRefreshRequired": "Refresh current notification preferences before making another change.",
+  "notificationQuietStart": "Start hour",
+  "notificationQuietEnd": "End hour",
+  "notificationQuietAllDay": "Quiet all day",
+  "notificationQuietSet": "Set hours",
+  "notificationSettingsScreenQuietHoursBody": "Quiet hours pause non-critical push and email alerts. Security and enforcement notices still come through.",
   "notificationSettingsScreenTurnOff": "Turn off",
   "notificationSettingsScreenInAppLabel": "{category} in app",
   "@notificationSettingsScreenInAppLabel": {
