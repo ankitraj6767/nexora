@@ -529,13 +529,24 @@ export async function acceptMessageRequest(
  * knowing when writing the confirmation copy: this is not a "not now".
  */
 export async function declineMessageRequest(requestId: string): Promise<ActionResult> {
+  const unconfirmed = { ok: false, code: 'DECLINE_UNCONFIRMED' } as const;
+  if (typeof requestId !== 'string' || !MESSAGE_UUID.test(requestId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/message-requests/${requestId}/decline`, { method: 'POST' });
-    revalidatePath('/messages');
-    revalidatePath('/messages/requests');
+    await api<void>(`/api/v1/message-requests/${requestId}/decline`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    // A confirmed decline is a receipt only: the client opens a fresh owned tray/document.
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not decline that request.');
+    return error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+      ? failure(error, 'We could not decline that request.')
+      : unconfirmed;
   }
 }
 

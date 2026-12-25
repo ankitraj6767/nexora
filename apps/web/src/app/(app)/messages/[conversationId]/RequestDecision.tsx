@@ -1,7 +1,6 @@
 'use client';
 
 import { useRef, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import { acceptMessageRequest, declineMessageRequest } from '../messaging-actions';
 import { confirmedRequestDestination } from '../confirmed-request-destination';
@@ -34,24 +33,25 @@ export function RequestDecision({
   senderName: string;
 }) {
   const t = useT();
+  // Reconciliation must reread the authenticated tray in a fresh document.
+  const requestsPath = '/messages/requests';
   const [error, setError] = useState<string | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
-  const [acceptedPath, setAcceptedPath] = useState<string | null>(null);
-  const [acceptNeedsRefresh, setAcceptNeedsRefresh] = useState(false);
-  const acceptStarted = useRef(false);
+  const [confirmedPath, setConfirmedPath] = useState<string | null>(null);
+  const [decisionNeedsRefresh, setDecisionNeedsRefresh] = useState(false);
+  const decisionStarted = useRef(false);
   const [isPending, startTransition] = useTransition();
-  const router = useRouter();
 
   function accept() {
-    if (acceptStarted.current) return;
-    acceptStarted.current = true;
+    if (decisionStarted.current) return;
+    decisionStarted.current = true;
     setError(null);
     startTransition(async () => {
       try {
         const result = await acceptMessageRequest(requestId, conversationId);
         const destination = confirmedRequestDestination(result, conversationId);
         if (destination) {
-          setAcceptedPath(destination);
+          setConfirmedPath(destination);
           try {
             window.location.assign(destination);
           } catch {
@@ -61,33 +61,53 @@ export function RequestDecision({
         }
         setError(result.error ?? t('messages.acceptUnconfirmed'));
         if (result.ok || result.code === 'ACCEPTANCE_UNCONFIRMED') {
-          setAcceptNeedsRefresh(true);
+          setDecisionNeedsRefresh(true);
         } else {
-          acceptStarted.current = false;
+          decisionStarted.current = false;
         }
       } catch {
-        setAcceptNeedsRefresh(true);
+        setDecisionNeedsRefresh(true);
         setError(t('messages.acceptUnconfirmed'));
       }
     });
   }
 
   function decline() {
+    if (decisionStarted.current) return;
+    decisionStarted.current = true;
     setError(null);
     startTransition(async () => {
-      const result = await declineMessageRequest(requestId);
-      if (!result.ok) {
-        setError(result.error ?? t('messages.actionFailed'));
-        return;
+      try {
+        const result = await declineMessageRequest(requestId);
+        if (result.ok) {
+          // The exact 204 is confirmed. Open an ordinary same-origin page; a blocked or
+          // interrupted navigation leaves a link rather than a button that repeats the decline.
+          const destination = '/messages';
+          setConfirmedPath(destination);
+          try {
+            window.location.assign(destination);
+          } catch {
+            /* ordinary link remains */
+          }
+          return;
+        }
+        if (result.code === 'DECLINE_UNCONFIRMED') {
+          setDecisionNeedsRefresh(true);
+          setError(t('messages.declineUnconfirmed'));
+        } else {
+          decisionStarted.current = false;
+          setError(result.error ?? t('messages.declineFailed'));
+        }
+      } catch {
+        setDecisionNeedsRefresh(true);
+        setError(t('messages.declineUnconfirmed'));
       }
-      // A declined conversation is no longer available to the recipient.
-      router.push('/messages');
     });
   }
 
-  if (acceptedPath) {
+  if (confirmedPath) {
     return (
-      <a href={acceptedPath} className="nx-btn-primary">
+      <a href={confirmedPath} className="nx-btn-primary">
         {t('common.continue')}
       </a>
     );
@@ -109,7 +129,7 @@ export function RequestDecision({
             <button
               type="button"
               onClick={decline}
-              disabled={isPending}
+              disabled={isPending || decisionNeedsRefresh}
               className="nx-btn-danger px-12 text-xs"
             >
               {isPending ? t('messages.declining') : t('messages.decline')}
@@ -117,7 +137,7 @@ export function RequestDecision({
             <button
               type="button"
               onClick={() => setConfirmingDecline(false)}
-              disabled={isPending}
+              disabled={isPending || decisionNeedsRefresh}
               className="nx-btn-ghost px-12 text-xs"
             >
               {t('messages.goBack')}
@@ -129,7 +149,7 @@ export function RequestDecision({
           <button
             type="button"
             onClick={accept}
-            disabled={isPending || acceptNeedsRefresh}
+            disabled={isPending || decisionNeedsRefresh}
             className="nx-btn-primary"
           >
             {isPending ? t('messages.accepting') : t('messages.acceptReply')}
@@ -137,7 +157,7 @@ export function RequestDecision({
           <button
             type="button"
             onClick={() => setConfirmingDecline(true)}
-            disabled={isPending || acceptNeedsRefresh}
+            disabled={isPending || decisionNeedsRefresh}
             className="nx-btn-secondary"
           >
             {t('messages.decline')}
@@ -150,6 +170,11 @@ export function RequestDecision({
         </div>
       )}
 
+      {decisionNeedsRefresh ? (
+        <a href={requestsPath} className="nx-btn-secondary px-12 text-xs">
+          {t('messages.reloadRequests')}
+        </a>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-danger">
           {error}

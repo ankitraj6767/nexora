@@ -112,13 +112,46 @@ describe('accept and reply navigation', () => {
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 
-  it('keeps decline separate, permanent and without redirect', async () => {
+  it('keeps permanent decline receipt-only, separate and without competing Flight invalidation or redirect', async () => {
     vi.mocked(api).mockResolvedValueOnce(undefined);
     await expect(declineMessageRequest(requestId)).resolves.toEqual({ ok: true });
     expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/message-requests/${requestId}/decline`, {
       method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
     expect(redirect).not.toHaveBeenCalled();
-    expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/messages'], ['/messages/requests']]);
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
+});
+
+it.each([200, 202, 408, 503])(
+  'does not replay or confirm ambiguous native decline HTTP %s',
+  async (status) => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(status, undefined, 'Unconfirmed'));
+    expect(await declineMessageRequest(requestId)).toEqual({
+      ok: false,
+      code: 'DECLINE_UNCONFIRMED',
+    });
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+
+it('preserves a native denial and rejects an invalid request ID without any write', async () => {
+  vi.mocked(api).mockRejectedValueOnce(
+    new ApiError(404, { error: { code: 'NOT_FOUND', message: 'Not found.' } }, ''),
+  );
+  expect(await declineMessageRequest(requestId)).toEqual({
+    ok: false,
+    code: 'NOT_FOUND',
+    error: 'Not found.',
+  });
+  expect(await declineMessageRequest('invalid')).toEqual({
+    ok: false,
+    code: 'DECLINE_UNCONFIRMED',
+  });
+  expect(api).toHaveBeenCalledTimes(1);
 });

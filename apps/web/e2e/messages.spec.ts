@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { createVerifiedAccount, signIn } from './helpers/account';
+import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { gradientPng } from './helpers/png';
 import { befriend, tokenFor } from './helpers/graph';
 import { apiAs, eventually } from './helpers/api';
@@ -346,6 +346,70 @@ test.describe('messaging', () => {
       await recipientContext.close();
     }
   });
+
+  for (const surface of ['tray', 'conversation'] as const) {
+    test(
+      'declining a first-contact request from the ' + surface + ' is durable and silent',
+      async ({ page }) => {
+        test.skip(
+          Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+            !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+          'Uses only disposable local API accounts',
+        );
+        test.slow();
+        const recipient = await createVerifiedAccount('declinerecip');
+        const stranger = await createVerifiedAccount('declinesender');
+        const recipientToken = await tokenFor(recipient);
+        const strangerToken = await tokenFor(stranger);
+        const me = await apiAs<{ userId: string }>(recipientToken, 'GET', '/api/v1/users/me');
+        const conversation = await apiAs<{ id: string }>(
+          strangerToken,
+          'POST',
+          '/api/v1/conversations/direct',
+          { userId: me.userId },
+        );
+        const probe = 'decline witness ' + conversation.id;
+        await apiAs(strangerToken, 'POST', `/api/v1/conversations/${conversation.id}/messages`, {
+          body: probe,
+        });
+        const requests = () =>
+          apiAs<{ id: string; request: { requestId: string; state: string } }[]>(
+            recipientToken,
+            'GET',
+            '/api/v1/message-requests',
+          );
+        expect((await requests()).find((row) => row.id === conversation.id)?.request.state).toBe(
+          'PENDING',
+        );
+
+        await signIn(page, recipient);
+        await page.goto(surface === 'tray' ? '/messages/requests' : `/messages/${conversation.id}`);
+        const main = page.getByRole('main');
+        await expect(main.getByText(probe, { exact: true })).toBeVisible();
+        await main.getByRole('button', { name: 'Decline', exact: true }).click();
+        await main
+          .getByRole('button', {
+            name: surface === 'tray' ? 'Yes, decline' : 'Decline',
+            exact: true,
+          })
+          .click();
+        if (surface === 'conversation') await expect(page).toHaveURL(/\/messages$/);
+        else await expect(page).toHaveURL(/\/messages\/requests$/);
+        if (surface === 'tray')
+          await expect(main.getByText('No message requests.', { exact: true })).toBeVisible();
+        await page.goto('/messages/requests');
+        await expect(main.getByText('No message requests.', { exact: true })).toBeVisible();
+        await expect(main.getByText(probe, { exact: true })).toHaveCount(0);
+        expect((await requests()).some((row) => row.id === conversation.id)).toBe(false);
+        const notices = await apiAs<{ category: string; targetId?: string }[]>(
+          strangerToken,
+          'GET',
+          '/api/v1/notifications?limit=30',
+        );
+        expect(notices.filter((notice) => notice.targetId === conversation.id)).toEqual([]);
+      },
+    );
+  }
 
   test('a conversation the viewer is not a member of is not found', async ({ page }) => {
     const account = await createVerifiedAccount('msg404');

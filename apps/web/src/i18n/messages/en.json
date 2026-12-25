@@ -1344,6 +1344,8 @@
     "acceptFailed": "We could not accept that request.",
     "acceptUnconfirmed": "We could not confirm acceptance. Check your inbox before trying again.",
     "declineFailed": "We could not decline that request.",
+    "declineUnconfirmed": "We could not confirm that request was declined. Open your requests before trying again.",
+    "reloadRequests": "Open requests",
     "declineConfirmShort": "Decline permanently?",
     "declining": "Declining…",
     "declineYes": "Yes, decline",

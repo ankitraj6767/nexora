@@ -15,23 +15,25 @@ export function RequestRowActions({
   conversationId: string;
 }) {
   const t = useT();
+  // Reconciliation must reread the authenticated tray in a fresh document.
+  const requestsPath = '/messages/requests';
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [acceptedPath, setAcceptedPath] = useState<string | null>(null);
-  const [acceptNeedsRefresh, setAcceptNeedsRefresh] = useState(false);
-  const acceptStarted = useRef(false);
+  const [confirmedPath, setConfirmedPath] = useState<string | null>(null);
+  const [decisionNeedsRefresh, setDecisionNeedsRefresh] = useState(false);
+  const decisionStarted = useRef(false);
   const [isPending, startTransition] = useTransition();
 
   function accept() {
-    if (acceptStarted.current) return;
-    acceptStarted.current = true;
+    if (decisionStarted.current) return;
+    decisionStarted.current = true;
     setError(null);
     startTransition(async () => {
       try {
         const result = await acceptMessageRequest(requestId, conversationId);
         const destination = confirmedRequestDestination(result, conversationId);
         if (destination) {
-          setAcceptedPath(destination);
+          setConfirmedPath(destination);
           try {
             window.location.assign(destination);
           } catch {
@@ -41,32 +43,53 @@ export function RequestRowActions({
         }
         setError(result.error ?? t('messages.acceptUnconfirmed'));
         if (result.ok || result.code === 'ACCEPTANCE_UNCONFIRMED') {
-          setAcceptNeedsRefresh(true);
+          setDecisionNeedsRefresh(true);
         } else {
-          acceptStarted.current = false;
+          decisionStarted.current = false;
         }
       } catch {
-        setAcceptNeedsRefresh(true);
+        setDecisionNeedsRefresh(true);
         setError(t('messages.acceptUnconfirmed'));
       }
     });
   }
 
   function decline() {
+    if (decisionStarted.current) return;
+    decisionStarted.current = true;
     setError(null);
     startTransition(async () => {
-      const result = await declineMessageRequest(requestId);
-      if (!result.ok) {
-        setError(result.error ?? t('messages.declineFailed'));
+      try {
+        const result = await declineMessageRequest(requestId);
+        if (result.ok) {
+          // The exact 204 is confirmed. Open an ordinary same-origin page; a blocked or
+          // interrupted navigation leaves a link rather than a button that repeats the decline.
+          const destination = '/messages/requests';
+          setConfirmedPath(destination);
+          try {
+            window.location.assign(destination);
+          } catch {
+            /* ordinary link remains */
+          }
+          return;
+        }
+        if (result.code === 'DECLINE_UNCONFIRMED') {
+          setDecisionNeedsRefresh(true);
+          setError(t('messages.declineUnconfirmed'));
+        } else {
+          decisionStarted.current = false;
+          setError(result.error ?? t('messages.declineFailed'));
+        }
+      } catch {
+        setDecisionNeedsRefresh(true);
+        setError(t('messages.declineUnconfirmed'));
       }
-      // No success branch. The action revalidates this route, so the row leaves the list as part of the
-      // action's response — there is nothing left to update and nothing to say.
     });
   }
 
-  if (acceptedPath) {
+  if (confirmedPath) {
     return (
-      <a href={acceptedPath} className="nx-btn-primary">
+      <a href={confirmedPath} className="nx-btn-primary">
         {t('common.continue')}
       </a>
     );
@@ -79,7 +102,7 @@ export function RequestRowActions({
         <button
           type="button"
           onClick={decline}
-          disabled={isPending}
+          disabled={isPending || decisionNeedsRefresh}
           className="nx-btn-danger px-12 text-xs"
         >
           {isPending ? t('messages.declining') : t('messages.declineYes')}
@@ -87,11 +110,16 @@ export function RequestRowActions({
         <button
           type="button"
           onClick={() => setConfirming(false)}
-          disabled={isPending}
+          disabled={isPending || decisionNeedsRefresh}
           className="nx-btn-ghost px-12 text-xs"
         >
           {t('common.cancel')}
         </button>
+        {decisionNeedsRefresh ? (
+          <a href={requestsPath} className="nx-btn-secondary px-12 text-xs">
+            {t('messages.reloadRequests')}
+          </a>
+        ) : null}
         {error ? (
           <p role="alert" className="text-xs text-danger">
             {error}
@@ -106,7 +134,7 @@ export function RequestRowActions({
       <button
         type="button"
         onClick={accept}
-        disabled={isPending || acceptNeedsRefresh}
+        disabled={isPending || decisionNeedsRefresh}
         className="nx-btn-primary px-12 text-xs"
       >
         {isPending ? t('messages.accepting') : t('messages.acceptReply')}
@@ -114,11 +142,16 @@ export function RequestRowActions({
       <button
         type="button"
         onClick={() => setConfirming(true)}
-        disabled={isPending || acceptNeedsRefresh}
+        disabled={isPending || decisionNeedsRefresh}
         className="nx-btn-secondary px-12 text-xs"
       >
         {t('messages.decline')}
       </button>
+      {decisionNeedsRefresh ? (
+        <a href={requestsPath} className="nx-btn-secondary px-12 text-xs">
+          {t('messages.reloadRequests')}
+        </a>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-danger">
           {error}
