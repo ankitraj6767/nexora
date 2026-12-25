@@ -572,10 +572,18 @@ export async function acceptMessageRequest(
   try {
     conversation = await api<ConversationView>(`/api/v1/message-requests/${requestId}/accept`, {
       method: 'POST',
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
     });
   } catch (error) {
-    // A transport failure doesn't say whether the write committed. Don't retry it here.
-    return error instanceof ApiError && error.status < 500
+    // An opposite terminal decision is a real 409, not this caller's successful acceptance.
+    // Recheck the owned tray, just as for an unconfirmed transport. Never repeat a stale decision.
+    return error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.status !== 409
       ? failure(error, 'We could not accept that request.')
       : unconfirmed;
   }
@@ -616,7 +624,8 @@ export async function declineMessageRequest(requestId: string): Promise<ActionRe
     return error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
-      error.status !== 408
+      error.status !== 408 &&
+      error.status !== 409
       ? failure(error, 'We could not decline that request.')
       : unconfirmed;
   }

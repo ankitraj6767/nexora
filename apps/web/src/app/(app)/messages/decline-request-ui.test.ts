@@ -145,3 +145,24 @@ for (const surface of surfaces) {
     expect(f.assign).not.toHaveBeenCalled();
   });
 }
+
+for (const surface of surfaces) {
+  it(
+    surface[0] +
+      ' reconciles an unconfirmed acceptance or opposite-action conflict via the owned tray, never a false conversation',
+    async () => {
+      const f = mount(surface);
+      f.accept.mockResolvedValueOnce({ ok: false, code: 'ACCEPTANCE_UNCONFIRMED' });
+      await f.render().click('messages.acceptReply');
+      expect(f.render().hasText('messages.acceptUnconfirmed')).toBe(true);
+      expect(f.render().link('messages.reloadRequests')?.href).toBe('/messages/requests');
+      expect(f.render().buttons.every((button) => button.props.disabled)).toBe(true);
+      await f.render().click('messages.acceptReply');
+      await f.render().click('messages.decline');
+      await f.render().click(surface[2]);
+      expect(f.accept).toHaveBeenCalledTimes(1);
+      expect(f.decline).not.toHaveBeenCalled();
+      expect(f.assign).not.toHaveBeenCalled();
+    },
+  );
+}

@@ -21,6 +21,7 @@ const receipt = {
   request: { requestId, state: 'ACCEPTED', incoming: true },
 };
 const path = `/api/v1/message-requests/${requestId}/accept`;
+const acceptOptions = { method: 'POST', expectedStatus: 200, noRetry: true, rejectRedirect: true };
 const destination = `/messages/${conversationId}`;
 const unconfirmed = { ok: false, code: 'ACCEPTANCE_UNCONFIRMED' };
 
@@ -42,7 +43,7 @@ describe('accept and reply navigation', () => {
     confirm(receipt);
 
     await expect(pending).resolves.toEqual({ ok: true, conversationId });
-    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, acceptOptions);
     expect(revalidatePath).not.toHaveBeenCalled();
     expect(redirect).not.toHaveBeenCalled();
   });
@@ -76,7 +77,7 @@ describe('accept and reply navigation', () => {
     async (value) => {
       vi.mocked(api).mockResolvedValueOnce(value);
       await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual(unconfirmed);
-      expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
+      expect(api).toHaveBeenCalledExactlyOnceWith(path, acceptOptions);
       expect(redirect).not.toHaveBeenCalled();
       expect(revalidatePath).not.toHaveBeenCalled();
     },
@@ -107,7 +108,7 @@ describe('accept and reply navigation', () => {
   it('reports an unconfirmed transport failure without resending or navigating', async () => {
     vi.mocked(api).mockRejectedValueOnce(new Error('connection ended without a response'));
     await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual(unconfirmed);
-    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, acceptOptions);
     expect(redirect).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
@@ -126,7 +127,7 @@ describe('accept and reply navigation', () => {
   });
 });
 
-it.each([200, 202, 408, 503])(
+it.each([200, 202, 408, 409, 503])(
   'does not replay or confirm ambiguous native decline HTTP %s',
   async (status) => {
     vi.mocked(api).mockRejectedValueOnce(new ApiError(status, undefined, 'Unconfirmed'));
@@ -150,6 +151,46 @@ it('preserves a native denial and rejects an invalid request ID without any writ
     error: 'Not found.',
   });
   expect(await declineMessageRequest('invalid')).toEqual({
+    ok: false,
+    code: 'DECLINE_UNCONFIRMED',
+  });
+  expect(api).toHaveBeenCalledTimes(1);
+});
+
+it.each([201, 202, 204, 408, 409, 503])(
+  'an unconfirmed or conflicting accept HTTP %i never becomes a success or replay',
+  async (status) => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(status, undefined, 'Could not confirm'));
+    await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual(unconfirmed);
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, acceptOptions);
+    expect(redirect).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+it('same accepted decision can acknowledge the exact current owned receipt; an opposite conflict never does', async () => {
+  vi.mocked(api).mockResolvedValueOnce(receipt).mockResolvedValueOnce(receipt);
+  await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual({
+    ok: true,
+    conversationId,
+  });
+  await expect(acceptMessageRequest(requestId, conversationId)).resolves.toEqual({
+    ok: true,
+    conversationId,
+  });
+  expect(vi.mocked(api).mock.calls).toEqual([
+    [path, acceptOptions],
+    [path, acceptOptions],
+  ]);
+  vi.mocked(api)
+    .mockReset()
+    .mockRejectedValueOnce(
+      new ApiError(
+        409,
+        { error: { code: 'CONFLICT', message: 'Conflicting decision' } },
+        'Conflict',
+      ),
+    );
+  await expect(declineMessageRequest(requestId)).resolves.toEqual({
     ok: false,
     code: 'DECLINE_UNCONFIRMED',
   });
