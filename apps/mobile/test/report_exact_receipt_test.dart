@@ -31,14 +31,18 @@ Future<_SheetResult> _open(
   TestHarness harness, {
   String type = 'POST',
   String surface = 'FEED',
+  bool catchAll = false,
+  Future<Object?>? pendingReasons,
 }) async {
   addTearDown(harness.services.dispose);
   harness.backend.on(
     'GET',
     '$_endpoint/reasons',
-    (_) => [
-      {'reason': 'SPAM', 'isCatchAll': false},
-    ],
+    (_) =>
+        pendingReasons ??
+        [
+          {'reason': catchAll ? 'OTHER' : 'SPAM', 'isCatchAll': catchAll},
+        ],
   );
   await harness.boot();
   final result = _SheetResult();
@@ -63,8 +67,12 @@ Future<_SheetResult> _open(
     ),
   );
   await tester.tap(find.text('Open report'));
+  if (pendingReasons != null) {
+    await tester.pump(const Duration(milliseconds: 500));
+    return result;
+  }
   await tester.pumpAndSettle();
-  await tester.tap(find.text('Spam'));
+  await tester.tap(find.text(catchAll ? 'Other' : 'Spam'));
   await tester.pumpAndSettle();
   return result;
 }
@@ -223,11 +231,66 @@ void main() {
       final labels = await english();
       await _open(tester, h, type: 'MESSAGE', surface: 'CONVERSATION');
       await _switchReporter(h, different: true);
-      await tester.tap(find.text(labels.reportSheetSubmit));
       await tester.pumpAndSettle();
-      expect(find.text(labels.reportSheetUnconfirmed), findsOneWidget);
+      expect(find.text(labels.reportSheetSubmit), findsNothing);
+      expect(find.text(labels.deleteAccountScreenSessionChanged), findsOneWidget);
       expect(find.text(labels.reportSubmitted), findsNothing);
       _expectReportOnly(h, writes: 0);
     },
   );
+  testWidgets('replacement immediately retires private draft without submit', (
+    tester,
+  ) async {
+    final h = TestHarness();
+    final labels = await english();
+    await _open(tester, h, catchAll: true);
+    await tester.enterText(find.byType(TextField), 'private report detail');
+    await tester.pump();
+    expect(find.text('private report detail'), findsOneWidget);
+    await _switchReporter(h, different: true);
+    await tester.pumpAndSettle();
+    expect(find.text('private report detail'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text(labels.deleteAccountScreenSessionChanged), findsOneWidget);
+    expect(find.text(labels.reportSheetSubmit), findsNothing);
+    _expectReportOnly(h, writes: 0);
+  });
+
+  testWidgets('late reasons never reopen retired report sheet', (tester) async {
+    final h = TestHarness();
+    final labels = await english();
+    final reasons = Completer<Object?>();
+    await _open(tester, h, pendingReasons: reasons.future);
+    await _switchReporter(h, different: true);
+    await tester.pumpAndSettle();
+    expect(find.text(labels.deleteAccountScreenSessionChanged), findsOneWidget);
+    reasons.complete([
+      {'reason': 'OTHER', 'isCatchAll': true},
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Other'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text(labels.reportSheetSubmit), findsNothing);
+    _expectReportOnly(h, writes: 0);
+  });
+  testWidgets('new report cannot bind to old profile during pending identity', (tester) async {
+    final h = TestHarness();
+    await h.boot();
+    addTearDown(h.services.dispose);
+    await h.services.api.setTokens(const TokenPair(
+      accessToken: 'synthetic-unresolved-report-owner',
+      refreshToken: 'synthetic-unresolved-report-refresh',
+    ));
+    await pumpScreen(tester, h, Scaffold(body: Builder(builder: (context) =>
+      TextButton(onPressed: () => showReportSheet(context, targetType: 'POST', targetId: _target),
+          child: const Text('Open report')))));
+    await tester.tap(find.text('Open report'));
+    await tester.pumpAndSettle();
+    final words = await english();
+    expect(find.text(words.deleteAccountScreenSessionChanged), findsOneWidget);
+    expect(find.text(words.reportSheetSubmit), findsNothing);
+    expect(h.backend.calls('GET', '$_endpoint/reasons'), isEmpty);
+    _expectReportOnly(h, writes: 0);
+  });
+
 }

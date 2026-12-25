@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../l10n/generated/app_localizations.dart';
@@ -45,7 +47,8 @@ String? _currentReporter(Services services) {
       services.session.status != AuthStatus.signedIn) {
     return null;
   }
-  return services.session.me?.userId;
+  final owner = services.session.profileCacheOwner;
+  return owner == services.session.me?.userId ? owner : null;
 }
 
 class _ReportSheet extends StatefulWidget {
@@ -77,30 +80,67 @@ class _ReportSheetState extends State<_ReportSheet> {
   String? _selected;
   bool _submitting = false;
   bool _unconfirmed = false;
+  bool _retired = false;
+  bool _retiredBeforeSubmit = false;
+  int _readSequence = 0;
+  StreamSubscription<void>? _credentials;
+
+  void _scopeChanged() {
+    if (!mounted || _retired || _sameReporter()) return;
+    _retired = true;
+    _retiredBeforeSubmit = !_submitting && !_unconfirmed;
+    ++_readSequence;
+    _showUnconfirmed();
+  }
 
   @override
   void initState() {
     super.initState();
-    _load();
+    widget.reportServices.session.addListener(_scopeChanged);
+    _credentials = widget.reportServices.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
+    if (_sameReporter()) {
+      _load();
+    } else {
+      _scopeChanged();
+    }
   }
 
   @override
   void dispose() {
+    _retired = true;
+    ++_readSequence;
+    widget.reportServices.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
     _detail.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
+    if (_retired || !_sameReporter()) {
+      _scopeChanged();
+      return;
+    }
+    final sequence = ++_readSequence;
     setState(() {
       _loadError = null;
       _reasons = null;
     });
     try {
-      final reasons = await NexoraScope.of(context).moderation.reasons();
-      if (!mounted) return;
+      final reasons = await widget.reportServices.moderation.reasons();
+      if (!mounted || _retired || sequence != _readSequence) return;
+      if (!_sameReporter()) {
+        _scopeChanged();
+        return;
+      }
       setState(() => _reasons = reasons);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || _retired || sequence != _readSequence) return;
+      if (!_sameReporter()) {
+        _scopeChanged();
+        return;
+      }
       setState(() => _loadError = error);
     }
   }
@@ -116,6 +156,7 @@ class _ReportSheetState extends State<_ReportSheet> {
   }
 
   bool _sameReporter() =>
+      !_retired &&
       widget.openedReporter != null &&
       identical(widget.reportServices, NexoraScope.of(context)) &&
       _currentReporter(widget.reportServices) == widget.openedReporter &&
@@ -125,6 +166,8 @@ class _ReportSheetState extends State<_ReportSheet> {
     _detail.clear();
     setState(() {
       _selected = null;
+      _reasons = null;
+      _loadError = null;
       _submitting = false;
       // A late or missing acknowledgement is not a reason to file again.
       _unconfirmed = true;
@@ -135,7 +178,7 @@ class _ReportSheetState extends State<_ReportSheet> {
     final reason = _selected;
     if (reason == null || _submitting || _unconfirmed) return;
     if (!_sameReporter()) {
-      _showUnconfirmed();
+      _scopeChanged();
       return;
     }
     final l10n = L10n.of(context);
@@ -153,8 +196,12 @@ class _ReportSheetState extends State<_ReportSheet> {
       detail: detail,
       sourceSurface: widget.sourceSurface,
     );
-    if (!mounted) return;
-    if (!received || !_sameReporter()) {
+    if (!mounted || _retired) return;
+    if (!_sameReporter()) {
+      _scopeChanged();
+      return;
+    }
+    if (!received) {
       _showUnconfirmed();
       return;
     }
@@ -184,15 +231,24 @@ class _ReportSheetState extends State<_ReportSheet> {
 
     return SafeArea(
       child: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom,
+        ),
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.85),
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.85,
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(Space.x20, Space.x20, Space.x20, Space.x8),
+                padding: const EdgeInsetsDirectional.fromSTEB(
+                  Space.x20,
+                  Space.x20,
+                  Space.x20,
+                  Space.x8,
+                ),
                 child: Row(
                   children: [
                     Expanded(
@@ -222,7 +278,9 @@ class _ReportSheetState extends State<_ReportSheet> {
                   padding: const EdgeInsets.all(Space.x20),
                   child: Semantics(
                     liveRegion: true,
-                    child: Text(l10n.reportSheetUnconfirmed),
+                    child: Text(_retiredBeforeSubmit
+                        ? l10n.deleteAccountScreenSessionChanged
+                        : l10n.reportSheetUnconfirmed),
                   ),
                 )
               else if (_loadError != null)
@@ -243,7 +301,9 @@ class _ReportSheetState extends State<_ReportSheet> {
                       RadioGroup<String>(
                         groupValue: _selected,
                         onChanged: (value) {
-                          if (_submitting) return;
+                          if (_submitting || _retired || !_sameReporter()) {
+                            return;
+                          }
                           setState(() => _selected = value);
                         },
                         child: Column(
@@ -259,7 +319,12 @@ class _ReportSheetState extends State<_ReportSheet> {
                       ),
                       if (_needsDetail)
                         Padding(
-                          padding: const EdgeInsetsDirectional.fromSTEB(Space.x20, Space.x8, Space.x20, 0),
+                          padding: const EdgeInsetsDirectional.fromSTEB(
+                            Space.x20,
+                            Space.x8,
+                            Space.x20,
+                            0,
+                          ),
                           child: TextField(
                             controller: _detail,
                             maxLines: 3,
@@ -284,9 +349,16 @@ class _ReportSheetState extends State<_ReportSheet> {
                       ? const SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
                         )
-                      : Text(_unconfirmed ? l10n.actionClose : l10n.reportSheetSubmit),
+                      : Text(
+                          _unconfirmed
+                              ? l10n.actionClose
+                              : l10n.reportSheetSubmit,
+                        ),
                 ),
               ),
             ],

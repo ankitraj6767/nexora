@@ -178,8 +178,18 @@ void main() {
       await _open(tester, h);
       await _chooseMac(tester);
       await _relock(h);
-      await _approve(tester);
       await tester.pumpAndSettle();
+      final words = await english();
+      expect(find.text(words.sessionsScreenEndConfirm), findsNothing);
+      expect(find.text(words.sessionsScreenEndBody('Mac')), findsNothing);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(words.actionClose),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Mac'), findsNothing);
       expect(h.backend.calls('DELETE', _selected), isEmpty);
       expect(h.backend.calls('GET', _list), hasLength(1));
     },
@@ -203,8 +213,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(h.backend.calls('GET', _list), hasLength(1));
     expect(h.backend.calls('DELETE', _selected), hasLength(1));
-    expect(find.text('Mac'), findsOneWidget);
+    expect(find.text('Mac'), findsNothing);
     expect(find.text(words.sessionsScreenEnded), findsNothing);
     expect(find.text(words.sessionsScreenRevocationUnconfirmed), findsNothing);
   });
+  testWidgets('late private device list cannot populate replaced account', (
+    tester,
+  ) async {
+    final h = TestHarness();
+    final held = Completer<Object?>();
+    h.backend.on('GET', _list, (_) => held.future);
+    await h.boot();
+    await pumpScreen(tester, h, const SessionsScreen());
+    await tester.pump();
+    await _relock(h);
+    await tester.pumpAndSettle();
+    held.complete(_devices);
+    await tester.pumpAndSettle();
+    final words = await english();
+    expect(find.text('Mac'), findsNothing);
+    expect(find.text('Web browser'), findsNothing);
+    expect(find.text(words.settingsSignOutEverywhere), findsNothing);
+    expect(h.backend.calls('GET', _list), hasLength(1));
+    expect(h.backend.calls('DELETE', _selected), isEmpty);
+  });
+  testWidgets('new sessions screen cannot read while owner identity unresolved', (tester) async {
+    final h = TestHarness();
+    await h.boot();
+    await _relock(h);
+    await pumpScreen(tester, h, const SessionsScreen());
+    await tester.pumpAndSettle();
+    final words = await english();
+    expect(find.text(words.deleteAccountScreenSessionChanged), findsOneWidget);
+    expect(h.backend.calls('GET', _list), isEmpty);
+    expect(h.backend.calls('DELETE', _selected), isEmpty);
+  });
+
 }
