@@ -1,3 +1,4 @@
+import '../config/environment.dart';
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
 import '../models/account_deletion_receipt.dart';
@@ -6,6 +7,7 @@ import '../models/appeal.dart';
 import '../models/app_config.dart';
 import '../models/auth.dart';
 import '../models/settings.dart';
+import '../models/export_download_receipt.dart';
 
 /// Everything under Settings: sessions, security, privacy, notifications, data and deletion.
 ///
@@ -605,7 +607,7 @@ class AccountService {
                     expiry == null ||
                     parts is! int ||
                     parts < 1 ||
-                    parts > 2147483647)) ||
+                    parts > 10000)) ||
             (!downloadable && parts != null)) {
           return null;
         }
@@ -666,14 +668,40 @@ class AccountService {
   /// [part] is 1-based and each part is its own capability (a separate call and password check). Omitted
   /// means part 1, which for a single-part export is the whole archive. `404` for a part the export does
   /// not have, `409` while it is still being produced, `410` once it has expired.
-  Future<String?> exportDownloadUrl(String requestId, {required String password, int? part}) async {
-    final json = await _api.post(
-      '/api/v1/users/me/export/${Uri.encodeComponent(requestId)}/download',
+  Future<ExportDownloadReceipt?> exportDownload(DataRequest request, {
+    required String password, int? part,
+  }) async {
+    final count = request.exportPartCount;
+    final selected = part ?? 1;
+    if (!_api.hasSession || !_ownDataRequestId.hasMatch(request.requestId) ||
+        request.kind != 'EXPORT' || request.status != 'COMPLETED' ||
+        request.downloadable != true || count == null || count < 1 || count > 10000 ||
+        selected < 1 || selected > count || (part == null && count != 1)) {
+      return null;
+    }
+    var complete = false;
+    final suffix = part == null ? '' : '?part=$part';
+    final json = await _api.postExactSession(
+      '/api/v1/users/me/export/${Uri.encodeComponent(request.requestId)}/download$suffix',
+      expectedStatus: 200,
       body: {'password': password},
-      query: {'part': part},
+      maxResponseBytes: 16384,
+      onHeaders: (headers) {
+        final type = headers['content-type'];
+        complete = type != null && !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json' &&
+            !headers.containsKey('content-range');
+      },
     );
-    if (json is Map<String, dynamic>) return json['url'] as String?;
-    return null;
+    if (!complete) return null;
+    return ExportDownloadReceipt.parse(
+      json,
+      expectedRequestId: request.requestId,
+      expectedPart: selected,
+      expectedPartCount: count,
+      now: DateTime.now(),
+      allowLocalHttp: ExportDownloadReceipt.allowDevelopmentHttp(Environment.apiBaseUrl),
+    );
   }
 
   /// Deactivates: hides the account and revokes sessions, reversibly by signing back in.

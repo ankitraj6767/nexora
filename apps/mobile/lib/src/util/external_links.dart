@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../models/export_download_receipt.dart';
+
 /// Hands a link that leaves the app — a page's call-to-action or contact detail, a profile's website — to the
 /// platform: the browser for `http(s)`, the dialler for `tel`, the mail app for `mailto`.
 ///
@@ -44,6 +46,18 @@ class ExternalLinks {
     final scheme = uri.scheme.toLowerCase();
     if (scheme != 'http' && scheme != 'https') return null;
     return isOpenable(uri) ? uri : null;
+  }
+
+  /// Opens only an already validated, current export capability. This
+  /// dedicated path permits the local development archive host without
+  /// relaxing checks for arbitrary links from other users.
+  static Future<bool> openExportArchive(ExportDownloadReceipt receipt) async {
+    if (!receipt.isUsableAt(DateTime.now())) return false;
+    try {
+      return await launcher(receipt.uri);
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Opens [uri] in another app. False when it was refused here, no app could take it, or the platform threw —

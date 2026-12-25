@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -9,6 +11,7 @@ import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
+import '../../util/external_links.dart';
 import '../../widgets/states.dart';
 import '../../theme/brand.dart';
 
@@ -34,15 +37,63 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   bool _loading = true;
   bool _requesting = false;
   int _statusGeneration = 0;
+  bool _downloadBusy = false;
+  late final Services _services;
+  late int _scopeEpoch;
+  late int _scopeSession;
+  String? _scopeOwner;
+  late bool _scopeValidated;
+  StreamSubscription<void>? _credentials;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _services.session.isValidated && _services.session.status == AuthStatus.signedIn &&
+      _services.api.hasSession && _scopeSession == _services.api.sessionGeneration &&
+      _scopeEpoch == _services.api.credentialEpoch;
+
+  void _syncScope() {
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    final epoch = _services.api.credentialEpoch;
+    final validated = _services.session.isValidated && _services.session.status == AuthStatus.signedIn;
+    if (!mounted || (_scopeOwner == owner && _scopeSession == session && _scopeEpoch == epoch && _scopeValidated == validated)) return;
+    _scopeOwner = owner;
+    _scopeSession = session;
+    _scopeEpoch = epoch;
+    _scopeValidated = validated;
+    _statusGeneration++;
+    setState(() {
+      _requests = const [];
+      _error = null;
+      _loading = _ownsScope;
+      _requesting = false;
+      _downloadBusy = false;
+    });
+    if (_ownsScope) _load();
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeSession = _services.api.sessionGeneration;
+    _scopeEpoch = _services.api.credentialEpoch;
+    _scopeValidated = _services.session.isValidated && _services.session.status == AuthStatus.signedIn;
+    _services.session.addListener(_syncScope);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _load();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentials?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    final services = NexoraScope.of(context);
+    final services = _services;
     final epoch = services.api.credentialEpoch;
     final caller = services.session.me?.userId;
     final generation = ++_statusGeneration;
@@ -54,7 +105,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
         services.session.status == AuthStatus.signedIn &&
         services.session.isValidated &&
         caller != null &&
-        caller == services.session.me?.userId;
+        caller == services.session.profileCacheOwner && _ownsScope;
     setState(() {
       _loading = true;
       _error = null;
@@ -73,47 +124,94 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
   }
 
   Future<void> _request() async {
+    if (!_ownsScope || _requesting || _downloadBusy) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final epoch = _scopeEpoch;
+    bool current() => mounted && _ownsScope && owner == _scopeOwner &&
+        session == _scopeSession && epoch == _scopeEpoch;
     final l10n = L10n.of(context);
     setState(() => _requesting = true);
     try {
-      await NexoraScope.of(context).account.requestExport();
+      await _services.account.requestExport();
+      if (!current()) return;
       await _load();
-      if (mounted) {
-        showMessage(context, l10n.accountDataScreenRequestedMessage);
-      }
+      if (mounted && current()) showMessage(context, l10n.accountDataScreenRequestedMessage);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _requesting = false);
+      if (current()) setState(() => _requesting = false);
     }
   }
 
-  /// [part] is null for a single-part export, so the request stays exactly what it was before parts.
+  /// [part] is null for a single-part export. Confirm the same owner, displayed
+  /// history generation and credential before both password exchange and
+  /// handing the capability to another app or the explicit clipboard action.
   Future<void> _download(DataRequest request, {int? part}) async {
+    if (!_ownsScope || _downloadBusy || _requesting || !_requests.contains(request)) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final epoch = _scopeEpoch;
+    final generation = _statusGeneration;
+    bool current() => mounted && _ownsScope && owner == _scopeOwner &&
+        session == _scopeSession && epoch == _scopeEpoch && generation == _statusGeneration;
     final l10n = L10n.of(context);
-    final password = await showDialog<String>(
-      context: context,
-      builder: (context) => const _PasswordDialog(),
-    );
-    if (password == null || password.isEmpty || !mounted) return;
-
+    setState(() => _downloadBusy = true);
     try {
-      final url = await NexoraScope.of(context)
-          .account
-          .exportDownloadUrl(request.requestId, password: password, part: part);
-      if (!mounted) return;
-      if (url == null) {
+      final password = await showDialog<String>(
+        context: context,
+        builder: (context) => const _PasswordDialog(),
+      );
+      if (!mounted || !current() || password == null || password.isEmpty) return;
+      final receipt = await _services.account.exportDownload(request, password: password, part: part);
+      if (!mounted || !current()) return;
+      if (receipt == null || !receipt.isUsableAt(DateTime.now())) {
         showMessage(context, l10n.accountDataScreenNoLink, isError: true);
         return;
       }
-      // Copied rather than opened. Opening needs a browser launcher, and the link is short-lived and
-      // large — pasting it into a browser or a desktop is the realistic way somebody uses a data export.
-      await Clipboard.setData(ClipboardData(text: url));
-      if (mounted) {
-        showMessage(context, l10n.accountDataScreenLinkCopied);
+      // Keep the bearer capability off the clipboard and screen unless the
+      // current owner explicitly chooses an action.
+      final action = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(l10n.accountDataScreenLinkReady),
+          content: Text(l10n.accountDataScreenLinkSensitive),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: Text(l10n.actionCancel)),
+            TextButton(
+              key: const Key('export-copy-confirmed-link'),
+              onPressed: () => Navigator.of(dialogContext).pop('copy'),
+              child: Text(l10n.accountDataScreenCopyLink),
+            ),
+            FilledButton(
+              key: const Key('export-open-confirmed-link'),
+              onPressed: () => Navigator.of(dialogContext).pop('open'),
+              child: Text(l10n.externalLinkOpen),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || !current() || action == null) return;
+      if (!receipt.isUsableAt(DateTime.now())) {
+        showMessage(context, l10n.accountDataScreenNoLink, isError: true);
+        return;
+      }
+      if (action == 'open') {
+        final opened = await ExternalLinks.openExportArchive(receipt);
+        if (mounted && current() && !opened) {
+          showMessage(context, l10n.accountDataScreenOpenFailed, isError: true);
+        }
+      } else if (action == 'copy') {
+        await Clipboard.setData(ClipboardData(text: receipt.rawUrl));
+        if (mounted && current()) showMessage(context, l10n.accountDataScreenLinkCopied);
       }
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (mounted && _ownsScope && owner == _scopeOwner &&
+          session == _scopeSession && epoch == _scopeEpoch) {
+        setState(() => _downloadBusy = false);
+      }
     }
   }
 
@@ -122,11 +220,13 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final dateFormat = DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag());
-    final exports = _requests;
+    final exports = _ownsScope ? _requests : const <DataRequest>[];
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.settingsData)),
-      body: _loading
+      body: !_ownsScope
+          ? ErrorStateView(error: const FormatException(), onRetry: _load)
+          : _loading
           ? const LoadingState()
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
@@ -144,7 +244,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: Space.x16),
                         child: FilledButton.icon(
-                          onPressed: _requesting ? null : _request,
+                          onPressed: _requesting || _downloadBusy ? null : _request,
                           icon: const Icon(Icons.download_outlined, size: 18),
                           label: Text(
                             _requesting ? l10n.accountDataScreenRequesting : l10n.settingsExportData,
@@ -187,7 +287,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                                 ),
                                 trailing: request.isReady && request.downloadParts.length == 1
                                     ? TextButton(
-                                        onPressed: () => _download(request),
+                                        onPressed: _downloadBusy || _requesting ? null : () => _download(request),
                                         child: Text(l10n.accountDataScreenDownload),
                                       )
                                     : null,
@@ -211,7 +311,7 @@ class _AccountDataScreenState extends State<AccountDataScreen> {
                                           for (final part in request.downloadParts)
                                             OutlinedButton.icon(
                                               key: Key('export-part-${request.requestId}-$part'),
-                                              onPressed: () => _download(request, part: part),
+                                              onPressed: _downloadBusy || _requesting ? null : () => _download(request, part: part),
                                               icon: const Icon(Icons.download_outlined, size: 18),
                                               label: Text(l10n.accountDataScreenDownloadPart(
                                                   part, request.downloadParts.length)),

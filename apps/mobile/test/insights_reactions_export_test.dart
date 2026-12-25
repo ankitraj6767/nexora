@@ -224,7 +224,7 @@ void main() {
           'effectiveAt': null,
           'cancellable': false,
           'downloadable': true,
-          'downloadExpiresAt': '2026-03-08T10:00:00Z',
+          'downloadExpiresAt': DateTime.now().toUtc().add(const Duration(days:1)).toIso8601String(),
           'exportPartCount': parts,
           'failureReason': null,
           'createdAt': '2026-03-01T10:00:00Z',
@@ -247,6 +247,9 @@ void main() {
               'url': 'https://files.example/part-${request.url.queryParameters['part']}',
               'part': int.parse(request.url.queryParameters['part'] ?? '1'),
               'partCount': 3,
+              'urlExpiresAt': DateTime.now().toUtc().add(const Duration(minutes:10)).toIso8601String(),
+              'archiveExpiresAt': DateTime.now().toUtc().add(const Duration(days:1)).toIso8601String(),
+              'manifestSha256': null, 'partBytes': null,
             });
       await pumpScreen(tester, harness, const AccountDataScreen());
       await tester.pumpAndSettle();
@@ -264,6 +267,9 @@ void main() {
       final call = harness.backend.calls('POST', '/api/v1/users/me/export/$requestId/download').single;
       expect(call.url.queryParameters['part'], '2');
       expect(jsonDecode(call.body), {'password': 'hunter22'});
+      expect(clipboard, isEmpty);
+      await tester.tap(find.byKey(const Key('export-copy-confirmed-link')));
+      await tester.pumpAndSettle();
       expect(clipboard, ['https://files.example/part-2']);
     });
 
@@ -271,7 +277,12 @@ void main() {
       final harness = await _ready();
       harness.backend
         ..on('GET', '/api/v1/users/me/data-requests', (_) => [export(parts: 1)])
-        ..on('POST', '/api/v1/users/me/export/$requestId/download', (_) => {'requestId': requestId, 'url': 'https://files.example/a'});
+        ..on('POST', '/api/v1/users/me/export/$requestId/download', (_) => {
+          'requestId': requestId, 'url': 'https://files.example/a', 'part':1, 'partCount':1,
+          'urlExpiresAt':DateTime.now().toUtc().add(const Duration(minutes:10)).toIso8601String(),
+          'archiveExpiresAt':DateTime.now().toUtc().add(const Duration(days:1)).toIso8601String(),
+          'manifestSha256':null,'partBytes':null,
+        });
       await pumpScreen(tester, harness, const AccountDataScreen());
       await tester.pumpAndSettle();
       final l10n = await english();
@@ -283,6 +294,9 @@ void main() {
 
       final call = harness.backend.calls('POST', '/api/v1/users/me/export/$requestId/download').single;
       expect(call.url.queryParameters.containsKey('part'), isFalse);
+      expect(clipboard, isEmpty);
+      await tester.tap(find.byKey(const Key('export-copy-confirmed-link')));
+      await tester.pumpAndSettle();
       expect(clipboard, ['https://files.example/a']);
     });
 
