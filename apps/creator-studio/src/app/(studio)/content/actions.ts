@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { formString } from '@/lib/form';
 import type { Audience } from '@/lib/types';
@@ -243,23 +242,75 @@ export async function createPost(
 export interface DeleteState {
   error?: string;
   deletedId?: string;
+  check?: true;
 }
-
-export async function deletePost(_previous: DeleteState, formData: FormData): Promise<DeleteState> {
-  const postId = formString(formData, 'postId');
-  if (!postId) {
-    return { error: 'Nothing to delete.' };
-  }
-
+type DeleteTarget = { postId: string; pageId?: string };
+function validTarget(target: DeleteTarget): boolean {
+  return Boolean(
+    target && isUuid(target.postId) && (target.pageId === undefined || isUuid(target.pageId)),
+  );
+}
+async function verifyDeleteTarget(
+  target: DeleteTarget,
+): Promise<'available' | 'unavailable' | 'unconfirmed'> {
+  if (!validTarget(target)) return 'unconfirmed';
+  const read = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
   try {
-    await api<void>(`/api/v1/posts/${encodeURIComponent(postId)}`, { method: 'DELETE' });
+    const userId = ownAuthorId(await api<unknown>('/api/v1/users/me', read));
+    if (!userId) return 'unconfirmed';
+    const raw = await api<unknown>(`/api/v1/posts/${target.postId}`, read);
+    if (!raw || typeof raw !== 'object') return 'unconfirmed';
+    const post = raw as Record<string, unknown>;
+    if (
+      post.id !== target.postId ||
+      post.isOwn !== true ||
+      post.state !== 'PUBLISHED' ||
+      post.pendingApproval !== false ||
+      post.archivedAt != null
+    )
+      return 'unconfirmed';
+    if (target.pageId) {
+      if (
+        post.authorId != null ||
+        !post.authorPage ||
+        typeof post.authorPage !== 'object' ||
+        (post.authorPage as Record<string, unknown>).pageId !== target.pageId
+      )
+        return 'unconfirmed';
+    } else if (post.authorId !== userId || post.authorPage != null) return 'unconfirmed';
+    return 'available';
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { error: error.message };
-    }
-    return { error: 'We could not reach the API. Try again.' };
+    return error instanceof ApiError && error.status === 404 ? 'unavailable' : 'unconfirmed';
   }
-
-  revalidatePath('/content');
-  return { deletedId: postId };
+}
+export async function readDeletePost(
+  target: DeleteTarget,
+): Promise<'available' | 'unavailable' | 'unconfirmed'> {
+  return verifyDeleteTarget(target);
+}
+export async function deletePost(target: DeleteTarget): Promise<DeleteState> {
+  if (!validTarget(target)) return { error: 'Nothing to delete.' };
+  const verified = await verifyDeleteTarget(target);
+  if (verified !== 'available')
+    return {
+      error:
+        'We could not confirm this as your published post. No deletion was attempted. Check the current state.',
+      check: true,
+    };
+  try {
+    await api<void>(`/api/v1/posts/${target.postId}`, { method: 'DELETE', expectedStatus: 204 });
+    return { deletedId: target.postId };
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![404, 408, 409].includes(error.status)
+    )
+      return { error: error.readable };
+    return {
+      error: 'Deletion could not be confirmed. Check the current post before trying again.',
+      check: true,
+    };
+  }
 }

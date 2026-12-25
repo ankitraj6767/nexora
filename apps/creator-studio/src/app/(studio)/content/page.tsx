@@ -1,10 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
-import { compactCount, relativeTime } from '@/lib/format';
 import { PageHeader, EmptyState } from '@/components/ui';
 import { Composer, type PublishablePage } from './Composer';
-import { PostActions } from './PostActions';
+import { CreatorPostRow } from './PostRow';
+import { relativeTime } from '@/lib/format';
 import { EngagementPanel } from '@/components/EngagementPanel';
 import type {
   CreatorDashboard,
@@ -15,15 +15,6 @@ import type {
 } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
-
-const AUDIENCE_LABEL: Record<string, string> = {
-  PUBLIC: 'Public',
-  FOLLOWERS: 'Followers',
-  FRIENDS: 'Friends',
-  CLOSE_FRIENDS: 'Close friends',
-  PRIVATE: 'Only me',
-  CUSTOM: 'Custom',
-};
 
 /**
  * The content library: compose a post, and see the ones already published with how each performed.
@@ -129,72 +120,23 @@ export default async function ContentPage() {
   );
 }
 
-/** One post in the library. Server component; the delete affordance is the only interactive piece. */
 function PostRow({ post, pending = false }: { post: PostView; pending?: boolean }) {
   return (
-    <article className="nx-card p-16">
-      <div className="mb-8 flex items-center gap-8 text-xs text-text-subtle">
-        {/*
-          Which identity published it. Shown on page posts only — on a post by the account itself it would
-          be the creator's own name on every row of their own library, which is noise.
-
-          It matters here more than anywhere else in the product: `/posts/mine` is keyed on the account, so
-          a creator's library mixes their personal posts and their pages' posts in one list, and without
-          this the two are indistinguishable.
-        */}
-        {post.authorPage ? (
-          <>
-            <Link
-              href={`/pages/${post.authorPage.pageId}`}
-              className="nx-focusable rounded-sm font-medium text-text hover:underline"
-            >
-              {post.authorPage.name}
-            </Link>
-            <span aria-hidden>·</span>
-          </>
-        ) : null}
-        <span>{relativeTime(post.createdAt)}</span>
-        <span aria-hidden>·</span>
-        <span>{AUDIENCE_LABEL[post.audience] ?? post.audience}</span>
-        {post.editedAt ? (
-          <>
-            <span aria-hidden>·</span>
-            <span>edited</span>
-          </>
-        ) : null}
-        {pending ? <span className="nx-pill-warning ml-auto">Under review</span> : null}
-      </div>
-
-      {/* Plain text. The server stores the body without markup and returns offset spans for entities;
-          the studio renders text and does not attempt to re-link them, which is correct — an
-          unresolved mention must never be rendered as a link. */}
-      <p className="whitespace-pre-wrap break-words text-base text-text">
-        {post.body || <span className="text-text-subtle">(media post, no caption)</span>}
-      </p>
-
-      <div className="mt-12 flex items-center gap-16 text-sm text-text-muted">
-        <span title="Reactions">
-          <span className="nx-num font-medium text-text">{compactCount(post.reactionCount)}</span>{' '}
-          reactions
-        </span>
-        <span title="Comments">
-          <span className="nx-num font-medium text-text">{compactCount(post.commentCount)}</span>{' '}
-          comments
-        </span>
-        <span title="Shares">
-          <span className="nx-num font-medium text-text">{compactCount(post.shareCount)}</span>{' '}
-          shares
-        </span>
-
-        {!pending ? (
-          <div className="ml-auto flex items-center gap-8">
-            <Link href={`/content/${post.id}`} className="nx-btn-ghost px-8 text-xs">
-              Insights
-            </Link>
-            <PostActions postId={post.id} />
-          </div>
-        ) : null}
-      </div>
-    </article>
+    <CreatorPostRow
+      pending={pending}
+      post={{
+        id: post.id,
+        authorPage: post.authorPage
+          ? { pageId: post.authorPage.pageId, name: post.authorPage.name }
+          : undefined,
+        createdLabel: relativeTime(post.createdAt),
+        audience: post.audience,
+        edited: Boolean(post.editedAt),
+        body: post.body,
+        reactionCount: post.reactionCount,
+        commentCount: post.commentCount,
+        shareCount: post.shareCount,
+      }}
+    />
   );
 }
