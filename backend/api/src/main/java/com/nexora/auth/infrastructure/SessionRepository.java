@@ -30,6 +30,20 @@ public interface SessionRepository extends JpaRepository<SessionEntity, UUID> {
     Optional<SessionEntity> findLive(@Param("sessionId") UUID sessionId,
                                      @Param("userId") UUID userId);
 
+    /** Persist a successful factor only for the authenticated, still-live session. */
+    @Modifying
+    @Query(value = """
+            UPDATE auth_session
+               SET last_step_up_at = GREATEST(last_step_up_at, :now),
+                   auth_methods = CASE WHEN :method = ANY(auth_methods)
+                       THEN auth_methods ELSE array_append(auth_methods, CAST(:method AS varchar)) END
+             WHERE id = :sessionId AND user_id = :userId AND revoked_at IS NULL
+            """, nativeQuery = true)
+    int recordStepUpIfLive(@Param("sessionId") UUID sessionId,
+                           @Param("userId") UUID userId,
+                           @Param("method") String method,
+                           @Param("now") Instant now);
+
     /** The "your devices" list. Live sessions, most recently seen first. */
     @Query("""
             SELECT s FROM SessionEntity s

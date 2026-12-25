@@ -224,6 +224,7 @@ class MfaProofLifecycleDbTest {
             totp = factory.getRepository(TotpRepository.class);
             recoveryCodes = factory.getRepository(RecoveryCodeRepository.class);
             var sessions = mock(SessionRepository.class);
+            when(sessions.recordStepUpIfLive(any(), eq(owner), eq("otp"), any())).thenReturn(1);
             var raw = new AttemptLedger(mock(OtpChallengeRepository.class), tickets, mock(RefreshTokenRepository.class),
                     sessions, mock(SessionRevocationCheck.class), clock);
             var proxy = new TransactionProxyFactoryBean();

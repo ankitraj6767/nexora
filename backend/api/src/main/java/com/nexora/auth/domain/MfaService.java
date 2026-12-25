@@ -375,11 +375,9 @@ public class MfaService {
     }
 
     private void recordStepUp(NexoraPrincipal actor, Instant now) {
-        sessions.findLive(actor.sessionId(), actor.userId()).ifPresent(session -> {
-            session.recordStepUp(now);
-            session.addAuthMethod("otp", now);
-            sessions.save(session);
-        });
+        if (sessions.recordStepUpIfLive(actor.sessionId(), actor.userId(), "otp", now) != 1) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
     }
 
     private List<String> regenerateRecoveryCodesInternal(UUID userId, Instant now) {

@@ -1037,11 +1037,9 @@ public class WebauthnService {
 
     /** Marks the session as having satisfied a hardware factor. */
     private void recordStrongFactor(NexoraPrincipal actor, Instant now) {
-        sessions.findLive(actor.sessionId(), actor.userId()).ifPresent(session -> {
-            session.recordStepUp(now);
-            session.addAuthMethod("webauthn", now);
-            sessions.save(session);
-        });
+        if (sessions.recordStepUpIfLive(actor.sessionId(), actor.userId(), "webauthn", now) != 1) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
     }
 
     private static String normaliseLabel(String label) {
