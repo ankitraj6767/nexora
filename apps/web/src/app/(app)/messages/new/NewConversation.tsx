@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { createGroup, openDirect } from '../messaging-actions';
 import { Avatar } from '../../Avatar';
@@ -39,10 +39,15 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
   const [title, setTitle] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const groupStarted = useRef(false);
+  const [confirmedPath, setConfirmedPath] = useState<string | null>(null);
+  const [groupNeedsReview, setGroupNeedsReview] = useState(false);
+  const inboxPath = '/messages';
 
   const isGroup = selected.length > 1;
 
   function toggle(candidate: Candidate) {
+    if (groupStarted.current) return;
     setError(null);
     setSelected((previous) =>
       previous.some((entry) => entry.userId === candidate.userId)
@@ -55,26 +60,65 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
     // Destructured so the compiler can see the non-empty case, rather than checking `length` and then
     // indexing — which reads as equivalent but is not, under `noUncheckedIndexedAccess`.
     const [only] = selected;
-    if (!only || isPending) {
+    if (!only || isPending || groupStarted.current) {
       return;
     }
     setError(null);
 
-    startTransition(async () => {
-      /*
-       * Both actions redirect on success, and a Next redirect works by throwing. So a returned result
-       * only ever means failure — there is no `result.ok === true` branch to write, and adding one would
-       * be dead code that suggests otherwise.
-       */
-      const result = isGroup
-        ? await createGroup(
+    if (isGroup) {
+      groupStarted.current = true;
+      startTransition(async () => {
+        try {
+          const result = await createGroup(
             title,
             selected.map((entry) => entry.userId),
-          )
-        : await openDirect(only.userId);
+          );
+          if (
+            result.ok &&
+            typeof result.conversationId === 'string' &&
+            /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(result.conversationId) &&
+            typeof result.omittedMembers === 'number' &&
+            Number.isSafeInteger(result.omittedMembers) &&
+            result.omittedMembers >= 0 &&
+            result.omittedMembers < selected.length
+          ) {
+            const destination = `/messages/${result.conversationId}${result.omittedMembers > 0 ? `?omitted=${result.omittedMembers}` : ''}`;
+            setConfirmedPath(destination);
+            try {
+              window.location.assign(destination);
+            } catch {
+              // The confirmed destination remains reachable without repeating creation.
+            }
+            return;
+          }
+          if (result.ok || result.code === 'GROUP_CREATION_UNCONFIRMED') {
+            setGroupNeedsReview(true);
+            setError(t('messages.groupCreationUnconfirmed'));
+            return;
+          }
+          groupStarted.current = false;
+          setError(result.error ?? t('messages.startFailed'));
+        } catch {
+          setGroupNeedsReview(true);
+          setError(t('messages.groupCreationUnconfirmed'));
+        }
+      });
+      return;
+    }
 
+    startTransition(async () => {
+      // Direct open is idempotent and still uses its existing redirect.
+      const result = await openDirect(only.userId);
       setError(result.error ?? t('messages.startFailed'));
     });
+  }
+
+  if (confirmedPath) {
+    return (
+      <a href={confirmedPath} className="nx-btn-primary">
+        {t('common.continue')}
+      </a>
+    );
   }
 
   /** The primary button's label, which names the person for the one-to-one case. */
@@ -117,6 +161,7 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
                 <button
                   type="button"
                   onClick={() => toggle(entry)}
+                  disabled={isPending || groupNeedsReview}
                   className="nx-focusable inline-flex items-center gap-4 rounded-full bg-accent-subtle px-8 py-4 text-xs font-medium text-accent-text hover:bg-surface-hover"
                 >
                   <span>{entry.displayName ?? `@${entry.handle}`}</span>
@@ -140,6 +185,7 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
                 id="group-title"
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
+                disabled={isPending || groupNeedsReview}
                 maxLength={120}
                 placeholder={t('messages.groupNamePlaceholder')}
                 aria-describedby="group-title-hint"
@@ -155,7 +201,7 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
             <button
               type="button"
               onClick={start}
-              disabled={isPending || (isGroup && title.trim() === '')}
+              disabled={isPending || groupNeedsReview || (isGroup && title.trim() === '')}
               className="nx-btn-primary"
             >
               {primaryLabel}
@@ -167,7 +213,7 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
                 setTitle('');
                 setError(null);
               }}
-              disabled={isPending}
+              disabled={isPending || groupNeedsReview}
               className="nx-btn-ghost"
             >
               {t('messages.clear')}
@@ -182,6 +228,12 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
           */}
           {isGroup ? (
             <p className="text-2xs text-text-subtle">{t('messages.groupOmissionNote')}</p>
+          ) : null}
+
+          {groupNeedsReview ? (
+            <a href={inboxPath} className="nx-btn-secondary">
+              {t('messages.reviewInbox')}
+            </a>
           ) : null}
 
           {error ? (
@@ -208,6 +260,7 @@ export function NewConversation({ candidates }: { candidates: Candidate[] }) {
                 <input
                   type="checkbox"
                   checked={isSelected}
+                  disabled={isPending || groupNeedsReview}
                   onChange={() => toggle(candidate)}
                   className="nx-focusable size-16 shrink-0 rounded-sm border-border accent-accent"
                 />

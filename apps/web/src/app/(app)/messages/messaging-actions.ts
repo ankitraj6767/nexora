@@ -294,31 +294,50 @@ export async function openDirect(userId: string): Promise<ActionResult> {
  * was added. It is never a list — naming the accounts that refused would report their privacy setting
  * back to the person it was set against — so the message this produces says how many, not who.
  */
-export async function createGroup(title: string, memberIds: string[]): Promise<ActionResult> {
+export async function createGroup(
+  title: string,
+  memberIds: string[],
+): Promise<ActionResult & { conversationId?: string; omittedMembers?: number }> {
   const trimmed = title.trim();
   if (trimmed === '') {
     return { ok: false, error: 'Give the group a name.' };
   }
-  if (memberIds.length === 0) {
+  if (memberIds.length === 0 || memberIds.some((id) => !MESSAGE_UUID.test(id))) {
     return { ok: false, error: 'Choose at least one person to add.' };
   }
 
-  let created: GroupCreated;
+  const unconfirmed = { ok: false, code: 'GROUP_CREATION_UNCONFIRMED' } as const;
   try {
-    created = await api<GroupCreated>('/api/v1/conversations/group', {
+    const created = await api<GroupCreated>('/api/v1/conversations/group', {
       method: 'POST',
       body: { title: trimmed, memberIds },
+      expectedStatus: 201,
+      noRetry: true,
+      rejectRedirect: true,
     });
+    const conversation = created?.conversation;
+    if (
+      typeof conversation?.id !== 'string' ||
+      !MESSAGE_UUID.test(conversation.id) ||
+      conversation.type !== 'GROUP' ||
+      conversation.title !== trimmed ||
+      conversation.ownRole !== 'ADMIN' ||
+      !Number.isSafeInteger(created.omittedMembers) ||
+      created.omittedMembers < 0 ||
+      created.omittedMembers >= new Set(memberIds).size
+    ) {
+      return unconfirmed;
+    }
+    // Return only the owned conversation and count; never identify omitted members.
+    return { ok: true, conversationId: conversation.id, omittedMembers: created.omittedMembers };
   } catch (error) {
-    return failure(error, 'We could not create that group.');
+    return error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408
+      ? failure(error, 'We could not create that group.')
+      : unconfirmed;
   }
-
-  revalidatePath('/messages');
-  redirect(
-    created.omittedMembers > 0
-      ? `/messages/${created.conversation.id}?omitted=${created.omittedMembers}`
-      : `/messages/${created.conversation.id}`,
-  );
 }
 
 // ------------------------------------------------------------------ group management

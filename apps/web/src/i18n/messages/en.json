@@ -1360,6 +1360,8 @@
     "peopleNone": "No people found for “{query}”.",
     "peopleNoneHint": "Some accounts choose not to be findable in search.",
     "startFailed": "We could not start that conversation.",
+    "groupCreationUnconfirmed": "We could not confirm whether the group was created. Check your inbox before trying again.",
+    "reviewInbox": "Open inbox",
     "starting": "Starting…",
     "createGroup": "Create group",
     "messageTo": "Message {name}",
