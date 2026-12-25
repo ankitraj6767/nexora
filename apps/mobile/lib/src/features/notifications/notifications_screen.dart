@@ -244,6 +244,11 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   /// an arbitrary screen would be worse than the row simply marking itself read.
   String? _routeFor(AppNotification notification) {
     final targetId = notification.targetId;
+    // A pending friend or follow decision belongs to the current recipient's
+    // own requests tray, regardless of its USER target.
+    if (notification.category == 'FRIEND_REQUEST' || notification.category == 'FOLLOW_REQUEST') {
+      return '/requests';
+    }
     // An invitation is the recipient's decision, not permission to inspect a
     // private community. Open the viewer's own invitation tray first.
     if (notification.category == 'COMMUNITY_INVITE') {
@@ -283,9 +288,6 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         return targetId == null ? null : '/e/$targetId';
       default:
         switch (notification.category) {
-          case 'FRIEND_REQUEST':
-          case 'FOLLOW_REQUEST':
-            return '/requests';
           case 'FOLLOW':
           case 'FRIEND_ACCEPTED':
             return notification.actorId == null ? null : '/u/${notification.actorId}';
@@ -486,6 +488,8 @@ class _NotificationRow extends StatelessWidget {
     switch (notification.category) {
       case 'FOLLOW':
         return (Icons.person_add_alt, l10n.notificationFollow(name));
+      case 'FOLLOW_REQUEST':
+        return (Icons.person_add_alt_1, l10n.notificationFollowRequest(name));
       case 'FRIEND_REQUEST':
         return (Icons.person_add_alt_1, l10n.notificationFriendRequest(name));
       case 'FRIEND_ACCEPTED':

@@ -2987,6 +2987,8 @@
       }
     }
   },
+  "notificationFollowRequest": "{name} requested to follow you",
+  "@notificationFollowRequest": {"placeholders": {"name": {"type": "String"}}},
   "notificationFollow": "{name} started following you",
   "@notificationFollow": {
     "placeholders": {

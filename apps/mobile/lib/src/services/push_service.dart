@@ -200,6 +200,7 @@ String pushTargetRoute(String? path) {
   }
   return switch (clean) {
     '/messages' => '/messages',
+    '/requests' => '/requests',
     '/communities/invites' => '/communities/invites',
     '/events' => '/events',
     '/settings/notifications' => '/settings/notifications',

@@ -1584,6 +1584,7 @@
   "profileRemoveFriendTitle": "إزالة الصديق؟",
   "profileRemoveFriendBody": "يمكنك إرسال طلب آخر لاحقًا.",
   "profileCountHidden": "{label} مخفي",
+  "notificationFollowRequest": "طلب {name} متابعتك",
   "notificationFollow": "بدأ {name} بمتابعتك",
   "notificationFriendRequest": "أرسل إليك {name} طلب صداقة",
   "notificationFriendAccepted": "قبل {name} طلب صداقتك",

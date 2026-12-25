@@ -1584,6 +1584,7 @@
   "profileRemoveFriendTitle": "दोस्ती खत्म करें?",
   "profileRemoveFriendBody": "आप बाद में फिर से रिक्वेस्ट भेज सकते हैं।",
   "profileCountHidden": "{label} छिपे हुए हैं",
+  "notificationFollowRequest": "{name} ने आपको फॉलो करने का अनुरोध भेजा",
   "notificationFollow": "{name} ने आपको फ़ॉलो करना शुरू किया",
   "notificationFriendRequest": "{name} ने आपको फ़्रेंड रिक्वेस्ट भेजी",
   "notificationFriendAccepted": "{name} ने आपकी फ़्रेंड रिक्वेस्ट मान ली",
