@@ -1,8 +1,8 @@
 'use client';
 
-import { useOptimistic, useRef, useState, useTransition } from 'react';
+import { useEffect, useOptimistic, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import type { CommentView } from '@/lib/types';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '@/app/(app)/Avatar';
@@ -19,6 +19,7 @@ import {
   revealMutedComment,
 } from './comment-actions';
 import { Translatable } from '@/app/_post/Translatable';
+import { readSortedComments } from './comment-sort-actions';
 
 export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -101,23 +102,103 @@ export function CommentThread({
   const router = useRouter();
   const pinInFlight = useRef(false);
   const [pinning, setPinning] = useState(false);
-  const [pinSnapshot, setPinSnapshot] = useState<{
+  const query = useSearchParams();
+  const routeSort = query.get('sort') ?? 'OLDEST';
+  const [threadSnapshot, setThreadSnapshot] = useState<{
     source: CommentView[];
+    postId: string;
+    sort: CommentSort;
     thread: CommentView[];
   } | null>(null);
-  // A server navigation (including a different sort) supersedes any snapshot for older props.
-  const rows = pinSnapshot?.source === comments ? pinSnapshot.thread : comments;
+  const [pendingSort, setPendingSort] = useState<{
+    postId: string;
+    source: CommentView[];
+    candidate: CommentSort;
+  } | null>(null);
+  const [sortFailure, setSortFailure] = useState<{ postId: string; source: CommentView[] } | null>(
+    null,
+  );
+  const sorting =
+    pendingSort?.postId === postId && pendingSort.source === comments
+      ? pendingSort.candidate
+      : null;
+  const sortError = sortFailure?.postId === postId && sortFailure.source === comments;
+  const requestId = useRef(0);
+  const scope = useRef({ postId, comments });
+  useEffect(() => {
+    scope.current = { postId, comments };
+    return () => {
+      requestId.current += 1;
+    };
+  }, [postId, comments]);
+  // A server navigation (including a different sort) supersedes snapshots for older props.
+  const snapshot =
+    threadSnapshot?.source === comments &&
+    threadSnapshot.postId === postId &&
+    threadSnapshot.sort === routeSort
+      ? threadSnapshot
+      : null;
+  const activeSort = snapshot?.sort ?? sort;
+  const rows = snapshot?.thread ?? comments;
   const total = countComments(rows);
 
+  async function selectSort(
+    event: React.MouseEvent<HTMLAnchorElement>,
+    candidate: CommentSort,
+    href: string,
+  ) {
+    // Retain a real address for keyboard, open-in-new-tab, copy, and no-JavaScript navigation.
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return;
+    event.preventDefault();
+    if (pinInFlight.current) return;
+    if (candidate === activeSort && sorting === null) return;
+    const id = ++requestId.current;
+    const initialPath = window.location.pathname;
+    const initialHref = window.location.href;
+    setPendingSort({ postId, source: comments, candidate });
+    setSortFailure(null);
+    const current = () =>
+      requestId.current === id &&
+      scope.current.postId === postId &&
+      scope.current.comments === comments &&
+      window.location.pathname === initialPath;
+    try {
+      const result = await readSortedComments(postId, candidate, pageSize);
+      if (!current() || window.location.href !== initialHref) return;
+      if (!result.ok) {
+        // An actual denial needs a fresh protected document, not a stale privileged thread.
+        if (result.denied) {
+          window.location.replace(href);
+          return;
+        }
+        setSortFailure({ postId, source: comments });
+        return;
+      }
+      if (result.sort !== candidate) {
+        setSortFailure({ postId, source: comments });
+        return;
+      }
+      // The authorized read succeeded: change selection, rows, and the shareable URL together.
+      // This preserves the existing composer/draft and scroll rather than replacing the page's Flight tree.
+      window.history.replaceState(null, '', href);
+      setThreadSnapshot({ source: comments, postId, sort: candidate, thread: result.thread });
+    } catch {
+      if (current()) setSortFailure({ postId, source: comments });
+    } finally {
+      if (current()) setPendingSort(null);
+    }
+  }
+
   async function updatePin(commentId: string, pinned: boolean) {
-    if (pinInFlight.current) return { ok: false };
+    if (pinInFlight.current || sorting !== null) return { ok: false };
     pinInFlight.current = true;
     setPinning(true);
     try {
-      const result = await pinComment(commentId, pinned, sort, pageSize);
+      const result = await pinComment(commentId, pinned, activeSort, pageSize);
       if (result.ok) {
         if (result.thread) {
-          setPinSnapshot({ source: comments, thread: result.thread });
+          setThreadSnapshot({ source: comments, postId, sort: activeSort, thread: result.thread });
         } else {
           router.refresh();
         }
@@ -136,16 +217,22 @@ export function CommentThread({
           {total === 0 ? t('comments.heading') : t('post.commentCount', { count: total })}
         </h2>
         {sorts.length > 1 && rows.length > 0 ? (
-          <nav aria-label={t('comments.sortLabel')} className="flex flex-wrap items-center gap-4">
+          <nav
+            aria-label={t('comments.sortLabel')}
+            aria-busy={sorting !== null}
+            className="flex flex-wrap items-center gap-4"
+          >
             {sorts.map((candidate) => {
-              const active = candidate === sort;
+              const active = candidate === activeSort;
+              const href =
+                candidate === 'OLDEST' ? `/p/${postId}` : `/p/${postId}?sort=${candidate}`;
               return (
-                <Link
+                <a
                   key={candidate}
-                  href={candidate === 'OLDEST' ? `/p/${postId}` : `/p/${postId}?sort=${candidate}`}
+                  href={href}
+                  onClick={(event) => void selectSort(event, candidate, href)}
                   aria-current={active ? 'true' : undefined}
-                  scroll={false}
-                  replace
+                  aria-disabled={pinning || undefined}
                   className={`nx-focusable rounded-full px-8 py-2 text-xs ${
                     active
                       ? 'bg-accent-subtle font-semibold text-accent-text'
@@ -153,12 +240,18 @@ export function CommentThread({
                   }`}
                 >
                   {t(SORT_LABELS[candidate])}
-                </Link>
+                </a>
               );
             })}
           </nav>
         ) : null}
       </div>
+
+      {sortError ? (
+        <p role="alert" className="text-sm text-danger">
+          {t('common.genericError')}
+        </p>
+      ) : null}
 
       {canComment ? (
         <CommentComposer postId={postId} />
@@ -186,8 +279,8 @@ export function CommentThread({
                 interactive={interactive}
                 canPin={canPin}
                 onPin={updatePin}
-                pinning={pinning}
-                sort={sort}
+                pinning={pinning || sorting !== null}
+                sort={activeSort}
                 pageSize={pageSize}
               />
             </li>

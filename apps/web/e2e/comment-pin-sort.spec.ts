@@ -221,7 +221,9 @@ test.describe('comments: sort and pin', () => {
     );
     await expect(commentBodies(page).first()).toHaveText('The first comment');
 
-    // Newest first, through the link row (keyboard-reachable, no select that navigates on arrow).
+    // Newest first, through the link row. The same composer draft must survive sorting.
+    const draft = commentThread(page).getByRole('textbox', { name: 'Write a comment' });
+    await draft.fill('Unsubmitted synthetic draft');
     const observation = observeNewestNavigation(page, `/p/${post.id}`);
     pending.set(page, observation);
     await sort.getByRole('link', { name: 'Newest' }).click();
@@ -229,6 +231,11 @@ test.describe('comments: sort and pin', () => {
     await page.waitForURL(`**/p/${post.id}?sort=NEWEST`);
     observation.waited();
     await expect(commentBodies(page).first()).toHaveText('The second comment');
+    await expect(sort.getByRole('link', { name: 'Newest' })).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    await expect(draft).toHaveValue('Unsubmitted synthetic draft');
     observation.stop();
     pending.delete(page);
 
