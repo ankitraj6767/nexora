@@ -19,6 +19,7 @@ import type { MessageKey } from '@/i18n/translate';
 import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
+import { isGraphRelationship, relationshipActionKey } from '@/lib/graph-relationship';
 import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { ProfileActions } from './ProfileActions';
 import { ProfileCommunities } from './ProfileCommunities';
@@ -326,11 +327,21 @@ export default async function ProfilePage({
               </Link>
             ) : (
               <ProfileActions
+                key={relationshipActionKey(
+                  viewer.kind === 'signed-in' ? viewer.me.userId : undefined,
+                  userId,
+                )}
                 targetId={userId}
+                relationshipAvailable={
+                  viewer.kind === 'signed-in' &&
+                  typeof viewer.me.userId === 'string' &&
+                  isGraphRelationship(relationship)
+                }
                 handle={handle}
                 displayName={displayName}
                 relationshipLabel={profile.relationshipLabel ?? 'NONE'}
                 following={relationship?.following ?? false}
+                followPending={relationship?.followPending}
                 friends={relationship?.friends ?? false}
                 closeFriend={relationship?.closeFriend ?? false}
                 muted={relationship?.muted ?? false}

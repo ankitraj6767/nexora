@@ -1,6 +1,6 @@
 'use client';
 
-import { useOptimistic, useState, useTransition } from 'react';
+import { useOptimistic, useRef, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ReasonOption } from '@/lib/types';
 import { ReportDialog } from '@/app/(app)/ReportDialog';
@@ -52,7 +52,9 @@ export function ProfileActions({
   handle,
   displayName,
   relationshipLabel,
+  relationshipAvailable = true,
   following,
+  followPending,
   friends,
   closeFriend,
   muted,
@@ -65,7 +67,9 @@ export function ProfileActions({
   displayName: string;
   /** `SELF`, `FRIENDS`, `MUTUAL`, `FOLLOWING`, `FOLLOWS_YOU`, `REQUESTED` or `NONE`. */
   relationshipLabel: string;
+  relationshipAvailable?: boolean;
   following: boolean;
+  followPending?: boolean;
   friends: boolean;
   closeFriend: boolean;
   muted: boolean;
@@ -88,13 +92,40 @@ export function ProfileActions({
   const [isPending, startTransition] = useTransition();
   const { track } = useAnalytics();
   const [error, setError] = useState<string | null>(null);
+  const followLock = useRef<string | null>(null);
+  const friendLock = useRef<string | null>(null);
+  const [uncertain, setUncertain] = useState<{
+    targetId: string;
+    follow: boolean;
+    friend: boolean;
+  } | null>(null);
+  const followUnconfirmed = uncertain?.targetId === targetId && uncertain.follow;
+  const friendUnconfirmed = uncertain?.targetId === targetId && uncertain.friend;
+  function needReconciliation(kind: 'follow' | 'friend') {
+    if (kind === 'follow') followLock.current = targetId;
+    else friendLock.current = targetId;
+    setUncertain((prior) => ({
+      targetId,
+      follow: kind === 'follow' || (prior?.targetId === targetId && prior.follow),
+      friend: kind === 'friend' || (prior?.targetId === targetId && prior.friend),
+    }));
+  }
   const [notice, setNotice] = useState<string | { kind: 'followPending' } | null>(null);
 
-  // The profile's REQUESTED label belongs to friendship, not following. The follow projection
-  // reports active edges only; we may show pending only after this target's own follow receipt.
-  const [pendingFollowFor, setPendingFollowFor] = useState<string | null>(null);
-  const pendingFollow = pendingFollowFor === targetId && !following;
-  if (pendingFollowFor !== null && !pendingFollow) setPendingFollowFor(null);
+  // The profile's REQUESTED relationship label is friendship, not following. Only the
+  // viewer's explicit outgoing-pending projection or this exact follow receipt may show Requested.
+  // Retire local state when the server supplies a changed pending/active projection.
+  const [pendingReceipt, setPendingReceipt] = useState<{
+    targetId: string;
+    source: boolean | undefined;
+    pending: boolean;
+  } | null>(null);
+  const currentReceipt =
+    pendingReceipt?.targetId === targetId && pendingReceipt.source === followPending && !following
+      ? pendingReceipt
+      : null;
+  if (pendingReceipt && !currentReceipt) setPendingReceipt(null);
+  const pendingFollow = !following && (currentReceipt?.pending ?? followPending === true);
 
   const [optimisticFollowing, applyFollowing] = useOptimistic(
     following,
@@ -121,52 +152,87 @@ export function ProfileActions({
   const [restrictPrompt, setRestrictPrompt] = useState<'restrict' | 'unrestrict' | null>(null);
 
   /** Runs an action, surfacing the server's own message on failure. */
-  function run(action: () => Promise<{ ok: boolean; error?: string }>, onSuccess?: () => void) {
+  function run(
+    action: () => Promise<{ ok: boolean; error?: string; code?: string }>,
+    onSuccess?: () => void,
+    kind?: 'friend',
+  ) {
+    if (kind && (!relationshipAvailable || friendLock.current === targetId)) return;
+    if (kind) friendLock.current = targetId;
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        onSuccess?.();
-      } else {
-        setError(result.error ?? t('profile.publicActions.failed'));
+      let unknown = false;
+      try {
+        const result = await action();
+        if (result.ok) {
+          onSuccess?.();
+        } else {
+          if (kind && result.code === 'RELATIONSHIP_UNCONFIRMED') {
+            unknown = true;
+            needReconciliation(kind);
+          } else setError(result.error ?? t('profile.publicActions.failed'));
+        }
+      } catch (caught) {
+        if (kind) {
+          unknown = true;
+          needReconciliation(kind);
+        } else throw caught; // Preserve framework redirects and existing non-relationship action behavior.
+      } finally {
+        if (kind && !unknown && friendLock.current === targetId) friendLock.current = null;
       }
     });
   }
 
   function toggleFollow() {
+    if (!relationshipAvailable || followLock.current === targetId) return;
+    followLock.current = targetId;
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      if (optimisticFollowing || pendingFollow) {
-        applyFollowing(false);
-        const result = await unfollow(targetId, handle);
-        if (result.ok) {
-          setPendingFollowFor(null);
-        } else {
-          setError(result.error ?? t('profile.publicActions.unfollowFailed'));
+      let unknown = false;
+      try {
+        if (optimisticFollowing || pendingFollow) {
+          applyFollowing(false);
+          const result = await unfollow(targetId, handle);
+          if (result.ok) {
+            setPendingReceipt({ targetId, source: followPending, pending: false });
+          } else {
+            if (result.code === 'RELATIONSHIP_UNCONFIRMED') {
+              unknown = true;
+              needReconciliation('follow');
+            } else setError(result.error ?? t('profile.publicActions.unfollowFailed'));
+          }
+          return;
         }
-        return;
-      }
 
-      applyFollowing(true);
-      const result = await follow(targetId, handle);
-      if (!result.ok) {
-        // No manual rollback needed: useOptimistic discards the optimistic value when the transition
-        // ends. Reporting why is the part that needs doing.
-        setError(result.error ?? t('profile.publicActions.followFailed'));
-        return;
-      }
-      track('follow_created', {
-        targetUserId: targetId,
-        source: 'profile',
-        requiredApproval: result.pending === true,
-      });
-      if (result.pending) {
-        // Not a failure. The edge exists and grants nothing until approved, so the button must say so
-        // rather than claiming a follow that is not yet in force.
-        setPendingFollowFor(targetId);
-        setNotice({ kind: 'followPending' });
+        applyFollowing(true);
+        const result = await follow(targetId, handle);
+        if (!result.ok) {
+          // No manual rollback needed: useOptimistic discards the optimistic value when the transition
+          // ends. Reporting why is the part that needs doing.
+          if (result.code === 'RELATIONSHIP_UNCONFIRMED') {
+            unknown = true;
+            needReconciliation('follow');
+          } else setError(result.error ?? t('profile.publicActions.followFailed'));
+          return;
+        }
+        track('follow_created', {
+          targetUserId: targetId,
+          source: 'profile',
+          requiredApproval: result.pending === true,
+        });
+        if (result.pending) {
+          // Not a failure. The edge exists and grants nothing until approved, so the button must say so
+          // rather than claiming a follow that is not yet in force.
+          setPendingReceipt({ targetId, source: followPending, pending: true });
+          setNotice({ kind: 'followPending' });
+        }
+      } catch {
+        unknown = true;
+        needReconciliation('follow');
+      } finally {
+        if (!unknown && followLock.current === targetId) followLock.current = null;
       }
     });
   }
@@ -189,15 +255,17 @@ export function ProfileActions({
   return (
     <div className="flex flex-col items-end gap-8">
       <div className="flex flex-wrap items-center justify-end gap-8">
-        <button
-          type="button"
-          onClick={toggleFollow}
-          disabled={isPending}
-          aria-pressed={optimisticFollowing || pendingFollow}
-          className={optimisticFollowing || pendingFollow ? 'nx-btn-secondary' : 'nx-btn-primary'}
-        >
-          {followLabel}
-        </button>
+        {relationshipAvailable ? (
+          <button
+            type="button"
+            onClick={toggleFollow}
+            disabled={isPending || followUnconfirmed}
+            aria-pressed={optimisticFollowing || pendingFollow}
+            className={optimisticFollowing || pendingFollow ? 'nx-btn-secondary' : 'nx-btn-primary'}
+          >
+            {followLabel}
+          </button>
+        ) : null}
 
         {/*
           Message. Always offered on a profile the viewer can actually see.
@@ -238,7 +306,7 @@ export function ProfileActions({
 
         {/* --- friendship, which is a separate relationship with its own lifecycle --- */}
 
-        {friendState.friends ? (
+        {!relationshipAvailable ? null : friendState.friends ? (
           <button
             type="button"
             onClick={() =>
@@ -250,9 +318,10 @@ export function ProfileActions({
                     outgoingRequestId: undefined,
                     incomingRequestId: undefined,
                   }),
+                'friend',
               )
             }
-            disabled={isPending}
+            disabled={isPending || friendUnconfirmed}
             className="nx-btn-secondary"
           >
             {t('profile.publicActions.friends')}
@@ -277,9 +346,10 @@ export function ProfileActions({
                       outgoingRequestId: undefined,
                       incomingRequestId: undefined,
                     }),
+                  'friend',
                 );
               }}
-              disabled={isPending}
+              disabled={isPending || friendUnconfirmed}
               className="nx-btn-primary"
             >
               {t('profile.publicActions.acceptRequest')}
@@ -299,9 +369,10 @@ export function ProfileActions({
                       outgoingRequestId: undefined,
                       incomingRequestId: undefined,
                     }),
+                  'friend',
                 );
               }}
-              disabled={isPending}
+              disabled={isPending || friendUnconfirmed}
               className="nx-btn-secondary"
             >
               {t('profile.publicActions.decline')}
@@ -323,9 +394,10 @@ export function ProfileActions({
                     outgoingRequestId: undefined,
                     incomingRequestId: undefined,
                   }),
+                'friend',
               );
             }}
-            disabled={isPending}
+            disabled={isPending || friendUnconfirmed}
             className="nx-btn-secondary"
           >
             {t('profile.publicActions.requested')}
@@ -334,30 +406,34 @@ export function ProfileActions({
           <button
             type="button"
             onClick={() =>
-              run(async () => {
-                const result = await sendFriendRequest(targetId, handle);
-                if (result.ok) {
-                  track('friend_request_sent', { targetUserId: targetId, source: 'profile' });
-                  // ACCEPTED means the target had already sent one and this call completed the
-                  // friendship, so the button becomes "Friends" rather than "Requested".
-                  setFriendState(
-                    result.state === 'ACCEPTED'
-                      ? {
-                          friends: true,
-                          outgoingRequestId: undefined,
-                          incomingRequestId: undefined,
-                        }
-                      : {
-                          friends: false,
-                          outgoingRequestId: result.requestId,
-                          incomingRequestId: undefined,
-                        },
-                  );
-                }
-                return result;
-              })
+              run(
+                async () => {
+                  const result = await sendFriendRequest(targetId, handle);
+                  if (result.ok) {
+                    track('friend_request_sent', { targetUserId: targetId, source: 'profile' });
+                    // ACCEPTED means the target had already sent one and this call completed the
+                    // friendship, so the button becomes "Friends" rather than "Requested".
+                    setFriendState(
+                      result.state === 'ACCEPTED'
+                        ? {
+                            friends: true,
+                            outgoingRequestId: undefined,
+                            incomingRequestId: undefined,
+                          }
+                        : {
+                            friends: false,
+                            outgoingRequestId: result.requestId,
+                            incomingRequestId: undefined,
+                          },
+                    );
+                  }
+                  return result;
+                },
+                undefined,
+                'friend',
+              )
             }
-            disabled={isPending}
+            disabled={isPending || friendUnconfirmed}
             className="nx-btn-secondary"
           >
             {t('profile.publicActions.addFriend')}
@@ -377,25 +453,27 @@ export function ProfileActions({
           </summary>
 
           <div className="absolute end-0 z-popover mt-4 w-64 rounded-lg border border-border bg-surface-raised p-4 shadow-lg">
-            <button
-              type="button"
-              onClick={() =>
-                run(
-                  () => (mutedState ? unmute(targetId, handle) : mute(targetId, handle)),
-                  () => setMutedState(!mutedState),
-                )
-              }
-              disabled={isPending}
-              className="nx-btn-ghost w-full justify-start px-12 text-xs"
-            >
-              {mutedState ? t('profile.publicActions.unmute') : t('profile.publicActions.mute')}
-            </button>
+            {relationshipAvailable ? (
+              <button
+                type="button"
+                onClick={() =>
+                  run(
+                    () => (mutedState ? unmute(targetId, handle) : mute(targetId, handle)),
+                    () => setMutedState(!mutedState),
+                  )
+                }
+                disabled={isPending}
+                className="nx-btn-ghost w-full justify-start px-12 text-xs"
+              >
+                {mutedState ? t('profile.publicActions.unmute') : t('profile.publicActions.mute')}
+              </button>
+            ) : null}
 
             {/*
               Close friends is offered only to friends, because the server refuses it otherwise. A
               control that always 403s is worse than one that is absent.
             */}
-            {friendState.friends ? (
+            {relationshipAvailable && friendState.friends ? (
               <button
                 type="button"
                 onClick={() =>
@@ -517,6 +595,25 @@ export function ProfileActions({
         <p aria-live="polite" className="max-w-xs text-end text-xs text-text-muted">
           {visibleNotice}
         </p>
+      ) : null}
+
+      {!relationshipAvailable || followUnconfirmed || friendUnconfirmed ? (
+        <div role="alert" className="max-w-xs space-y-4 text-end text-xs text-danger">
+          <p>
+            {t(
+              !relationshipAvailable
+                ? 'profile.publicActions.relationshipUnavailable'
+                : 'profile.publicActions.relationshipUnconfirmed',
+            )}
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="nx-btn-secondary px-8 text-xs"
+          >
+            {t('profile.publicActions.reloadRelationship')}
+          </button>
+        </div>
       ) : null}
 
       {error ? (

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import {
   acceptFriendRequest,
@@ -40,15 +40,35 @@ export function RequestActions({
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [uncertainId, setUncertainId] = useState<string | null>(null);
+  const lock = useRef<string | null>(null);
+  const uncertain = uncertainId === id;
 
-  function run(action: () => Promise<{ ok: boolean; error?: string }>, doneLabel: string) {
+  function run(
+    action: () => Promise<{ ok: boolean; error?: string; code?: string }>,
+    doneLabel: string,
+  ) {
+    if (lock.current === id) return;
+    lock.current = id;
     setError(null);
     startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        setDone(doneLabel);
-      } else {
-        setError(result.error ?? t('requests.failed'));
+      let retainLock = false;
+      try {
+        const result = await action();
+        if (result.ok) {
+          retainLock = true;
+          setDone(doneLabel);
+        } else if (result.code === 'RELATIONSHIP_UNCONFIRMED') {
+          retainLock = true;
+          setUncertainId(id);
+        } else {
+          setError(result.error ?? t('requests.failed'));
+        }
+      } catch {
+        retainLock = true;
+        setUncertainId(id);
+      } finally {
+        if (!retainLock && lock.current === id) lock.current = null;
       }
     });
   }
@@ -69,7 +89,7 @@ export function RequestActions({
             <button
               type="button"
               onClick={() => run(() => acceptFriendRequest(id, handle), t('requests.accepted'))}
-              disabled={isPending}
+              disabled={isPending || uncertain}
               className="nx-btn-primary px-12 text-xs"
             >
               {t('requests.accept')}
@@ -77,7 +97,7 @@ export function RequestActions({
             <button
               type="button"
               onClick={() => run(() => declineFriendRequest(id, handle), t('requests.declined'))}
-              disabled={isPending}
+              disabled={isPending || uncertain}
               className="nx-btn-secondary px-12 text-xs"
             >
               {t('requests.decline')}
@@ -89,7 +109,7 @@ export function RequestActions({
           <button
             type="button"
             onClick={() => run(() => cancelFriendRequest(id, handle), t('requests.withdrawn'))}
-            disabled={isPending}
+            disabled={isPending || uncertain}
             className="nx-btn-secondary px-12 text-xs"
           >
             {t('requests.withdraw')}
@@ -101,7 +121,7 @@ export function RequestActions({
             <button
               type="button"
               onClick={() => run(() => approveFollowRequest(id), t('requests.approved'))}
-              disabled={isPending}
+              disabled={isPending || uncertain}
               className="nx-btn-primary px-12 text-xs"
             >
               {t('requests.approve')}
@@ -109,7 +129,7 @@ export function RequestActions({
             <button
               type="button"
               onClick={() => run(() => rejectFollowRequest(id), t('requests.declined'))}
-              disabled={isPending}
+              disabled={isPending || uncertain}
               className="nx-btn-secondary px-12 text-xs"
             >
               {t('requests.decline')}
@@ -117,6 +137,19 @@ export function RequestActions({
           </>
         ) : null}
       </div>
+
+      {uncertain ? (
+        <div role="alert" className="space-y-4 text-xs text-danger">
+          <p>{t('requests.unconfirmed')}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="nx-btn-secondary px-12 text-xs"
+          >
+            {t('requests.reload')}
+          </button>
+        </div>
+      ) : null}
 
       {error ? (
         <p role="alert" className="text-xs text-danger">

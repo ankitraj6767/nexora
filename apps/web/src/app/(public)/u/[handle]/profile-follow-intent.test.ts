@@ -7,12 +7,20 @@ import { describe, expect, it, vi } from 'vitest';
 
 type Component = typeof import('./ProfileActions').ProfileActions;
 type Input = Partial<Parameters<Component>[0]>;
-type Result = { ok: boolean; error?: string; pending?: boolean };
+type Result = {
+  ok: boolean;
+  error?: string;
+  pending?: boolean;
+  code?: string;
+  requestId?: string;
+  state?: 'PENDING' | 'ACCEPTED';
+};
 type Props = {
   children?: ReactNode;
   'aria-pressed'?: boolean;
   onClick?: () => void;
   role?: string;
+  disabled?: boolean;
 };
 
 function elements(node: ReactNode): ReactElement<Props>[] {
@@ -48,7 +56,12 @@ function mount() {
   const unfollow = vi.fn<(id: string, handle: string) => Promise<Result>>(() =>
     Promise.resolve({ ok: true }),
   );
-  const cancelFriendRequest = vi.fn();
+  const cancelFriendRequest = vi.fn<(id: string, handle: string) => Promise<Result>>(() =>
+    Promise.resolve({ ok: true }),
+  );
+  const sendFriendRequest = vi.fn<(id: string, handle: string) => Promise<Result>>(() =>
+    Promise.resolve({ ok: true, state: 'PENDING', requestId: 'fixture-request' }),
+  );
   const track = vi.fn();
   const dep: Record<string, unknown> = {
     react: {
@@ -67,6 +80,11 @@ function mount() {
             slots[at] = next;
           },
         ];
+      },
+      useRef: (initial: unknown) => {
+        const at = index++;
+        if (!(at in slots)) slots[at] = { current: initial };
+        return slots[at];
       },
       useOptimistic: (base: boolean) => [
         optimism ?? base,
@@ -88,7 +106,7 @@ function mount() {
     'next/navigation': { useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) },
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/app/(app)/ReportDialog': { ReportDialog: () => null },
-    '@/app/(app)/graph-actions': { follow, unfollow, cancelFriendRequest },
+    '@/app/(app)/graph-actions': { follow, unfollow, cancelFriendRequest, sendFriendRequest },
     '@/app/(app)/messages/messaging-actions': { openDirect: vi.fn() },
     '@/app/_analytics/AnalyticsProvider': { useAnalytics: () => ({ track }) },
   };
@@ -101,6 +119,7 @@ function mount() {
     follow,
     unfollow,
     cancelFriendRequest,
+    sendFriendRequest,
     track,
     render(input: Input = {}) {
       const props = {
@@ -127,15 +146,24 @@ function mount() {
         ({ type, props: buttonProps }) =>
           type === 'button' && buttonProps['aria-pressed'] !== undefined,
       )?.props;
-      if (!button?.onClick) throw new Error('No follow button');
-      const action = button.onClick;
+      const action = button?.onClick;
       return {
-        label: button.children,
-        pressed: button['aria-pressed'],
+        label: button?.children,
+        pressed: button?.['aria-pressed'],
+        disabled: button?.disabled,
+        hasButton: (label: string) =>
+          nodes.some((n) => n.type === 'button' && n.props.children === label),
+        clickFriend: async (label: string) => {
+          const control = nodes.find(
+            (n) => n.type === 'button' && n.props.children === label,
+          )?.props;
+          control?.onClick?.();
+          await pending;
+        },
         line: (line: string) => nodes.some(({ props: child }) => child.children === line),
         error: nodes.find(({ props: child }) => child.role === 'alert')?.props.children,
         click: async () => {
-          action();
+          action?.();
           await pending;
         },
       };
@@ -211,4 +239,60 @@ describe('profile follow state is not inferred from a friend request', () => {
     expect(view.render().error).toBe('Follow refused');
     expect(view.track).not.toHaveBeenCalled();
   });
+});
+
+it('does not replay an unconfirmed follow, claim success, or track analytics before a fresh profile', async () => {
+  const view = mount();
+  view.follow.mockResolvedValueOnce({ ok: false, code: 'RELATIONSHIP_UNCONFIRMED' });
+  await view.render().click();
+  expect(view.render().disabled).toBe(true);
+  expect(view.render().hasButton(key('reloadRelationship'))).toBe(true);
+  await view.render().click();
+  expect(view.follow).toHaveBeenCalledTimes(1);
+  expect(view.track).not.toHaveBeenCalled();
+  expect(view.render({ targetId: 'other-profile' }).disabled).toBe(false);
+});
+
+it('an unconfirmed friend send has no analytics or replay but a confirmed send cancels its exact own request ID', async () => {
+  const uncertain = mount();
+  uncertain.sendFriendRequest.mockResolvedValueOnce({
+    ok: false,
+    code: 'RELATIONSHIP_UNCONFIRMED',
+  });
+  await uncertain.render().clickFriend(key('addFriend'));
+  expect(uncertain.render().hasButton(key('reloadRelationship'))).toBe(true);
+  await uncertain.render().clickFriend(key('addFriend'));
+  expect(uncertain.sendFriendRequest).toHaveBeenCalledTimes(1);
+  expect(uncertain.track).not.toHaveBeenCalled();
+  const confirmed = mount();
+  await confirmed.render().clickFriend(key('addFriend'));
+  expect(confirmed.render().hasButton(key('requested'))).toBe(true);
+  await confirmed.render().clickFriend(key('requested'));
+  expect(confirmed.cancelFriendRequest).toHaveBeenCalledExactlyOnceWith(
+    'fixture-request',
+    'fixture-handle',
+  );
+});
+
+it('withholds ambiguous relationship controls after an unavailable personalized read, preserving safety and message controls', () => {
+  const view = mount().render({ relationshipAvailable: false });
+  expect(view.label).toBeUndefined();
+  expect(view.hasButton(key('addFriend'))).toBe(false);
+  expect(view.hasButton(key('mute'))).toBe(false);
+  expect(view.hasButton(key('message'))).toBe(true);
+  expect(view.hasButton(key('block'))).toBe(true);
+  expect(view.hasButton(key('reloadRelationship'))).toBe(true);
+});
+
+it('renders an authoritative own outgoing pending follow after reload and cancels it without another send', async () => {
+  const view = mount();
+  const pending = view.render({ followPending: true });
+  expect(pending.label).toBe(key('requested'));
+  await pending.click();
+  expect(view.unfollow).toHaveBeenCalledExactlyOnceWith('fixture-target', 'fixture-handle');
+  expect(view.follow).not.toHaveBeenCalled();
+  expect(view.render({ followPending: true }).label).toBe(key('follow'));
+  expect(view.render({ followPending: false }).label).toBe(key('follow'));
+  // A later actual server-confirmed pending state is not hidden by the previous cancellation receipt.
+  expect(view.render({ followPending: true }).label).toBe(key('requested'));
 });

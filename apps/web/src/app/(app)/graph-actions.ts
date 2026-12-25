@@ -44,6 +44,24 @@ function refresh(handle: string | undefined, alsoFeed = false) {
   }
 }
 
+const GRAPH_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const unconfirmed = { ok: false, code: 'RELATIONSHIP_UNCONFIRMED' } as const;
+
+function validGraphId(id: unknown): id is string {
+  return typeof id === 'string' && GRAPH_UUID.test(id);
+}
+
+/** Only an explicit client refusal is definite. A malformed or failed transport might follow a
+ * committed mutation; never announce success or replay it. */
+function relationshipFailure(error: unknown, fallback: string): ActionResult {
+  return error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+    ? failure(error, fallback)
+    : unconfirmed;
+}
+
 // ------------------------------------------------------------------ follow
 
 /**
@@ -57,24 +75,33 @@ export async function follow(
   targetId: string,
   handle?: string,
 ): Promise<ActionResult & { pending?: boolean }> {
+  if (!validGraphId(targetId)) return unconfirmed;
   try {
     const response = await api<FollowResponse>(`/api/v1/graph/follows/${targetId}`, {
       method: 'POST',
+      expectedStatus: 200,
     });
+    if (
+      typeof response?.following !== 'boolean' ||
+      typeof response.pending !== 'boolean' ||
+      response.following === response.pending
+    )
+      return unconfirmed;
     refresh(handle, true);
     return { ok: true, pending: response.pending };
   } catch (error) {
-    return failure(error, 'We could not follow that account.');
+    return relationshipFailure(error, 'We could not follow that account.');
   }
 }
 
 export async function unfollow(targetId: string, handle?: string): Promise<ActionResult> {
+  if (!validGraphId(targetId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/graph/follows/${targetId}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/graph/follows/${targetId}`, { method: 'DELETE', expectedStatus: 204 });
     refresh(handle, true);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not unfollow that account.');
+    return relationshipFailure(error, 'We could not unfollow that account.');
   }
 }
 
@@ -92,15 +119,22 @@ export async function sendFriendRequest(
   targetId: string,
   handle?: string,
 ): Promise<ActionResult & { state?: 'PENDING' | 'ACCEPTED'; requestId?: string }> {
+  if (!validGraphId(targetId)) return unconfirmed;
   try {
     const response = await api<FriendRequestSendResponse>(
       `/api/v1/graph/friend-requests/${targetId}`,
-      { method: 'POST' },
+      { method: 'POST', expectedStatus: 201 },
     );
+    if (
+      !validGraphId(response?.requestId) ||
+      !['PENDING', 'ACCEPTED'].includes(response.state) ||
+      response.requestId.toLowerCase() === targetId.toLowerCase()
+    )
+      return unconfirmed;
     refresh(handle, true);
     return { ok: true, state: response.state, requestId: response.requestId };
   } catch (error) {
-    return failure(error, 'We could not send that friend request.');
+    return relationshipFailure(error, 'We could not send that friend request.');
   }
 }
 
@@ -109,12 +143,16 @@ export async function cancelFriendRequest(
   requestId: string,
   handle?: string,
 ): Promise<ActionResult> {
+  if (!validGraphId(requestId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/graph/friend-requests/${requestId}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/graph/friend-requests/${requestId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+    });
     refresh(handle);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not withdraw that request.');
+    return relationshipFailure(error, 'We could not withdraw that request.');
   }
 }
 
@@ -122,13 +160,17 @@ export async function acceptFriendRequest(
   requestId: string,
   handle?: string,
 ): Promise<ActionResult> {
+  if (!validGraphId(requestId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/graph/friend-requests/${requestId}/accept`, { method: 'POST' });
+    await api<void>(`/api/v1/graph/friend-requests/${requestId}/accept`, {
+      method: 'POST',
+      expectedStatus: 204,
+    });
     refresh(handle, true);
     revalidatePath('/requests');
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not accept that request.');
+    return relationshipFailure(error, 'We could not accept that request.');
   }
 }
 
@@ -136,24 +178,29 @@ export async function declineFriendRequest(
   requestId: string,
   handle?: string,
 ): Promise<ActionResult> {
+  if (!validGraphId(requestId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/graph/friend-requests/${requestId}/decline`, { method: 'POST' });
+    await api<void>(`/api/v1/graph/friend-requests/${requestId}/decline`, {
+      method: 'POST',
+      expectedStatus: 204,
+    });
     refresh(handle);
     revalidatePath('/requests');
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not decline that request.');
+    return relationshipFailure(error, 'We could not decline that request.');
   }
 }
 
 /** Ends a friendship. Also drops close-friend grants in both directions, server-side. */
 export async function unfriend(targetId: string, handle?: string): Promise<ActionResult> {
+  if (!validGraphId(targetId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/graph/friends/${targetId}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/graph/friends/${targetId}`, { method: 'DELETE', expectedStatus: 204 });
     refresh(handle, true);
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not remove that friend.');
+    return relationshipFailure(error, 'We could not remove that friend.');
   }
 }
 
@@ -170,23 +217,31 @@ export async function unfriend(targetId: string, handle?: string): Promise<Actio
  * Keyed by `followId`, which is the edge, not the account.
  */
 export async function approveFollowRequest(followId: string): Promise<ActionResult> {
+  if (!validGraphId(followId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/graph/follow-requests/${followId}/approve`, { method: 'POST' });
+    await api<void>(`/api/v1/graph/follow-requests/${followId}/approve`, {
+      method: 'POST',
+      expectedStatus: 204,
+    });
     revalidatePath('/requests');
     revalidatePath('/feed');
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not approve that request.');
+    return relationshipFailure(error, 'We could not approve that request.');
   }
 }
 
 export async function rejectFollowRequest(followId: string): Promise<ActionResult> {
+  if (!validGraphId(followId)) return unconfirmed;
   try {
-    await api<void>(`/api/v1/graph/follow-requests/${followId}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/graph/follow-requests/${followId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+    });
     revalidatePath('/requests');
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not decline that request.');
+    return relationshipFailure(error, 'We could not decline that request.');
   }
 }
 

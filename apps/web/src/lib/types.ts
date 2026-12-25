@@ -579,6 +579,8 @@ export interface GifResult {
  */
 export interface RelationshipResponse {
   following: boolean;
+  /** The viewer's own outgoing PENDING follow only; absent on older servers. */
+  followPending?: boolean;
   followedBy: boolean;
   friends: boolean;
   closeFriend: boolean;

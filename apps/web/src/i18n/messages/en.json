@@ -1735,6 +1735,9 @@
     "emptyTagged": "No tagged posts",
     "emptyTaggedBody": "There are no posts mentioning @{handle} that you can see.",
     "publicActions": {
+      "relationshipUnavailable": "We could not load your relationship with this account.",
+      "relationshipUnconfirmed": "We could not confirm this relationship change. Reload the profile to check before trying again.",
+      "reloadRelationship": "Reload profile",
       "failed": "That did not work. Try again.",
       "unfollowFailed": "We could not unfollow that account.",
       "followFailed": "We could not follow that account.",
@@ -3507,6 +3510,8 @@
     "unavailableBody": "This account is private, blocked, or no longer here."
   },
   "requests": {
+    "unconfirmed": "We could not confirm this request decision. Reload your requests before trying again.",
+    "reload": "Reload requests",
     "title": "Requests",
     "emptyTitle": "Nothing waiting",
     "emptyBody": "Friend requests and, if you approve your followers, follow requests will appear here.",
