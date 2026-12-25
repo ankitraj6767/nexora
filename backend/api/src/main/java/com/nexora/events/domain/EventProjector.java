@@ -157,7 +157,12 @@ public class EventProjector {
         Set<UUID> userIds = new LinkedHashSet<>();
         rows.forEach(row -> userIds.add(row.getUserId()));
         Map<UUID, ProfileSummary> summaries = profiles.summariesOf(viewer, userIds);
-        Set<UUID> invited = new HashSet<>(invites.findInviteeIds(eventId, Limit.of(1_000)));
+        if (summaries.isEmpty()) {
+            return List.of();
+        }
+        // An event may have more than 1,000 invites. Intersect with the visible roster page rather than
+        // reading a capped event-wide list that can omit a real invitation and mark the attendee uninvited.
+        Set<UUID> invited = new HashSet<>(invites.findInviteeIdsAmong(eventId, summaries.keySet()));
 
         List<EventAttendeeView> out = new ArrayList<>(rows.size());
         for (EventAttendeeEntity row : rows) {
