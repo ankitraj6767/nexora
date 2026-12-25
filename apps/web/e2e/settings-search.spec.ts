@@ -21,9 +21,11 @@ test('settings search filters real links, announces no result, clears and naviga
   }).toPass({ timeout: 15_000 });
 
   await search.fill('nothing matches here');
-  await expect(main.getByRole('status')).toHaveText(
-    'No settings match your search. Try a different word.',
-  );
+  const noMatch = main
+    .getByRole('status')
+    .filter({ hasText: /^No settings match your search\. Try a different word\.$/ })
+    .filter({ visible: true });
+  await expect(noMatch).toHaveText('No settings match your search. Try a different word.');
   await expect(security).toHaveCount(0);
   await main.getByRole('button', { name: 'Clear search' }).click();
   await expect(search).toHaveValue('');

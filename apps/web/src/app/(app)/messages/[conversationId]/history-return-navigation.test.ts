@@ -182,7 +182,8 @@ it.each([
     expect(html).toContain('>' + label + '</a>');
     expect(html.split('href="' + canonical + '"')).toHaveLength(2);
     const link = new RegExp('<a[^>]*href="' + canonical + '"[^>]*>').exec(html)?.[0];
-    expect(link).toContain('data-fixture-no-prefetch="true"');
+    expect(link).toBeDefined();
+    expect(link).not.toContain('data-fixture-no-prefetch');
     expect(html).toContain(t('messages.noOlderMessages'));
     expect(html).not.toContain(t('messages.olderMessages'));
     expect(html).toContain(

@@ -55,6 +55,17 @@ const dependencies: Record<string, unknown> = {
   'next/cache': { revalidatePath: vi.fn() },
   './paging': paging,
   './notification-read-actions': { markAllNotificationsRead },
+  '@/lib/viewer': {
+    getViewer: () =>
+      Promise.resolve({
+        kind: 'signed-in',
+        me: { userId: '0191bedb-95c0-7000-8000-000000000009' },
+      }),
+  },
+  './NotificationReadSubmit': {
+    NotificationReadSubmit: ({ label }: { label: string }) =>
+      createElement('button', { type: 'button' }, label),
+  },
   '@/lib/api': { api: read, ApiError },
   '@/lib/format': { absoluteTime, relativeTime },
   '@/lib/notification-rows': { eventDiscussionCopy, eventDiscussionHref, messageConversationHref },

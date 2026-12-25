@@ -15,8 +15,15 @@ import type { MessageKey, Translator } from '@/i18n/translate';
 import { NotificationClicks } from '@/app/_analytics/TrackEvent';
 import { NotificationReadControl } from './NotificationReadControl';
 import { RetryNotificationsButton } from './RetryNotificationsButton';
-import { isNotificationCursor, notificationHref } from './paging';
+import {
+  isNotificationCursor,
+  notificationHref,
+  notificationReadHref,
+  isNotificationId,
+} from './paging';
 import { markAllNotificationsRead } from './notification-read-actions';
+import { NotificationReadSubmit } from './NotificationReadSubmit';
+import { getViewer } from '@/lib/viewer';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('notifications.title') };
@@ -180,7 +187,11 @@ export default async function NotificationsPage({
   searchParams: Promise<{ tab?: string; readError?: string; cursor?: string | string[] }>;
 }) {
   const { tab, readError, cursor: rawCursor } = await searchParams;
-  const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
+  const [t, locale, viewer] = await Promise.all([getT(), getFormatLocale(), getViewer()]);
+  const viewerId =
+    viewer.kind === 'signed-in' && isNotificationId(viewer.me.userId)
+      ? viewer.me.userId
+      : undefined;
   const active =
     TABS.find((candidate) => typeof tab === 'string' && candidate.key === tab.toLowerCase()) ??
     TABS[0];
@@ -248,12 +259,14 @@ export default async function NotificationsPage({
           ) : null}
         </h1>
 
-        {unread !== null && unread > 0 ? (
-          <form action={markAllNotificationsRead.bind(null, active.key, cursor)}>
-            <button type="submit" className="nx-btn-secondary px-12 text-sm">
-              {t('notifications.markAllRead')}
-            </button>
-          </form>
+        {unread !== null && unread > 0 && viewerId ? (
+          <NotificationReadSubmit
+            action={markAllNotificationsRead.bind(null, active.key, cursor, viewerId)}
+            fallback={notificationReadHref(active.key, cursor, undefined, 'all')}
+            label={t('notifications.markAllRead')}
+            pendingLabel={t('common.saving')}
+            className="nx-btn-ghost px-12 text-xs"
+          />
         ) : null}
       </div>
 
@@ -357,6 +370,7 @@ export default async function NotificationsPage({
                     describedBy={`notification-description-${notification.id}`}
                     tab={active.key}
                     cursor={cursor}
+                    viewerId={viewerId}
                     t={t}
                   />
                 </div>

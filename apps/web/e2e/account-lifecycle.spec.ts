@@ -30,8 +30,10 @@ test('synthetic owner pauses, returns, schedules deletion and cancels before era
   const none = main
     .getByText('No open account deletion request was found.', { exact: true })
     .filter({ visible: true });
-  const pending = main
-    .getByText('Your account is scheduled for deletion', { exact: true })
+  const status = main.locator('section[aria-labelledby="deletion-status"]');
+  // The actual pending paragraph includes the scheduled date after the title.
+  const pending = status
+    .getByText(/^Your account is scheduled for deletion Scheduled date:/)
     .filter({ visible: true });
   await expect(none).toBeVisible();
   await main
@@ -65,6 +67,7 @@ test('synthetic owner pauses, returns, schedules deletion and cancels before era
   await signIn(page, account);
   await page.goto('/settings/account');
   await expect(pending).toBeVisible();
+  await expect(status.locator('time[datetime]')).toBeVisible();
   await expect(
     main.getByRole('button', { name: 'Delete account', exact: true }).filter({ visible: true }),
   ).toHaveCount(0);

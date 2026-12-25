@@ -1,126 +1,123 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { markAllNotificationsRead, markNotificationRead } from './notification-read-actions';
-
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
-vi.mock('next/navigation', () => ({
-  redirect: vi.fn((path: string) => {
-    throw new Error(path);
-  }),
-}));
 vi.mock('@/lib/api', async (original) => ({
   ...(await original<typeof import('@/lib/api')>()),
   api: vi.fn(),
 }));
-
 const id = '0191bedb-95c0-7000-8000-000000000001';
+const viewer = '0191bedb-95c0-7000-8000-000000000009';
+const other = '0191bedb-95c0-7000-8000-000000000008';
 const focus = `#notification-description-${id}`;
+const scope = { expectedStatus: 200, rejectRedirect: true };
 beforeEach(() => {
-  vi.mocked(api).mockReset();
-  vi.mocked(revalidatePath).mockClear();
-  vi.mocked(redirect).mockClear();
+  vi.resetAllMocks();
+  vi.mocked(api).mockResolvedValueOnce({ userId: viewer });
 });
-
-it('writes one recipient-scoped notification before revalidating and returning to the same Security tab', async () => {
-  vi.mocked(api).mockImplementation(() => {
-    expect(revalidatePath).not.toHaveBeenCalled();
-    expect(redirect).not.toHaveBeenCalled();
-    return Promise.resolve(undefined);
-  });
-  await expect(markNotificationRead(id, 'security')).rejects.toThrow(
-    `/notifications?tab=security${focus}`,
-  );
-  expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/notifications/${id}/read`, {
-    method: 'POST',
-  });
-  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/notifications');
-});
-
-it.each([401, 403, 404, 503])(
-  'does not claim success, retry or revalidate after API denial %s',
-  async (status) => {
-    vi.mocked(api).mockRejectedValueOnce(new ApiError(status, undefined, 'Fixture refusal.'));
-    await expect(markNotificationRead(id, 'requests')).rejects.toThrow(
-      `/notifications?tab=requests&readError=1${focus}`,
-    );
-    expect(api).toHaveBeenCalledTimes(1);
-    expect(revalidatePath).not.toHaveBeenCalled();
-  },
-);
-
-it.each(['', 'not-an-id', `${id}/more`, ` ${id}`, null, { id }])(
-  'does not send an API request for a non-UUID input %#',
-  async (input) => {
-    await expect(markNotificationRead(input as string, 'all')).rejects.toThrow(
-      '/notifications?readError=1',
-    );
-    expect(api).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
-  },
-);
-
-it('does not treat an unknown tab as a redirect destination', async () => {
+it('confirms exact own 204 then returns same tab and focus anchor without Flight redirect', async () => {
   vi.mocked(api).mockResolvedValueOnce(undefined);
-  await expect(markNotificationRead(id, 'unknown')).rejects.toThrow(`/notifications${focus}`);
+  expect(await markNotificationRead(id, 'security', undefined, viewer)).toEqual({
+    acknowledged: true,
+    href: '/notifications?tab=security' + focus,
+  });
+  expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', scope);
+  expect(api).toHaveBeenNthCalledWith(2, `/api/v1/notifications/${id}/read`, {
+    method: 'POST',
+    expectedStatus: 204,
+    noRetry: true,
+    rejectRedirect: true,
+  });
+  expect(api).toHaveBeenCalledTimes(2);
 });
-
-it.each([0, 2])(
-  'confirms the whole-tray acknowledgement with count %s and keeps the current tab',
-  async (marked) => {
-    vi.mocked(api).mockResolvedValueOnce({ marked });
-    await expect(markAllNotificationsRead('security')).rejects.toThrow(
-      '/notifications?tab=security',
-    );
-    expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/notifications/read-all', {
-      method: 'POST',
+it.each([401, 403, 404, 503, 202])(
+  'does not claim success or replay after API denial or wrong status %s',
+  async (status) => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(status, undefined, 'Fixture refusal'));
+    expect(await markNotificationRead(id, 'requests', undefined, viewer)).toEqual({
+      acknowledged: false,
+      href: '/notifications?tab=requests&readError=1' + focus,
     });
-    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/notifications');
-    expect(redirect).toHaveBeenCalledExactlyOnceWith('/notifications?tab=security');
+    expect(api).toHaveBeenCalledTimes(2);
   },
 );
-
+it.each(['', 'not-an-id', `${id}/more`, ` ${id}`, null, { id }])(
+  'invalid id never writes or creates unsafe hash %#',
+  async (input) => {
+    expect(await markNotificationRead(input as string, 'all', undefined, viewer)).toEqual({
+      acknowledged: false,
+      href: '/notifications?readError=1',
+    });
+    expect(api).not.toHaveBeenCalled();
+  },
+);
+it('unknown tab cannot become navigation destination', async () => {
+  vi.mocked(api).mockResolvedValueOnce(undefined);
+  expect(await markNotificationRead(id, 'https://invalid.example', undefined, viewer)).toEqual({
+    acknowledged: true,
+    href: '/notifications' + focus,
+  });
+});
+it.each([0, 2])('confirms whole tray exact 200 count %s and keeps tab', async (marked) => {
+  vi.mocked(api).mockResolvedValueOnce({ marked });
+  expect(await markAllNotificationsRead('security', undefined, viewer)).toEqual({
+    acknowledged: true,
+    href: '/notifications?tab=security',
+  });
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/notifications/read-all', {
+    method: 'POST',
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+  });
+  expect(api).toHaveBeenCalledTimes(2);
+});
 it.each([null, {}, { marked: '2' }, { marked: -1 }, { marked: 2.5 }])(
-  'does not assume success on an unconfirmed acknowledgement %#',
+  'malformed bulk receipt unconfirmed, not success %#',
   async (receipt) => {
     vi.mocked(api).mockResolvedValueOnce(receipt);
-    await expect(markAllNotificationsRead('requests')).rejects.toThrow(
-      '/notifications?tab=requests&readError=all',
-    );
-    expect(api).toHaveBeenCalledTimes(1);
-    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(await markAllNotificationsRead('requests', undefined, viewer)).toEqual({
+      acknowledged: false,
+      href: '/notifications?tab=requests&readError=all',
+    });
+    expect(api).toHaveBeenCalledTimes(2);
   },
 );
-
-it('shows receipt uncertainty after a failed bulk write without retry or an arbitrary redirect', async () => {
-  vi.mocked(api).mockRejectedValueOnce(new ApiError(503, undefined, 'Fixture refusal.'));
-  await expect(markAllNotificationsRead('https://invalid.example')).rejects.toThrow(
-    '/notifications?readError=all',
-  );
-  expect(api).toHaveBeenCalledTimes(1);
-  expect(revalidatePath).not.toHaveBeenCalled();
-  expect(redirect).toHaveBeenCalledExactlyOnceWith('/notifications?readError=all');
+it('transport loss retains exact older-page read position without replay', async () => {
+  vi.mocked(api).mockRejectedValueOnce(new Error('lost'));
+  expect(await markNotificationRead(id, 'requests', 'older_token', viewer)).toEqual({
+    acknowledged: false,
+    href: '/notifications?tab=requests&cursor=older_token&readError=1' + focus,
+  });
+  expect(api).toHaveBeenCalledTimes(2);
 });
-
-it('preserves the active older page for both confirmed row and bulk acknowledgements', async () => {
-  vi.mocked(api).mockResolvedValueOnce(undefined).mockResolvedValueOnce({ marked: 1 });
-  await expect(markNotificationRead(id, 'security', 'older_token')).rejects.toThrow(
-    '/notifications?tab=security&cursor=older_token' + focus,
-  );
-  await expect(markAllNotificationsRead('security', 'older_token')).rejects.toThrow(
-    '/notifications?tab=security&cursor=older_token',
-  );
-});
-
-it('preserves the older page on failure without accepting query injection as a cursor', async () => {
+it('preserves older-page exact cursor for confirmed row and bulk receipts', async () => {
   vi.mocked(api)
-    .mockRejectedValueOnce(new ApiError(503, undefined, 'Fixture refusal.'))
-    .mockRejectedValueOnce(new ApiError(503, undefined, 'Fixture refusal.'));
-  await expect(markNotificationRead(id, 'requests', 'older_token')).rejects.toThrow(
-    '/notifications?tab=requests&cursor=older_token&readError=1' + focus,
-  );
-  await expect(markAllNotificationsRead('requests', 'a&tab=all')).rejects.toThrow(
-    '/notifications?tab=requests&readError=all',
-  );
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce({ userId: viewer })
+    .mockResolvedValueOnce({ marked: 1 });
+  expect(await markNotificationRead(id, 'security', 'older_token', viewer)).toEqual({
+    acknowledged: true,
+    href: '/notifications?tab=security&cursor=older_token' + focus,
+  });
+  expect(await markAllNotificationsRead('security', 'older_token', viewer)).toEqual({
+    acknowledged: true,
+    href: '/notifications?tab=security&cursor=older_token',
+  });
+});
+it('changed current viewer cannot mark another account or an entire new tray', async () => {
+  vi.mocked(api)
+    .mockReset()
+    .mockResolvedValueOnce({ userId: other })
+    .mockResolvedValueOnce({ userId: other });
+  expect(await markNotificationRead(id, 'security', 'older_token', viewer)).toEqual({
+    acknowledged: false,
+    href: '/notifications?tab=security&cursor=older_token&readError=1' + focus,
+  });
+  expect(await markAllNotificationsRead('requests', 'a&tab=all', viewer)).toEqual({
+    acknowledged: false,
+    href: '/notifications?tab=requests&readError=all',
+  });
+  expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', scope);
+  expect(api).toHaveBeenNthCalledWith(2, '/api/v1/users/me', scope);
+  expect(api).toHaveBeenCalledTimes(2);
 });

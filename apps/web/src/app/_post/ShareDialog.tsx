@@ -1,13 +1,21 @@
 'use client';
 
-import { useEffect, useRef, useState, useTransition } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useTransition } from 'react';
 import type { PostView } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { Dialog } from '../_ui/Dialog';
-import { sendPostToConversation, sharePost, shareTargets, type ShareTarget } from './post-actions';
+import {
+  sendPostToConversation,
+  checkPostToConversation,
+  retryPostToConversation,
+  sharePost,
+  shareTargets,
+  type ShareTarget,
+} from './post-actions';
 import { useAnalytics } from '../_analytics/AnalyticsProvider';
 import type { ShareChannel } from '@/lib/analytics/catalogue';
+import { readKeyedMessageReplay } from '../(app)/messages/messaging-actions';
 
 /**
  * Every way to pass a post on, in one dialog: repost, quote, copy the link, the device's own share sheet, or
@@ -23,6 +31,15 @@ import type { ShareChannel } from '@/lib/analytics/catalogue';
  * Repost and quote are absent when the author turned resharing off, and the reason is said instead.
  */
 type Mode = 'menu' | 'quote' | 'send';
+type ShareAttempt = {
+  postId: string;
+  viewerId: string;
+  targetId: string;
+  clientId: string;
+  link: string;
+  replayAvailable: boolean;
+  replayRetired?: boolean;
+};
 
 const REPOST_AUDIENCES = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE'] as const;
 
@@ -48,8 +65,16 @@ export function ShareDialog({
   const [targets, setTargets] = useState<ShareTarget[] | null | 'error'>(null);
   const [pending, startTransition] = useTransition();
   const [targetViewer, setTargetViewer] = useState<string | null>(null);
-  const [unconfirmedTargets, setUnconfirmedTargets] = useState<string[]>([]);
+  const [targetLink, setTargetLink] = useState<string | null>(null);
+  const [unconfirmedTargets, setUnconfirmedTargets] = useState<Record<string, ShareAttempt>>({});
   const sending = useRef(false);
+  const scopeRef = useRef({ postId: post.id, viewerId: targetViewer, link: targetLink });
+  useLayoutEffect(() => {
+    scopeRef.current = { postId: post.id, viewerId: targetViewer, link: targetLink };
+    return () => {
+      scopeRef.current = { postId: '', viewerId: null, link: null };
+    };
+  }, [post.id, targetViewer, targetLink]);
 
   useEffect(() => {
     setCanNativeShare(typeof navigator !== 'undefined' && typeof navigator.share === 'function');
@@ -62,6 +87,7 @@ export function ShareDialog({
       setQuote('');
       setTargets(null);
       setTargetViewer(null);
+      setTargetLink(null);
     }
   }, [open]);
 
@@ -70,10 +96,15 @@ export function ShareDialog({
       return;
     }
     let cancelled = false;
-    void shareTargets().then(
+    void shareTargets(post.id).then(
       (result) => {
         if (cancelled) return;
-        setTargets(result.ok && result.targets && result.viewerId ? result.targets : 'error');
+        setTargets(
+          result.ok && result.targets && result.viewerId && result.postLink
+            ? result.targets
+            : 'error',
+        );
+        setTargetLink(result.ok && result.postLink ? result.postLink : null);
         setTargetViewer(result.ok && result.viewerId ? result.viewerId : null);
       },
       () => {
@@ -83,7 +114,7 @@ export function ShareDialog({
     return () => {
       cancelled = true;
     };
-  }, [mode, targets]);
+  }, [mode, targets, post.id]);
 
   // The server's own flag. A PRIVATE original cannot be reshared either, but the server decides that too and
   // its refusal is shown verbatim.
@@ -108,32 +139,137 @@ export function ShareDialog({
     });
   };
 
+  function sameScope(attempt: ShareAttempt | undefined) {
+    return (
+      !!attempt &&
+      attempt.postId === post.id &&
+      attempt.viewerId === targetViewer &&
+      attempt.link === targetLink
+    );
+  }
+  function activeScope(attempt: ShareAttempt) {
+    const current = scopeRef.current;
+    return (
+      attempt.postId === current.postId &&
+      attempt.viewerId === current.viewerId &&
+      attempt.link === current.link
+    );
+  }
+  function confirmed(target: ShareTarget, attempt: ShareAttempt) {
+    setUnconfirmedTargets((current) => {
+      const next = { ...current };
+      delete next[target.id];
+      return next;
+    });
+    if (!activeScope(attempt)) return;
+    track('share_created', { postId: attempt.postId, channel: 'dm' });
+    setStatus({ tone: 'ok', text: t('post.sent', { name: target.title }) });
+    setMode('menu');
+  }
+  function remember(attempt: ShareAttempt) {
+    setUnconfirmedTargets((current) => ({ ...current, [attempt.targetId]: attempt }));
+    if (activeScope(attempt))
+      setStatus({ tone: 'error', text: t('messages.messageWriteUnconfirmed') });
+  }
+  async function observeUnknown(attempt: ShareAttempt) {
+    remember(attempt);
+    const enabled = await readKeyedMessageReplay(attempt.viewerId).catch(() => false);
+    remember({ ...attempt, replayAvailable: enabled });
+  }
   function sendTarget(target: ShareTarget) {
-    if (!targetViewer || sending.current || unconfirmedTargets.includes(target.id)) return;
+    if (!targetViewer || !targetLink || sending.current || unconfirmedTargets[target.id]) return;
     sending.current = true;
     setStatus(null);
+    const attempt: ShareAttempt = {
+      postId: post.id,
+      targetId: target.id,
+      viewerId: targetViewer,
+      clientId: crypto.randomUUID(),
+      link: targetLink,
+      replayAvailable: false,
+    };
     startTransition(async () => {
       try {
         const result = await sendPostToConversation(
-          post.id,
-          target.id,
-          targetViewer,
-          crypto.randomUUID(),
+          attempt.postId,
+          attempt.targetId,
+          attempt.viewerId,
+          attempt.clientId,
+          attempt.link,
         );
-        if (result.ok) {
-          track('share_created', { postId: post.id, channel: 'dm' });
-          setStatus({ tone: 'ok', text: t('post.sent', { name: target.title }) });
-          setMode('menu');
-        } else if (
+        if (result.ok) confirmed(target, attempt);
+        else if (
           result.code === 'MESSAGE_WRITE_UNCONFIRMED' ||
           result.code === 'DRAFT_SCOPE_CHANGED'
-        ) {
-          setUnconfirmedTargets((current) => [...current, target.id]);
-          setStatus({ tone: 'error', text: t('messages.messageWriteUnconfirmed') });
-        } else setStatus({ tone: 'error', text: result.error ?? t('common.genericError') });
+        )
+          await observeUnknown(attempt);
+        else setStatus({ tone: 'error', text: result.error ?? t('common.genericError') });
       } catch {
-        setUnconfirmedTargets((current) => [...current, target.id]);
-        setStatus({ tone: 'error', text: t('messages.messageWriteUnconfirmed') });
+        await observeUnknown(attempt);
+      } finally {
+        sending.current = false;
+      }
+    });
+  }
+  function checkTarget(target: ShareTarget) {
+    const attempt = unconfirmedTargets[target.id];
+    if (!attempt || !sameScope(attempt) || sending.current) return;
+    sending.current = true;
+    startTransition(async () => {
+      try {
+        const result = await checkPostToConversation(
+          attempt.postId,
+          attempt.targetId,
+          attempt.viewerId,
+          attempt.clientId,
+          attempt.link,
+        );
+        if (result.ok) confirmed(target, attempt);
+        else
+          remember({
+            ...attempt,
+            replayAvailable: !attempt.replayRetired && result.replayAvailable === true,
+          });
+      } catch {
+        remember({ ...attempt, replayAvailable: false });
+      } finally {
+        sending.current = false;
+      }
+    });
+  }
+  function retryTarget(target: ShareTarget) {
+    const attempt = unconfirmedTargets[target.id];
+    if (
+      !attempt ||
+      !sameScope(attempt) ||
+      !attempt.replayAvailable ||
+      attempt.replayRetired ||
+      sending.current
+    )
+      return;
+    sending.current = true;
+    startTransition(async () => {
+      try {
+        const result = await retryPostToConversation(
+          attempt.postId,
+          attempt.targetId,
+          attempt.viewerId,
+          attempt.clientId,
+          attempt.link,
+        );
+        if (result.ok) confirmed(target, attempt);
+        else {
+          const retired =
+            result.code === 'MESSAGE_REPLAY_CONFLICT' ||
+            result.code?.startsWith('DRAFT_SCOPE_') === true;
+          remember({
+            ...attempt,
+            replayRetired: retired || attempt.replayRetired,
+            replayAvailable: !retired && result.code !== 'MESSAGE_REPLAY_UNAVAILABLE',
+          });
+        }
+      } catch {
+        remember(attempt);
       } finally {
         sending.current = false;
       }
@@ -291,17 +427,49 @@ export function ShareDialog({
             ) : (
               <ul className="max-h-[40vh] divide-y divide-border overflow-y-auto">
                 {targets.map((target) => (
-                  <li key={target.id} className="flex items-center justify-between gap-8 py-8">
+                  <li
+                    key={target.id}
+                    className="flex flex-wrap items-center justify-between gap-8 py-8"
+                  >
                     <span className="min-w-0 truncate text-sm text-text">{target.title}</span>
-                    {unconfirmedTargets.includes(target.id) ? (
-                      <a href={`/messages/${target.id}`} className="nx-btn-ghost text-xs">
-                        {t('messages.reviewConversation')}
-                      </a>
+                    {unconfirmedTargets[target.id] ? (
+                      <div className="flex flex-wrap gap-4">
+                        <a href={`/messages/${target.id}`} className="nx-btn-ghost text-xs">
+                          {t('messages.reviewConversation')}
+                        </a>
+                        {sameScope(unconfirmedTargets[target.id]) ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={pending}
+                              className="nx-btn-secondary text-xs"
+                              onClick={() => checkTarget(target)}
+                            >
+                              {t('messages.checkSentMessage')}
+                            </button>
+                            {unconfirmedTargets[target.id]?.replayAvailable ? (
+                              <button
+                                type="button"
+                                disabled={pending}
+                                className="nx-btn-secondary text-xs"
+                                onClick={() => retryTarget(target)}
+                              >
+                                {t('messages.retrySameMessage')}
+                              </button>
+                            ) : null}
+                          </>
+                        ) : null}
+                      </div>
                     ) : null}
                     <button
                       type="button"
                       className="nx-btn-secondary min-h-0 shrink-0 px-12 py-4 text-xs"
-                      disabled={pending || !targetViewer || unconfirmedTargets.includes(target.id)}
+                      disabled={
+                        pending ||
+                        !targetViewer ||
+                        !targetLink ||
+                        Boolean(unconfirmedTargets[target.id])
+                      }
                       onClick={() => sendTarget(target)}
                     >
                       {t('common.send')}

@@ -17,7 +17,12 @@ import type {
   ReactionState,
 } from '@/lib/types';
 import type { ActionResult } from '../(app)/actions';
-import { sendMessage } from '../(app)/messages/messaging-actions';
+import {
+  sendMessage,
+  checkSentMessage,
+  retryKeyedMessage,
+  readKeyedMessageReplay,
+} from '../(app)/messages/messaging-actions';
 import { getT } from '@/i18n/server';
 
 /**
@@ -181,9 +186,10 @@ export interface ShareTarget {
  * Conversations the viewer can send a post into: the newest twenty, minus incoming requests (replying into a
  * stranger's request would accept it implicitly, which is a decision the requests screen exists to make).
  */
-export async function shareTargets(): Promise<
-  ActionResult & { targets?: ShareTarget[]; viewerId?: string }
-> {
+export async function shareTargets(
+  postId: string,
+): Promise<ActionResult & { targets?: ShareTarget[]; viewerId?: string; postLink?: string }> {
+  if (!UUID.test(postId)) return { ok: false, code: 'VALIDATION_FAILED' };
   try {
     const [conversations, me] = await Promise.all([
       api<ConversationView[]>('/api/v1/conversations?limit=20'),
@@ -194,6 +200,7 @@ export async function shareTargets(): Promise<
     return {
       ok: true,
       viewerId,
+      postLink: absoluteUrl(`/p/${postId}`),
       targets: conversations
         .filter((conversation) => !isIncomingRequest(conversation))
         .map((conversation) => ({
@@ -213,22 +220,63 @@ export async function shareTargets(): Promise<
  * FRIENDS post sent to somebody who is not a friend shows them "not available" instead of the text. Sending
  * the body itself would launder the audience.
  */
+/** Freeze the canonical link before the first send. A changed deployment origin is not the same payload. */
+function exactShareText(
+  postId: string,
+  conversationId: string,
+  expectedLink: string,
+  note?: string,
+): string | null {
+  if (
+    !UUID.test(postId) ||
+    !UUID.test(conversationId) ||
+    expectedLink !== absoluteUrl(`/p/${postId}`)
+  )
+    return null;
+  return note?.trim() ? `${note.trim()}\n${expectedLink}` : expectedLink;
+}
 export async function sendPostToConversation(
   postId: string,
   conversationId: string,
   expectedViewerId: string,
   clientId: string,
+  expectedLink: string,
   note?: string,
 ): Promise<ActionResult> {
-  if (!UUID.test(postId) || !UUID.test(conversationId)) {
-    return { ok: false, error: (await getT())('post.errors.sendFailed') };
-  }
-  const link = absoluteUrl(`/p/${postId}`);
-  const text = note?.trim() ? `${note.trim()}\n${link}` : link;
-  const result = await sendMessage(conversationId, text, {
-    clientId,
-    expectedViewerId,
-  });
+  const text = exactShareText(postId, conversationId, expectedLink, note);
+  if (text === null) return { ok: false, code: 'VALIDATION_FAILED' };
+  const result = await sendMessage(conversationId, text, { expectedViewerId, clientId });
+  return result.ok ? { ok: true } : { ok: false, error: result.error, code: result.code };
+}
+export async function checkPostToConversation(
+  postId: string,
+  conversationId: string,
+  expectedViewerId: string,
+  clientId: string,
+  expectedLink: string,
+): Promise<ActionResult & { replayAvailable?: boolean }> {
+  const text = exactShareText(postId, conversationId, expectedLink);
+  if (text === null)
+    return { ok: false, code: 'MESSAGE_WRITE_UNCONFIRMED', replayAvailable: false };
+  const result = await checkSentMessage(conversationId, text, { expectedViewerId, clientId });
+  return result.ok
+    ? { ok: true }
+    : {
+        ok: false,
+        code: result.code,
+        replayAvailable: await readKeyedMessageReplay(expectedViewerId),
+      };
+}
+export async function retryPostToConversation(
+  postId: string,
+  conversationId: string,
+  expectedViewerId: string,
+  clientId: string,
+  expectedLink: string,
+): Promise<ActionResult> {
+  const text = exactShareText(postId, conversationId, expectedLink);
+  if (text === null) return { ok: false, code: 'MESSAGE_REPLAY_UNAVAILABLE' };
+  const result = await retryKeyedMessage(conversationId, text, { expectedViewerId, clientId });
   return result.ok ? { ok: true } : { ok: false, error: result.error, code: result.code };
 }
 

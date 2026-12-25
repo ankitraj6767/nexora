@@ -1,63 +1,78 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
 import { api } from '@/lib/api';
-import { notificationParams } from './paging';
+import type { ProfileView } from '@/lib/types';
+import { notificationReadHref, isNotificationId } from './paging';
 
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export type NotificationReadReceipt = { acknowledged: boolean; href: string };
+async function currentViewer(expectedViewerId: string): Promise<boolean> {
+  if (!isNotificationId(expectedViewerId)) return false;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    return me?.userId === expectedViewerId;
+  } catch {
+    return false;
+  }
+}
 
-/** One explicit acknowledgement. The API matches the notification and authenticated recipient. */
+/** Exact own 204 acknowledgement. Return a native navigation receipt, not a streamed redirect. */
 export async function markNotificationRead(
   notificationId: string,
   tab: string,
-  cursor?: string,
-): Promise<never> {
-  const params = notificationParams(tab, cursor);
-  const validId = typeof notificationId === 'string' && UUID.test(notificationId);
+  cursor: string | undefined,
+  expectedViewerId: string,
+): Promise<NotificationReadReceipt> {
   let acknowledged = false;
-
-  if (validId) {
+  if (isNotificationId(notificationId) && (await currentViewer(expectedViewerId))) {
     try {
-      await api<void>(`/api/v1/notifications/${notificationId}/read`, { method: 'POST' });
+      await api<void>(`/api/v1/notifications/${notificationId}/read`, {
+        method: 'POST',
+        expectedStatus: 204,
+        noRetry: true,
+        rejectRedirect: true,
+      });
       acknowledged = true;
     } catch {
-      // The next GET shows the same tray plus a localised failure, not a presumed read.
+      // Fresh authorized row and error, no repeat on unknown response.
     }
   }
-
-  if (acknowledged) {
-    revalidatePath('/notifications');
-  } else {
-    params.set('readError', '1');
-  }
-  const query = params.size > 0 ? `?${params}` : '';
-  const focus = validId ? `#notification-description-${notificationId}` : '';
-  // A fresh GET confirms the view and badge, without coupling acknowledgement to a streamed render.
-  redirect(`/notifications${query}${focus}`);
+  return {
+    acknowledged,
+    href: notificationReadHref(tab, cursor, notificationId, acknowledged ? undefined : '1'),
+  };
 }
 
 /** The backend marks the viewer's whole tray, not only the visible tab. */
-export async function markAllNotificationsRead(tab: string, cursor?: string): Promise<never> {
-  const params = notificationParams(tab, cursor);
-
+export async function markAllNotificationsRead(
+  tab: string,
+  cursor: string | undefined,
+  expectedViewerId: string,
+): Promise<NotificationReadReceipt> {
   let acknowledged = false;
-  try {
-    const receipt = await api<unknown>('/api/v1/notifications/read-all', { method: 'POST' });
-    acknowledged =
-      typeof receipt === 'object' &&
-      receipt !== null &&
-      'marked' in receipt &&
-      typeof receipt.marked === 'number' &&
-      Number.isSafeInteger(receipt.marked) &&
-      receipt.marked >= 0;
-  } catch {
-    // Show the refreshed tray and localised uncertainty without replaying the POST.
+  if (await currentViewer(expectedViewerId)) {
+    try {
+      const receipt = await api<unknown>('/api/v1/notifications/read-all', {
+        method: 'POST',
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+      });
+      acknowledged =
+        typeof receipt === 'object' &&
+        receipt !== null &&
+        'marked' in receipt &&
+        typeof receipt.marked === 'number' &&
+        Number.isSafeInteger(receipt.marked) &&
+        receipt.marked >= 0;
+    } catch {
+      // Unavailable is not zero or confirmed. No repeat.
+    }
   }
-  if (acknowledged) {
-    revalidatePath('/notifications');
-  } else {
-    params.set('readError', 'all');
-  }
-  redirect(`/notifications${params.size > 0 ? `?${params}` : ''}`);
+  return {
+    acknowledged,
+    href: notificationReadHref(tab, cursor, undefined, acknowledged ? undefined : 'all'),
+  };
 }

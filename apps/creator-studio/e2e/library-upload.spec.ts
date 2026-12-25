@@ -53,8 +53,12 @@ test('creator uploads a real file directly to their unattached private library',
   expect(after.status).toBe(200);
   expect(after.json).toEqual(before.json);
   await uploader.getByRole('button', { name: 'Refresh library' }).click();
-  await expect(page.getByText('Not used anywhere', { exact: true })).toBeVisible();
-  const card = page.getByRole('listitem').filter({ hasText: 'Not used anywhere' });
+  // The usage label is an inline text node in the existing "Used in:" paragraph.
+  const card = page.getByRole('listitem').filter({
+    has: page.getByText('Used in: Not used anywhere', { exact: true }),
+  });
+  await expect(card).toHaveCount(1);
+  await expect(card).toBeVisible();
   const description = 'Synthetic gradient description';
   await card.getByRole('button', { name: 'Add description' }).click();
   await card.getByLabel('Description (alt text)').fill(description);

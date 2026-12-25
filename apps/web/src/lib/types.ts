@@ -504,6 +504,8 @@ export interface MetaConfig {
   /** Languages with server-side copy (emails, notifications). */
   supportedLocales?: string[];
   capabilities?: {
+    /** Explicit deployment opt-in; absent/false means unknown sends can be reviewed but not replayed. */
+    keyedMessageReplay?: boolean;
     endToEndEncryptedMessaging: boolean;
     automatedContentClassification: boolean;
     verifiedAgeAssurance: boolean;

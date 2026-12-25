@@ -4,7 +4,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useT } from '@/i18n/client';
 import { putToStorage } from '@/lib/upload-client';
 import { completeUpload, discardMedia, requestUploadTicket } from '../../media-actions';
-import { checkSentMessage, sendMessage, type MessageSendOptions } from '../messaging-actions';
+import {
+  checkSentMessage,
+  readKeyedMessageReplay,
+  retryKeyedMessage,
+  sendMessage,
+  type MessageSendOptions,
+} from '../messaging-actions';
 import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
 
 /**
@@ -71,6 +77,8 @@ export function VoiceNoteRecorder({
   const { track } = useAnalytics();
   const [type, setType] = useState<{ recorder: string; base: string } | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
+  const [replayAvailable, setReplayAvailable] = useState(false);
+  const replayRetired = useRef(false);
   const [elapsed, setElapsed] = useState(0);
   const [recording, setRecording] = useState<{ blob: Blob; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +87,13 @@ export function VoiceNoteRecorder({
   const timerRef = useRef<number | null>(null);
   const pendingStart = useRef<symbol | null>(null);
   const disabledRef = useRef(disabled);
+  const visit = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      visit.current += 1;
+    },
+    [viewerId, conversationId],
+  );
 
   useLayoutEffect(() => {
     disabledRef.current = disabled;
@@ -204,7 +219,11 @@ export function VoiceNoteRecorder({
   }
 
   const uploadRef = useRef<{ id: string; complete: boolean } | null>(null);
-  const attempted = useRef<{ options: MessageSendOptions; startedAt: number } | null>(null);
+  const attempted = useRef<{
+    options: MessageSendOptions;
+    startedAt: number;
+    visit: number;
+  } | null>(null);
   const busy = useRef(false);
 
   function discard() {
@@ -217,7 +236,8 @@ export function VoiceNoteRecorder({
     setPhase('idle');
   }
 
-  function confirmed(startedAt: number, measured = true) {
+  function confirmed(startedAt: number, submittedVisit: number, measured = true) {
+    if (visit.current !== submittedVisit) return;
     if (measured)
       track('message_sent', {
         conversationId,
@@ -229,11 +249,24 @@ export function VoiceNoteRecorder({
         sendMs: Math.round(performance.now() - startedAt),
       });
     attempted.current = null;
+    replayRetired.current = false;
     uploadRef.current = null;
     setRecording(null);
     setPhase('idle');
     setError(null);
     onSent();
+  }
+
+  async function rememberUnconfirmed(attempt: NonNullable<typeof attempted.current>) {
+    if (attempt.visit !== visit.current) return;
+    setPhase('unconfirmed');
+    replayRetired.current = false;
+    setReplayAvailable(false);
+    const enabled = await readKeyedMessageReplay(attempt.options.expectedViewerId).catch(
+      () => false,
+    );
+    if (attempted.current === attempt && attempt.visit === visit.current)
+      setReplayAvailable(enabled);
   }
 
   async function send() {
@@ -243,6 +276,7 @@ export function VoiceNoteRecorder({
       return;
     }
     busy.current = true;
+    const submittedVisit = visit.current;
     setError(null);
     setPhase('sending');
     try {
@@ -254,6 +288,7 @@ export function VoiceNoteRecorder({
           return;
         }
         const { ticket } = issued;
+        if (visit.current !== submittedVisit) return;
         try {
           await putToStorage(ticket.url, ticket.method, ticket.headers, recording.blob, () => {})
             .promise;
@@ -266,6 +301,7 @@ export function VoiceNoteRecorder({
         uploadRef.current = { id: ticket.assetId, complete: false };
       }
       const uploaded = uploadRef.current;
+      if (visit.current !== submittedVisit) return;
       if (!uploaded.complete) {
         const completed = await completeUpload(uploaded.id);
         if (!completed.ok || completed.media?.id !== uploaded.id) {
@@ -275,7 +311,9 @@ export function VoiceNoteRecorder({
         }
         uploaded.complete = true;
       }
+      if (visit.current !== submittedVisit) return;
       const attempt = {
+        visit: submittedVisit,
         options: {
           expectedViewerId: viewerId,
           mediaAssetId: uploaded.id,
@@ -286,18 +324,18 @@ export function VoiceNoteRecorder({
       attempted.current = attempt;
       const sent = await sendMessage(conversationId, '', attempt.options);
       if (sent.ok) {
-        confirmed(attempt.startedAt);
+        confirmed(attempt.startedAt, attempt.visit);
         return;
       }
       if (sent.code === 'MESSAGE_WRITE_UNCONFIRMED' || sent.code === 'DRAFT_SCOPE_CHANGED') {
-        setPhase('unconfirmed');
+        await rememberUnconfirmed(attempt);
       } else {
         attempted.current = null;
         setError(sent.error ?? t('messages.voiceSendFailed'));
         setPhase('recorded');
       }
     } catch {
-      if (attempted.current) setPhase('unconfirmed');
+      if (attempted.current) await rememberUnconfirmed(attempted.current);
       else {
         setError(t('messages.voiceSendFailed'));
         setPhase('recorded');
@@ -309,13 +347,46 @@ export function VoiceNoteRecorder({
 
   async function check() {
     const attempt = attempted.current;
-    if (!attempt || busy.current) return;
+    if (!attempt || busy.current || attempt.visit !== visit.current) return;
     busy.current = true;
     try {
       const result = await checkSentMessage(conversationId, '', attempt.options);
-      if (result.ok && attempted.current === attempt) confirmed(attempt.startedAt, false);
+      if (result.ok && attempted.current === attempt)
+        confirmed(attempt.startedAt, attempt.visit, false);
+      else if (!replayRetired.current && attempted.current === attempt)
+        setReplayAvailable(await readKeyedMessageReplay(attempt.options.expectedViewerId));
     } catch {
       // No replay. Keep the recording and uploaded asset until a read proves the send.
+    } finally {
+      busy.current = false;
+    }
+  }
+
+  async function retrySame() {
+    const attempt = attempted.current;
+    if (
+      !attempt ||
+      busy.current ||
+      !replayAvailable ||
+      replayRetired.current ||
+      disabledRef.current ||
+      attempt.visit !== visit.current
+    )
+      return;
+    busy.current = true;
+    try {
+      const result = await retryKeyedMessage(conversationId, '', attempt.options);
+      if (result.ok && attempted.current === attempt)
+        confirmed(attempt.startedAt, attempt.visit, false);
+      else if (
+        result.code === 'MESSAGE_REPLAY_CONFLICT' ||
+        result.code?.startsWith('DRAFT_SCOPE_')
+      ) {
+        replayRetired.current = true;
+        setReplayAvailable(false);
+      } else if (result.code === 'MESSAGE_REPLAY_UNAVAILABLE') setReplayAvailable(false);
+    } catch {
+      // No reupload and no automatic repetition.
     } finally {
       busy.current = false;
     }
@@ -391,6 +462,16 @@ export function VoiceNoteRecorder({
           <button type="button" className="nx-btn-secondary" onClick={() => void check()}>
             {t('messages.checkSentMessage')}
           </button>
+          {replayAvailable && !replayRetired.current ? (
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              onClick={() => void retrySame()}
+              disabled={disabled}
+            >
+              {t('messages.retrySameMessage')}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {error ? (

@@ -8,6 +8,7 @@ import type {
   ForwardResult,
   GroupCreated,
   MessageSent,
+  MetaConfig,
   MessageView,
   ReactionState,
 } from '@/lib/types';
@@ -119,6 +120,47 @@ export async function sendMessage(
   if (!validSend(conversationId, body, options)) return { ok: false, code: 'VALIDATION_FAILED' };
   const scopeError = await requireMessageViewer(options.expectedViewerId);
   if (scopeError) return scopeError;
+  return sendExactMessage(conversationId, body, options);
+}
+
+/** Fresh public deployment capability. Never trust cached or client-supplied enablement. */
+async function freshKeyedReplay(): Promise<boolean> {
+  try {
+    const config = await api<MetaConfig>('/api/v1/meta/config', {
+      anonymous: true,
+      cache: 'no-store',
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    return config?.capabilities?.keyedMessageReplay === true;
+  } catch {
+    return false;
+  }
+}
+export async function readKeyedMessageReplay(expectedViewerId: string): Promise<boolean> {
+  const scopeError = await requireMessageViewer(expectedViewerId);
+  return !scopeError && (await freshKeyedReplay());
+}
+/** Only an explicit immutable same-key retry can reach POST after fresh deployment opt-in. */
+export async function retryKeyedMessage(
+  conversationId: string,
+  body: string,
+  options: MessageSendOptions,
+): Promise<ActionResult & { message?: MessageView }> {
+  if (!validSend(conversationId, body, options)) return { ok: false, code: 'VALIDATION_FAILED' };
+  const scopeError = await requireMessageViewer(options.expectedViewerId);
+  if (scopeError) return scopeError;
+  if (!(await freshKeyedReplay())) return { ok: false, code: 'MESSAGE_REPLAY_UNAVAILABLE' };
+  return sendExactMessage(conversationId, body, options, true);
+}
+
+async function sendExactMessage(
+  conversationId: string,
+  body: string,
+  options: MessageSendOptions,
+  replay = false,
+): Promise<ActionResult & { message?: MessageView }> {
   const trimmed = body.trim();
   const assets = sendAssetIds(options);
   try {
@@ -143,6 +185,8 @@ export async function sendMessage(
     refresh(conversationId);
     return { ok: true, message: sent.message };
   } catch (error) {
+    if (replay && error instanceof ApiError && error.status === 409)
+      return { ok: false, code: 'MESSAGE_REPLAY_CONFLICT' };
     return messageWriteFailure(error, 'We could not confirm that message.');
   }
 }
@@ -392,16 +436,30 @@ export async function hideMessage(
 export async function markRead(
   conversationId: string,
   throughMessageId: string,
+  expectedViewerId: string,
 ): Promise<ActionResult> {
+  if (!isMessageUuid(conversationId) || !isMessageUuid(throughMessageId))
+    return { ok: false, code: 'VALIDATION_FAILED' };
+  const scope = await requireMessageViewer(expectedViewerId);
+  if (scope) return scope;
   try {
-    await api<unknown>(`/api/v1/conversations/${conversationId}/read`, {
-      method: 'POST',
-      body: { throughMessageId },
-    });
-    refresh(conversationId);
+    const receipt = await api<{ receiptsWritten: number }>(
+      `/api/v1/conversations/${conversationId}/read`,
+      {
+        method: 'POST',
+        body: { throughMessageId },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+      },
+    );
+    if (!Number.isSafeInteger(receipt?.receiptsWritten) || receipt.receiptsWritten < 0)
+      return MESSAGE_WRITE_UNCONFIRMED;
+    // This automatic marker must not produce a competing Flight refresh or replace a signed history link.
+    // The inbox reads the authoritative unread marker on its next no-store navigation.
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not mark that as read.');
+    return messageWriteFailure(error, 'We could not mark that as read.');
   }
 }
 

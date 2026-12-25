@@ -108,7 +108,7 @@ it('offers the existing Content screen an explicit private archive link without 
         },
       },
       './Composer': { Composer: () => null },
-      './PostActions': { PostActions: () => null },
+      './PostRow': { CreatorPostRow: () => null },
     },
   );
   const html = renderToStaticMarkup(await Route());

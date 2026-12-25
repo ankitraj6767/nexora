@@ -19,7 +19,13 @@ import { ConversationPoller } from './ConversationPoller';
 const BUNDLE_MS = 250;
 const TYPING_EXPIRY_MS = 6500;
 
-export function LiveConversation({ conversationId }: { conversationId: string }) {
+export function LiveConversation({
+  conversationId,
+  viewerId,
+}: {
+  conversationId: string;
+  viewerId: string;
+}) {
   const router = useRouter();
   const status = useConversationChannel(conversationId);
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -43,6 +49,10 @@ export function LiveConversation({ conversationId }: { conversationId: string })
       return;
     }
     if (event.type === 'MSG' || event.type === 'RECEIPT') {
+      // Our own acknowledged read changes the inbox marker, not another participant's visible receipt.
+      // Avoid reminting the history link or racing a current navigation for that self-generated frame.
+      if (event.type === 'RECEIPT' && event.d?.userId === viewerId && event.d?.state === 'READ')
+        return;
       refresh();
     } else if (event.type === 'TYPING') {
       refresh();

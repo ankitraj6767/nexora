@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import {
   checkSentMessage,
+  readKeyedMessageReplay,
+  retryKeyedMessage,
   sendMessage,
   startTyping,
   type MessageSendOptions,
@@ -113,6 +115,8 @@ export function MessageComposer({
   const sending = useRef(false);
   const pendingReceipt = useRef<Submitted | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(false);
+  const [replayAvailable, setReplayAvailable] = useState(false);
+  const replayRetired = useRef(false);
 
   function confirmed(submitted: Submitted, measured = true) {
     if (visit.current !== submitted.visit) return;
@@ -131,10 +135,23 @@ export function MessageComposer({
     setDraft((current) => (current.revision === revision ? { ...current, body: '' } : current));
     photo.forgetSent(assets);
     pendingReceipt.current = null;
+    replayRetired.current = false;
     setUnconfirmed(false);
     setError(null);
     router.refresh();
     inputRef.current?.focus();
+  }
+
+  async function rememberUnconfirmed(submitted: Submitted) {
+    pendingReceipt.current = submitted;
+    replayRetired.current = false;
+    setUnconfirmed(true);
+    setReplayAvailable(false);
+    const enabled = await readKeyedMessageReplay(submitted.options.expectedViewerId).catch(
+      () => false,
+    );
+    if (pendingReceipt.current === submitted && visit.current === submitted.visit)
+      setReplayAvailable(enabled);
   }
 
   function submit() {
@@ -179,14 +196,12 @@ export function MessageComposer({
           result.code === 'MESSAGE_WRITE_UNCONFIRMED' ||
           result.code === 'DRAFT_SCOPE_CHANGED'
         ) {
-          pendingReceipt.current = submitted;
-          setUnconfirmed(true);
+          await rememberUnconfirmed(submitted);
         } else setError(result.error ?? t('messages.sendFailed'));
       } catch {
         if (visit.current === submitted.visit) {
           if (attemptedWrite) {
-            pendingReceipt.current = submitted;
-            setUnconfirmed(true);
+            await rememberUnconfirmed(submitted);
           } else setError(t('messages.sendFailed'));
         }
       } finally {
@@ -204,8 +219,46 @@ export function MessageComposer({
       try {
         const result = await checkSentMessage(conversationId, submitted.body, submitted.options);
         if (result.ok && pendingReceipt.current === submitted) confirmed(submitted, false);
+        else if (
+          !replayRetired.current &&
+          pendingReceipt.current === submitted &&
+          visit.current === submitted.visit
+        )
+          setReplayAvailable(await readKeyedMessageReplay(submitted.options.expectedViewerId));
       } catch {
         // Still unknown; leave the draft and attachments intact.
+      } finally {
+        sending.current = false;
+      }
+    });
+  }
+
+  function retrySame() {
+    const submitted = pendingReceipt.current;
+    if (
+      !submitted ||
+      sending.current ||
+      !online ||
+      !replayAvailable ||
+      replayRetired.current ||
+      submitted.revision !== draft.revision ||
+      submitted.visit !== visit.current
+    )
+      return;
+    sending.current = true;
+    startTransition(async () => {
+      try {
+        const result = await retryKeyedMessage(conversationId, submitted.body, submitted.options);
+        if (result.ok && pendingReceipt.current === submitted) confirmed(submitted, false);
+        else if (
+          result.code === 'MESSAGE_REPLAY_CONFLICT' ||
+          result.code?.startsWith('DRAFT_SCOPE_')
+        ) {
+          replayRetired.current = true;
+          setReplayAvailable(false);
+        } else if (result.code === 'MESSAGE_REPLAY_UNAVAILABLE') setReplayAvailable(false);
+      } catch {
+        // Still unknown. The same immutable key is preserved and no automatic repeat is scheduled.
       } finally {
         sending.current = false;
       }
@@ -410,6 +463,18 @@ export function MessageComposer({
           >
             {t('messages.checkSentMessage')}
           </button>
+          {replayAvailable &&
+          !replayRetired.current &&
+          pendingReceipt.current?.revision === draft.revision ? (
+            <button
+              type="button"
+              onClick={retrySame}
+              disabled={isPending || !online}
+              className="nx-btn-secondary"
+            >
+              {t('messages.retrySameMessage')}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {error ? (

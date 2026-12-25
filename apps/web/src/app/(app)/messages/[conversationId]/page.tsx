@@ -103,13 +103,12 @@ export default async function ConversationPage({
         <h1 className="text-xl font-bold text-text">{t('messages.conversationTitle')}</h1>
         <div role="alert" className="nx-card space-y-12 p-24 text-center">
           <p>{t('messages.invalidHistoryCursor')}</p>
-          <Link
+          <a
             href={conversationFromInboxHref(conversation.id, originBefore, undefined, originCursor)}
-            prefetch={false}
             className="nx-btn-secondary"
           >
             {t('messages.backToLatest')}
-          </Link>
+          </a>
         </div>
       </section>
     );
@@ -160,14 +159,19 @@ export default async function ConversationPage({
         loop. Doing it on mount also matches what "read" means — the messages were actually on screen.
       */}
       {newest && !pendingIncoming ? (
-        <MarkRead conversationId={conversation.id} throughMessageId={newest.id} />
+        <MarkRead
+          key={viewerId + ':' + conversation.id}
+          viewerId={viewerId}
+          conversationId={conversation.id}
+          throughMessageId={newest.id}
+        />
       ) : null}
 
       {/*
         Live through the server-side realtime relay (/api/realtime), which holds the bearer token so this page's
         script never sees it; falls back to polling when the relay or gateway is unreachable.
       */}
-      <LiveConversation conversationId={conversation.id} />
+      <LiveConversation viewerId={viewerId} conversationId={conversation.id} />
 
       <header className="nx-card flex items-center gap-12 p-12">
         {originCursor ? (
@@ -254,33 +258,32 @@ export default async function ConversationPage({
         </p>
       ) : null}
 
+      {/* Native signed-history navigation cannot be cancelled by a concurrent read/realtime refresh. */}
       {olderPage || olderPosition ? (
         <nav
           aria-label={t(olderPage ? 'messages.pagination' : 'messages.olderMessages')}
           className={olderPage ? 'flex flex-wrap justify-center gap-8' : 'flex justify-center'}
         >
           {olderPage ? (
-            <Link
+            <a
               href={conversationFromInboxHref(
                 conversation.id,
                 originBefore,
                 undefined,
                 originCursor,
               )}
-              prefetch={false}
               className="nx-btn-secondary"
             >
               {t('messages.backToLatest')}
-            </Link>
+            </a>
           ) : null}
           {olderPosition ? (
-            <Link
+            <a
               href={messageHistoryHref(conversation.id, originBefore, olderPosition, originCursor)}
-              prefetch={false}
               className="nx-btn-secondary"
             >
               {t('messages.olderMessages')}
-            </Link>
+            </a>
           ) : null}
         </nav>
       ) : null}

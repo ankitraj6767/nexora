@@ -61,8 +61,29 @@ test('message history follows the actual signed link without skipping, duplicati
   expect(new Set([...first.items, ...second.items].map((row) => row.id)).size).toBe(31);
   const oldest = second.items[0]!.body;
   await expect(main.getByText(oldest, { exact: true })).toHaveCount(0);
+  // The signed token can be reissued by a legitimate live refresh before the tap.
+  // Observe the actual native document request, then independently prove its exact cursor and rows.
+  const navigation = page.waitForRequest(
+    (request) =>
+      request.isNavigationRequest() &&
+      new URL(request.url()).pathname === target.pathname &&
+      new URL(request.url()).searchParams.has('cursor'),
+  );
   await older.click();
-  await expect(page).toHaveURL(target.href);
+  const actualRequest = await navigation;
+  await expect(page).toHaveURL(actualRequest.url());
+  const actualTarget = new URL(actualRequest.url());
+  expect(actualTarget.origin).toBe(target.origin);
+  expect(actualTarget.searchParams.has('before')).toBe(false);
+  const actualCursor = actualTarget.searchParams.get('cursor');
+  expect(actualCursor).toMatch(/^[A-Za-z0-9_-]+$/);
+  const actualSecond = await apiAs<HistoryPage>(
+    token,
+    'GET',
+    endpoint + '&cursor=' + encodeURIComponent(actualCursor!),
+  );
+  expect(actualSecond.items.map((row) => row.id)).toEqual(second.items.map((row) => row.id));
+  expect(actualSecond.nextCursor).toBeNull();
   await expect(main.getByText(oldest, { exact: true })).toHaveCount(1);
   await expect(main.getByText(oldest, { exact: true })).toBeVisible();
   await expect(main.getByText(newest, { exact: true })).toHaveCount(0);

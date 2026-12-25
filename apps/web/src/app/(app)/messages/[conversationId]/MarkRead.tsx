@@ -16,7 +16,7 @@ import { markRead } from '../messaging-actions';
  * <h2>Why the guard is a ref rather than state</h2>
  * `useEffect` runs twice in development under React's strict mode, and this must not fire twice: the
  * second call is harmless server-side (the marker is monotonic, so re-marking the same message writes
- * nothing) but it costs a round trip and a revalidation on every conversation open. A ref survives the
+ * nothing) but it costs a round trip on every conversation open. A ref survives the
  * double invocation without causing a re-render of its own, which state would.
  *
  * The ref is keyed on the message id, so navigating to a newer message in the same conversation — or
@@ -28,9 +28,11 @@ import { markRead } from '../messaging-actions';
  * reading would be noise about something they never asked for.
  */
 export function MarkRead({
+  viewerId,
   conversationId,
   throughMessageId,
 }: {
+  viewerId: string;
   conversationId: string;
   throughMessageId: string;
 }) {
@@ -41,8 +43,8 @@ export function MarkRead({
       return;
     }
     marked.current = throughMessageId;
-    void markRead(conversationId, throughMessageId);
-  }, [conversationId, throughMessageId]);
+    void markRead(conversationId, throughMessageId, viewerId).catch(() => undefined);
+  }, [conversationId, throughMessageId, viewerId]);
 
   // Renders nothing. The whole component is one side effect, which is unusual enough to be worth
   // saying out loud rather than hiding the call inside a component that also draws something.

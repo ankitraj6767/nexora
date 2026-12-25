@@ -218,7 +218,7 @@ export async function MessageBubble({
           ) : null}
 
           <MessageReactions
-            key={viewerId + ':' + message.id}
+            key={'reaction:' + viewerId + ':' + message.id}
             viewerId={viewerId}
             conversationId={message.conversationId}
             messageId={message.id}
@@ -242,7 +242,7 @@ export async function MessageBubble({
           ) : null}
 
           <MessageActions
-            key={viewerId + ':' + message.id}
+            key={'actions:' + viewerId + ':' + message.id}
             viewerId={viewerId}
             conversationId={message.conversationId}
             messageId={message.id}
