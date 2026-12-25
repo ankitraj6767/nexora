@@ -28,6 +28,7 @@ REQUIRED = {
     "com.nexora.media.domain.MediaAttachmentLifecycleDbTest": 1,
     "com.nexora.messaging.domain.ConversationInboxPageDbTest": 1,
     "com.nexora.messaging.domain.ConversationProjectionPrivacyDbTest": 2,
+    "com.nexora.messaging.domain.GroupLifecycleReceiptDbTest": 1,
     "com.nexora.messaging.domain.MessageHistoryPageDbTest": 1,
     "com.nexora.messaging.infrastructure.MessagingAccountExportDbTest": 1,
     "com.nexora.moderation.infrastructure.AppealLifecycleDbTest": 1,
