@@ -19,6 +19,7 @@ import {
   revealMutedComment,
 } from './comment-actions';
 import { Translatable } from '@/app/_post/Translatable';
+import { commentThreadFingerprint } from './comment-thread-fingerprint';
 import { readSortedComments } from './comment-sort-actions';
 
 export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
@@ -103,37 +104,44 @@ export function CommentThread({
   const pinInFlight = useRef(false);
   const [pinning, setPinning] = useState(false);
   const query = useSearchParams();
-  const routeSort = query.get('sort') ?? 'OLDEST';
+  const source = commentThreadFingerprint(postId, sort, interactive, canComment, canPin, comments);
+  function canonicalSort(value: string | null): CommentSort {
+    return value && Object.hasOwn(SORT_LABELS, value) ? (value as CommentSort) : 'OLDEST';
+  }
+  function currentRouteSort(): CommentSort {
+    return canonicalSort(
+      typeof window === 'undefined'
+        ? query.get('sort')
+        : new URL(window.location.href).searchParams.get('sort'),
+    );
+  }
+  const routeSort = currentRouteSort();
   const [threadSnapshot, setThreadSnapshot] = useState<{
-    source: CommentView[];
+    source: string;
     postId: string;
     sort: CommentSort;
     thread: CommentView[];
   } | null>(null);
   const [pendingSort, setPendingSort] = useState<{
     postId: string;
-    source: CommentView[];
+    source: string;
     candidate: CommentSort;
   } | null>(null);
-  const [sortFailure, setSortFailure] = useState<{ postId: string; source: CommentView[] } | null>(
-    null,
-  );
+  const [sortFailure, setSortFailure] = useState<{ postId: string; source: string } | null>(null);
   const sorting =
-    pendingSort?.postId === postId && pendingSort.source === comments
-      ? pendingSort.candidate
-      : null;
-  const sortError = sortFailure?.postId === postId && sortFailure.source === comments;
+    pendingSort?.postId === postId && pendingSort.source === source ? pendingSort.candidate : null;
+  const sortError = sortFailure?.postId === postId && sortFailure.source === source;
   const requestId = useRef(0);
-  const scope = useRef({ postId, comments });
+  const scope = useRef({ postId, source });
   useEffect(() => {
-    scope.current = { postId, comments };
+    scope.current = { postId, source };
     return () => {
       requestId.current += 1;
     };
-  }, [postId, comments]);
+  }, [postId, source]);
   // A server navigation (including a different sort) supersedes snapshots for older props.
   const snapshot =
-    threadSnapshot?.source === comments &&
+    threadSnapshot?.source === source &&
     threadSnapshot.postId === postId &&
     threadSnapshot.sort === routeSort
       ? threadSnapshot
@@ -156,12 +164,12 @@ export function CommentThread({
     const id = ++requestId.current;
     const initialPath = window.location.pathname;
     const initialHref = window.location.href;
-    setPendingSort({ postId, source: comments, candidate });
+    setPendingSort({ postId, source, candidate });
     setSortFailure(null);
     const current = () =>
       requestId.current === id &&
       scope.current.postId === postId &&
-      scope.current.comments === comments &&
+      scope.current.source === source &&
       window.location.pathname === initialPath;
     try {
       const result = await readSortedComments(postId, candidate, pageSize);
@@ -172,19 +180,19 @@ export function CommentThread({
           window.location.replace(href);
           return;
         }
-        setSortFailure({ postId, source: comments });
+        setSortFailure({ postId, source });
         return;
       }
       if (result.sort !== candidate) {
-        setSortFailure({ postId, source: comments });
+        setSortFailure({ postId, source });
         return;
       }
       // The authorized read succeeded: change selection, rows, and the shareable URL together.
       // This preserves the existing composer/draft and scroll rather than replacing the page's Flight tree.
       window.history.replaceState(null, '', href);
-      setThreadSnapshot({ source: comments, postId, sort: candidate, thread: result.thread });
+      setThreadSnapshot({ source, postId, sort: candidate, thread: result.thread });
     } catch {
-      if (current()) setSortFailure({ postId, source: comments });
+      if (current()) setSortFailure({ postId, source });
     } finally {
       if (current()) setPendingSort(null);
     }
@@ -194,11 +202,18 @@ export function CommentThread({
     if (pinInFlight.current || sorting !== null) return { ok: false };
     pinInFlight.current = true;
     setPinning(true);
+    const initialPath = window.location.pathname;
     try {
       const result = await pinComment(commentId, pinned, activeSort, pageSize);
-      if (result.ok) {
+      if (
+        result.ok &&
+        scope.current.postId === postId &&
+        scope.current.source === source &&
+        window.location.pathname === initialPath &&
+        currentRouteSort() === activeSort
+      ) {
         if (result.thread) {
-          setThreadSnapshot({ source: comments, postId, sort: activeSort, thread: result.thread });
+          setThreadSnapshot({ source, postId, sort: activeSort, thread: result.thread });
         } else {
           router.refresh();
         }

@@ -4,6 +4,7 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import type { ReactElement } from 'react';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
+import { commentThreadFingerprint } from './comment-thread-fingerprint';
 import type { CommentView } from '@/lib/types';
 import type { CommentSort } from './CommentThread';
 
@@ -48,6 +49,15 @@ function fixture() {
   };
   const pending: ((result: Result) => void)[] = [];
   const read = vi.fn(() => new Promise<Result>((resolve) => pending.push(resolve)));
+  const pin = vi.fn(() =>
+    Promise.resolve({
+      ok: true,
+      thread: [
+        { ...first, pinned: true },
+        { ...second, pinned: false },
+      ],
+    }),
+  );
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -83,7 +93,8 @@ function fixture() {
     '@/app/(app)/Avatar': {},
     '@/app/_analytics/AnalyticsProvider': {},
     '@/i18n/client': { useLocale: () => ({ t: (key: string) => key }) },
-    './comment-actions': {},
+    './comment-actions': { pinComment: pin },
+    './comment-thread-fingerprint': { commentThreadFingerprint },
     './comment-sort-actions': { readSortedComments: read },
     '@/app/_post/Translatable': {},
   };
@@ -128,6 +139,18 @@ function fixture() {
         });
       },
       selected: links.find((n) => n.props['aria-current'] === 'true')?.props.children,
+      pin: async () => {
+        const item = nodes.find(
+          (n) => typeof n.type === 'function' && n.type.name === 'CommentItem',
+        );
+        await (item?.props.onPin as (id: string, pinned: boolean) => Promise<unknown>)(
+          'first',
+          true,
+        );
+      },
+      pinned: nodes
+        .filter((n) => typeof n.type === 'function' && n.type.name === 'CommentItem')
+        .map((n) => (n.props.comment as CommentView).pinned),
       ids: nodes
         .filter((n) => typeof n.type === 'function' && n.type.name === 'CommentItem')
         .map((n) => (n.props.comment as CommentView).id),
@@ -137,6 +160,7 @@ function fixture() {
   return {
     render,
     read,
+    pin,
     history,
     location,
     resolve: async (index: number, result: Result) => {
@@ -176,4 +200,24 @@ it('leaves rows and URL unchanged on a transient refusal and ignores results fro
   f.render([], 'another-post');
   await f.resolve(1, { ok: true, sort: 'NEWEST', thread: [second, first] });
   expect(f.history.replaceState).not.toHaveBeenCalled();
+});
+
+it('retains the genuine confirmed pin projection across an equivalent new RSC comments array, but retires it on changed viewer data', async () => {
+  const f = fixture();
+  f.render().click('comments.sortNewest');
+  await f.resolve(0, { ok: true, sort: 'NEWEST', thread: [second, first] });
+  expect(f.render().ids).toEqual(['second', 'first']);
+  await f.render().pin();
+  expect(f.pin).toHaveBeenCalledExactlyOnceWith('first', true, 'NEWEST', 50);
+  expect(f.render().ids).toEqual(['first', 'second']);
+  expect(f.render().pinned).toEqual([true, false]);
+  const equivalent = initial.map((row) => ({ ...row, replies: [...(row.replies ?? [])] }));
+  expect(f.render(equivalent).ids).toEqual(['first', 'second']);
+  expect(f.render(equivalent).pinned).toEqual([true, false]);
+  const changed = [
+    { ...second, body: 'Viewer changed' },
+    { ...first, body: null, collapsed: true },
+  ];
+  expect(f.render(changed).ids).toEqual(['second', 'first']);
+  expect(f.render(changed).pinned).not.toContain(true);
 });

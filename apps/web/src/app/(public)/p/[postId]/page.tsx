@@ -406,6 +406,7 @@ export default async function PostPage({
         </div>
       ) : (
         <CommentThread
+          key={JSON.stringify([post.id, viewer.kind === 'signed-in' ? viewer.me.userId : null])}
           postId={post.id}
           postLanguage={post.language}
           comments={comments}
