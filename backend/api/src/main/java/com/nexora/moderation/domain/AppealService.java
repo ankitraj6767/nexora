@@ -179,13 +179,17 @@ public class AppealService {
     /**
      * Assigns an appeal to a reviewer.
      *
-     * @throws NexoraException {@code FORBIDDEN} when the reviewer made the original decision
+     * @throws NexoraException {@code FORBIDDEN} when the reviewer made the original decision,
+     *         {@code CONFLICT} when the appeal is already decided
      */
     @Transactional
     public void assign(NexoraPrincipal reviewer, UUID appealId) {
-        AppealEntity appeal = appeals.findById(appealId)
+        AppealEntity appeal = appeals.findByIdForUpdate(appealId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.APPEAL_NOT_FOUND));
 
+        if (appeal.isDecided()) {
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
         requireNotOriginalDecider(reviewer, appeal);
 
         appeal.assignTo(reviewer.userId());
@@ -208,7 +212,7 @@ public class AppealService {
      */
     @Transactional
     public Decided decide(NexoraPrincipal reviewer, UUID appealId, String outcomeValue, String note) {
-        AppealEntity appeal = appeals.findById(appealId)
+        AppealEntity appeal = appeals.findByIdForUpdate(appealId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.APPEAL_NOT_FOUND));
 
         if (appeal.isDecided()) {

@@ -115,11 +115,13 @@ public class AppealEntity {
     }
 
     public void assignTo(UUID reviewerId) {
+        requireOpen();
         this.assigneeId = reviewerId;
         this.status = Status.IN_REVIEW.name();
     }
 
     public void decide(UUID reviewerId, Outcome result, String note, Instant now) {
+        requireOpen();
         this.decidedBy = reviewerId;
         this.outcome = result.name();
         this.outcomeNote = note;
@@ -127,8 +129,18 @@ public class AppealEntity {
         this.status = Status.DECIDED.name();
     }
 
+    /**
+     * A decision is terminal. Also recognize the markers left by a legacy reassignment that wrote
+     * IN_REVIEW over DECIDED without clearing the recorded outcome.
+     */
     public boolean isDecided() {
-        return Status.DECIDED.name().equals(status);
+        return Status.DECIDED.name().equals(status) || decidedAt != null || decidedBy != null || outcome != null;
+    }
+
+    private void requireOpen() {
+        if (isDecided()) {
+            throw new IllegalStateException("A decided appeal cannot be changed.");
+        }
     }
 
     public UUID getId() {
@@ -152,7 +164,7 @@ public class AppealEntity {
     }
 
     public Status getStatus() {
-        return Status.valueOf(status);
+        return isDecided() ? Status.DECIDED : Status.valueOf(status);
     }
 
     public UUID getAssigneeId() {
