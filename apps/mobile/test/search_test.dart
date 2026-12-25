@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nexora_mobile/src/features/search/search_screen.dart';
@@ -108,6 +110,78 @@ void main() {
       expect(harness.backend.calls('GET', '/api/v1/search').single.url.queryParameters['q'], 'pri');
       expect(find.text('hello priya'), findsOneWidget);
     });
+
+    testWidgets('a new prefix immediately hides completed suggestions', (tester) async {
+      final harness = TestHarness();
+      const endpoint = '/api/v1/search/users/suggest';
+      final newer = Completer<List<Map<String, Object?>>>();
+      harness.backend.on('GET', endpoint, (request) {
+        return switch (request.url.queryParameters['q']) {
+          'pri' => [userHit('u1', 'priya')],
+          'ali' => newer.future,
+          _ => throw StateError('Unexpected suggestion prefix'),
+        };
+      });
+      await harness.boot();
+      await pumpScreen(tester, harness, const SearchScreen());
+      final field = find.byKey(const Key('search-field'));
+
+      await tester.enterText(field, 'pri');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(find.text('Priya priya'), findsOneWidget);
+
+      await tester.enterText(field, 'ali');
+      await tester.pump();
+      expect(harness.backend.calls('GET', endpoint), hasLength(1));
+      expect(find.text('Priya priya'), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(harness.backend.calls('GET', endpoint).last.url.queryParameters['q'], 'ali');
+      expect(find.text('Priya priya'), findsNothing);
+      newer.complete([userHit('u2', 'alia')]);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Priya alia'), findsOneWidget);
+      expect(find.text('Priya priya'), findsNothing);
+      expect(harness.backend.calls('GET', endpoint), hasLength(2));
+      expect(harness.backend.calls('GET', '/api/v1/search'), isEmpty);
+    });
+
+    for (final stoppedPrefix in ['', 'p', '#planet']) {
+      testWidgets('editing to "$stoppedPrefix" ignores late people suggestions', (tester) async {
+        final harness = TestHarness();
+        const endpoint = '/api/v1/search/users/suggest';
+        final older = Completer<List<Map<String, Object?>>>();
+        harness.backend.on('GET', endpoint, (_) => older.future);
+        await harness.boot();
+        await pumpScreen(tester, harness, const SearchScreen());
+        final field = find.byKey(const Key('search-field'));
+
+        await tester.enterText(field, 'pri');
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(harness.backend.calls('GET', endpoint).single.url.queryParameters['q'], 'pri');
+
+        await tester.enterText(field, stoppedPrefix);
+        await tester.pump();
+        older.complete([userHit('u1', 'priya')]);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump();
+        expect(find.text('Priya priya'), findsNothing);
+
+        // Empty input hides the typeahead. Enter a valid prefix without
+        // reaching the debounce, then cancel it; the stale row must not flash.
+        if (stoppedPrefix.isEmpty) {
+          await tester.enterText(field, 'ali');
+          await tester.pump();
+          expect(find.text('Priya priya'), findsNothing);
+          await tester.enterText(field, '');
+          await tester.pump();
+        }
+        expect(harness.backend.calls('GET', endpoint), hasLength(1));
+        expect(harness.backend.calls('GET', '/api/v1/search'), isEmpty);
+      });
+    }
 
     testWidgets('a single character asks for no suggestions', (tester) async {
       final harness = TestHarness();
