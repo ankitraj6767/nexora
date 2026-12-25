@@ -64,6 +64,7 @@ REQUIRED = {
     "com.nexora.security.domain.AuditArchiveDbTest": 10,
     "com.nexora.security.domain.SecurityTriageConcurrencyDbTest": 3,
     "com.nexora.security.domain.TrustOverrideConcurrencyDbTest": 5,
+    "com.nexora.socialgraph.domain.MutedKeywordWriteDbTest": 2,
     "com.nexora.socialgraph.domain.OutgoingFollowReceiptDbTest": 1,
     "com.nexora.socialgraph.domain.OutgoingFriendRequestReceiptDbTest": 1,
     "com.nexora.socialgraph.infrastructure.GraphAccountExportDbTest": 1,
