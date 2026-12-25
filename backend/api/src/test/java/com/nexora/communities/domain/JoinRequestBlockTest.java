@@ -66,4 +66,43 @@ class JoinRequestBlockTest {
                 .isInstanceOf(NexoraException.class);
         verify(requests, never()).save(any());
     }
+    @Test
+    void failedAndUnresolvedReachabilityCannotApproveOrDeny() {
+        JoinRequestRepository requests = Mockito.mock(JoinRequestRepository.class);
+        CommunityAuthority authority = Mockito.mock(CommunityAuthority.class);
+        PrivacyDecisionService privacy = Mockito.mock(PrivacyDecisionService.class);
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        JoinRequestService service = new JoinRequestService(requests, authority,
+                Mockito.mock(CommunityProjector.class), Mockito.mock(MembershipService.class),
+                Mockito.mock(CommunityModerationLog.class),
+                new SignedCursor(PropertiesFixture.defaults(), clock), PropertiesFixture.defaults(), privacy, clock);
+        when(authority.requireModerator(any(), any())).thenReturn(new CommunityAuthority.Resolved(null,
+                MembershipEntity.member(COMMUNITY, MODERATOR, NOW)));
+        JoinRequestEntity request = JoinRequestEntity.pending(REQUEST, COMMUNITY, APPLICANT, "synthetic", NOW);
+        when(requests.findById(REQUEST)).thenReturn(Optional.of(request));
+        NexoraPrincipal actor = new NexoraPrincipal(MODERATOR, Uuid7.generate(), Set.of(), Set.of(),
+                NexoraPrincipal.AccountState.ACTIVE, NexoraPrincipal.TrustLevel.T1,
+                NexoraPrincipal.AgeBand.ADULT_18_PLUS, Set.of("pwd"), null, null, "en", "IN");
+        for (PrivacyDecision denied : java.util.List.of(
+                PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.ACCOUNT_STATE,
+                        "TARGET_UNRESOLVED"),
+                PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.NONE,
+                        "EVALUATOR_ERROR"))) {
+            when(privacy.canCompleteMutualAction(any(), any())).thenReturn(denied);
+            assertThatThrownBy(() -> service.approve(actor, COMMUNITY, REQUEST))
+                    .isInstanceOf(NexoraException.class);
+            assertThatThrownBy(() -> service.deny(actor, COMMUNITY, REQUEST, null))
+                    .isInstanceOf(NexoraException.class);
+        }
+        verify(requests, never()).save(any());
+        org.assertj.core.api.Assertions.assertThat(request.isPending()).isTrue();
+
+        // A known suspended applicant may still be denied by an authorized moderator.
+        when(privacy.canCompleteMutualAction(any(), any())).thenReturn(PrivacyDecision.denyNotFound(
+                ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.ACCOUNT_STATE, "STATE_SUSPENDED"));
+        service.deny(actor, COMMUNITY, REQUEST, null);
+        verify(requests).save(request);
+        org.assertj.core.api.Assertions.assertThat(request.isPending()).isFalse();
+    }
+
 }

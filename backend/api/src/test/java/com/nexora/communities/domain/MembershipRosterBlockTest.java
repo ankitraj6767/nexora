@@ -79,7 +79,7 @@ class MembershipRosterBlockTest {
                         PrivacyDecision.Rule.BLOCK, "BLOCKED_EITHER_DIRECTION"),
                 OTHER, PrivacyDecision.allow(),
                 VIEWER, PrivacyDecision.allow()));
-        when(projector.projectMembers(any())).thenAnswer(call -> {
+        when(projector.projectMembers(any(), eq(false))).thenAnswer(call -> {
             List<MembershipEntity> rows = call.getArgument(0);
             return rows.stream()
                     .map(row -> new CommunityMemberView(row.getUserId(), "h", "n",

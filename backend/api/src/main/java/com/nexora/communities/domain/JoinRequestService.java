@@ -99,41 +99,19 @@ public class JoinRequestService {
         UUID viewerId = actor.userId();
         String filterHash = SignedCursor.filterHash(ENDPOINT_QUEUE, communityId);
 
-        Instant after = null;
-        UUID afterId = null;
         Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_QUEUE, filterHash);
-        if (decoded.isPresent()) {
-            after = decoded.get().sortKeyAsInstant();
-            afterId = decoded.get().lastId();
-        }
-
-        List<JoinRequestEntity> rows =
-                joinRequests.findQueue(communityId, after, afterId, Limit.of(size + 1));
-
-        boolean hasMore = rows.size() > size;
-        List<JoinRequestEntity> page = hasMore ? rows.subList(0, size) : rows;
-
-        String nextCursor = null;
-        if (hasMore) {
-            JoinRequestEntity last = page.get(page.size() - 1);
-            nextCursor = cursors.encode(Cursor.ofInstant(last.getCreatedAt(), last.getId(),
-                    viewerId, ENDPOINT_QUEUE, filterHash, clock.instant()));
-        }
-        return Page.of(projector.projectJoinRequests(withoutBlocked(actor, page), true), nextCursor,
-                joinRequests.countPending(communityId));
-    }
-
-    private List<JoinRequestEntity> withoutBlocked(NexoraPrincipal actor, List<JoinRequestEntity> page) {
-        if (page.isEmpty()) {
-            return page;
-        }
-        java.util.Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(actor,
-                page.stream().map(JoinRequestEntity::getUserId).toList());
-        return page.stream().filter(row -> {
-            PrivacyDecision decision = decisions.get(row.getUserId());
-            return decision == null || decision.isAllowed()
-                    || decision.rule() != PrivacyDecision.Rule.BLOCK;
-        }).toList();
+        CommunityReaderPage.Result<JoinRequestView> page = CommunityReaderPage.scan(size,
+                CommunityReaderPage.boundary(decoded),
+                (after, fetch) -> joinRequests.findQueue(communityId,
+                        after == null ? null : after.at(), after == null ? null : after.id(), Limit.of(fetch)),
+                rows -> projector.projectModeratorQueue(CommunityReaderPage.contextualRows(actor, rows, true,
+                        JoinRequestEntity::getUserId, privacy)),
+                row -> new CommunityReaderPage.Boundary(row.getCreatedAt(), row.getId()),
+                view -> new CommunityReaderPage.Boundary(view.createdAt(), view.id()));
+        CommunityReaderPage.Boundary next = page.next();
+        String nextCursor = next == null ? null : cursors.encode(new Cursor(next.at().toString(), next.id(),
+                viewerId, ENDPOINT_QUEUE, filterHash, clock.instant()));
+        return Page.of(page.items(), nextCursor, joinRequests.countPending(communityId));
     }
 
     /**
@@ -242,12 +220,12 @@ public class JoinRequestService {
      * permission check passes, because they really are a moderator, just not of the community that owns the row.
      */
     /**
-     * A moderator in a block with the applicant cannot decide the request. Same {@code 404} a missing
+     * A moderator cannot decide a request across a block or an unresolved reachability decision. Same {@code 404} a missing
      * request gets, so the refusal does not confirm the block ({@code PRIVACY_MODEL.md} §4.1).
      */
     private void refuseIfBlocked(NexoraPrincipal actor, UUID applicantId) {
         PrivacyDecision decision = privacy.canCompleteMutualAction(actor, applicantId);
-        if (decision.isDenied() && decision.rule() == PrivacyDecision.Rule.BLOCK) {
+        if (!CommunityReaderPage.managerActionAllowed(decision)) {
             throw NexoraException.notFound(ErrorCode.NOT_FOUND);
         }
     }

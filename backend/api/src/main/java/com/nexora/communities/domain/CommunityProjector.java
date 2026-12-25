@@ -177,7 +177,7 @@ public class CommunityProjector {
      * shorter than the number of membership rows read. That is preferable to a row nobody can open.
      */
     @Transactional(readOnly = true)
-    public List<CommunityMemberView> projectMembers(List<MembershipEntity> rows) {
+    public List<CommunityMemberView> projectMembers(List<MembershipEntity> rows, boolean moderator) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -187,7 +187,7 @@ public class CommunityProjector {
         List<CommunityMemberView> views = new ArrayList<>(rows.size());
         for (MembershipEntity row : rows) {
             AccountDirectory.Account account = byId.get(row.getUserId());
-            if (account == null) {
+            if (!CommunityReaderPage.renderAccount(account, moderator)) {
                 continue;
             }
             views.add(new CommunityMemberView(row.getUserId(), account.handle(),
@@ -199,15 +199,23 @@ public class CommunityProjector {
     // ------------------------------------------------------------------ join requests
 
     /**
-     * A page of the approval queue, for a moderator.
-     *
-     * <p>{@code includeMessage} is a parameter rather than always true because the same record serves the
-     * applicant's own view of their request. Making the caller state which audience it is projecting for keeps
-     * the decision at the call site, where the authorization context is.
+     * The applicant's own view of their request. The moderator queue uses a separate projection so unresolved
+     * foreign identities are never exposed; an applicant can still see their own pending request.
      */
     @Transactional(readOnly = true)
     public List<JoinRequestView> projectJoinRequests(List<JoinRequestEntity> rows,
                                                      boolean includeMessage) {
+        return projectJoinRequests(rows, includeMessage, false);
+    }
+
+    /** Moderator projections additionally require a current, resolved and manageable account. */
+    @Transactional(readOnly = true)
+    public List<JoinRequestView> projectModeratorQueue(List<JoinRequestEntity> rows) {
+        return projectJoinRequests(rows, true, true);
+    }
+
+    private List<JoinRequestView> projectJoinRequests(List<JoinRequestEntity> rows,
+                                                      boolean includeMessage, boolean moderator) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -217,6 +225,9 @@ public class CommunityProjector {
         List<JoinRequestView> views = new ArrayList<>(rows.size());
         for (JoinRequestEntity row : rows) {
             AccountDirectory.Account account = byId.get(row.getUserId());
+            if (moderator && !CommunityReaderPage.renderAccount(account, true)) {
+                continue;
+            }
             views.add(new JoinRequestView(
                     row.getId(),
                     row.getCommunityId(),

@@ -125,10 +125,10 @@ class MembershipBlockedModeratorTest {
     }
 
     @Test
-    @DisplayName("only the block refuses: a suspended account can still be removed and banned")
+    @DisplayName("a known suspended account can still be removed by a moderator")
     void accountStateDoesNotRefuse() {
         when(privacy.canCompleteMutualAction(any(), Mockito.eq(MEMBER))).thenReturn(PrivacyDecision.denyNotFound(
-                ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.ACCOUNT_STATE, "SUSPENDED"));
+                ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.ACCOUNT_STATE, "STATE_SUSPENDED"));
 
         service.removeMember(moderator(), COMMUNITY, MEMBER, "spam");
 
@@ -154,4 +154,23 @@ class MembershipBlockedModeratorTest {
                 NexoraPrincipal.AccountState.ACTIVE, NexoraPrincipal.TrustLevel.T1,
                 NexoraPrincipal.AgeBand.ADULT_18_PLUS, Set.of(), null, null, "en", null);
     }
+    @Test
+    void unresolvedAndFailedDecisionsCannotRemoveOrBan() {
+        for (PrivacyDecision denied : java.util.List.of(
+                PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.ACCOUNT_STATE,
+                        "TARGET_UNRESOLVED"),
+                PrivacyDecision.denyNotFound(ErrorCode.USER_NOT_FOUND, PrivacyDecision.Rule.NONE,
+                        "EVALUATOR_ERROR"))) {
+            when(privacy.canCompleteMutualAction(any(), Mockito.eq(MEMBER))).thenReturn(denied);
+            assertThatThrownBy(() -> service.removeMember(moderator(), COMMUNITY, MEMBER, "spam"))
+                    .isInstanceOfSatisfying(NexoraException.class,
+                            e -> assertThat(e.code()).isEqualTo(ErrorCode.NOT_FOUND));
+            assertThatThrownBy(() -> service.ban(moderator(), COMMUNITY, MEMBER, "spam", null))
+                    .isInstanceOf(NexoraException.class);
+        }
+        assertThat(member.isActive()).isTrue();
+        verify(memberships, never()).save(any());
+        verify(bans, never()).save(any());
+    }
+
 }

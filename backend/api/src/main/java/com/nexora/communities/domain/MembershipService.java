@@ -183,45 +183,22 @@ public class MembershipService {
         UUID viewerId = actor == null || actor.isAnonymous() ? null : actor.userId();
         String filterHash = SignedCursor.filterHash(ENDPOINT_ROSTER, communityId);
 
-        Instant before = null;
-        UUID beforeUserId = null;
         Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_ROSTER, filterHash);
-        if (decoded.isPresent()) {
-            before = decoded.get().sortKeyAsInstant();
-            beforeUserId = decoded.get().lastId();
-        }
-
-        List<MembershipEntity> rows =
-                memberships.findRoster(communityId, before, beforeUserId, Limit.of(size + 1));
-
-        boolean hasMore = rows.size() > size;
-        List<MembershipEntity> page = hasMore ? rows.subList(0, size) : rows;
-
-        String nextCursor = null;
-        if (hasMore) {
-            MembershipEntity last = page.get(page.size() - 1);
-            nextCursor = cursors.encode(Cursor.ofInstant(last.getJoinedAt(), last.getUserId(),
-                    viewerId, ENDPOINT_ROSTER, filterHash, clock.instant()));
-        }
-        // PRIVACY_MODEL.md §4.1: a blocked pair are absent from each other's member list. The count is
-        // unchanged — shrinking it would leak that somebody on this page is hidden. Cursor advances from
-        // the last fetched membership row, not the last rendered one, so a page whose tail was withheld
-        // still moves forward.
-        return Page.of(projector.projectMembers(withoutBlocked(actor, page)), nextCursor,
-                resolved.community().getMemberCount());
-    }
-
-    private List<MembershipEntity> withoutBlocked(NexoraPrincipal actor, List<MembershipEntity> page) {
-        if (actor == null || actor.isAnonymous() || page.isEmpty()) {
-            return page;
-        }
-        java.util.Map<UUID, PrivacyDecision> decisions = privacy.canViewProfileBatch(actor,
-                page.stream().map(MembershipEntity::getUserId).toList());
-        return page.stream().filter(row -> {
-            PrivacyDecision decision = decisions.get(row.getUserId());
-            return decision == null || decision.isAllowed()
-                    || decision.rule() != PrivacyDecision.Rule.BLOCK;
-        }).toList();
+        boolean moderator = resolved.canModerate();
+        CommunityReaderPage.Result<CommunityMemberView> page = CommunityReaderPage.scan(size,
+                CommunityReaderPage.boundary(decoded),
+                (after, fetch) -> memberships.findRoster(communityId,
+                        after == null ? null : after.at(), after == null ? null : after.id(), Limit.of(fetch)),
+                rows -> projector.projectMembers(CommunityReaderPage.contextualRows(actor, rows, moderator,
+                        MembershipEntity::getUserId, privacy), moderator),
+                row -> new CommunityReaderPage.Boundary(row.getJoinedAt(), row.getUserId()),
+                view -> new CommunityReaderPage.Boundary(view.joinedAt(), view.userId()));
+        CommunityReaderPage.Boundary next = page.next();
+        // The aggregate member count is intentionally unchanged. The continuation, unlike the count, is a
+        // concrete identity and timestamp, and may only point at a rendered member.
+        String nextCursor = next == null ? null : cursors.encode(new Cursor(next.at().toString(), next.id(),
+                viewerId, ENDPOINT_ROSTER, filterHash, clock.instant()));
+        return Page.of(page.items(), nextCursor, resolved.community().getMemberCount());
     }
 
     // ------------------------------------------------------------------ roles
@@ -477,13 +454,13 @@ public class MembershipService {
      * moderator is not told that a specific member blocked them. So the refusal is the same {@code 404 NOT_FOUND}
      * {@link #requireRemovableTarget} gives for somebody who is not a member — a {@code 403} would confirm both the
      * membership and the block. Either direction, like every other block rule; the question goes through
-     * {@code privacy} ({@code communities} does not read the social graph), and only its {@code BLOCK} rule refuses
-     * here, so a suspended or deactivated account can still be removed or banned.
+     * {@code privacy} ({@code communities} does not read the social graph), and the gate fails closed for an unresolved or failed
+     * decision. A known suspended, deactivated or banned account can still be removed or banned.
      */
     private void refuseIfBlocked(NexoraPrincipal actor, UUID targetId) {
         PrivacyDecision decision = privacy.canCompleteMutualAction(actor, targetId);
-        if (decision.isDenied() && decision.rule() == PrivacyDecision.Rule.BLOCK) {
-            log.info("Moderation action by {} on {} refused: a block is in place", actor.userId(), targetId);
+        if (!CommunityReaderPage.managerActionAllowed(decision)) {
+            log.info("Moderation action by {} on {} refused: target not reachable", actor.userId(), targetId);
             throw NexoraException.notFound(ErrorCode.NOT_FOUND);
         }
     }
