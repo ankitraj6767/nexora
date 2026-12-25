@@ -1,6 +1,8 @@
 package com.nexora.profiles.domain;
 
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacySettings;
 import com.nexora.profiles.api.ProfileDirectory;
 import com.nexora.profiles.infrastructure.ProfileRepository;
 import com.nexora.socialgraph.api.SocialGraph;
@@ -8,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,13 +36,16 @@ public class ProfileDirectoryService implements ProfileDirectory {
     private final ProfileRepository profiles;
     private final AccountDirectory accounts;
     private final SocialGraph socialGraph;
+    private final PrivacyDecisionService privacy;
 
     public ProfileDirectoryService(ProfileRepository profiles,
                                    AccountDirectory accounts,
-                                   SocialGraph socialGraph) {
+                                   SocialGraph socialGraph,
+                                   PrivacyDecisionService privacy) {
         this.profiles = profiles;
         this.accounts = accounts;
         this.socialGraph = socialGraph;
+        this.privacy = privacy;
     }
 
     @Override
@@ -48,7 +54,7 @@ public class ProfileDirectoryService implements ProfileDirectory {
         return accounts.findById(userId)
                 .filter(ProfileDirectoryService::isFindableState)
                 .map(account -> toIndexable(account, profiles.findById(userId).orElse(null),
-                        accounts.professionalKinds(List.of(userId)).get(userId)));
+                        accounts.professionalKinds(List.of(userId)).get(userId), privacy.settingsOf(userId)));
     }
 
     @Override
@@ -69,6 +75,9 @@ public class ProfileDirectoryService implements ProfileDirectory {
         Map<UUID, String> kinds = accounts.professionalKinds(
                 page.stream().map(AccountDirectory.Account::userId).toList());
 
+        Map<UUID, PrivacySettings> settings = privacy.settingsOf(
+                page.stream().map(AccountDirectory.Account::userId).toList());
+
         List<Indexable> result = new ArrayList<>(page.size());
         for (AccountDirectory.Account account : page) {
             // Unfindable accounts are still returned as absent rather than skipped silently, because the
@@ -77,19 +86,32 @@ public class ProfileDirectoryService implements ProfileDirectory {
             if (!isFindableState(account)) {
                 continue;
             }
-            result.add(toIndexable(account, bios.get(account.userId()), kinds.get(account.userId())));
+            result.add(toIndexable(account, bios.get(account.userId()), kinds.get(account.userId()),
+                    settings.get(account.userId())));
         }
         return List.copyOf(result);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> currentBios(Collection<UUID> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        return profiles.findAllById(userIds).stream()
+                .filter(profile -> profile.getBio() != null)
+                .collect(java.util.stream.Collectors.toUnmodifiableMap(ProfileEntity::getUserId,
+                        ProfileEntity::getBio));
+    }
+
     private Indexable toIndexable(AccountDirectory.Account account, ProfileEntity profile,
-                                  String professionalKind) {
+                                  String professionalKind, PrivacySettings settings) {
         SocialGraph.Counts counts = socialGraph.counts(account.userId());
         return new Indexable(
                 account.userId(),
                 account.handle(),
                 account.displayName(),
-                profile == null ? null : profile.getBio(),
+                profile == null || !ProfileDirectory.publicBioSearchable(settings) ? null : profile.getBio(),
                 account.locale(),
                 counts.followers(),
                 null,

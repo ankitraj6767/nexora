@@ -7,6 +7,7 @@ import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.security.Role;
 import com.nexora.posts.api.PostAccess;
+import com.nexora.profiles.api.ProfileDirectory;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacySettings;
 import com.nexora.privacy.domain.VisibilityEvaluator;
@@ -61,7 +62,8 @@ class SearchCurrentPostPrivacyTest {
     private final ContentSafety safety = mock(ContentSafety.class);
     private final SearchService search = new SearchService(documents, mock(RecentQueryRepository.class),
             mock(QueryLogRepository.class), mock(TrendingRepository.class), privacy,
-            new VisibilityEvaluator(), accounts, socialGraph, safety, posts, mock(RateLimiter.class),
+            new VisibilityEvaluator(), accounts, socialGraph, safety, posts,
+            mock(ProfileDirectory.class), mock(RateLimiter.class),
             Clock.fixed(NOW, ZoneOffset.UTC), PropertiesFixture.defaults(), mock(SignedCursor.class));
 
     @BeforeEach

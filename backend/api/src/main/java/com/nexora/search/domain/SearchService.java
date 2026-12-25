@@ -8,6 +8,7 @@ import com.nexora.platform.ratelimit.RateLimitPolicy;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.PostAccess;
+import com.nexora.profiles.api.ProfileDirectory;
 import com.nexora.privacy.api.PrivacyDecision;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.privacy.api.PrivacyLevel;
@@ -108,6 +109,7 @@ public class SearchService {
     private final SocialGraph socialGraph;
     private final com.nexora.moderation.api.ContentSafety contentSafety;
     private final PostAccess posts;
+    private final ProfileDirectory profiles;
     private final RateLimiter rateLimiter;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
@@ -136,12 +138,13 @@ public class SearchService {
                          SocialGraph socialGraph,
                          com.nexora.moderation.api.ContentSafety contentSafety,
                          PostAccess posts,
+                         ProfileDirectory profiles,
                          RateLimiter rateLimiter,
                          Clock clock,
                          NexoraProperties properties,
                          SignedCursor cursors) {
         this(documents, recentQueries, queryLog, trending, privacy, evaluator, accounts, socialGraph, contentSafety,
-                posts, rateLimiter, clock, properties, cursors, null, null, null);
+                posts, profiles, rateLimiter, clock, properties, cursors, null, null, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -155,6 +158,7 @@ public class SearchService {
                          SocialGraph socialGraph,
                          com.nexora.moderation.api.ContentSafety contentSafety,
                          PostAccess posts,
+                         ProfileDirectory profiles,
                          RateLimiter rateLimiter,
                          Clock clock,
                          NexoraProperties properties,
@@ -180,6 +184,7 @@ public class SearchService {
         this.socialGraph = socialGraph;
         this.contentSafety = contentSafety;
         this.posts = posts;
+        this.profiles = profiles;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
         this.limits = properties.limits();
@@ -230,12 +235,14 @@ public class SearchService {
                 filters.verifiedOnly(),
                 filters.kind().name(),
                 pageSize * CANDIDATE_MULTIPLIER));
-        if (candidates.isEmpty() && com.nexora.platform.text.LinearScanner.codePointLength(term) >= 3) {
+        List<SearchResults.Hit> hits = gateUsers(viewer, candidates, pageSize + 1, term, false);
+        if (hits.isEmpty() && com.nexora.platform.text.LinearScanner.codePointLength(term) >= 3) {
+            // Fuzzy results match name/handle only. They can safely recover an identity match whose
+            // primary document was withheld because its old bio could have influenced a text match.
             candidates = index(() -> documents.searchUsersFuzzy(term, viewerIdOrNull(viewer),
                     filters.verifiedOnly(), filters.kind().name(), pageSize * CANDIDATE_MULTIPLIER));
+            hits = gateUsers(viewer, candidates, pageSize + 1, term, true);
         }
-
-        List<SearchResults.Hit> hits = gateUsers(viewer, candidates, pageSize + 1, term);
         SearchResults results = page(hits, pageSize);
 
         recordQuery(viewer, term,
@@ -274,7 +281,7 @@ public class SearchService {
             return readOnly(() -> {
                 List<SearchDocumentEntity> candidates = index(() -> documents.suggestHandles(
                         likePrefix(term), viewerIdOrNull(viewer), pageSize * CANDIDATE_MULTIPLIER));
-                return page(gateUsers(viewer, candidates, pageSize + 1, term), pageSize);
+                return page(gateUsers(viewer, candidates, pageSize + 1, term, true), pageSize);
             });
         } catch (RuntimeException e) {
             if (!SearchHealth.isInfrastructureFailure(e)) {
@@ -553,7 +560,7 @@ public class SearchService {
                 index(() -> documents.searchUsers(term, likePrefix(term), viewerIdOrNull(viewer),
                         false, SearchFilters.PeopleFilters.Kind.ANY.name(),
                         perSection * CANDIDATE_MULTIPLIER)),
-                perSection, term));
+                perSection, term, false));
         combined.addAll(index(() -> documents.searchHashtags(likePrefix(term.replace("#", "")), 3)).stream()
                 .map(document -> hashtagHit(document, term))
                 .toList());
@@ -641,7 +648,8 @@ public class SearchService {
     private List<SearchResults.Hit> gateUsers(NexoraPrincipal viewer,
                                               List<SearchDocumentEntity> candidates,
                                               int wanted,
-                                              String term) {
+                                              String term,
+                                              boolean identityOnlyMatch) {
         if (candidates.isEmpty() || wanted <= 0) {
             return List.of();
         }
@@ -656,6 +664,7 @@ public class SearchService {
         Map<UUID, PrivacySettings> settings = privacy.settingsOf(userIds);
         Map<UUID, Relationship> relationships =
                 socialGraph.relationships(viewerIdOrNullUuid(viewer), userIds);
+        Map<UUID, String> currentBios = profiles.currentBios(userIds);
 
         List<SearchResults.Hit> hits = new ArrayList<>(Math.min(wanted, candidates.size()));
         for (SearchDocumentEntity document : candidates) {
@@ -682,17 +691,31 @@ public class SearchService {
             if (!findable(viewer, account, relationship, userSettings)) {
                 continue;
             }
+            // An old handle or display name must not become a way to discover a name the person removed.
+            if (!java.util.Objects.equals(document.getHandle(), account.handle())
+                    || !java.util.Objects.equals(document.getTitle(), account.displayName())) {
+                continue;
+            }
+
+            String currentBio = currentBios.get(userId);
+            String searchableBio = ProfileDirectory.publicBioSearchable(userSettings) ? currentBio : null;
+            if (!identityOnlyMatch && document.getBody() != null
+                    && !java.util.Objects.equals(document.getBody(), searchableBio)) {
+                // Text matching/ranking could have used a now-hidden or edited bio. Suppressing the
+                // snippet alone would still disclose the removed words via the match. Wait for the
+                // source re-index; handle-prefix and fuzzy identity-only paths remain safe meanwhile.
+                continue;
+            }
+            PrivacyLevel bioVisibility = userSettings.level(PrivacySetting.PROFILE_BIO_VISIBILITY);
+            boolean bioVisible = (relationship != null && relationship.self())
+                    || bioVisibility.satisfiedBy(relationship);
 
             hits.add(new SearchResults.Hit(
                     SearchDocumentEntity.EntityType.USER.name(),
                     userId,
                     account.handle(),
                     account.displayName(),
-                    // The bio is used as the snippet, and it comes from the *index* rather than from the
-                    // profile. That is safe because ProfileDirectory only ever indexes searchable fields —
-                    // location, workplace and education are absent from the index by construction, so there
-                    // is no field-gate to apply here and none to forget.
-                    document.getBody(),
+                    bioVisible ? currentBio : null,
                     List.of(term),
                     // From the index (V1065), which the reconciliation loop keeps in step with the profile.
                     document.isVerified(),

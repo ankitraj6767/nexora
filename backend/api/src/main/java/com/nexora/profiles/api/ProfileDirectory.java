@@ -1,7 +1,13 @@
 package com.nexora.profiles.api;
 
+import com.nexora.privacy.api.PrivacyLevel;
+import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.privacy.api.PrivacySettings;
+
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -14,11 +20,10 @@ import java.util.UUID;
  * wrong type for indexing twice over: there is no viewer to gate against, and a view assembled for one
  * viewer would index whatever that viewer happened to be allowed to see.
  *
- * <p>So this port returns the raw, ungated fields, and it returns only the ones that are legitimately
- * searchable: handle, display name and bio. Location, workplace and education are <b>absent by
- * construction</b> — they are field-gated on the profile, and a search index that could match on them
- * would let anybody discover a person's employer by querying for it, defeating the setting entirely. The
- * absence is the control; there is no filter to forget to apply.
+ * <p>Handle and display name can be indexed, and bio only when the profile, searchability and bio
+ * settings all allow everyone. A non-public field must not influence global query matches or ranking,
+ * even when its eventual viewer-specific projection would omit it. Location, workplace and education
+ * remain absent by construction.
  *
  * <h2>Discoverability is not decided here</h2>
  * Whether an account may be <em>found</em> is the {@code DISCOVERABLE_BY_SEARCH} setting, and it is applied
@@ -44,9 +49,24 @@ public interface ProfileDirectory {
     List<Indexable> indexablePage(UUID afterId, int limit);
 
     /**
+     * Current bios for a bounded candidate page; missing or blank bios are absent. This is internal
+     * source data, not a viewer projection: callers must check current field visibility before exposing
+     * the value, and never use a stale index body as the matching or display authority.
+     */
+    Map<UUID, String> currentBios(Collection<UUID> userIds);
+
+    /** A bio may participate in global matching only when every relevant setting permits everyone. */
+    static boolean publicBioSearchable(PrivacySettings settings) {
+        return settings != null
+                && settings.level(PrivacySetting.PROFILE_VISIBILITY) == PrivacyLevel.EVERYONE
+                && settings.level(PrivacySetting.PROFILE_SEARCHABILITY) == PrivacyLevel.EVERYONE
+                && settings.level(PrivacySetting.PROFILE_BIO_VISIBILITY) == PrivacyLevel.EVERYONE;
+    }
+
+    /**
      * @param displayName may be null for an account that has not set one
-     * @param bio         may be null. Indexed because a bio is written to be read; a person who does not
-     *                    want theirs matched can leave it empty
+     * @param bio         current public-searchable bio, or null when empty or any relevant privacy
+     *                    setting restricts it. Restricted bios are never indexed
      * @param popularity  follower count, used only as a tie-breaker between equally relevant matches
      * @param verified    {@code profiles_profile.is_verified}, for the people-search {@code verified} filter and
      *                    the badge on a search row
