@@ -1,7 +1,7 @@
 'use client';
 
-import { useActionState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useActionState } from 'react';
+import { ConfirmedGuideLink } from './ConfirmedGuideLink';
 import { saveOnboardingProfile } from './onboarding-actions';
 import type { ActionResult } from '../actions';
 import type { OwnProfileDraft } from './profile-draft';
@@ -17,16 +17,18 @@ import { useT } from '@/i18n/client';
  */
 export function OnboardingProfileForm({ initial }: { initial: OwnProfileDraft }) {
   const t = useT();
-  const router = useRouter();
   const [state, action, pending] = useActionState<ActionResult, FormData>(saveOnboardingProfile, {
     ok: false,
   });
 
-  useEffect(() => {
-    if (state.ok) {
-      router.push('/onboarding/photo');
-    }
-  }, [state.ok, router]);
+  if (state.ok)
+    return (
+      <ConfirmedGuideLink
+        destination="/onboarding/photo"
+        label={t('common.continue')}
+        className="nx-btn-primary"
+      />
+    );
 
   return (
     <form action={action} className="nx-card space-y-16 p-16" noValidate>

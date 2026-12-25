@@ -1,6 +1,5 @@
 'use server';
 
-import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { queueAnalyticsEvent } from '@/lib/analytics/pending';
 import { getT } from '@/i18n/server';
@@ -15,7 +14,7 @@ import { ownProfileDraft, editableGuideProfileFields } from './profile-draft';
 import { updateProfile } from '../settings/settings-actions';
 import type { ActionResult } from '../actions';
 
-type GuideResult = { ok: true; next: string } | { ok: false; error: string };
+export type GuideResult = { ok: true; next: string } | { ok: false; error: string };
 
 /** Record only explicit user actions; never call from a GET render or prefetch. */
 export async function recordGuideStep(step: GuideStep, skipped: boolean): Promise<GuideResult> {
@@ -67,14 +66,17 @@ export async function advanceGuide(
   step: GuideStep,
   skipped: boolean,
   leave: boolean,
-  _previous: { error?: string },
-): Promise<{ error?: string }> {
+  _previous: GuideResult | null,
+): Promise<GuideResult> {
   const result = await recordGuideStep(step, skipped);
-  if (!result.ok) return { error: result.error };
-  redirect(step === 'welcome' && skipped && leave === true ? '/feed' : result.next);
+  if (!result.ok) return result;
+  return {
+    ok: true,
+    next: step === 'welcome' && skipped && leave === true ? '/feed' : result.next,
+  };
 }
 
-export async function finishGuide(_previous: { error?: string }): Promise<{ error?: string }> {
+export async function finishGuide(_previous: GuideResult | null): Promise<GuideResult> {
   const t = await getT();
   try {
     const view = await api<OnboardingView>('/api/v1/users/me/onboarding/complete', {
@@ -82,13 +84,13 @@ export async function finishGuide(_previous: { error?: string }): Promise<{ erro
       expectedStatus: 200,
     });
     if (!validOnboarding(view) || view.state !== 'COMPLETED')
-      return { error: t('common.genericError') };
+      return { ok: false, error: t('common.genericError') };
     if (view.newlyCompleted) await queueAnalyticsEvent('onboarding_completed', {});
   } catch (caught) {
     if (!(caught instanceof ApiError && caught.status === 404))
-      return { error: t('common.genericError') };
+      return { ok: false, error: t('common.genericError') };
   }
-  redirect('/feed');
+  return { ok: true, next: '/feed' };
 }
 
 export async function saveOnboardingProfile(

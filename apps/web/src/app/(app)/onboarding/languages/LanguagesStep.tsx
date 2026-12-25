@@ -1,11 +1,11 @@
 'use client';
 import { useEffect, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
 import type { Option } from '@/lib/locale-options';
 import { useT } from '@/i18n/client';
 import { normaliseContentLanguages, sameList } from '@/lib/content-languages';
 import { saveLocalePreferences, type AccountPreferences } from '../../settings/preferences-actions';
 import { ContentLanguagesField } from '../../settings/language/ContentLanguagesField';
+import { ConfirmedGuideLink } from '../ConfirmedGuideLink';
 import { recordGuideStep } from '../onboarding-actions';
 import { useConnectivity } from '../../../_connectivity/ConnectivityProvider';
 
@@ -42,7 +42,6 @@ export function LanguagesStep({
   next: string;
 }) {
   const t = useT();
-  const router = useRouter();
   const { online } = useConnectivity();
   const [locale, setLocale] = useState(initial.locale);
   const [timezone, setTimezone] = useState(initial.timezone);
@@ -50,6 +49,7 @@ export function LanguagesStep({
   const [reading, setReading] = useState<string[]>(
     storedReading.length > 0 ? storedReading : normaliseContentLanguages([initial.locale]),
   );
+  const [acceptedPath, setAcceptedPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -90,10 +90,18 @@ export function LanguagesStep({
         setError(recorded.error);
         return;
       }
-      router.push(next);
+      setAcceptedPath(next);
     });
   };
 
+  if (acceptedPath)
+    return (
+      <ConfirmedGuideLink
+        destination={acceptedPath}
+        label={t('common.continue')}
+        className="nx-btn-primary"
+      />
+    );
   return (
     <form onSubmit={save} className="nx-card space-y-16 p-16" noValidate>
       <div>

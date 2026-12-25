@@ -1,8 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import { ConfirmedGuideLink } from '../ConfirmedGuideLink';
 import { recordGuideStep } from '../onboarding-actions';
-import { useRouter } from 'next/navigation';
 import type { InterestTopic } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import { InterestPicker } from '../../InterestPicker';
@@ -20,8 +20,16 @@ export function InterestsStep({
   next: string;
 }) {
   const t = useT();
-  const router = useRouter();
+  const [acceptedPath, setAcceptedPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  if (acceptedPath)
+    return (
+      <ConfirmedGuideLink
+        destination={acceptedPath}
+        label={t('common.continue')}
+        className="nx-btn-primary"
+      />
+    );
   return (
     <>
       {error ? (
@@ -36,7 +44,7 @@ export function InterestsStep({
         saveLabel={t('interests.saveAndContinue')}
         onSaved={async () => {
           const result = await recordGuideStep('interests', false);
-          if (result.ok) router.push(next);
+          if (result.ok) setAcceptedPath(next);
           else setError(result.error);
         }}
       />

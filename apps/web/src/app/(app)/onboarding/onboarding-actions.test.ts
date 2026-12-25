@@ -8,7 +8,12 @@ import {
 } from '@/lib/onboarding-session';
 import { ownProfileDraft } from './profile-draft';
 import { updateProfile } from '../settings/settings-actions';
-import { finishGuide, recordGuideStep, saveOnboardingProfile } from './onboarding-actions';
+import {
+  advanceGuide,
+  finishGuide,
+  recordGuideStep,
+  saveOnboardingProfile,
+} from './onboarding-actions';
 
 vi.mock('@/i18n/server', () => ({ getT: () => Promise.resolve((key: string) => key) }));
 vi.mock('next/navigation', () => ({
@@ -158,7 +163,7 @@ it('explicit Finish queues analytics only once for a new durable completion, not
     .mockResolvedValueOnce(finished)
     .mockResolvedValueOnce({ ...finished, newlyCompleted: false })
     .mockRejectedValueOnce(new ApiError(404, undefined, 'Missing'));
-  for (let i = 0; i < 3; i++) await expect(finishGuide({})).rejects.toThrow('/feed');
+  for (let i = 0; i < 3; i++) expect(await finishGuide(null)).toEqual({ ok: true, next: '/feed' });
   expect(queueAnalyticsEvent).toHaveBeenCalledExactlyOnceWith('onboarding_completed', {});
 });
 
@@ -167,7 +172,7 @@ it('keeps explicit Finish recoverable on outage or malformed receipt without ana
     .mockRejectedValueOnce(new ApiError(503, undefined, 'Unavailable'))
     .mockResolvedValueOnce(started);
   for (let i = 0; i < 2; i++)
-    expect(await finishGuide({})).toEqual({ error: 'common.genericError' });
+    expect(await finishGuide(null)).toEqual({ ok: false, error: 'common.genericError' });
   expect(queueAnalyticsEvent).not.toHaveBeenCalled();
 });
 
@@ -211,4 +216,18 @@ it('explicitly clearing a visible field writes only that field, and unchanged fo
   expect(patch && Object.fromEntries(patch)).toEqual({ handle: owner.handle, bio: '' });
   expect(await saveOnboardingProfile({ ok: false }, profileForm(owner.bio))).toEqual({ ok: true });
   expect(updateProfile).toHaveBeenCalledTimes(1);
+});
+
+it('returns only an acknowledged explicit continuation for client document navigation', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ ...started, completedSteps: [1] })
+    .mockRejectedValueOnce(new ApiError(503, undefined, 'Unavailable'));
+  expect(await advanceGuide('welcome', false, false, null)).toEqual({
+    ok: true,
+    next: '/onboarding/languages',
+  });
+  expect(await advanceGuide('welcome', false, false, null)).toEqual({
+    ok: false,
+    error: 'common.genericError',
+  });
 });
