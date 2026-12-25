@@ -1,8 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
-import type { CommunityView, InviteCount, Page } from '@/lib/types';
+import type { CommunityView, Page } from '@/lib/types';
 import { getT } from '@/i18n/server';
+import { readCommunityInviteCount } from './community-invite-count';
+import { CommunityInvitationLink } from './CommunityInvitationLink';
 import { CommunityCard } from './CommunityCard';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -45,14 +47,18 @@ export default async function CommunitiesPage({
   // Search replaces discovery rather than sitting beside it: two lists of communities on one screen, one ranked
   // by size and one by relevance, is a screen nobody can read.
   if (query !== '') {
-    const results = await api<CommunityView[]>(
-      `/api/v1/communities/search?q=${encodeURIComponent(query)}&limit=25`,
-    ).catch(() => null);
+    const [results, pending] = await Promise.all([
+      api<CommunityView[]>(
+        `/api/v1/communities/search?q=${encodeURIComponent(query)}&limit=25`,
+      ).catch(() => null),
+      readCommunityInviteCount(),
+    ]);
 
     return (
       <section aria-labelledby="communities-heading" className="space-y-16">
         <Header />
         <SearchForm initialQuery={query} />
+        <CommunityInvitationLink pending={pending} t={t} />
 
         {results === null ? (
           <div role="alert" className="nx-card p-24 text-center">
@@ -107,7 +113,7 @@ export default async function CommunitiesPage({
     // "Mine" and the invitation count are both allowed to fail alone: neither is the page, and a broken badge
     // must not take down discovery.
     api<Page<CommunityView>>(`/api/v1/communities/mine?limit=${PAGE_SIZE}`).catch(() => null),
-    api<InviteCount>('/api/v1/communities/invites/count').catch(() => ({ pending: 0 })),
+    readCommunityInviteCount(),
   ]);
 
   return (
@@ -115,27 +121,7 @@ export default async function CommunitiesPage({
       <Header />
       <SearchForm initialQuery="" />
 
-      {invites.pending > 0 ? (
-        <Link
-          href="/communities/invites"
-          className="nx-focusable nx-card flex items-center gap-12 p-12 transition-colors duration-fast hover:bg-surface-hover"
-        >
-          <span className="flex size-40 shrink-0 items-center justify-center rounded-full bg-accent-subtle text-sm font-semibold text-accent-text">
-            {invites.pending > 99 ? '99+' : invites.pending}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold text-text">
-              {t('communities.invitations', { count: invites.pending })}
-            </span>
-            <span className="block text-xs text-text-muted">
-              {t('communities.invitationsHint')}
-            </span>
-          </span>
-          <span aria-hidden="true" className="shrink-0 text-text-subtle">
-            →
-          </span>
-        </Link>
-      ) : null}
+      <CommunityInvitationLink pending={invites} t={t} />
 
       {/* ------------------------------------------------------------- mine */}
 

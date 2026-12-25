@@ -574,6 +574,10 @@
     },
     "footer": "Notifications appear in the app. Push and email depend on providers configured for this deployment.",
     "category": {
+      "MESSAGE": "{name} sent you a message",
+      "MESSAGE_REQUEST_ACCEPTED": "{name} accepted your message request",
+      "COMMUNITY_INVITE": "{name} invited you to a community",
+      "COMMUNITY_JOIN_REQUEST": "{name} asked to join a community",
       "FOLLOW": "{name} started following you",
       "FOLLOW_REQUEST": "{name} asked to follow you",
       "FRIEND_REQUEST": "{name} sent you a friend request",
@@ -2472,6 +2476,9 @@
       "other": "{count} invitations"
     },
     "invitationsHint": "Communities you have been invited to join.",
+    "inviteTrayTitle": "Invitations and requests",
+    "inviteTrayHint": "Review invitations and the join requests you have sent.",
+    "inviteCountUnavailable": "Invitation count unavailable.",
     "yours": "Your communities",
     "mineCapped": "Showing {count}. Paging through your memberships is not built yet.",
     "inCategory": "Communities in {category}",

@@ -405,3 +405,48 @@ it('supports the legacy first page only on a missing additive endpoint', async (
     ['/api/v1/notifications?limit=30&tab=SECURITY'],
   ]);
 });
+
+it('uses accurate message and private community invite descriptions, with the owned tray rather than private target IDs', async () => {
+  const conversation = '0191bedb-95c0-7000-8000-000000000021';
+  const privateCommunity = '0191bedb-95c0-7000-8000-000000000022';
+  const rows = [
+    {
+      ...row,
+      id: ownUnread,
+      read: false,
+      category: 'MESSAGE_REQUEST_ACCEPTED',
+      targetType: 'CONVERSATION',
+      targetId: conversation,
+    },
+    {
+      ...row,
+      id: ownRead,
+      read: false,
+      category: 'COMMUNITY_INVITE',
+      targetType: 'COMMUNITY',
+      targetId: privateCommunity,
+    },
+    {
+      ...row,
+      id: outOfTab,
+      read: false,
+      category: 'COMMUNITY_JOIN_REQUEST',
+      targetType: 'COMMUNITY',
+      targetId: privateCommunity,
+    },
+  ];
+  read.mockResolvedValueOnce({ items: rows });
+  const page = await compiled.default({ searchParams: Promise.resolve({}) });
+  const html = renderToStaticMarkup(page);
+  expect(html).toContain('Someone accepted your message request');
+  expect(html).toContain('Someone invited you to a community');
+  expect(html).toContain('Someone asked to join a community');
+  expect(html).toContain(`href="/messages/${conversation}"`);
+  const invite = new RegExp(
+    `<a[^>]*href="/communities/invites"[^>]*aria-describedby="notification-description-${ownRead}"[^>]*>`,
+  ).exec(html)?.[0];
+  expect(invite).toContain('data-fixture-no-prefetch="true"');
+  expect(html.match(/href="\/communities\/invites"/g)).toHaveLength(1);
+  expect(html).not.toContain(privateCommunity);
+  expect(read.mock.calls).toEqual([['/api/v1/notifications/page?limit=20'], [countApi]]);
+});

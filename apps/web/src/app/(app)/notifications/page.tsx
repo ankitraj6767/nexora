@@ -34,6 +34,10 @@ const KNOWN = new Set([
   'FOLLOW_REQUEST',
   'FRIEND_REQUEST',
   'FRIEND_ACCEPTED',
+  'MESSAGE',
+  'MESSAGE_REQUEST_ACCEPTED',
+  'COMMUNITY_INVITE',
+  'COMMUNITY_JOIN_REQUEST',
   'REACTION',
   'COMMENT',
   'REPLY',
@@ -375,6 +379,14 @@ export default async function NotificationsPage({
                   // route or a mutation from the notification's potentially stale actor/target ids.
                   <NotificationTargetLink
                     href="/requests"
+                    label={t('notifications.review')}
+                    describedBy={`notification-description-${notification.id}`}
+                  />
+                ) : notification.category === 'COMMUNITY_INVITE' ? (
+                  // Private communities may intentionally 404 before acceptance. The recipient's
+                  // own invitations tray is the authorized decision surface, not a guessed slug or ID.
+                  <NotificationTargetLink
+                    href="/communities/invites"
                     label={t('notifications.review')}
                     describedBy={`notification-description-${notification.id}`}
                   />

@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { createVerifiedAccount, signIn } from './helpers/account';
 import { gradientPng } from './helpers/png';
-import { befriend } from './helpers/graph';
+import { befriend, tokenFor } from './helpers/graph';
+import { apiAs, eventually } from './helpers/api';
 
 /**
  * The messaging surface.
@@ -273,6 +274,22 @@ test.describe('messaging', () => {
       await recipientPage.getByRole('link', { name: /message request/i }).click();
       await expect(recipientPage).toHaveURL(/\/messages\/requests$/);
       await expect(recipientPage.getByText(probe)).toBeVisible();
+      type Notice = { id: string; category: string; targetId?: string };
+      const recipientToken = await tokenFor(recipient);
+      const strangerToken = await tokenFor(stranger);
+      const pendingConversation = new URL(strangerPage.url()).pathname.split('/').at(-1);
+      // Pending first contact is not announced to either account through notifications.
+      const notices = (token: string) =>
+        apiAs<Notice[]>(token, 'GET', '/api/v1/notifications?limit=30');
+      for (const token of [recipientToken, strangerToken]) {
+        expect(
+          (await notices(token)).filter(
+            (row) =>
+              row.targetId === pendingConversation &&
+              ['MESSAGE', 'MESSAGE_REQUEST_ACCEPTED'].includes(row.category),
+          ),
+        ).toEqual([]);
+      }
 
       /*
        * Accepting releases the backlog and lands the recipient in the conversation.
@@ -301,6 +318,29 @@ test.describe('messaging', () => {
       await recipientPage.goto('/messages');
       const acceptedRow = recipientPage.getByRole('main').locator(`a[href="${acceptedPath}"]`);
       await expect(acceptedRow.getByText(probe, { exact: true })).toBeVisible({ timeout: 20_000 });
+      // The real accepted event is addressed to the requester; no message body or pending-state
+      // disclosure appears in the notification, and its canonical link opens only their own chat.
+      const acceptedId = acceptedPath.split('/').at(-1);
+      const notification = await eventually(
+        async () =>
+          (await notices(strangerToken)).find(
+            (row) => row.category === 'MESSAGE_REQUEST_ACCEPTED' && row.targetId === acceptedId,
+          ),
+        { timeoutMs: 30_000 },
+      );
+      await strangerPage.goto('/notifications');
+      const notice = strangerPage
+        .getByRole('main')
+        .locator(`li[data-track-id="${notification.id}"]`);
+      await expect(
+        notice.getByText(`${recipient.displayName} accepted your message request`, { exact: true }),
+      ).toBeVisible();
+      await expect(notice.getByText(probe, { exact: true })).toHaveCount(0);
+      const open = notice.getByRole('link', { name: 'Open chat', exact: true });
+      await expect(open).toHaveAttribute('href', acceptedPath);
+      await open.click();
+      await expect(strangerPage).toHaveURL(new RegExp(acceptedPath + '$'));
+      await expect(strangerPage.getByLabel('Write a message')).toBeVisible();
     } finally {
       await strangerContext.close();
       await recipientContext.close();
