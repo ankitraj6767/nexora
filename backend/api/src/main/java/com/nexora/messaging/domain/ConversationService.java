@@ -87,6 +87,7 @@ public class ConversationService {
     private final DomainEventPublisher events;
     private final Clock clock;
     private final NexoraProperties.Limits limits;
+    private final com.nexora.platform.pagination.SignedCursor cursors;
     /**
      * The global unread badge cache ({@code unread:conversations:<userId>}, 30 s); null means uncached. See
      * {@link com.nexora.platform.cache.UnreadCounts}.
@@ -139,6 +140,7 @@ public class ConversationService {
         this.events = events;
         this.clock = clock;
         this.limits = properties.limits();
+        this.cursors = new com.nexora.platform.pagination.SignedCursor(properties, clock);
     }
 
     // ------------------------------------------------------------------ direct
@@ -438,6 +440,60 @@ public class ConversationService {
         List<ParticipantEntity> memberships =
                 participants.findInbox(actor.userId(), before, capped);
         return projector.projectInbox(actor, memberships);
+    }
+
+    private static final String INBOX_ENDPOINT = "messaging.inbox";
+
+    /** Stable keyset over own viewer-visible activity, not a hidden global message timestamp. */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<ConversationView> inboxPage(NexoraPrincipal actor,
+                                                                            String encodedCursor, int limit) {
+        int capped = Math.min(Math.max(limit, 1), Math.min(limits.pageSizeMax(), INBOX_PAGE_MAX));
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash("visible-activity-v1");
+        var after = cursors.decode(encodedCursor, actor.userId(), INBOX_ENDPOINT, filter);
+        var fetched = after.isEmpty()
+                ? participants.findVisibleInboxFirst(actor.userId(), capped + 1)
+                : participants.findVisibleInboxAfter(actor.userId(),
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), capped + 1);
+        boolean more = fetched.size() > capped;
+        var rows = more ? fetched.subList(0, capped) : fetched;
+        if (rows.isEmpty()) return com.nexora.platform.pagination.Page.empty();
+
+        var ids = rows.stream().map(ParticipantRepository.InboxActivityRow::getConversationId).toList();
+        var active = participants.findOwnActiveIn(actor.userId(), ids).stream().collect(
+                java.util.stream.Collectors.toMap(ParticipantEntity::getConversationId, member -> member));
+        List<ParticipantEntity> ordered = new ArrayList<>();
+        var tails = new java.util.HashMap<UUID, UUID>();
+        for (var row : rows) {
+            ParticipantEntity self = active.get(row.getConversationId());
+            if (self == null || !self.getJoinedAt().equals(row.getJoinedAt())) {
+                throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            ordered.add(self);
+            tails.put(row.getConversationId(), row.getTailId());
+        }
+        var items = projector.projectVisibleInbox(actor, ordered, tails);
+        if (items.size() != rows.size()) throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            var item = items.get(i);
+            UUID projectedTail = item.lastMessage() == null ? null : item.lastMessage().id();
+            Instant activity = item.lastMessageAt() == null ? item.createdAt() : item.lastMessageAt();
+            // A concurrent hide or membership change is retryable; do not encode an unprojected tail.
+            if (!item.id().equals(row.getConversationId())
+                    || !java.util.Objects.equals(projectedTail, row.getTailId())
+                    || !activity.equals(row.getActivityAt())) {
+                throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+        }
+        String next = null;
+        if (more) {
+            var last = rows.getLast();
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getActivityAt().toString(),
+                    last.getConversationId(), actor.userId(), INBOX_ENDPOINT, filter, clock.instant()));
+        }
+        return com.nexora.platform.pagination.Page.of(items, next);
     }
 
     /** One conversation. */

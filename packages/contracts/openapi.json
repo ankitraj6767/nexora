@@ -6127,6 +6127,27 @@
         },
         "type": "object"
       },
+      "PageConversationView": {
+        "properties": {
+          "empty": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConversationView"
+            },
+            "type": "array"
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "totalCount": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "PageCreatorHeldComment": {
         "properties": {
           "empty": {
@@ -17926,6 +17947,46 @@
               }
             },
             "description": "Created"
+          }
+        },
+        "tags": [
+          "conversation-controller"
+        ]
+      }
+    },
+    "/api/v1/conversations/page": {
+      "get": {
+        "operationId": "inboxPage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageConversationView"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "tags": [

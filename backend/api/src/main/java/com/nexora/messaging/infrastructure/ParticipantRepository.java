@@ -105,6 +105,51 @@ public interface ParticipantRepository
                 : findInboxAfter(userId, before, size);
     }
 
+    /** Exact own active memberships for the selected page, rechecked before projection. */
+    @Query("""
+            SELECT p FROM ParticipantEntity p
+             WHERE p.userId = :userId AND p.leftAt IS NULL AND p.conversationId IN :conversationIds
+            """)
+    List<ParticipantEntity> findOwnActiveIn(@Param("userId") UUID userId,
+                                            @Param("conversationIds") Collection<UUID> conversationIds);
+
+    interface InboxActivityRow {
+        UUID getConversationId();
+        Instant getJoinedAt();
+        Instant getActivityAt();
+        UUID getTailId();
+    }
+
+    // The V1084 index makes the lateral lookup a forward seek within each own conversation.
+    // No hidden message's ID or timestamp can enter the key, including for a rejoined member.
+    String VISIBLE_INBOX_FROM = """
+            SELECT p.conversation_id AS "conversationId", p.joined_at AS "joinedAt",
+                   COALESCE(t.created_at, GREATEST(c.created_at,p.joined_at)) AS "activityAt",
+                   t.id AS "tailId"
+              FROM messaging_participant p JOIN messaging_conversation c ON c.id=p.conversation_id
+              LEFT JOIN LATERAL (
+                  SELECT m.id,m.created_at FROM messaging_message m
+                   WHERE m.conversation_id=p.conversation_id AND m.created_at>=p.joined_at
+                     AND NOT EXISTS (SELECT 1 FROM messaging_message_hidden h
+                                      WHERE h.conversation_id=m.conversation_id AND h.message_id=m.id
+                                        AND h.user_id=p.user_id)
+                   ORDER BY m.created_at DESC,m.id DESC LIMIT 1
+              ) t ON TRUE
+             WHERE p.user_id=:userId AND p.left_at IS NULL
+            """;
+
+    @Query(value = VISIBLE_INBOX_FROM + """
+            ORDER BY "activityAt" DESC, "conversationId" DESC LIMIT :size
+            """, nativeQuery = true)
+    List<InboxActivityRow> findVisibleInboxFirst(@Param("userId") UUID userId, @Param("size") int size);
+
+    @Query(value = VISIBLE_INBOX_FROM + """
+             AND (COALESCE(t.created_at,GREATEST(c.created_at,p.joined_at)),p.conversation_id)<(:before,:beforeId)
+            ORDER BY "activityAt" DESC, "conversationId" DESC LIMIT :size
+            """, nativeQuery = true)
+    List<InboxActivityRow> findVisibleInboxAfter(@Param("userId") UUID userId, @Param("before") Instant before,
+                                                @Param("beforeId") UUID beforeId, @Param("size") int size);
+
     /**
      * Conversation ids the user shares with a given other account.
      *

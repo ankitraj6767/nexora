@@ -154,9 +154,31 @@ public class ConversationProjector {
         return projectAll(viewer, ordered, selves);
     }
 
+    /** Projection for the signed, reader-visible inbox, preserving the selected visible tail. */
+    public List<ConversationView> projectVisibleInbox(NexoraPrincipal viewer, List<ParticipantEntity> memberships,
+                                                      Map<UUID, UUID> visibleTails) {
+        Map<UUID, ConversationEntity> byId = new HashMap<>();
+        conversations.findAllByIdIn(memberships.stream().map(ParticipantEntity::getConversationId).toList())
+                .forEach(c -> byId.put(c.getId(), c));
+        List<ConversationEntity> ordered = new ArrayList<>();
+        List<ParticipantEntity> selves = new ArrayList<>();
+        for (ParticipantEntity member : memberships) {
+            ConversationEntity c = byId.get(member.getConversationId());
+            if (c != null) { ordered.add(c); selves.add(member); }
+        }
+        return projectAll(viewer, ordered, selves, visibleTails);
+    }
+
     private List<ConversationView> projectAll(NexoraPrincipal viewer,
                                               List<ConversationEntity> conversationList,
                                               List<ParticipantEntity> selves) {
+        return projectAll(viewer, conversationList, selves, null);
+    }
+
+    private List<ConversationView> projectAll(NexoraPrincipal viewer,
+                                              List<ConversationEntity> conversationList,
+                                              List<ParticipantEntity> selves,
+                                              Map<UUID, UUID> visibleTails) {
         if (conversationList.isEmpty()) {
             return List.of();
         }
@@ -186,16 +208,10 @@ public class ConversationProjector {
             }
         }
 
-        // Last messages, one query across the page.
-        Set<UUID> tailIds = new LinkedHashSet<>();
-        for (ConversationEntity conversation : conversationList) {
-            if (conversation.getLastMessageId() != null) {
-                tailIds.add(conversation.getLastMessageId());
-            }
-        }
+        // The signed inbox selects a viewer-visible tail rather than the global last-message pointer.
         Map<UUID, MessageEntity> tails = new HashMap<>();
         for (ConversationEntity conversation : conversationList) {
-            UUID tailId = conversation.getLastMessageId();
+            UUID tailId = visibleTails == null ? conversation.getLastMessageId() : visibleTails.get(conversation.getId());
             if (tailId == null) {
                 continue;
             }
@@ -231,6 +247,10 @@ public class ConversationProjector {
 
             List<ParticipantEntity> members =
                     membersByConversation.getOrDefault(conversation.getId(), List.of());
+            if (visibleTails != null && members.stream().noneMatch(m -> m.getUserId().equals(viewer.userId())
+                    && m.getJoinedAt().equals(self.getJoinedAt()))) {
+                continue;
+            }
 
             List<ConversationView.Participant> renderedMembers = members.stream()
                     .limit(PARTICIPANTS_RENDERED)
@@ -246,7 +266,8 @@ public class ConversationProjector {
                     })
                     .toList();
 
-            long unread = unreadFor(conversation, self);
+            long unread = visibleTails == null ? unreadFor(conversation, self)
+                    : visibleUnreadFor(conversation, self, tails.get(conversation.getId()));
 
             MessageEntity tail = tails.get(conversation.getId());
             MessageView lastMessage = tail == null
@@ -276,7 +297,9 @@ public class ConversationProjector {
                     self.getNotificationLevel().name(),
                     self.getRole().name(),
                     requestState,
-                    activityAt(conversation, self),
+                    visibleTails == null ? activityAt(conversation, self)
+                            : lastMessage != null ? lastMessage.sentAt()
+                            : self.getJoinedAt().isAfter(conversation.getCreatedAt()) ? self.getJoinedAt() : null,
                     conversation.getCreatedAt(),
                     // Immutable sets throw on contains(null), and a group has no counterpart.
                     counterpartByConversation.containsKey(conversation.getId())
@@ -301,6 +324,17 @@ public class ConversationProjector {
             return self.getJoinedAt();
         }
         return last;
+    }
+
+    private long visibleUnreadFor(ConversationEntity conversation, ParticipantEntity self, MessageEntity tail) {
+        if (tail == null || tail.getCreatedAt().isBefore(self.getJoinedAt())) return 0;
+        if (self.getLastReadAt() == null) {
+            return messages.countVisibleUnreadAllCapped(conversation.getId(), self.getUserId(),
+                    self.getJoinedAt(), ConversationView.UNREAD_CAP + 1);
+        }
+        if (!tail.getCreatedAt().isAfter(self.getLastReadAt())) return 0;
+        return messages.countVisibleUnreadCapped(conversation.getId(), self.getUserId(), self.getJoinedAt(),
+                self.getLastReadAt(), ConversationView.UNREAD_CAP + 1);
     }
 
     private long unreadFor(ConversationEntity conversation, ParticipantEntity self) {

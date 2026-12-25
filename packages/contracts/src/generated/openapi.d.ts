@@ -2708,6 +2708,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/conversations/page": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["inboxPage"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/conversations/unread-count": {
         readonly parameters: {
             readonly query?: never;
@@ -8744,6 +8760,13 @@ export interface components {
             /** Format: int64 */
             readonly totalCount?: number;
         };
+        readonly PageConversationView: {
+            readonly empty?: boolean;
+            readonly items?: readonly components["schemas"]["ConversationView"][];
+            readonly nextCursor?: string;
+            /** Format: int64 */
+            readonly totalCount?: number;
+        };
         readonly PageCreatorHeldComment: {
             readonly empty?: boolean;
             readonly items?: readonly components["schemas"]["CreatorHeldComment"][];
@@ -10700,6 +10723,7 @@ export type SchemaPage = components['schemas']['Page'];
 export type SchemaPageCaseSummary = components['schemas']['PageCaseSummary'];
 export type SchemaPageCommunityMemberView = components['schemas']['PageCommunityMemberView'];
 export type SchemaPageCommunityView = components['schemas']['PageCommunityView'];
+export type SchemaPageConversationView = components['schemas']['PageConversationView'];
 export type SchemaPageCreatorHeldComment = components['schemas']['PageCreatorHeldComment'];
 export type SchemaPageDecisionView = components['schemas']['PageDecisionView'];
 export type SchemaPageEntry = components['schemas']['PageEntry'];
@@ -15480,6 +15504,29 @@ export interface operations {
                 };
                 content: {
                     readonly "*/*": components["schemas"]["GroupCreated"];
+                };
+            };
+        };
+    };
+    readonly inboxPage: {
+        readonly parameters: {
+            readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageConversationView"];
                 };
             };
         };

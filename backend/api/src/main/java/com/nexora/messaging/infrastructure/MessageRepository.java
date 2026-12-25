@@ -191,6 +191,36 @@ public interface MessageRepository extends JpaRepository<MessageEntity, MessageE
                               @Param("joinedAt") Instant joinedAt,
                               @Param("cap") long cap);
 
+    /** Exact own visible unread count for the signed inbox; hidden rows never contribute. */
+    @Query(value = """
+            SELECT count(*) FROM (
+                SELECT 1 FROM messaging_message m
+                 WHERE m.conversation_id=:conversationId AND m.created_at>=:joinedAt
+                   AND m.created_at>:since AND m.sender_id<>:readerId AND m.deleted_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM messaging_message_hidden h
+                                    WHERE h.conversation_id=m.conversation_id AND h.message_id=m.id
+                                      AND h.user_id=:readerId)
+                 LIMIT :cap
+            ) capped
+            """, nativeQuery = true)
+    long countVisibleUnreadCapped(@Param("conversationId") UUID conversationId, @Param("readerId") UUID readerId,
+                                  @Param("joinedAt") Instant joinedAt, @Param("since") Instant since,
+                                  @Param("cap") long cap);
+
+    @Query(value = """
+            SELECT count(*) FROM (
+                SELECT 1 FROM messaging_message m
+                 WHERE m.conversation_id=:conversationId AND m.created_at>=:joinedAt
+                   AND m.sender_id<>:readerId AND m.deleted_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM messaging_message_hidden h
+                                    WHERE h.conversation_id=m.conversation_id AND h.message_id=m.id
+                                      AND h.user_id=:readerId)
+                 LIMIT :cap
+            ) capped
+            """, nativeQuery = true)
+    long countVisibleUnreadAllCapped(@Param("conversationId") UUID conversationId, @Param("readerId") UUID readerId,
+                                     @Param("joinedAt") Instant joinedAt, @Param("cap") long cap);
+
     @Modifying
     @Query(value = """
             UPDATE messaging_message
