@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -59,6 +60,9 @@ import java.util.stream.Collectors;
 public class NotificationService {
 
     private static final Logger log = LoggerFactory.getLogger(NotificationService.class);
+
+    /** Bounded extra candidates for the legacy array endpoint after live privacy filtering. */
+    private static final int READ_OVERFETCH = 4;
 
     private final NotificationRepository notifications;
     private final NotificationGroupStore groups;
@@ -439,13 +443,32 @@ public class NotificationService {
 
     // ------------------------------------------------------------------ read
 
-    @Transactional(readOnly = true)
+    // Deliberately use the primary transaction: a configured read replica must not outlive a
+    // committed block made by the other account.
+    @Transactional
     public List<NotificationEntity> list(NexoraPrincipal viewer, Collection<NotificationCategory> categories,
                                          Instant before, int limit) {
         int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
-        return categories == null || categories.isEmpty()
-                ? notifications.findForRecipient(viewer.userId(), before, Limit.of(capped))
-                : notifications.findByCategories(viewer.userId(), categories, before, Limit.of(capped));
+        Limit scan = Limit.of(capped * READ_OVERFETCH);
+        List<NotificationEntity> rows = categories == null || categories.isEmpty()
+                ? notifications.findForRecipient(viewer.userId(), before, scan)
+                : notifications.findByCategories(viewer.userId(), categories, before, scan);
+        // The asynchronous block purge cleans old rows up, but it is never a permission check.
+        // A tray fetched between the block commit and the consumer's next drain must withhold them.
+        return visibleRows(viewer.userId(), rows).stream().limit(capped).toList();
+    }
+
+    private List<NotificationEntity> visibleRows(UUID recipientId, List<NotificationEntity> rows) {
+        Set<UUID> actorIds = rows.stream()
+                .filter(row -> recipientId.equals(row.getRecipientId()))
+                .map(NotificationEntity::getActorId)
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        Set<UUID> blocked = actorIds.isEmpty() ? Set.of() : socialGraph.blockedAmong(recipientId, actorIds);
+        return rows.stream()
+                .filter(row -> recipientId.equals(row.getRecipientId()))
+                .filter(row -> row.getActorId() == null || !blocked.contains(row.getActorId()))
+                .toList();
     }
 
     /**
@@ -460,13 +483,21 @@ public class NotificationService {
                 () -> notifications.countUnread(recipientId));
     }
 
-    /** Group detail, for rendering "Ankit and 14 others". */
-    @Transactional(readOnly = true)
+    /** Group detail, on the primary for the same current block guarantee as the tray. */
+    @Transactional
     public Optional<NotificationGroup> group(NexoraPrincipal viewer, UUID groupId) {
         return groups.find(groupId)
                 // Scoped to the caller. A group id is guessable in principle, and a group names the people who
                 // interacted with somebody's content.
-                .filter(group -> group.recipientId().equals(viewer.userId()));
+                .filter(group -> group.recipientId().equals(viewer.userId()))
+                .filter(group -> {
+                    // The store keeps only a recent actor sample, a total count and one last timestamp.
+                    // If a sampled actor is blocked, dropping just their UUID would still expose an
+                    // inaccurate total and possibly that actor's activity time. Withhold this detail
+                    // altogether; a permitted base tray row can still render without its group.
+                    List<UUID> actorIds = group.recentActorIds();
+                    return actorIds.isEmpty() || socialGraph.blockedAmong(viewer.userId(), actorIds).isEmpty();
+                });
     }
 
     /**
@@ -478,6 +509,9 @@ public class NotificationService {
     @Transactional
     public void markRead(NexoraPrincipal viewer, UUID notificationId) {
         NotificationEntity entity = notifications.findOwned(notificationId, viewer.userId())
+                .filter(row -> viewer.userId().equals(row.getRecipientId()))
+                .filter(row -> row.getActorId() == null
+                        || !socialGraph.blockedEitherWay(viewer.userId(), row.getActorId()))
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOTIFICATION_NOT_FOUND));
 
         Instant now = clock.instant();
