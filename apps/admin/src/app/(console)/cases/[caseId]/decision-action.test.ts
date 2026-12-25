@@ -1,0 +1,170 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { revalidatePath } from 'next/cache';
+import { ApiError, api } from '@/lib/api';
+import { decide } from './actions';
+import { DURATION_MAX_SECONDS, readDecisionInput } from './decision-input';
+
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  api: vi.fn(),
+}));
+
+const caseId = '00000000-0000-4000-8000-000000000001';
+const lockToken = '00000000-0000-4000-8000-000000000002';
+const decisionId = '00000000-0000-4000-8000-000000000003';
+const policyRule = 'spam.unsolicited-bulk-content';
+const path = `/api/v1/moderation/cases/${caseId}/decision`;
+const receipt = {
+  decisionId,
+  action: 'FEATURE_RESTRICTION',
+  policyRule,
+  labelsApplied: [],
+  restrictionsApplied: ['FEATURE'],
+  strikeIssued: false,
+  awaitingConfirmation: false,
+};
+
+function form(overrides: Record<string, string> = {}): FormData {
+  const data = new FormData();
+  for (const [key, value] of Object.entries({
+    caseId,
+    lockToken,
+    action: 'FEATURE_RESTRICTION',
+    policyRule: ` ${policyRule} `,
+    rationale: ' Synthetic review. ',
+    durationSeconds: '1800',
+    ...overrides,
+  })) {
+    data.set(key, value);
+  }
+  return data;
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+});
+
+describe('decision preview and command', () => {
+  it('normalizes the same exact fields the confirmation previews and server action sends', async () => {
+    const input = readDecisionInput(form());
+    expect(input).toEqual({
+      ok: true,
+      caseId,
+      command: {
+        action: 'FEATURE_RESTRICTION',
+        lockToken,
+        policyRule,
+        rationale: 'Synthetic review.',
+        durationSeconds: 1800,
+      },
+    });
+    vi.mocked(api).mockResolvedValueOnce(receipt);
+    expect(await decide({}, form())).toEqual({ outcome: receipt });
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, {
+      method: 'POST',
+      body: {
+        action: 'FEATURE_RESTRICTION',
+        lockToken,
+        policyRule,
+        rationale: 'Synthetic review.',
+        durationSeconds: 1800,
+      },
+    });
+    expect(revalidatePath).toHaveBeenNthCalledWith(1, '/queues');
+    expect(revalidatePath).toHaveBeenNthCalledWith(2, `/cases/${caseId}`);
+  });
+
+  it('ignores duration and blank rationale when the selected action does not use them', () => {
+    expect(readDecisionInput(form({ action: 'NO_ACTION', rationale: '' }))).toEqual({
+      ok: true,
+      caseId,
+      command: { action: 'NO_ACTION', lockToken, policyRule },
+    });
+  });
+
+  it.each<Record<string, string>>([
+    { action: 'ADMIN' },
+    { policyRule: 'spam' },
+    { policyRule: 'x'.repeat(121) },
+    { rationale: 'x'.repeat(2001) },
+    { durationSeconds: '0' },
+    { durationSeconds: '1e3' },
+    { durationSeconds: String(DURATION_MAX_SECONDS + 1) },
+  ])('rejects malformed or misleading preview input without a write (%s)', async (override) => {
+    expect(readDecisionInput(form(override)).ok).toBe(false);
+    expect((await decide({}, form(override))).error).toBeTruthy();
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it('allows exactly the server maximum rather than previewing a silently capped longer action', () => {
+    const valid = readDecisionInput(form({ durationSeconds: String(DURATION_MAX_SECONDS) }));
+    expect(valid.ok).toBe(true);
+    if (valid.ok) expect(valid.command.durationSeconds).toBe(DURATION_MAX_SECONDS);
+  });
+
+  it('treats a missing lock token as a lost claim before contacting the API', async () => {
+    const result = await decide({}, form({ lockToken: '' }));
+    expect(result.lockLost).toBe(true);
+    expect(api).not.toHaveBeenCalled();
+  });
+});
+
+describe('decision receipt and stale claim', () => {
+  it.each([
+    new ApiError(409, { error: { code: 'CASE_LOCKED', message: 'Locked' } }, ''),
+    new ApiError(403, { error: { code: 'CASE_NOT_ASSIGNED', message: 'Not assigned' } }, ''),
+    new ApiError(404, { error: { code: 'CASE_NOT_FOUND', message: 'Unavailable' } }, ''),
+  ])('requires a new claim after an explicit stale assignment refusal (%s)', async (error) => {
+    vi.mocked(api).mockRejectedValueOnce(error);
+    const result = await decide({}, form());
+    expect(result).toEqual({ lockLost: true, error: error.message });
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('does not report an unavailable permission as a recorded decision or a stale claim', async () => {
+    vi.mocked(api).mockRejectedValueOnce(new ApiError(403, undefined, 'Denied'));
+    expect(await decide({}, form())).toEqual({ error: 'Denied' });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    { ...receipt, action: 'PERMANENT_BAN' },
+    { ...receipt, policyRule: 'different.rule' },
+    { ...receipt, decisionId: '' },
+    { ...receipt, labelsApplied: null },
+  ])('does not report a malformed or mismatched receipt as success (%s)', async (raw) => {
+    vi.mocked(api).mockResolvedValueOnce(raw);
+    const result = await decide({}, form());
+    expect(result.unconfirmed).toBe(true);
+    expect(result.outcome).toBeUndefined();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it.each([new TypeError('offline'), new ApiError(503, undefined, 'Unavailable')])(
+    'does not replay or claim success after uncertain transmission (%s)',
+    async (error) => {
+      vi.mocked(api).mockRejectedValueOnce(error);
+      const result = await decide({}, form());
+      expect(result.unconfirmed).toBe(true);
+      expect(result.outcome).toBeUndefined();
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(revalidatePath).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves the server awaiting-confirmation flag for severe enforcement', async () => {
+    vi.mocked(api).mockResolvedValueOnce({
+      ...receipt,
+      action: 'PERMANENT_BAN',
+      restrictionsApplied: [],
+      awaitingConfirmation: true,
+    });
+    const result = await decide({}, form({ action: 'PERMANENT_BAN' }));
+    expect(result.outcome?.awaitingConfirmation).toBe(true);
+    expect(result.outcome?.restrictionsApplied).toEqual([]);
+  });
+});
