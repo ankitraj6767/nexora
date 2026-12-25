@@ -14,18 +14,19 @@ import 'states.dart';
 ///
 /// Debounced for the same reason the new-conversation picker is: the suggest endpoint is rate limited,
 /// and a request per keystroke would spend the budget before a name is finished.
-Future<SearchResult?> showUserPicker(BuildContext context, {required String title}) {
+Future<SearchResult?> showUserPicker(BuildContext context, {required String title, String? excludeUserId}) {
   return showModalBottomSheet<SearchResult>(
     context: context,
     isScrollControlled: true,
-    builder: (context) => _UserPicker(title: title),
+    builder: (context) => _UserPicker(title: title, excludeUserId: excludeUserId),
   );
 }
 
 class _UserPicker extends StatefulWidget {
-  const _UserPicker({required this.title});
+  const _UserPicker({required this.title, this.excludeUserId});
 
   final String title;
+  final String? excludeUserId;
 
   @override
   State<_UserPicker> createState() => _UserPickerState();
@@ -37,38 +38,75 @@ class _UserPickerState extends State<_UserPicker> {
   List<SearchResult> _results = const [];
   bool _searching = false;
   Object? _error;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _credentialChanges;
+  int _sequence = 0;
+
+  bool get _ownsScope => _owner != null && _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_retire);
+    _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _retire());
+  }
+
+  void _retire() {
+    if (!mounted || _ownsScope) return;
+    _debounce?.cancel();
+    _sequence++;
+    _query.clear();
+    setState(() {
+      _results = const [];
+      _searching = false;
+      _error = null;
+    });
+  }
 
   @override
   void dispose() {
+    _services.session.removeListener(_retire);
+    _credentialChanges?.cancel();
     _debounce?.cancel();
     _query.dispose();
     super.dispose();
   }
 
   void _onChanged(String value) {
+    if (!_ownsScope) return;
     _debounce?.cancel();
+    final sequence = ++_sequence;
     final trimmed = value.trim();
     if (trimmed.length < 2) {
-      setState(() => _results = const []);
+      setState(() { _results = const []; _searching = false; _error = null; });
       return;
     }
-    _debounce = Timer(const Duration(milliseconds: 300), () => _search(trimmed));
+    setState(() => _results = const []);
+    _debounce = Timer(const Duration(milliseconds: 300), () => _search(trimmed, sequence));
   }
 
-  Future<void> _search(String query) async {
+  Future<void> _search(String query, int sequence) async {
+    bool current() => mounted && _ownsScope && sequence == _sequence && _query.text.trim() == query;
+    if (!current()) return;
     setState(() {
       _searching = true;
       _error = null;
     });
     try {
       final results = await NexoraScope.of(context).discovery.suggestUsers(query, limit: 12);
-      if (!mounted || _query.text.trim() != query) return;
+      if (!current()) return;
       setState(() {
-        _results = results;
+        _results = results.where((row) => row.kind == 'USER' && row.id != widget.excludeUserId).toList();
         _searching = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _error = error;
         _searching = false;
@@ -96,6 +134,7 @@ class _UserPickerState extends State<_UserPicker> {
                 padding: const EdgeInsets.symmetric(horizontal: Space.x16),
                 child: TextField(
                   controller: _query,
+                  enabled: _ownsScope,
                   autofocus: true,
                   onChanged: _onChanged,
                   decoration: InputDecoration(
@@ -128,7 +167,9 @@ class _UserPickerState extends State<_UserPicker> {
                         leading: Avatar(label: result.title, seed: result.id),
                         title: Text(result.title),
                         subtitle: result.handle == null ? null : Text('@${result.handle}'),
-                        onTap: () => Navigator.of(context).pop(result),
+                        onTap: () {
+                          if (_ownsScope) Navigator.of(context).pop(result);
+                        },
                       ),
                   ],
                 ),

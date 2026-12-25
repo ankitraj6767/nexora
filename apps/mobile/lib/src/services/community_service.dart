@@ -178,11 +178,36 @@ class CommunityService {
 
   // ------------------------------------------------------------------ invites
 
-  /// Invites accounts. A declined invitation blocks a re-invite from *anybody* in that community, so a
-  /// failure here can mean "they said no once", which the server's message explains.
-  Future<void> invite(String communityId, List<String> userIds) => _api.post(
+  /// The API accepts one explicitly chosen person per invitation. Never retry
+  /// automatically or infer success from a generic 2xx response.
+  Future<String> invite(String communityId, String userId) async {
+    final epoch = _api.credentialEpoch;
+    final uuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
+    if (!_api.hasSession || !uuid.hasMatch(communityId) || !uuid.hasMatch(userId)) {
+      throw _inviteUnconfirmed();
+    }
+    var complete = false;
+    final json = await _api.postExactSession(
       '/api/v1/communities/${Uri.encodeComponent(communityId)}/invites',
-      body: {'userIds': userIds});
+      expectedStatus: 201,
+      body: {'userId': userId},
+      onHeaders: (headers) {
+        final type = headers['content-type'];
+        complete = type != null && !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json' &&
+            !headers.containsKey('content-range');
+      },
+    );
+    if (!complete || !_api.hasSession || epoch != _api.credentialEpoch ||
+        json is! Map<String, dynamic>) {
+      throw _inviteUnconfirmed();
+    }
+    final id = json['inviteId'];
+    if (id is! String || !uuid.hasMatch(id)) {
+      throw _inviteUnconfirmed();
+    }
+    return id;
+  }
 
   Future<List<CommunityInvite>> invitations({int limit = 30}) async {
     final json = await _api.get('/api/v1/communities/invites', query: {'limit': limit});

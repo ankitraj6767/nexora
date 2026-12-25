@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -8,6 +10,7 @@ import '../../theme/theme.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/paged_list.dart';
 import '../../widgets/states.dart';
+import '../../widgets/user_picker.dart';
 
 /// The community roster, with moderation actions for whoever holds a role.
 ///
@@ -24,21 +27,103 @@ class CommunityMembersScreen extends StatefulWidget {
 }
 
 class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
-  final _listKey = GlobalKey<PagedListViewState<CommunityMember>>();
+  var _listKey = GlobalKey<PagedListViewState<CommunityMember>>();
   Community? _community;
+  bool _inviting = false;
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeOwner;
+  StreamSubscription<void>? _credentialChanges;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  bool get _canInvite {
+    final community = _community;
+    return _ownsScope && community != null && community.id == widget.communityId &&
+        const ['OWNER', 'ADMIN', 'MODERATOR', 'MEMBER'].contains(community.viewerRole) &&
+        !community.viewerBanned &&
+        (community.canModerate || community.memberInviteEnabled);
+  }
+
+  void _syncScope() {
+    final session = _services.api.sessionGeneration;
+    final owner = _services.session.profileCacheOwner;
+    if (!mounted || (session == _scopeSession && owner == _scopeOwner)) return;
+    _scopeSession = session;
+    _scopeOwner = owner;
+    setState(() {
+      _community = null;
+      _inviting = false;
+      _listKey = GlobalKey<PagedListViewState<CommunityMember>>();
+    });
+    if (owner != null) _loadCommunity();
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeSession = _services.api.sessionGeneration;
+    _scopeOwner = _services.session.profileCacheOwner;
+    _services.session.addListener(_syncScope);
+    _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _loadCommunity();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentialChanges?.cancel();
+    super.dispose();
+  }
+
   Future<void> _loadCommunity() async {
+    if (!_ownsScope) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
     try {
-      final community = await NexoraScope.of(context).communities.byId(widget.communityId);
-      if (mounted) setState(() => _community = community);
+      final community = await _services.communities.byId(widget.communityId);
+      if (mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession) {
+        setState(() => _community = community);
+      }
     } catch (_) {
       // The roster still renders; only the action set depends on this.
+    }
+  }
+
+  Future<void> _invite() async {
+    if (!_canInvite || _inviting) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    final community = _community!;
+    final l10n = L10n.of(context);
+    bool current() => mounted && _canInvite && owner == _scopeOwner && session == _scopeSession;
+    setState(() => _inviting = true);
+    try {
+      final person = await showUserPicker(context, title: l10n.communityMembersInvite, excludeUserId: owner);
+      if (!mounted || !current() || person == null || person.kind != 'USER' || person.id == owner) return;
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(l10n.communityMembersInvite),
+          content: Text(l10n.communityMembersInviteConfirm(person.title, community.name)),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text(l10n.actionCancel)),
+            FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: Text(l10n.actionSend)),
+          ],
+        ),
+      );
+      if (!mounted || !current() || accepted != true) return;
+      await _services.communities.invite(community.id, person.id);
+      if (mounted && current()) showMessage(context, l10n.communityMembersInvitationSent);
+    } catch (error) {
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession) {
+        setState(() => _inviting = false);
+      }
     }
   }
 
@@ -48,7 +133,7 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
   /// on moderators and members, a moderator may act only on members.
   bool _canActOn(CommunityMember member) {
     final community = _community;
-    if (community == null) return false;
+    if (!_ownsScope || community == null) return false;
     if (member.userId == NexoraScope.of(context).session.me?.userId) return false;
     if (member.role == 'OWNER') return false;
     if (community.viewerRole == 'OWNER') return true;
@@ -58,6 +143,10 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
   }
 
   Future<void> _memberMenu(CommunityMember member) async {
+    if (!_ownsScope) return;
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    bool current() => mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession;
     final l10n = L10n.of(context);
     final services = NexoraScope.of(context);
     final community = _community;
@@ -111,7 +200,7 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
         ),
       ),
     );
-    if (action == null || !mounted) return;
+    if (action == null || !mounted || !current()) return;
 
     try {
       switch (action) {
@@ -126,7 +215,7 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
             confirmLabel: l10n.actionRemove,
             cancelLabel: l10n.actionCancel,
           );
-          if (!ok) return;
+          if (!ok || !current()) return;
           await services.communities.removeMember(widget.communityId, member.memberId);
         case 'ban':
           final ok = await confirmDestructive(
@@ -136,16 +225,17 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
             confirmLabel: l10n.communityMembersBan,
             cancelLabel: l10n.actionCancel,
           );
-          if (!ok) return;
+          if (!ok || !current()) return;
           await services.communities.ban(widget.communityId, member.userId);
         default:
           await services.communities.setMemberRole(widget.communityId, member.memberId, action);
       }
+      if (!current()) return;
       await _listKey.currentState?.refresh();
-      if (!mounted) return;
+      if (!mounted || !current()) return;
       showMessage(context, l10n.actionDone);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
     }
   }
 
@@ -156,8 +246,19 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
     final services = NexoraScope.of(context);
 
     return Scaffold(
-      appBar: AppBar(title: Text(l10n.communitiesMembers)),
-      body: PagedListView<CommunityMember>(
+      appBar: AppBar(
+        title: Text(l10n.communitiesMembers),
+        actions: [
+          if (_canInvite)
+            IconButton(
+              key: const Key('community-invite-person'),
+              onPressed: _inviting ? null : _invite,
+              icon: const Icon(Icons.person_add_alt_1),
+              tooltip: l10n.communityMembersInvite,
+            ),
+        ],
+      ),
+      body: !_ownsScope ? const LoadingState() : PagedListView<CommunityMember>(
         key: _listKey,
         loader: (cursor) async {
           final page = await services.communities.members(widget.communityId, cursor: cursor as String?);
