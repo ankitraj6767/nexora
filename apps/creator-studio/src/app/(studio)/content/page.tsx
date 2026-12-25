@@ -87,7 +87,12 @@ export default async function ContentPage() {
         }
       />
 
-      <Composer maxChars={config.postBodyMaxChars} pages={publishable} canSchedule={canSchedule} />
+      <Composer
+        maxChars={config.postBodyMaxChars}
+        pages={publishable}
+        canSchedule={canSchedule}
+        maxMedia={config.mediaPerPostMax}
+      />
 
       {pending.length > 0 ? (
         <section className="mb-24">

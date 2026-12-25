@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '@/lib/api';
 import { createPost, type ComposerState } from './actions';
 import * as scheduleCopy from './schedule-copy';
+import type { OwnedMediaChoice } from './owned-media';
 
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
@@ -132,6 +133,7 @@ function fixture() {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': 'a',
     './actions': { createPost },
+    './OwnedMediaPicker': { OwnedMediaPicker: 'fixture-media-picker' },
     './schedule-copy': scheduleCopy,
   };
   const compiled = {} as { Composer: Component };
@@ -145,6 +147,7 @@ function fixture() {
     const nodes = elements(
       compiled.Composer({
         maxChars: 500,
+        maxMedia: 10,
         canSchedule,
         pages: [{ name: 'Fixture page', pageId: PAGE_ID }],
       }),
@@ -159,6 +162,12 @@ function fixture() {
     const body = nodes.find(({ props }) => props.name === 'body')?.props;
     const author = nodes.find(({ props }) => props.name === 'authorPageId')?.props;
     const audience = nodes.find(({ props }) => props.name === 'audience')?.props;
+    const picker = nodes.find(({ type }) => type === 'fixture-media-picker') as unknown as
+      | ReactElement<{
+          selected: readonly OwnedMediaChoice[];
+          onChange: (choices: OwnedMediaChoice[]) => void;
+        }>
+      | undefined;
     native.defaultAudience = audience ? (audience.defaultValue ?? 'PUBLIC') : undefined;
     if (audience?.value !== undefined || !hadAudience || !audience) {
       native.audience = audience?.value ?? native.defaultAudience;
@@ -171,6 +180,8 @@ function fixture() {
     return {
       postBody: body?.value,
       selectedAudience: native.audience,
+      selectedMedia: picker?.props.selected,
+      pickMedia: (choices: OwnedMediaChoice[]) => picker?.props.onChange(choices),
       error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
       status: nodes.find(({ props }) => props.role === 'status')?.props.children,
       submitDisabled: nodes.find(({ type, props }) => type === 'button' && props.type === 'submit')
@@ -210,7 +221,7 @@ function fixture() {
             node.props.name &&
             node.props.value !== undefined
           )
-            payload.set(node.props.name, node.props.value);
+            payload.append(node.props.name, node.props.value);
         }
         await submit(payload);
         // Effects run after the native form reset in ReactDOM's mutation commit.
@@ -370,6 +381,67 @@ describe('Studio contributor explicit personal post audience', () => {
       body: { body: 'Scheduled private draft', audience: 'PRIVATE' },
     });
     expect(form.render().postBody).toBe('');
+  });
+
+  it('allows a media-only private draft and preserves selected files if the receipt omits any of them', async () => {
+    const form = fixture();
+    const image: OwnedMediaChoice = {
+      assetId: '00000000-0000-4000-8000-000000000010',
+      kind: 'IMAGE',
+      sourceCursor: null,
+    };
+    const video: OwnedMediaChoice = {
+      assetId: '00000000-0000-4000-8000-000000000011',
+      kind: 'VIDEO',
+      sourceCursor: 'older-cursor',
+    };
+    const firstPage = {
+      items: [{ media: { id: image.assetId, kind: image.kind, status: 'READY' } }],
+    };
+    const olderPage = {
+      items: [{ media: { id: video.assetId, kind: video.kind, status: 'READY' } }],
+    };
+    const receiptBase = {
+      id: POST_ID,
+      isOwn: true,
+      authorId: ACCOUNT_ID,
+      state: 'PUBLISHED',
+      audience: 'PRIVATE',
+    };
+    form.render().choose('PRIVATE');
+    form.render().pickMedia([image, video]);
+    expect(form.render().submitDisabled).toBe(false);
+    vi.mocked(api)
+      .mockResolvedValueOnce({ mediaPerPostMax: 10 })
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(olderPage)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce({ ...receiptBase, media: [{ id: image.assetId }] });
+    await form.render().submit();
+    expect(api).toHaveBeenNthCalledWith(5, '/api/v1/posts', {
+      method: 'POST',
+      body: { audience: 'PRIVATE', mediaAssetIds: [image.assetId, video.assetId] },
+    });
+    expect(form.render().selectedMedia).toEqual([image, video]);
+    expect(form.render().selectedAudience).toBe('PRIVATE');
+    expect(form.render().submitDisabled).toBe(true);
+    expect(form.render().error).toContain('could not confirm');
+    await form.render().submit();
+    expect(api).toHaveBeenCalledTimes(5);
+
+    form.render().acknowledgeReadback();
+    vi.mocked(api)
+      .mockResolvedValueOnce({ mediaPerPostMax: 10 })
+      .mockResolvedValueOnce(firstPage)
+      .mockResolvedValueOnce(olderPage)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce({
+        ...receiptBase,
+        media: [{ id: image.assetId }, { id: video.assetId }],
+      });
+    await form.render().submit();
+    expect(form.render().status).toBe('Posted.');
+    expect(form.render().selectedMedia).toEqual([]);
   });
 
   it('cancels the browser reset only while this specific composer is mounted', () => {

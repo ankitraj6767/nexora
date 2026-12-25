@@ -6,6 +6,15 @@ import { formString } from '@/lib/form';
 import type { Audience } from '@/lib/types';
 import { checkedPostReceipt, isUuid, ownAuthorId, type ExpectedPost } from './post-receipt';
 import { SCHEDULE_FORBIDDEN } from './schedule-copy';
+import {
+  MEDIA_PAGE_LIMIT,
+  mediaLimit,
+  parseOwnedMediaPage,
+  readRequestedMedia,
+  validLibraryCursor,
+  type OwnedMediaPage,
+  type RequestedMedia,
+} from './owned-media';
 
 /**
  * Composer and content-management actions.
@@ -37,6 +46,63 @@ export interface ComposerState {
 
 const POST_UNCONFIRMED =
   'We could not confirm this post with the requested settings. Check your recent and scheduled posts before trying again. Your draft is still here.';
+
+async function readOwnedPage(cursor: string | null): Promise<OwnedMediaPage | null> {
+  const query = new URLSearchParams({ limit: String(MEDIA_PAGE_LIMIT) });
+  if (cursor) query.set('cursor', cursor);
+  return parseOwnedMediaPage(
+    await api<unknown>(`/api/v1/media/mine?${query.toString()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      expectedStatus: 200,
+    }),
+    cursor,
+  );
+}
+
+export async function loadOwnedPostMedia(cursor: string | null = null): Promise<{
+  page?: OwnedMediaPage;
+  error?: string;
+}> {
+  if (!validLibraryCursor(cursor))
+    return { error: 'That library page is unavailable. Start from the newest uploads.' };
+  try {
+    const page = await readOwnedPage(cursor);
+    return page ? { page } : { error: 'We could not confirm this media library page.' };
+  } catch (error) {
+    return {
+      error: error instanceof ApiError ? error.readable : 'We could not reach your media library.',
+    };
+  }
+}
+
+async function verifyReadyMedia(requested: RequestedMedia[]): Promise<string | null> {
+  if (requested.length === 0) return null;
+  try {
+    const limit = mediaLimit(await api<unknown>('/api/v1/meta/config', { anonymous: true }));
+    if (limit === null) return 'We could not confirm the media limit. No post was attempted.';
+    if (requested.length > limit) return `Choose no more than ${limit} media files.`;
+
+    // Refetch only the owner-library pages from which the creator selected these files.
+    // The signed cursors are tied to this session. A moved, attached or non-ready asset must
+    // be deliberately reselected; don't let the backend omit it and publish an incomplete draft.
+    const pages = new Map<string | null, string[]>();
+    for (const item of requested) {
+      const ids = pages.get(item.sourceCursor) ?? [];
+      ids.push(item.assetId);
+      pages.set(item.sourceCursor, ids);
+    }
+    for (const [cursor, ids] of pages) {
+      const page = await readOwnedPage(cursor);
+      if (!page || !ids.every((id) => page.choices.some((choice) => choice.assetId === id))) {
+        return 'An attachment is no longer available to use. Remove it or refresh the media picker and select it again. No post was attempted.';
+      }
+    }
+    return null;
+  } catch {
+    return 'We could not verify your selected media. Your draft is still here; no post was attempted.';
+  }
+}
 
 export async function createPost(
   _previous: ComposerState,
@@ -92,15 +158,18 @@ export async function createPost(
     scheduledFor = when.toISOString();
   }
 
-  if (!body) {
-    // The API allows a media-only post, but the studio composer is text-only for now, so an empty
-    // body here is a user error rather than a valid post.
-    return { error: 'Write something to post.' };
+  const media = readRequestedMedia(formData);
+  if (!media) return { error: 'Choose valid, distinct files from your media library.' };
+  const mediaIds = media.map((choice) => choice.assetId);
+  if (!body && mediaIds.length === 0) {
+    return { error: 'Write something or choose media to post.' };
   }
+  const mediaError = await verifyReadyMedia(media);
+  if (mediaError) return { error: mediaError };
 
   let expected: ExpectedPost;
   if (identity === 'page') {
-    expected = { body, audience, authorPageId };
+    expected = { body, audience, authorPageId, mediaIds };
   } else {
     // Use the authenticated profile rather than a client-controlled account identifier to check
     // the create response. A failed identity read has not attempted a post.
@@ -110,7 +179,7 @@ export async function createPost(
         return {
           error: 'We could not confirm your publishing identity. Your draft is still here.',
         };
-      expected = { body, audience, authorId, ...(scheduledFor ? { scheduledFor } : {}) };
+      expected = { body, audience, authorId, mediaIds, ...(scheduledFor ? { scheduledFor } : {}) };
     } catch (error) {
       return {
         error:
@@ -130,8 +199,17 @@ export async function createPost(
           ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,
             // so the audience is not sent at all here. Sending the composer's selected audience would turn
             // "post as my page" into a validation error whenever the selector happened to be on Followers.
-            { body, authorPageId }
-          : { body, audience, ...(scheduledFor ? { scheduledFor } : {}) },
+            {
+              ...(body ? { body } : {}),
+              authorPageId,
+              ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
+            }
+          : {
+              ...(body ? { body } : {}),
+              audience,
+              ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
+              ...(scheduledFor ? { scheduledFor } : {}),
+            },
     });
   } catch (error) {
     if (
@@ -156,9 +234,9 @@ export async function createPost(
   const receipt = checkedPostReceipt(created, expected);
   if (!receipt) return { error: POST_UNCONFIRMED, unconfirmed: true };
 
-  // Only an exact receipt clears the draft or refreshes the content list.
-  revalidatePath('/content');
-  if (receipt.scheduledFor) revalidatePath('/content/scheduled');
+  // Deliver the exact acknowledgement before refreshing any server-rendered list. A Flight
+  // revalidation can interrupt receipt rendering after a committed write. The composer offers
+  // explicit refresh/view links, and both lists read fresh on the next navigation.
   return receipt;
 }
 

@@ -1,0 +1,170 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import ts from 'typescript';
+import { beforeEach, expect, it, vi } from 'vitest';
+import type { OwnedMediaChoice, OwnedMediaPage } from './owned-media';
+
+type Component = typeof import('./OwnedMediaPicker').OwnedMediaPicker;
+type Props = {
+  children?: ReactNode;
+  type?: string;
+  role?: string;
+  checked?: boolean;
+  disabled?: boolean;
+  onClick?: () => void;
+  onChange?: () => void;
+  'aria-label'?: string;
+};
+
+const loadPage =
+  vi.fn<(cursor: string | null) => Promise<{ page?: OwnedMediaPage; error?: string }>>();
+const image: OwnedMediaChoice = {
+  assetId: '00000000-0000-4000-8000-000000000010',
+  kind: 'IMAGE',
+  sourceCursor: null,
+  altText: 'Synthetic image',
+};
+const video: OwnedMediaChoice = {
+  assetId: '00000000-0000-4000-8000-000000000011',
+  kind: 'VIDEO',
+  sourceCursor: 'older-page',
+  altText: 'Synthetic video',
+};
+const gif: OwnedMediaChoice = {
+  assetId: '00000000-0000-4000-8000-000000000012',
+  kind: 'GIF',
+  sourceCursor: 'older-page',
+  altText: 'Synthetic GIF',
+};
+
+const source = ts.transpileModule(
+  readFileSync(new URL('./OwnedMediaPicker.tsx', import.meta.url), 'utf8'),
+  {
+    fileName: 'OwnedMediaPicker.tsx',
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  },
+).outputText;
+const load = compileFunction(source, ['exports', 'require']) as (
+  exports: { OwnedMediaPicker: Component },
+  dependency: (name: string) => unknown,
+) => void;
+
+function elements(node: ReactNode): ReactElement<Props>[] {
+  if (!isValidElement<Props>(node)) return [];
+  return [node, ...Children.toArray(node.props.children).flatMap(elements)];
+}
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function fixture(max = 2) {
+  let at = 0;
+  let selected: OwnedMediaChoice[] = [];
+  const hooks: unknown[] = [];
+  const dependencies: Record<string, unknown> = {
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
+    'next/link': 'a',
+    './actions': { loadOwnedPostMedia: loadPage },
+    react: {
+      useState: (initial: unknown) => {
+        const slot = at++;
+        if (!(slot in hooks)) hooks[slot] = initial;
+        return [
+          hooks[slot],
+          (value: unknown) => {
+            hooks[slot] =
+              typeof value === 'function'
+                ? (value as (prev: unknown) => unknown)(hooks[slot])
+                : value;
+          },
+        ];
+      },
+      useRef: (initial: unknown) => {
+        const slot = at++;
+        if (!(slot in hooks)) hooks[slot] = { current: initial };
+        return hooks[slot];
+      },
+    },
+  };
+  const compiled = {} as { OwnedMediaPicker: Component };
+  load(compiled, (name) => {
+    if (!(name in dependencies)) throw new Error(`Unexpected dependency: ${name}`);
+    return dependencies[name];
+  });
+
+  function render() {
+    at = 0;
+    const nodes = elements(
+      compiled.OwnedMediaPicker({
+        selected,
+        max,
+        onChange: (value) => {
+          selected = value;
+        },
+      }),
+    );
+    const checkboxes = nodes.filter(({ props }) => props.type === 'checkbox');
+    return {
+      selected,
+      checkboxes,
+      click: (label: string) => {
+        const action = nodes.find(
+          ({ type, props }) =>
+            type === 'button' && (props.children === label || props['aria-label']?.includes(label)),
+        )?.props.onClick;
+        if (!action) throw new Error(`No button ${label}`);
+        action();
+      },
+      choose: (index: number) => checkboxes[index]?.props.onChange?.(),
+      error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
+    };
+  }
+  return { render };
+}
+
+beforeEach(() => vi.resetAllMocks());
+
+it('loads only read-only owner pages, selects ordered files across pages, enforces the cap and never deletes on remove', async () => {
+  const picker = fixture();
+  loadPage.mockResolvedValueOnce({ page: { choices: [image], nextCursor: 'older-page' } });
+  picker.render().click('Choose media from library');
+  await settle();
+  expect(loadPage).toHaveBeenCalledExactlyOnceWith(null);
+  picker.render().choose(0);
+  expect(picker.render().selected).toEqual([image]);
+
+  loadPage.mockResolvedValueOnce({ page: { choices: [video, gif], nextCursor: null } });
+  picker.render().click('Load older uploads');
+  await settle();
+  expect(loadPage).toHaveBeenNthCalledWith(2, 'older-page');
+  picker.render().choose(1);
+  expect(picker.render().selected).toEqual([image, video]);
+  expect(picker.render().checkboxes[2]?.props.disabled).toBe(true);
+  // Simulate an event bypassing the disabled checkbox; the selection cap is enforced by the handler too.
+  picker.render().choose(2);
+  expect(picker.render().selected).toEqual([image, video]);
+
+  picker.render().click('Remove Image');
+  expect(picker.render().selected).toEqual([video]);
+  picker.render().choose(2);
+  expect(picker.render().selected).toEqual([video, gif]);
+  expect(loadPage).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the chosen asset when refreshing a media page fails', async () => {
+  const picker = fixture();
+  loadPage.mockResolvedValueOnce({ page: { choices: [image], nextCursor: null } });
+  picker.render().click('Choose media from library');
+  await settle();
+  picker.render().choose(0);
+
+  loadPage.mockRejectedValueOnce(new Error('Synthetic failed read'));
+  picker.render().click('Refresh media choices');
+  await settle();
+  expect(picker.render().error).toContain('Your selections are still here');
+  expect(picker.render().selected).toEqual([image]);
+});

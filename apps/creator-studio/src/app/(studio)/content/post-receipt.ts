@@ -22,6 +22,7 @@ export type ExpectedPost = {
   body: string;
   audience: Audience;
   scheduledFor?: string;
+  mediaIds?: readonly string[];
 } & ({ authorId: string; authorPageId?: never } | { authorPageId: string; authorId?: never });
 
 /**
@@ -38,9 +39,23 @@ export function checkedPostReceipt(
     !isUuid(post.id) ||
     post.isOwn !== true ||
     post.audience !== expected.audience ||
-    // PostService.normaliseBody collapses long runs of newlines after trimming.
-    post.body !== expected.body.replace(/\n{3,}/g, '\n\n') ||
+    // PostService normalises body text; an omitted media-only caption may be absent/null/empty.
+    (expected.body
+      ? post.body !== expected.body.replace(/\n{3,}/g, '\n\n')
+      : post.body != null && post.body !== '') ||
     post.communityId != null
+  ) {
+    return null;
+  }
+
+  // The backend can omit an unavailable asset. Never clear the draft or claim a complete
+  // publication unless every selected asset appears in the returned order, and none were added.
+  const selected = expected.mediaIds ?? [];
+  const actual = post.media ?? [];
+  if (
+    !Array.isArray(actual) ||
+    actual.length !== selected.length ||
+    actual.some((media, index) => record(media)?.id !== selected[index])
   ) {
     return null;
   }

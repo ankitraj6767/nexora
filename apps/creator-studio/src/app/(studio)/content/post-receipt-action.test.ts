@@ -83,7 +83,7 @@ describe('explicit creator identity, audience and publication intent', () => {
       method: 'POST',
       body: { body: receipt.body, audience: 'PRIVATE' },
     });
-    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/content');
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it('keeps legitimate page publication public using the exact selected page, not a personal identity', async () => {
@@ -118,8 +118,7 @@ describe('explicit creator identity, audience and publication intent', () => {
       method: 'POST',
       body: { body: receipt.body, audience: 'PRIVATE', scheduledFor: WHEN },
     });
-    expect(revalidatePath).toHaveBeenNthCalledWith(1, '/content');
-    expect(revalidatePath).toHaveBeenNthCalledWith(2, '/content/scheduled');
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
 

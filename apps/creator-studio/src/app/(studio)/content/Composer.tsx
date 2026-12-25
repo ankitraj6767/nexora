@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useActionState, useCallback, useEffect, useState } from 'react';
 import { createPost, type ComposerState } from './actions';
+import { OwnedMediaPicker } from './OwnedMediaPicker';
+import type { OwnedMediaChoice } from './owned-media';
 import {
   SCHEDULE_MAX_LEAD_DAYS,
   SCHEDULE_MIN_LEAD_MINUTES,
@@ -52,10 +54,12 @@ export function Composer({
   maxChars,
   pages = [],
   canSchedule = false,
+  maxMedia = 0,
 }: {
   maxChars: number;
   pages?: PublishablePage[];
   canSchedule?: boolean;
+  maxMedia?: number;
 }) {
   const [state, action, pending] = useActionState<ComposerState, FormData>(createPost, {});
   const [body, setBody] = useState('');
@@ -64,6 +68,8 @@ export function Composer({
   const [scheduling, setScheduling] = useState(false);
   const [when, setWhen] = useState('');
   const [readbackChecked, setReadbackChecked] = useState(false);
+  const [selectedMedia, setSelectedMedia] = useState<OwnedMediaChoice[]>([]);
+  const [pickerEpoch, setPickerEpoch] = useState('draft');
   // React calls native form.reset() after a function action, even when the returned state reports
   // a refusal. Cancel that form's automatic reset: otherwise the remaining draft can silently
   // revert from a private audience to the first option. Only a created post clears draft fields.
@@ -91,6 +97,8 @@ export function Composer({
   useEffect(() => {
     if (state.createdId) {
       setBody('');
+      setSelectedMedia([]);
+      setPickerEpoch(state.createdId);
       setAudience('PUBLIC');
       setWhen('');
       setScheduling(false);
@@ -100,6 +108,7 @@ export function Composer({
     }
   }, [state.createdId]);
 
+  const mediaMax = Number.isSafeInteger(maxMedia) && maxMedia > 0 ? maxMedia : 0;
   const remaining = maxChars - [...body].length;
   const over = remaining < 0;
 
@@ -154,6 +163,16 @@ export function Composer({
           </label>
         </div>
       ) : null}
+      {selectedMedia.map((choice) => (
+        <div key={choice.assetId}>
+          <input type="hidden" name="mediaAssetIds" value={choice.assetId} />
+          <input
+            type="hidden"
+            name={`mediaCursor:${choice.assetId}`}
+            value={choice.sourceCursor ?? ''}
+          />
+        </div>
+      ))}
       {state.createdId ? (
         <p role="status" className="rounded-md bg-success-subtle px-12 py-8 text-sm text-success">
           {state.scheduledFor ? (
@@ -169,6 +188,25 @@ export function Composer({
         </p>
       ) : null}
 
+      {state.createdId ? (
+        <div className="flex flex-wrap gap-8">
+          {!state.scheduledFor ? (
+            <Link
+              href={`/content/${encodeURIComponent(state.createdId)}`}
+              className="nx-btn-secondary"
+            >
+              View post
+            </Link>
+          ) : null}
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            Refresh content list
+          </button>
+        </div>
+      ) : null}
       <div>
         <label htmlFor="body" className="nx-label">
           Write a post
@@ -190,6 +228,16 @@ export function Composer({
           {remaining} characters left
         </div>
       </div>
+
+      {mediaMax > 0 || selectedMedia.length > 0 ? (
+        <OwnedMediaPicker
+          key={pickerEpoch}
+          selected={selectedMedia}
+          max={mediaMax}
+          onChange={setSelectedMedia}
+          disabled={pending}
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-12">
         {pages.length > 0 ? (
@@ -270,7 +318,8 @@ export function Composer({
             pending ||
             scheduleUnavailable ||
             over ||
-            body.trim().length === 0 ||
+            (body.trim().length === 0 && selectedMedia.length === 0) ||
+            selectedMedia.length > mediaMax ||
             (schedule && !scheduleInstant) ||
             (Boolean(state.unconfirmed) && !readbackChecked)
           }
