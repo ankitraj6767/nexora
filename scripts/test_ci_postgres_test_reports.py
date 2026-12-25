@@ -4,15 +4,16 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from ci_postgres_test_reports import EvidenceError, discover, verify
+from ci_postgres_test_reports import EvidenceError, declared_aliases, discover, verify
 
 CLASS = "com.nexora.FixtureDbTest"
 OTHER = "com.nexora.AddedDbTest"
+NESTED = CLASS + "$Nested"
 
 
-def report(name, tests=1, skipped=0, failures=0, errors=0, body=None):
+def report(name, tests=1, skipped=0, failures=0, errors=0, body=None, classname=None):
     cases = body if body is not None else "".join(
-        f'<testcase classname="{name}" name="case{i}"/>' for i in range(tests))
+        f'<testcase classname="{classname or name}" name="case{i}"/>' for i in range(tests))
     return (f'<testsuite name="{name}" tests="{tests}" skipped="{skipped}" '
             f'failures="{failures}" errors="{errors}">{cases}</testsuite>')
 
@@ -24,19 +25,23 @@ class PostgresEvidenceTests(unittest.TestCase):
         self.directory = Path(temp.name)
 
     def source(self, name, tests=1, annotation="ThrowawayPostgres.URL_ENV"):
-        (self.directory / (name.split(".")[-1] + ".java")).write_text(
+        simple = name.split(".")[-1]
+        (self.directory / (simple + ".java")).write_text(
             'package com.nexora;\n'
             f'@EnabledIfEnvironmentVariable(named = {annotation}, matches = ".+")\n'
-            + "\n".join(f"    @Test void check{i}() {{}}" for i in range(tests)),
+            f'class {simple} {{\n'
+            + "\n".join(f"    @Test void check{i}() {{}}" for i in range(tests)) + "\n}",
             encoding="utf-8")
 
-    def xml(self, filename, content):
-        (self.directory / f"TEST-{filename}.xml").write_text(content, encoding="utf-8")
+    def xml(self, classname, content):
+        (self.directory / f"TEST-{classname}.xml").write_text(content, encoding="utf-8")
 
     def test_discovery_includes_new_classes_and_nested_source_cases(self):
         self.source(CLASS, 2)
         self.source(OTHER, annotation='"NEXORA_TEST_PG_URL"')
-        self.assertEqual(discover(self.directory, {CLASS: 2}), {CLASS: 2, OTHER: 1})
+        labels = {}
+        self.assertEqual(discover(self.directory, {CLASS: 2}, labels), {CLASS: 2, OTHER: 1})
+        self.assertEqual(labels, {CLASS: {CLASS: CLASS}, OTHER: {OTHER: OTHER}})
 
     def test_missing_or_removed_required_source_fails(self):
         self.source(CLASS, 1)
@@ -45,30 +50,32 @@ class PostgresEvidenceTests(unittest.TestCase):
                 discover(self.directory, expected)
 
     def test_nested_reports_count_without_requiring_nonexistent_outer_report(self):
-        self.xml("nested1", report(CLASS + "$First", 1))
-        self.xml("nested2", report(CLASS + "$Second", 2))
-        self.assertEqual(verify(self.directory, {CLASS: 3}), 3)
+        first, second = CLASS + "$First", CLASS + "$Second"
+        aliases = {CLASS: {CLASS: CLASS, first: first, second: second}}
+        self.xml(first, report(first, 1))
+        self.xml(second, report(second, 2))
+        self.assertEqual(verify(self.directory, {CLASS: 3}, aliases), 3)
 
     def test_missing_class_zero_or_short_count_fails(self):
-        self.xml("one", report(CLASS, 1))
+        self.xml(CLASS, report(CLASS, 1))
         for selected in ({CLASS: 2}, {CLASS: 1, OTHER: 1}):
             with self.subTest(selected=selected), self.assertRaises(EvidenceError):
                 verify(self.directory, selected)
-        self.xml("one", report(CLASS, 0))
+        self.xml(CLASS, report(CLASS, 0))
         with self.assertRaises(EvidenceError):
             verify(self.directory, {CLASS: 1})
 
     def test_declared_skips_failures_or_missing_cases_fail(self):
         for body in (report(CLASS, skipped=1), report(CLASS, failures=1),
                      report(CLASS, errors=1), report(CLASS, tests=2, body=""),
-                     report(CLASS, body=f'<testcase classname="{CLASS}"><skipped/></testcase>')):
+                     report(CLASS, body=f'<testcase classname="{CLASS}" name="case0"><skipped/></testcase>')):
             with self.subTest(body=body):
-                self.xml("report", body)
+                self.xml(CLASS, body)
                 with self.assertRaises(EvidenceError):
                     verify(self.directory, {CLASS: 1})
 
     def test_duplicate_or_unselected_reports_fail(self):
-        self.xml("valid", report(CLASS))
+        self.xml(CLASS, report(CLASS))
         for name in (CLASS, OTHER):
             with self.subTest(name=name):
                 self.xml("extra", report(name))
@@ -83,18 +90,83 @@ class PostgresEvidenceTests(unittest.TestCase):
             (f'<testcase classname="{CLASS}" name=" "/>', 1),
         ):
             with self.subTest(content=content):
-                self.xml("one", report(CLASS, tests=count, body=content))
+                self.xml(CLASS, report(CLASS, tests=count, body=content))
                 with self.assertRaises(EvidenceError):
                     verify(self.directory, {CLASS: count})
-        self.xml("one", report(CLASS, body=duplicate))
-        self.xml("two", report(CLASS + "$Nested", body=duplicate))
+        nested_case = f'<testcase classname="{NESTED}" name="same"/>'
+        self.xml(CLASS, report(CLASS, body=nested_case))
+        self.xml(NESTED, report(NESTED, body=nested_case))
         with self.assertRaises(EvidenceError):
-            verify(self.directory, {CLASS: 2})
+            verify(self.directory, {CLASS: 2}, {CLASS: {CLASS: CLASS, NESTED: NESTED}})
 
     def test_case_cannot_be_attributed_to_wrong_class(self):
-        self.xml("wrong-case", report(CLASS, body=f'<testcase classname="{OTHER}" name="case0"/>'))
+        self.xml(CLASS, report(CLASS, body=f'<testcase classname="{OTHER}" name="case0"/>'))
         with self.assertRaises(EvidenceError):
             verify(self.directory, {CLASS: 1, OTHER: 1})
+
+    def test_exact_source_display_names_map_to_declared_classes_only(self):
+        text = """package com.nexora;
+@DisplayName("outer phrased")
+class FixtureDbTest {
+    @DisplayName("method phrased")
+    @Test void root() {}
+    @Nested
+    @DisplayName("nested phrased")
+    class Nested {
+        @Test void child() {}
+    }
+    @DisplayName("unrelated helper")
+    class Helper {}
+}
+"""
+        aliases = declared_aliases(text, CLASS)
+        self.assertEqual(aliases, {CLASS: CLASS, "outer phrased": CLASS,
+                                  NESTED: NESTED, CLASS + ".Nested": NESTED,
+                                  "nested phrased": NESTED})
+        body = ('<testcase classname="outer phrased" name="root"/>'
+                '<testcase classname="nested phrased" name="child"/>')
+        self.xml(CLASS, report(CLASS, 2, body=body))
+        self.assertEqual(verify(self.directory, {CLASS: 2}, {CLASS: aliases}), 2)
+        for label in ("method phrased", "unrelated helper", "unknown", CLASS + "$Unknown"):
+            self.xml(CLASS, report(CLASS, classname=label))
+            with self.subTest(label=label), self.assertRaises(EvidenceError):
+                verify(self.directory, {CLASS: 1}, {CLASS: aliases})
+
+    def test_displayed_nested_suite_must_match_exact_filename(self):
+        aliases = {CLASS: CLASS, NESTED: NESTED, CLASS + ".Nested": NESTED,
+                   "nested phrased": NESTED}
+        self.xml(NESTED, report("nested phrased", classname="nested phrased"))
+        self.assertEqual(verify(self.directory, {CLASS: 1}, {CLASS: aliases}), 1)
+        self.xml(NESTED, report(CLASS, classname="nested phrased"))
+        with self.assertRaises(EvidenceError):
+            verify(self.directory, {CLASS: 1}, {CLASS: aliases})
+
+    def test_binary_and_dotted_suite_files_cannot_repeat_one_nested_class(self):
+        dotted = CLASS + ".Nested"
+        aliases = {CLASS: CLASS, NESTED: NESTED, dotted: NESTED}
+        self.xml(NESTED, report(NESTED))
+        self.xml(dotted, report(dotted, body=f'<testcase classname="{dotted}" name="otherCase"/>'))
+        with self.assertRaises(EvidenceError):
+            verify(self.directory, {CLASS: 2}, {CLASS: aliases})
+
+    def test_alias_and_binary_classname_cannot_duplicate_one_test(self):
+        aliases = {CLASS: CLASS, "outer phrased": CLASS}
+        body = (f'<testcase classname="{CLASS}" name="same"/>'
+                '<testcase classname="outer phrased" name="same"/>')
+        self.xml(CLASS, report(CLASS, 2, body=body))
+        with self.assertRaises(EvidenceError):
+            verify(self.directory, {CLASS: 2}, {CLASS: aliases})
+
+    def test_ambiguous_class_display_names_fail(self):
+        text = """@DisplayName("same")
+class FixtureDbTest {
+    @Nested
+    @DisplayName("same")
+    class Nested {}
+}
+"""
+        with self.assertRaises(EvidenceError):
+            declared_aliases(text, CLASS)
 
 
 if __name__ == "__main__":

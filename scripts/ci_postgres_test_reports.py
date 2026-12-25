@@ -2,6 +2,7 @@
 """Select the opt-in disposable-PostgreSQL tests and reject missing or skipped Surefire evidence."""
 
 import argparse
+import json
 from pathlib import Path
 import re
 import sys
@@ -42,6 +43,20 @@ CONDITIONAL = re.compile(
 PACKAGE = re.compile(r'^package\s+([a-zA-Z_][\w.]*)\s*;', re.MULTILINE)
 TEST_METHOD = re.compile(r'^\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b',
                          re.MULTILINE)
+# JUnit 6 retains the Java name for the XML suite but may phrase each
+# testcase classname via @DisplayName. Accept only annotations on exact test
+# class declarations, never arbitrary display text or method-level labels.
+CLASS = re.compile(
+    r'^(?P<annotations>(?:[ \t]*@[A-Za-z_][\w.]*[ \t]*(?:\([^\n]*\))?[ \t]*\n)*)'
+    r'(?P<indent>[ \t]*)(?:(?:public|protected|private|static|final|abstract)\s+)*'
+    r'class\s+(?P<simple>[A-Za-z_]\w*)\b',
+    re.MULTILINE,
+)
+DISPLAY = re.compile(
+    r'^[ \t]*@(?:org\.junit\.jupiter\.api\.)?DisplayName\(\s*("(?:\\.|[^"\\])*")\s*\)[ \t]*$',
+    re.MULTILINE,
+)
+NESTED = re.compile(r'^[ \t]*@(?:org\.junit\.jupiter\.api\.)?Nested[ \t]*$', re.MULTILINE)
 MAX_XML_BYTES = 20 * 1024 * 1024
 
 
@@ -54,7 +69,51 @@ def require(condition, message):
         raise EvidenceError(message)
 
 
-def discover(source, required=REQUIRED):
+def declared_aliases(text, outer):
+    aliases = {}
+    found_outer = False
+    nested_indent = None
+
+    def add(label, canonical):
+        require(bool(label.strip()) and aliases.get(label, canonical) == canonical,
+                "ambiguous PostgreSQL test class display name")
+        aliases[label] = canonical
+
+    for match in CLASS.finditer(text):
+        annotations = match["annotations"]
+        simple = match["simple"]
+        indent = len(match["indent"].expandtabs(4))
+        if simple == outer.rsplit(".", 1)[-1]:
+            require(not found_outer and not NESTED.search(annotations),
+                    "ambiguous outer PostgreSQL test class")
+            found_outer = True
+            outer_indent = indent
+            canonical = outer
+        elif NESTED.search(annotations):
+            # Current opt-in suites use only direct @Nested classes. Reject an
+            # ambiguous deeper hierarchy rather than inventing its binary name.
+            require(found_outer and indent > outer_indent,
+                    "unexpected nested PostgreSQL test class")
+            if nested_indent is None:
+                nested_indent = indent
+            require(indent == nested_indent, "unsupported nested PostgreSQL test hierarchy")
+            canonical = outer + "$" + simple
+        else:
+            continue
+        add(canonical, canonical)
+        if canonical != outer:
+            add(canonical.replace("$", "."), canonical)
+        displays = DISPLAY.findall(annotations)
+        require(len(displays) <= 1, "ambiguous PostgreSQL test class display name")
+        if displays:
+            add(json.loads(displays[0]), canonical)
+        elif "@DisplayName" in annotations or "org.junit.jupiter.api.DisplayName" in annotations:
+            raise EvidenceError("unsupported PostgreSQL test class display name")
+    require(found_outer, "missing outer PostgreSQL test class declaration")
+    return aliases
+
+
+def discover(source, required=REQUIRED, class_labels=None):
     selected = {}
     for path in source.rglob("*.java"):
         text = path.read_text(encoding="utf-8")
@@ -66,6 +125,8 @@ def discover(source, required=REQUIRED):
         count = len(TEST_METHOD.findall(text))
         require(count > 0 and name not in selected, "duplicate or empty opt-in PostgreSQL test")
         selected[name] = count
+        if class_labels is not None:
+            class_labels[name] = declared_aliases(text, name)
     require(bool(selected), "no opt-in PostgreSQL classes found")
     require(required.keys() <= selected.keys(), "required PostgreSQL test class is absent")
     for name, minimum in required.items():
@@ -73,12 +134,15 @@ def discover(source, required=REQUIRED):
     return selected
 
 
-def owner(suite_name, selected):
-    # Surefire uses binary nested names ($); accept dotted nested names as well.
-    matches = [name for name in selected
-               if suite_name == name or suite_name.startswith(name + "$")
-               or suite_name.startswith(name + ".")]
-    require(len(matches) == 1, "unexpected PostgreSQL test suite or case")
+def report_owner(file_label, labels):
+    # A display name is not a filename identity. The outer/nested binary
+    # class name (or its exact dotted equivalent) must match the actual XML file.
+    matches = []
+    for outer, aliases in labels.items():
+        canonical = aliases.get(file_label)
+        if canonical is not None and file_label in (canonical, canonical.replace("$", ".")):
+            matches.append((outer, canonical))
+    require(len(matches) == 1, "unexpected PostgreSQL test report filename")
     return matches[0]
 
 
@@ -89,7 +153,9 @@ def count_attribute(suite, name):
     return int(value)
 
 
-def verify(reports, selected):
+def verify(reports, selected, class_labels=None):
+    labels = class_labels if class_labels is not None else {name: {name: name} for name in selected}
+    require(labels.keys() == selected.keys(), "missing PostgreSQL test class identity")
     actual = dict.fromkeys(selected, 0)
     seen = set()
     case_ids = set()
@@ -98,10 +164,11 @@ def verify(reports, selected):
                 "missing, unsafe or oversized Surefire report")
         suite = ET.parse(path).getroot()
         name = suite.get("name", "")
-        require(suite.tag == "testsuite" and name and name not in seen,
+        selected_class, suite_class = report_owner(path.name[len("TEST-"):-len(".xml")], labels)
+        aliases = labels[selected_class]
+        require(suite.tag == "testsuite" and aliases.get(name) == suite_class and suite_class not in seen,
                 "duplicate or invalid Surefire suite")
-        seen.add(name)
-        selected_class = owner(name, selected)
+        seen.add(suite_class)
         count = count_attribute(suite, "tests")
         require(all(count_attribute(suite, kind) == 0 for kind in ("skipped", "failures", "errors")),
                 "PostgreSQL test was skipped or failed")
@@ -109,13 +176,14 @@ def verify(reports, selected):
         require(len(cases) == count, "Surefire report does not account for every test case")
         for case in cases:
             classname, case_name = case.get("classname", ""), case.get("name", "")
-            identity = (classname, case_name)
+            case_class = aliases.get(classname)
+            require(case_class is not None and (suite_class == selected_class or case_class == suite_class)
+                    and all(case.find(kind) is None for kind in ("skipped", "failure", "error")),
+                    "unexpected or nonpassing PostgreSQL testcase")
+            identity = (case_class, case_name)
             require(bool(case_name.strip()) and identity not in case_ids,
                     "duplicate or unnamed PostgreSQL testcase")
             case_ids.add(identity)
-            require(owner(classname, selected) == selected_class
-                    and all(case.find(kind) is None for kind in ("skipped", "failure", "error")),
-                    "unexpected or nonpassing PostgreSQL testcase")
         actual[selected_class] += count
     require(all(actual[name] >= minimum for name, minimum in selected.items()),
             "required PostgreSQL cases did not all run")
@@ -128,11 +196,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     backend = Path(__file__).resolve().parents[1] / "backend" / "api"
     try:
-        selected = discover(backend / "src" / "test" / "java")
+        labels = {}
+        selected = discover(backend / "src" / "test" / "java", class_labels=labels)
         if args.action == "select":
             print(",".join(sorted(selected)))
         else:
-            cases = verify(backend / "target" / "surefire-reports", selected)
+            cases = verify(backend / "target" / "surefire-reports", selected, labels)
             print(f"Disposable PostgreSQL: {len(selected)} classes, {cases} passing cases, no skips.")
     except EvidenceError as error:
         print(f"PostgreSQL evidence blocked: {error}", file=sys.stderr)
