@@ -1,74 +1,119 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
-import type { RuntimeSetting } from '@/lib/types';
+import type { ProfileView, RuntimeSetting } from '@/lib/types';
+import { isUuid } from '@/lib/validate';
+import { currentSetting, exactPreflight, exactWrite, settingView } from './config-receipt';
 
-/** Catalogue keys: lower-case, dotted, hyphenated (`limits.post-body-max-chars`). At most 120 characters. */
-const CONFIG_KEY = /^[a-z0-9][a-z0-9.-]{0,119}$/;
+export type ConfigActionResult = ActionResult & { setting?: RuntimeSetting; check?: true };
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+function unconfirmed(written: boolean): ConfigActionResult {
+  return {
+    check: true,
+    error: written
+      ? 'The change could not be confirmed. Read the current setting before making another change.'
+      : 'The exact setting or actor could not be confirmed. No change was attempted. Read the current setting.',
+  };
+}
+function refusal(error: unknown, permission: string, written: boolean): ConfigActionResult {
+  if (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![404, 408, 409].includes(error.status)
+  )
+    return describeFailure(error, permission);
+  if (error instanceof ApiError && error.status === 409) {
+    return { ...unconfirmed(written), code: 'CONFLICT' };
+  }
+  return unconfirmed(written);
+}
+/** Read-only recovery. A read is not evidence that an earlier ambiguous write succeeded. */
+export async function reloadSetting(displayed: RuntimeSetting): Promise<ConfigActionResult> {
+  const before = settingView(displayed);
+  if (!before) return { error: 'That is not a valid setting.' };
+  try {
+    const setting = currentSetting(
+      await api<unknown>(`/api/v1/admin/config/${encodeURIComponent(before.key)}`, READ),
+      before,
+    );
+    return setting
+      ? { setting }
+      : { check: true, error: 'The current setting could not be confirmed. Try the read again.' };
+  } catch (error) {
+    return refusal(error, 'config:read', false);
+  }
+}
 
-/**
- * Sets or clears one runtime override.
- *
- * <h2>What the server enforces</h2>
- * `PUT /admin/config` needs `config:write` (plus `config:ratelimit:write` for `ratelimit.*` keys), a fresh
- * second factor, and `X-Nexora-Justification`. A value outside the setting's hard bounds is
- * `400 VALIDATION_FAILED` with field `value` and code `OUT_OF_BOUNDS`, whose message states the bounds; a
- * stale `expectedVersion` is `409`. Both come back through `describeFailure` — the bounds message keyed to
- * `value` so the editor shows it under the input.
- *
- * <h2>Always conditional</h2>
- * The console always sends the `version` it rendered as `expectedVersion`. Two operators editing the same
- * limit during an incident is exactly when an unconditional write silently undoes somebody's fix.
- *
- * @param value the new value in the setting's format, or null to revert to the default
- */
+/** Exact conditional write. The backend enforces bounds, expectedVersion, justification, permissions and MFA. */
 export async function writeSetting(
-  key: string,
+  displayed: RuntimeSetting,
   value: string | null,
-  expectedVersion: number,
   justification: string,
-): Promise<ActionResult & { setting?: RuntimeSetting }> {
-  if (!CONFIG_KEY.test(key)) {
-    return { error: 'That is not a configuration key.' };
-  }
-  if (!Number.isInteger(expectedVersion) || expectedVersion < 0) {
-    return { error: 'Reload the page and try again.' };
-  }
-  if (value !== null && (value.trim() === '' || value.trim().length > 64)) {
+): Promise<ConfigActionResult> {
+  const before = settingView(displayed);
+  if (!before)
+    return { error: 'That is not a valid configuration setting. Reload before changing it.' };
+  if (
+    value !== null &&
+    (typeof value !== 'string' || value.trim() === '' || value.trim().length > 64)
+  ) {
     return {
       error: 'Enter a value, or revert to the default.',
       fieldErrors: { value: 'Enter a value of at most 64 characters.' },
     };
   }
+  if (typeof justification !== 'string') return { error: 'Write an audit justification.' };
   const trimmed = justification.trim();
   if (trimmed.length < JUSTIFICATION_MIN || trimmed.length > REASON_MAX) {
     return {
       error: `Write ${JUSTIFICATION_MIN} to ${REASON_MAX} characters saying why. It is recorded with the change.`,
     };
   }
-  let setting: RuntimeSetting;
+  const permission = before.rateLimit ? 'config:write and config:ratelimit:write' : 'config:write';
+  const requested = value === null ? null : value.trim();
+  let actor: string;
   try {
-    setting = await api<RuntimeSetting>('/api/v1/admin/config', {
-      method: 'PUT',
-      body: { key, value: value === null ? null : value.trim(), expectedVersion },
-      justification: trimmed,
-    });
+    const me = await api<ProfileView>('/api/v1/users/me', READ);
+    if (!isUuid(me?.userId)) return unconfirmed(false);
+    actor = me.userId;
+    if (
+      !exactPreflight(
+        await api<unknown>(`/api/v1/admin/config/${encodeURIComponent(before.key)}`, READ),
+        before,
+      )
+    )
+      return { ...unconfirmed(false), code: 'CONFLICT' };
   } catch (error) {
-    return describeFailure(
-      error,
-      key.startsWith('ratelimit.') ? 'config:write and config:ratelimit:write' : 'config:write',
-    );
+    return refusal(error, permission, false);
   }
-  revalidatePath('/config');
-  revalidatePath(`/config/${encodeURIComponent(key)}`);
-  return {
-    setting,
-    success:
-      setting.override === undefined
-        ? `${key} is back to its default (${setting.effectiveValue}).`
-        : `${key} is now ${setting.effectiveValue}. Clients read it from /meta/config.`,
-  };
+  try {
+    const result = exactWrite(
+      await api<unknown>('/api/v1/admin/config', {
+        method: 'PUT',
+        expectedStatus: 200,
+        body: { key: before.key, value: requested, expectedVersion: before.version },
+        justification: trimmed,
+      }),
+      before,
+      requested,
+      actor,
+    );
+    if (result) {
+      const { setting, changed } = result;
+      return {
+        setting,
+        success: !changed
+          ? `${setting.key} already has that value. No configuration change was recorded.`
+          : setting.override == null
+            ? `${setting.key} is back to its default (${setting.effectiveValue}).`
+            : `${setting.key} is now ${setting.effectiveValue}. Clients read it from /meta/config.`,
+      };
+    }
+  } catch (error) {
+    return refusal(error, permission, true);
+  }
+  return unconfirmed(true);
 }

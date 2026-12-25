@@ -1,13 +1,12 @@
 'use client';
 
-import { useId, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useId, useRef, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { RuntimeSetting } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../Confirm';
 import { useStepUp } from '../StepUp';
-import { writeSetting } from './actions';
+import { writeSetting, reloadSetting, type ConfigActionResult } from './actions';
 
 /**
  * Edits one runtime setting, or reverts it to its default.
@@ -25,27 +24,81 @@ import { writeSetting } from './actions';
  */
 export function ConfigEditor({ setting }: { setting: RuntimeSetting }) {
   const id = useId();
-  const router = useRouter();
   const { guard, prompt } = useStepUp();
   const [current, setCurrent] = useState(setting);
   const [value, setValue] = useState(setting.override ?? setting.effectiveValue);
   const [revert, setRevert] = useState(false);
   const [note, setNote] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState('');
+  const inFlight = useRef(false);
+  const blockedRef = useRef(false);
+  const requiresNewVersion = useRef(false);
+
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const response = await reloadSetting(current);
+      const confirmed = response.setting;
+      if (!confirmed || (requiresNewVersion.current && confirmed.version <= current.version)) {
+        setResult({
+          error:
+            response.error ??
+            'The server has not yet returned the newer version. Read the current setting again.',
+        });
+        return;
+      }
+      setCurrent(confirmed);
+      if (revert && confirmed.override == null) {
+        // A revert is already the current state. Do not reinterpret the previous, ignored value as
+        // a new override. The explanation is still retained and no write follows this read.
+        setRevert(false);
+        setValue(confirmed.effectiveValue);
+      }
+      blockedRef.current = false;
+      requiresNewVersion.current = false;
+      setBlocked(false);
+      setResult(null);
+      setReview(
+        'Current setting read. The earlier write is not confirmed. Review the retained draft before deciding.',
+      );
+    } catch {
+      setResult({ error: 'The current setting could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   const isInteger = current.type === 'INTEGER';
   const noteReady = note.trim().length >= JUSTIFICATION_MIN;
   const next = revert ? current.defaultValue : value.trim();
-  const changed = revert ? current.override !== undefined : value.trim() !== current.effectiveValue;
+  const changed = revert ? current.override != null : value.trim() !== current.effectiveValue;
   const valueError = result?.fieldErrors?.value;
-  const conflict = result?.code === 'CONFLICT';
 
   return (
     <div className="space-y-12">
       <Feedback result={result} />
-      {conflict ? (
-        <button type="button" className="nx-btn-secondary" onClick={() => router.refresh()}>
+      <p className="text-xs text-text-muted">
+        Current value: <code>{current.effectiveValue}</code> · version {current.version}
+      </p>
+      {review ? (
+        <p role="status" className="text-xs text-text-muted">
+          {review}
+        </p>
+      ) : null}
+      {blocked ? (
+        <button type="button" className="nx-btn-secondary" disabled={busy} onClick={readCurrent}>
           Reload the current value
+        </button>
+      ) : null}
+      {result?.success ? (
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          Refresh setting and history
         </button>
       ) : null}
 
@@ -64,7 +117,7 @@ export function ConfigEditor({ setting }: { setting: RuntimeSetting }) {
             max={isInteger ? current.max : undefined}
             maxLength={64}
             value={revert ? current.defaultValue : value}
-            disabled={revert}
+            disabled={revert || busy}
             onChange={(event) => setValue(event.target.value)}
             aria-invalid={Boolean(valueError)}
             aria-describedby={`${id}-bounds${valueError ? ` ${id}-value-error` : ''}`}
@@ -75,7 +128,7 @@ export function ConfigEditor({ setting }: { setting: RuntimeSetting }) {
             type="checkbox"
             className="nx-focusable"
             checked={revert}
-            disabled={current.override === undefined}
+            disabled={current.override == null || busy}
             onChange={(event) => setRevert(event.target.checked)}
           />
           Revert to the default ({current.defaultValue})
@@ -100,6 +153,7 @@ export function ConfigEditor({ setting }: { setting: RuntimeSetting }) {
           rows={2}
           maxLength={REASON_MAX}
           value={note}
+          disabled={busy}
           onChange={(event) => setNote(event.target.value)}
           aria-describedby={`${id}-note-hint`}
         />
@@ -115,29 +169,41 @@ export function ConfigEditor({ setting }: { setting: RuntimeSetting }) {
         title={`Change ${current.key}?`}
         confirmLabel="Apply"
         pendingLabel="Applying…"
-        disabled={!changed || !noteReady || (!revert && value.trim() === '')}
+        disabled={blocked || busy || !changed || !noteReady || (!revert && value.trim() === '')}
         onConfirm={async () => {
+          if (inFlight.current || blockedRef.current) return;
+          inFlight.current = true;
+          setBusy(true);
           setResult(null);
-          // `guard` returns the plain ActionResult shape, so the written setting is captured from the
-          // (possibly retried) call itself rather than read back off the result.
-          let written: RuntimeSetting | undefined;
-          const outcome = await guard(async () => {
-            const attempt = await writeSetting(
-              current.key,
-              revert ? null : value,
-              current.version,
-              note,
-            );
-            written = attempt.setting;
-            return attempt;
-          });
-          setResult(outcome);
-          if (written) {
-            setCurrent(written);
-            setValue(written.override ?? written.effectiveValue);
-            setRevert(false);
-            setNote('');
-            router.refresh();
+          setReview('');
+          try {
+            let attempt: ConfigActionResult | undefined;
+            const outcome = await guard(async () => {
+              try {
+                attempt = await writeSetting(current, revert ? null : value, note);
+              } catch {
+                attempt = {
+                  check: true,
+                  error:
+                    'The change could not be confirmed. Read the current setting before making another change.',
+                };
+              }
+              return attempt;
+            });
+            setResult(outcome);
+            if (attempt?.check) {
+              blockedRef.current = true;
+              requiresNewVersion.current = attempt.code === 'CONFLICT';
+              setBlocked(true);
+            } else if (attempt?.setting && outcome.success) {
+              setCurrent(attempt.setting);
+              setValue(attempt.setting.override ?? attempt.setting.effectiveValue);
+              setRevert(false);
+              setNote('');
+            }
+          } finally {
+            inFlight.current = false;
+            setBusy(false);
           }
         }}
       >
