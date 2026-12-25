@@ -58,6 +58,7 @@ public class MetaController {
     private final com.nexora.media.api.AttachmentLimits attachments;
 
     private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
+    private final KeyedMessageReplayCapability keyedMessageReplay;
 
     public MetaController(com.nexora.platform.config.EffectiveLimits effectiveLimits,
                           NexoraProperties properties,
@@ -72,10 +73,12 @@ public class MetaController {
                           org.springframework.beans.factory.ObjectProvider<
                                   com.nexora.search.api.SearchAvailability> search,
                           org.springframework.beans.factory.ObjectProvider<
-                                  com.nexora.translation.domain.TranslationService> translation) {
+                                  com.nexora.translation.domain.TranslationService> translation,
+                          KeyedMessageReplayCapability keyedMessageReplay) {
         this.search = search;
         this.gifs = gifs;
         this.translation = translation;
+        this.keyedMessageReplay = keyedMessageReplay;
         this.effectiveLimits = effectiveLimits;
         this.attachments = attachments;
         this.properties = properties;
@@ -210,7 +213,7 @@ public class MetaController {
                         // Passwordless sign-in runs on the same ceremony configuration; a separate flag so a
                         // client can tell a server that has POST /auth/webauthn/login from one that predates it.
                         properties.webauthn() != null && properties.webauthn().configured(),
-                        translationProvider() != null),
+                        translationProvider() != null, keyedMessageReplay.available()),
                 new AttachmentConfig(
                         attachments.maxPerMessage(),
                         attachments.allowedAudioTypes(),
@@ -383,6 +386,9 @@ public class MetaController {
      *                     against a server that only knows passkeys as a second factor. Additive
      * @param translation  whether "See translation" works here ({@code nexora.translation.provider} with what it needs
      *                     configured). False means clients offer no translation at all. Additive
+     * @param keyedMessageReplay whether a previously submitted, immutable clientId/payload may be explicitly
+     *                     replayed against this fully upgraded deployment. Default false; requires operator
+     *                     opt-in and verified receipt schema at startup. Absent/false means review only.
      */
     public record Capabilities(boolean endToEndEncryptedMessaging,
                                boolean automatedContentClassification,
@@ -394,7 +400,8 @@ public class MetaController {
                                boolean webauthn,
                                boolean gifSearch,
                                boolean passkeySignIn,
-                               boolean translation) {
+                               boolean translation,
+                               boolean keyedMessageReplay) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

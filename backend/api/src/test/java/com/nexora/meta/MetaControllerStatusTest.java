@@ -32,7 +32,7 @@ class MetaControllerStatusTest {
                 Mockito.mock(JdbcTemplate.class), Mockito.mock(StringRedisTemplate.class),
                 Clock.fixed(Instant.parse("2026-09-01T10:00:00Z"), ZoneOffset.UTC),
                 Mockito.mock(), Mockito.mock(), Mockito.mock(),
-                Mockito.mock(com.nexora.media.api.AttachmentLimits.class), Mockito.mock(), search, Mockito.mock());
+                Mockito.mock(com.nexora.media.api.AttachmentLimits.class), Mockito.mock(), search, Mockito.mock(), new KeyedMessageReplayCapability(false, Mockito.mock()));
     }
 
     @Test

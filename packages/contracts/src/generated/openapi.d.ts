@@ -6891,6 +6891,7 @@ export interface components {
             readonly endToEndEncryptedMessaging?: boolean;
             readonly gifSearch?: boolean;
             readonly googleSignIn?: boolean;
+            readonly keyedMessageReplay?: boolean;
             readonly passkeySignIn?: boolean;
             readonly phoneSignIn?: boolean;
             readonly translation?: boolean;

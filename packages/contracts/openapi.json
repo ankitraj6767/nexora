@@ -726,6 +726,9 @@
           "googleSignIn": {
             "type": "boolean"
           },
+          "keyedMessageReplay": {
+            "type": "boolean"
+          },
           "passkeySignIn": {
             "type": "boolean"
           },
