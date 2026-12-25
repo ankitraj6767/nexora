@@ -44,6 +44,14 @@ function compile<Screen>(file: string) {
 
 const loadPending = compile<Pending>('./page.tsx');
 const loadDirectory = compile<Directory>('../page.tsx');
+const countSource = ts.transpileModule(
+  readFileSync(new URL('../community-invite-count.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText;
+const loadCount = compileFunction(countSource, ['exports', 'require']) as (
+  exports: typeof import('../community-invite-count'),
+  require: (specifier: string) => unknown,
+) => void;
 
 function fixture(
   response: unknown,
@@ -88,6 +96,7 @@ function fixture(
       api(url: string, options?: unknown) {
         calls.push({ url, options });
         if (url.startsWith('/api/v1/communities/search')) return Promise.resolve([]);
+        if (url === '/api/v1/communities/invites/count') return Promise.resolve({ pending: 0 });
         return response instanceof Error ? Promise.reject(response) : Promise.resolve(response);
       },
     },
@@ -98,11 +107,15 @@ function fixture(
       getFormatLocale: () => Promise.resolve(locale),
     },
     './CommunityCard': { CommunityCard: () => null },
+    './CommunityInvitationLink': { CommunityInvitationLink: () => null },
   };
   function require(specifier: string) {
     if (!(specifier in dependencies)) throw new Error('Unrecognized synthetic dependency');
     return dependencies[specifier];
   }
+  const count = {} as typeof import('../community-invite-count');
+  loadCount(count, require);
+  dependencies['./community-invite-count'] = count;
   const pending = {} as { default: Pending };
   const directory = {} as { default: Directory };
   loadPending(pending, require);
@@ -133,6 +146,7 @@ it.each(['en', 'hi'] as const)(
     expect(screen.links).toContainEqual({ href: '/communities/new', prefetch: undefined });
     expect(screen.calls).toEqual([
       { url: '/api/v1/communities/search?q=music&limit=25', options: undefined },
+      { url: '/api/v1/communities/invites/count', options: { expectedStatus: 200 } },
     ]);
   },
 );
