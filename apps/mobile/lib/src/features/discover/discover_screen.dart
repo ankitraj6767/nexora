@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
@@ -98,25 +100,71 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   Map<String, UserSummary> _profiles = const {};
   List<Community> _communities = const [];
   bool _loaded = false;
+  final _followBusy = <String>{};
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeOwner;
+  int _loadSequence = 0;
+  StreamSubscription<void>? _credentials;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  void _syncScope() {
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    if (!mounted || (owner == _scopeOwner && session == _scopeSession)) return;
+    _scopeOwner = owner;
+    _scopeSession = session;
+    _loadSequence++;
+    setState(() {
+      _trending = const [];
+      _people = const [];
+      _profiles = const {};
+      _communities = const [];
+      _followBusy.clear();
+      _loaded = false;
+    });
+    if (owner != null) _load();
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeSession = _services.api.sessionGeneration;
+    _services.session.addListener(_syncScope);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _load();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentials?.cancel();
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    final services = NexoraScope.of(context);
+    if (!_ownsScope) return;
+    final sequence = ++_loadSequence;
+    bool current() => mounted && _ownsScope && sequence == _loadSequence;
+    final services = _services;
     // Both fail soft: this is a header above a working list, so an error here hides the section rather
     // than replacing content the user can already use.
     final trending = await services.discovery.trending(limit: 8).catchError((_) => <TrendingTerm>[]);
+    if (!current()) return;
     final people = await services.discovery.people(limit: 10).catchError((_) => <Recommendation>[]);
+    if (!current()) return;
     final profiles = people.isEmpty
         ? <String, UserSummary>{}
         : await services.profiles.summaries(people.map((r) => r.candidateId));
-    final communities = await _suggestedCommunities(services);
+    if (!current()) return;
+    final communities = await _suggestedCommunities(services, current);
 
-    if (!mounted) return;
+    if (!current()) return;
     setState(() {
       _trending = trending;
       _people = people;
@@ -130,10 +178,11 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   /// yet (a new account). Each candidate is re-read through `GET /communities/{id}`, which applies the viewer's
   /// visibility; one that is refused is dropped rather than shown by id. Communities the viewer already belongs
   /// to are not suggestions.
-  Future<List<Community>> _suggestedCommunities(Services services) async {
+  Future<List<Community>> _suggestedCommunities(Services services, bool Function() current) async {
     const shown = 4;
     final recommended =
         await services.discovery.communities(limit: shown).catchError((_) => <Recommendation>[]);
+    if (!current()) return const [];
     List<Community> found;
     if (recommended.isNotEmpty) {
       final loaded = await Future.wait(recommended.map((r) => services.communities
@@ -151,27 +200,40 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   }
 
   Future<void> _follow(Recommendation recommendation) async {
-    final l10n = L10n.of(context);
-    final services = NexoraScope.of(context);
+    if (!_ownsScope || _followBusy.contains(recommendation.candidateId) ||
+        !_people.contains(recommendation)) {
+      return;
+    }
+    final owner = _scopeOwner;
+    final session = _scopeSession;
+    bool current() => mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession;
+    final words = L10n.of(context);
+    setState(() => _followBusy.add(recommendation.candidateId));
     try {
-      await services.social.follow(recommendation.candidateId);
-      services.analytics.record('follow_created', properties: {
-        'targetUserId': recommendation.candidateId,
-        'source': 'suggestion',
-      });
-      await services.discovery.acceptRecommendation(
+      final outcome = await _services.social.follow(recommendation.candidateId);
+      if (!mounted || !current()) return;
+      if (outcome == FollowOutcome.following) {
+        _services.analytics.record('follow_created', properties: {
+          'targetUserId': recommendation.candidateId,
+          'source': 'suggestion',
+        });
+      }
+      setState(() => _people = _people.where((r) => r.candidateId != recommendation.candidateId).toList());
+      showMessage(context, outcome == FollowOutcome.following ? words.actionFollowing : words.profileRequestSent);
+      // Ranking feedback is independent of the confirmed follow receipt.
+      await _services.discovery.acceptRecommendation(
         domain: recommendation.domain,
         candidateId: recommendation.candidateId,
-      );
-      if (!mounted) return;
-      setState(() => _people = _people.where((r) => r.candidateId != recommendation.candidateId).toList());
-      showMessage(context, l10n.actionFollowing);
+      ).catchError((_) {});
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (current()) setState(() => _followBusy.remove(recommendation.candidateId));
     }
   }
 
   Future<void> _dismiss(Recommendation recommendation) async {
+    if (!_ownsScope || !_people.contains(recommendation)) return;
     final services = NexoraScope.of(context);
     // Removed locally first, then suppressed server-side. "Not interested" that reappears on the next
     // load is an animation rather than a control, so the server call is what matters and its failure is
@@ -227,7 +289,11 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
           if (_people.isNotEmpty) ...[
             _SectionLabel(l10n.discoverPeople),
             SizedBox(
-              height: 156,
+              // Allow the actual card's name, two-line explanation and
+              // accessible button to fit, including enlarged text.
+              height: 192 + (MediaQuery.textScalerOf(context).scale(13) +
+                  2 * MediaQuery.textScalerOf(context).scale(11) +
+                  MediaQuery.textScalerOf(context).scale(12) - 47).clamp(0.0, 160.0) * 1.5,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: Space.x12),
@@ -242,7 +308,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
                   return _PersonCard(
                     profile: profile,
                     reason: recommendation.reason,
-                    onFollow: () => _follow(recommendation),
+                    onFollow: _followBusy.contains(recommendation.candidateId) ? null : () => _follow(recommendation),
                     onDismiss: () => _dismiss(recommendation),
                   );
                 },
@@ -349,7 +415,7 @@ class _PersonCard extends StatelessWidget {
 
   final UserSummary profile;
   final String? reason;
-  final VoidCallback onFollow;
+  final VoidCallback? onFollow;
   final VoidCallback onDismiss;
 
   @override
@@ -357,7 +423,7 @@ class _PersonCard extends StatelessWidget {
     final l10n = L10n.of(context);
     final colors = context.colors;
     return Container(
-      width: 140,
+      width: 156 + (MediaQuery.textScalerOf(context).scale(13) - 13).clamp(0.0, 32.0) * 2,
       margin: const EdgeInsetsDirectional.only(end: Space.x8),
       padding: const EdgeInsets.all(Space.x12),
       decoration: BoxDecoration(

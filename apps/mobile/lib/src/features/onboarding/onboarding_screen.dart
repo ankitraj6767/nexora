@@ -804,23 +804,32 @@ class _PeopleStep extends StatefulWidget {
 class _PeopleStepState extends State<_PeopleStep> {
   List<Recommendation> _people = const [];
   Map<String, UserSummary> _profiles = const {};
-  final _followed = <String>{};
+  final _followOutcomes = <String, FollowOutcome>{};
+  final _followBusy = <String>{};
+  late final String? _peopleOwner;
+  late final int _peopleSession;
   bool _loading = true;
 
   @override
   void initState() {
     super.initState();
+    final services = NexoraScope.of(context);
+    _peopleOwner = services.session.profileCacheOwner;
+    _peopleSession = services.api.sessionGeneration;
     _load();
   }
 
   Future<void> _load() async {
     final services = NexoraScope.of(context);
+    bool current() => mounted && _peopleOwner != null && _peopleOwner == services.session.profileCacheOwner && _peopleSession == services.api.sessionGeneration;
+    if (!current()) return;
     final people = await services.discovery.people(limit: 12).catchError((_) => <Recommendation>[]);
+    if (!current()) return;
     final profiles = people.isEmpty
         ? <String, UserSummary>{}
         : await services.profiles.summaries(people.map((r) => r.candidateId));
 
-    if (!mounted) return;
+    if (!current()) return;
     setState(() {
       _people = people;
       _profiles = profiles;
@@ -830,22 +839,34 @@ class _PeopleStepState extends State<_PeopleStep> {
 
   Future<void> _follow(Recommendation recommendation) async {
     final services = NexoraScope.of(context);
-    setState(() => _followed.add(recommendation.candidateId));
+    final id = recommendation.candidateId;
+    bool current() => mounted && _peopleOwner != null &&
+        _peopleOwner == services.session.profileCacheOwner && _peopleSession == services.api.sessionGeneration;
+    if (!current() || !_people.contains(recommendation) || _followBusy.contains(id) ||
+        _followOutcomes.containsKey(id)) {
+      return;
+    }
+    setState(() => _followBusy.add(id));
     try {
-      await services.social.follow(recommendation.candidateId);
-      widget.onFollowed();
-      services.analytics.record('follow_created', properties: {
-        'targetUserId': recommendation.candidateId,
-        'source': 'onboarding',
-      });
+      final outcome = await services.social.follow(id);
+      if (!current()) return;
+      setState(() => _followOutcomes[id] = outcome);
+      if (outcome == FollowOutcome.following) {
+        widget.onFollowed();
+        services.analytics.record('follow_created', properties: {
+          'targetUserId': id,
+          'source': 'onboarding',
+        });
+      }
+      // A failed ranking signal cannot undo an already confirmed follow.
       await services.discovery.acceptRecommendation(
         domain: recommendation.domain,
-        candidateId: recommendation.candidateId,
-      );
+        candidateId: id,
+      ).catchError((_) {});
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _followed.remove(recommendation.candidateId));
-      showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (current()) setState(() => _followBusy.remove(id));
     }
   }
 
@@ -898,10 +919,13 @@ class _PeopleStepState extends State<_PeopleStep> {
                                 recommendation.reason ?? l10n.discoverSuggested,
                                 style: TextStyle(color: colors.textMuted, fontSize: 12),
                               ),
-                              trailing: _followed.contains(recommendation.candidateId)
+                              trailing: _followOutcomes[recommendation.candidateId] == FollowOutcome.following
                                   ? Icon(Icons.check, color: colors.success)
-                                  : OutlinedButton(
-                                      onPressed: () => _follow(recommendation),
+                                  : _followOutcomes[recommendation.candidateId] == FollowOutcome.pending
+                                      ? Text(l10n.actionRequested)
+                                      : OutlinedButton(
+                                      onPressed: _followBusy.contains(recommendation.candidateId)
+                                          ? null : () => _follow(recommendation),
                                       style: OutlinedButton.styleFrom(
                                         minimumSize: const Size(0, 32),
                                         padding: const EdgeInsets.symmetric(horizontal: Space.x12),

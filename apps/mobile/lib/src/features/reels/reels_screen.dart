@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +8,7 @@ import 'package:video_player/video_player.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/media.dart';
 import '../../models/short_video.dart';
+import '../../models/user_summary.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -37,7 +40,7 @@ class ReelsScreen extends StatefulWidget {
 }
 
 class _ReelsScreenState extends State<ReelsScreen> {
-  final _controller = PageController();
+  final _controller = PageController(keepPage: false);
 
   List<ShortVideo> _items = const [];
   String? _cursor;
@@ -45,34 +48,73 @@ class _ReelsScreenState extends State<ReelsScreen> {
   bool _loadingMore = false;
   Object? _error;
   int _index = 0;
+  final _followOutcomes = <String, FollowOutcome>{};
+  late final Services _services;
+  late int _scopeSession;
+  String? _scopeOwner;
+  int _loadSequence = 0;
+  StreamSubscription<void>? _credentials;
+
+  bool get _ownsScope => _scopeOwner != null &&
+      _scopeOwner == _services.session.profileCacheOwner &&
+      _scopeSession == _services.api.sessionGeneration;
+
+  void _syncScope() {
+    final owner = _services.session.profileCacheOwner;
+    final session = _services.api.sessionGeneration;
+    if (!mounted || (owner == _scopeOwner && session == _scopeSession)) return;
+    _scopeOwner = owner;
+    _scopeSession = session;
+    _loadSequence++;
+    setState(() {
+      _items = const [];
+      _cursor = null;
+      _loading = true;
+      _loadingMore = false;
+      _error = null;
+      _index = 0;
+      _followOutcomes.clear();
+    });
+    if (owner != null) _load();
+  }
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeSession = _services.api.sessionGeneration;
+    _services.session.addListener(_syncScope);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _load();
   }
 
   @override
   void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentials?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
+    if (!_ownsScope) return;
+    final sequence = ++_loadSequence;
+    bool current() => mounted && _ownsScope && sequence == _loadSequence;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final page = await NexoraScope.of(context).stories.reelFeed(limit: 10);
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _items = page.items;
         _cursor = page.nextCursor;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -81,18 +123,20 @@ class _ReelsScreenState extends State<ReelsScreen> {
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore || _cursor == null) return;
+    if (!_ownsScope || _loadingMore || _cursor == null) return;
+    final sequence = _loadSequence;
+    bool current() => mounted && _ownsScope && sequence == _loadSequence;
     setState(() => _loadingMore = true);
     try {
       final page = await NexoraScope.of(context).stories.reelFeed(cursor: _cursor, limit: 10);
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _items = [..._items, ...page.items];
         _cursor = page.nextCursor;
         _loadingMore = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingMore = false);
+      if (current()) setState(() => _loadingMore = false);
     }
   }
 
@@ -119,7 +163,7 @@ class _ReelsScreenState extends State<ReelsScreen> {
             ),
         ],
       ),
-      body: _loading
+      body: !_ownsScope || _loading
           ? const Center(child: CircularProgressIndicator(color: Colors.white24))
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
@@ -148,6 +192,10 @@ class _ReelsScreenState extends State<ReelsScreen> {
                         key: ValueKey(_items[index].id),
                         video: _items[index],
                         isActive: index == _index,
+                        followOutcome: _followOutcomes[_items[index].authorId],
+                        onFollowOutcome: (authorId, outcome) {
+                          if (_ownsScope) setState(() => _followOutcomes[authorId] = outcome);
+                        },
                         onOwnerChange: (outcome) => setState(() {
                           switch (outcome) {
                             case ReelEdited(:final video):
@@ -178,10 +226,14 @@ class _ReelPage extends StatefulWidget {
     required this.video,
     required this.isActive,
     required this.onOwnerChange,
+    required this.followOutcome,
+    required this.onFollowOutcome,
   });
 
   final ShortVideo video;
   final bool isActive;
+  final FollowOutcome? followOutcome;
+  final void Function(String authorId, FollowOutcome outcome) onFollowOutcome;
 
   /// The owner edited or deleted this reel from its sheet; the list replaces or drops it.
   final ValueChanged<ReelEditOutcome> onOwnerChange;
@@ -209,6 +261,9 @@ class _ReelPageState extends State<_ReelPage> {
   Duration _lastPosition = Duration.zero;
 
   ShortVideo get _video => widget.video;
+  bool _followBusy = false;
+  bool get _activelyFollowing => _video.viewerFollowsAuthor || widget.followOutcome == FollowOutcome.following;
+  bool get _followRequested => !_activelyFollowing && widget.followOutcome == FollowOutcome.pending;
 
   @override
   void initState() {
@@ -400,17 +455,28 @@ class _ReelPageState extends State<_ReelPage> {
 
   Future<void> _follow() async {
     final services = NexoraScope.of(context);
-    setState(() => _video.viewerFollowsAuthor = true);
+    final owner = services.session.profileCacheOwner;
+    final session = services.api.sessionGeneration;
+    final author = _video.authorId;
+    bool current() => mounted && owner != null && owner == services.session.profileCacheOwner &&
+        session == services.api.sessionGeneration && author == _video.authorId;
+    if (!current() || author == owner || _followBusy || _activelyFollowing || _followRequested) return;
+    setState(() => _followBusy = true);
     try {
-      await services.social.follow(_video.authorId);
-      services.analytics.record('follow_created', properties: {
-        'targetUserId': _video.authorId,
-        'source': 'reels',
-      });
+      final outcome = await services.social.follow(author);
+      if (!current()) return;
+      widget.onFollowOutcome(author, outcome);
+      if (outcome == FollowOutcome.following) {
+        _video.viewerFollowsAuthor = true;
+        services.analytics.record('follow_created', properties: {
+          'targetUserId': author,
+          'source': 'reels',
+        });
+      }
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _video.viewerFollowsAuthor = false);
-      showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+    } finally {
+      if (current()) setState(() => _followBusy = false);
     }
   }
 
@@ -510,10 +576,10 @@ class _ReelPageState extends State<_ReelPage> {
                                 ),
                               ),
                             ),
-                            if (!_video.viewerFollowsAuthor) ...[
+                            if (!_activelyFollowing && _video.authorId != NexoraScope.of(context).session.profileCacheOwner) ...[
                               const SizedBox(width: Space.x8),
                               OutlinedButton(
-                                onPressed: _follow,
+                                onPressed: _followBusy || _followRequested ? null : _follow,
                                 style: OutlinedButton.styleFrom(
                                   minimumSize: const Size(0, 28),
                                   padding: const EdgeInsets.symmetric(horizontal: Space.x8),
@@ -521,7 +587,7 @@ class _ReelPageState extends State<_ReelPage> {
                                   foregroundColor: Colors.white,
                                   textStyle: const TextStyle(fontSize: 12),
                                 ),
-                                child: Text(l10n.actionFollow),
+                                child: Text(_followRequested ? l10n.actionRequested : l10n.actionFollow),
                               ),
                             ],
                           ],
