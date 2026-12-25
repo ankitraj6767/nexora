@@ -156,10 +156,10 @@ class SocialService {
   Future<int> followRequestCount() => _count('/api/v1/graph/follow-requests/count');
 
   Future<void> approveFollowRequest(String followId) =>
-      _api.post('/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}/approve');
+      _confirmRequestPost('/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}/approve');
 
   Future<void> denyFollowRequest(String followId) =>
-      _api.delete('/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}');
+      _confirmRequestDelete('/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}');
 
   // ---------------------------------------------------------- friend requests
 
@@ -173,31 +173,73 @@ class SocialService {
         body: note == null ? null : {'note': note},
       );
 
-  Future<List<FriendRequest>> incomingFriendRequests({int limit = 30}) async {
-    final json = await _api.get('/api/v1/graph/friend-requests/incoming', query: {'limit': limit});
-    return _array(json).map(FriendRequest.fromJson).toList(growable: false);
-  }
-
-  Future<List<FriendRequest>> outgoingFriendRequests({int limit = 30}) async {
-    final json = await _api.get('/api/v1/graph/friend-requests/outgoing', query: {'limit': limit});
-    return _array(json).map(FriendRequest.fromJson).toList(growable: false);
+  /// One exact caller-owned window. Identities are deliberately hydrated
+  /// separately; never use names or aliases included in an unexpected row.
+  Future<List<FriendRequest>?> readOwnFriendRequests(String actor, {required bool incoming}) async {
+    const limit = 30;
+    try {
+      var whole = false;
+      final direction = incoming ? 'incoming' : 'outgoing';
+      final payload = await _api.readExactSession(
+        '/api/v1/graph/friend-requests/$direction?limit=$limit',
+        onHeaders: (headers) => whole = _wholeFollowRequestJson(headers),
+      );
+      if (!whole || payload is! List || payload.length > limit) return null;
+      final ids = <String>{};
+      final users = <String>{};
+      final rows = <FriendRequest>[];
+      DateTime? previous;
+      for (final row in payload) {
+        if (row is! Map<String, dynamic>) return null;
+        final id = row['requestId'];
+        final user = row['userId'];
+        final created = _ownListTimestamp(row['createdAt']);
+        final message = row['message'];
+        if (id is! String || !_ownListId.hasMatch(id) || !ids.add(id) ||
+            user is! String || !_ownListId.hasMatch(user) || user == actor || !users.add(user) ||
+            created == null || (previous != null && created.isAfter(previous)) ||
+            (message != null && (message is! String || message.length > 300))) {
+          return null;
+        }
+        rows.add(FriendRequest(requestId: id, userId: user, createdAt: created, note: message as String?));
+        previous = created;
+      }
+      return List.unmodifiable(rows);
+    } on ApiException {
+      return null;
+    } on FormatException {
+      return null;
+    }
   }
 
   Future<int> incomingFriendRequestCount() =>
       _count('/api/v1/graph/friend-requests/incoming/count');
 
   Future<void> acceptFriendRequest(String requestId) =>
-      _api.post('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/accept');
+      _confirmRequestPost('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/accept');
 
-  /// Declines a request. Note there is a cooldown before the sender may ask again, and the server
-  /// reports hitting it with the same error code as a settings refusal — so the client shows the
-  /// server's message rather than inferring which of the two happened.
   Future<void> declineFriendRequest(String requestId) =>
-      _api.post('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/decline');
+      _confirmRequestPost('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/decline');
 
-  /// Cancels a request this account sent.
   Future<void> cancelFriendRequest(String requestId) =>
-      _api.delete('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}');
+      _confirmRequestDelete('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}');
+
+  Future<void> _confirmRequestPost(String path) async {
+    final epoch = _api.credentialEpoch;
+    if (!_api.hasSession) throw _graphRequestUnconfirmed();
+    await _api.postExactSession(path, expectedStatus: 204);
+    if (!_api.hasSession || epoch != _api.credentialEpoch) throw _graphRequestUnconfirmed();
+  }
+
+  Future<void> _confirmRequestDelete(String path) async {
+    if (!await _api.deleteExactSessionNoContent(path)) throw _graphRequestUnconfirmed();
+  }
+
+  static ApiException _graphRequestUnconfirmed() => ApiException(
+    status: 409,
+    code: 'GRAPH_REQUEST_OUTCOME_UNCONFIRMED',
+    message: 'The request outcome could not be confirmed. Refresh your requests before retrying.',
+  );
 
   Future<void> unfriend(String targetId) =>
       _api.delete('/api/v1/graph/friends/${Uri.encodeComponent(targetId)}');

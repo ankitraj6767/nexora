@@ -123,9 +123,10 @@ void main() {
         _friends,
         (_) => [
           {
-            'requestId': 'fixture-friend-request',
-            'userId': 'synthetic-friend',
-            'displayName': 'Separate friend',
+            'requestId': '12345678-1234-1234-1234-000000000090',
+            'userId': _user(90),
+            'message':'Synthetic separate friend note',
+            'createdAt':_stamp,
           },
         ],
       );
@@ -140,11 +141,14 @@ void main() {
       h.backend.on(
         'GET',
         _summaries,
-        (_) => [
-          {
+        (request) => [
+          if (request.url.queryParametersAll['ids']!.contains(_user(1))) {
             'userId': _user(1),
             'handle': 'fixture_one',
             'displayName': 'Readable requester',
+          },
+          if (request.url.queryParametersAll['ids']!.contains(_user(90))) {
+            'userId': _user(90), 'handle':'fixture_friend', 'displayName':'Separate friend',
           },
         ],
       );
@@ -164,12 +168,17 @@ void main() {
       final avatarElement = tester.element(masked);
       final parent = avatarElement.findAncestorWidgetOfExactType<Row>();
       expect(parent?.children.any((w) => w is GestureDetector), isFalse);
-      final summary = h.backend.calls('GET', _summaries).single;
+      final summaries = h.backend.calls('GET', _summaries);
+      expect(summaries,hasLength(2));
+      final summary = summaries.singleWhere((call)=> call.url.queryParametersAll['ids']!.contains(_user(1)));
       expect(summary.url.queryParametersAll['ids']?.toSet(), {
         _user(1),
         _user(2),
       });
       expect(summary.followRedirects, isFalse);
+      final friendSummary = summaries.singleWhere((call)=> call.url.queryParametersAll['ids']!.contains(_user(90)));
+      expect(friendSummary.url.queryParametersAll['ids']?.toSet(),{_user(90)});
+      expect(friendSummary.followRedirects,isFalse);
       expect(h.backend.calls('GET', _follow), hasLength(1));
       _noWrite(h);
     },

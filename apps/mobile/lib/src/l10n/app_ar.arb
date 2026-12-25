@@ -1343,6 +1343,7 @@
   "peopleListNoFollowing": "لا تتابع أحدًا بعد.",
   "peopleListNoFriends": "لا يوجد أصدقاء لعرضهم.",
   "savedScreenTitle": "المحفوظات",
+  "requestsRecentOnly": "عرض الطلبات الحديثة. قد لا تظهر الطلبات الأقدم هنا.",
   "followRequestsEmptyBody": "ستظهر هنا طلبات الصداقة والمتابعة.",
   "followRequestsNowFriends": "أصبحتما صديقين الآن",
   "followRequestsDeclined": "تم رفض الطلب",

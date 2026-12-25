@@ -187,7 +187,7 @@ class FriendRequest {
         displayName: json['displayName'] as String?,
         avatarMediaId: json['avatarMediaId'] as String?,
         createdAt: _date(json['createdAt']),
-        note: json['note'] as String?,
+        note: json['message'] as String?,
       );
 }
 

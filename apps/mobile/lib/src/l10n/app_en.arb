@@ -2456,6 +2456,7 @@
   "peopleListNoFollowing": "Not following anyone yet.",
   "peopleListNoFriends": "No friends to show.",
   "savedScreenTitle": "Saved",
+  "requestsRecentOnly": "Showing recent requests. Older requests may not appear here.",
   "followRequestsEmptyBody": "Friend and follow requests will appear here.",
   "followRequestsNowFriends": "You’re now friends",
   "followRequestsDeclined": "Request declined",

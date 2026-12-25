@@ -1343,6 +1343,7 @@
   "peopleListNoFollowing": "अभी किसी को फ़ॉलो नहीं कर रहे।",
   "peopleListNoFriends": "दिखाने के लिए कोई फ़्रेंड नहीं।",
   "savedScreenTitle": "सेव किए गए",
+  "requestsRecentOnly": "हाल के अनुरोध दिखाए जा रहे हैं। पुराने अनुरोध यहाँ शायद न दिखें।",
   "followRequestsEmptyBody": "फ़्रेंड और फ़ॉलो रिक्वेस्ट यहाँ दिखेंगी।",
   "followRequestsNowFriends": "अब आप दोस्त हैं",
   "followRequestsDeclined": "रिक्वेस्ट अस्वीकार की गई",
