@@ -577,22 +577,33 @@ class AccountService {
   /// address is always alerted; a code goes to the new one only if it is available, and the answer — a
   /// change id and a notice — is the same either way.
   Future<({String changeId, String? notice})> requestEmailChange(String newEmail) async {
-    final json = await _api.post('/api/v1/auth/contact/email', body: {'newEmail': newEmail});
-    final map = json as Map<String, dynamic>;
-    return (changeId: map['changeId'] as String? ?? '', notice: map['notice'] as String?);
+    final json = await _exactSensitiveReceipt('/api/v1/auth/contact/email', body: {'newEmail': newEmail});
+    final id = json['changeId'];
+    final validFor = json['validFor'];
+    final notice = json['notice'];
+    if (id is! String || !_sessionUuid.hasMatch(id) ||
+        validFor is! String || !RegExp(r'^PT(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+S)?$').hasMatch(validFor) ||
+        validFor == 'PT' || notice is! String || notice.trim().isEmpty) {
+      throw _sensitiveUnconfirmed();
+    }
+    // This deliberately uniform receipt does not establish email availability.
+    return (changeId: id, notice: notice);
   }
 
-  /// Redeems the code sent to [newEmail]. Ends every other session; returns how many.
+  /// Only the exact proof confirmation establishes a changed email and the count of other ended sessions.
   Future<int> confirmEmailChange({
     required String changeId,
     required String newEmail,
     required String code,
   }) async {
-    final json = await _api.post(
+    if (!_sessionUuid.hasMatch(changeId)) throw _sensitiveUnconfirmed();
+    final json = await _exactSensitiveReceipt(
       '/api/v1/auth/contact/email/${Uri.encodeComponent(changeId)}/confirm',
       body: {'newEmail': newEmail, 'code': code.replaceAll(RegExp(r'\s'), '')},
     );
-    return json is Map<String, dynamic> ? (json['otherSessionsEnded'] as num?)?.toInt() ?? 0 : 0;
+    final ended = json['otherSessionsEnded'];
+    if (ended is! int || ended < 0 || ended > 2147483647) throw _sensitiveUnconfirmed();
+    return ended;
   }
 
   /// The account's standing, strikes and live restrictions.

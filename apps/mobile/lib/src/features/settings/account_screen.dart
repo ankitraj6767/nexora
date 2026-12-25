@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -27,40 +29,97 @@ class AccountScreen extends StatefulWidget {
 class _AccountScreenState extends State<AccountScreen> {
   PhoneStatus? _phone;
   bool _phoneLoaded = false;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _epochChanges;
+  SensitiveActionScope? _phoneScope;
+  bool _retired = false;
+
+  bool get _ownsScope => !_retired && _owner != null &&
+      _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration;
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_retirePhone);
+    _epochChanges = _services.api.credentialEpochChanges.listen((_) => _retirePhone());
     _loadPhone();
   }
 
+  @override
+  void dispose() {
+    _services.session.removeListener(_retirePhone);
+    _epochChanges?.cancel();
+    super.dispose();
+  }
+
+  void _retirePhone() {
+    if (!mounted) return;
+    final owns = _ownsScope;
+    if (!owns) _retired = true;
+    if (!owns || _phoneScope?.current == false) {
+      setState(() {
+        _phone = null;
+        _phoneScope = null;
+        _phoneLoaded = true;
+      });
+    }
+  }
+
   Future<void> _loadPhone() async {
+    final scope = SensitiveActionScope(_services);
+    if (!_ownsScope || !scope.current) {
+      setState(() => _phoneLoaded = true);
+      return;
+    }
+    _phoneScope = scope;
     try {
-      final phone = await NexoraScope.of(context).account.phoneStatus();
-      if (mounted) setState(() => _phone = phone);
+      final phone = await _services.account.phoneStatus();
+      if (mounted && _ownsScope && scope.current && identical(_phoneScope, scope)) {
+        setState(() => _phone = phone);
+      }
     } catch (_) {
-      // The row still leads to Security, which loads it again and shows its own error.
+      // The row still leads to Security, which loads it again.
     } finally {
-      if (mounted) setState(() => _phoneLoaded = true);
+      if (mounted && _ownsScope && identical(_phoneScope, scope)) {
+        setState(() => _phoneLoaded = true);
+      }
     }
   }
 
   Future<void> _changeEmail() async {
+    if (!_ownsScope) return;
+    final scope = SensitiveActionScope(_services);
+    if (!scope.current) return;
     final l10n = L10n.of(context);
     final ended = await showModalBottomSheet<int>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (context) => const EmailChangeSheet(),
+      builder: (context) => ScopedSensitiveContent(
+        scope: scope,
+        retired: SafeArea(child: TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.actionCancel),
+        )),
+        child: EmailChangeSheet(scope: scope),
+      ),
     );
-    if (ended != null && mounted) showMessage(context, l10n.accountEmailChanged(ended));
+    if (ended != null && mounted && _ownsScope && scope.current) {
+      showMessage(context, l10n.accountEmailChanged(ended));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final phone = _phone;
+    final phone = _ownsScope && _phoneScope?.current == true ? _phone : null;
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.accountScreenTitle)),
@@ -69,16 +128,16 @@ class _AccountScreenState extends State<AccountScreen> {
           SettingsSection(
             title: l10n.accountSignInDetails,
             children: [
-              ListTile(
+              Material(type: MaterialType.transparency, child: ListTile(
                 key: const Key('account-email'),
-                onTap: _changeEmail,
+                onTap: _ownsScope ? _changeEmail : null,
                 leading: const Icon(Icons.mail_outline),
                 title: Text(l10n.accountEmail),
                 subtitle: Text(l10n.accountEmailSubtitle,
                     style: TextStyle(color: colors.textMuted, fontSize: 12)),
                 trailing: const Icon(Icons.chevron_right),
-              ),
-              ListTile(
+              )),
+              Material(type: MaterialType.transparency, child: ListTile(
                 key: const Key('account-phone'),
                 onTap: () => context.push('/settings/security'),
                 leading: const Icon(Icons.phone_iphone),
@@ -94,34 +153,34 @@ class _AccountScreenState extends State<AccountScreen> {
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                 ),
                 trailing: const Icon(Icons.chevron_right),
-              ),
-              ListTile(
+              )),
+              Material(type: MaterialType.transparency, child: ListTile(
                 onTap: () => context.push('/settings/security'),
                 leading: const Icon(Icons.security),
                 title: Text(l10n.settingsSecurity),
                 subtitle: Text(l10n.settingsHubSecuritySubtitle,
                     style: TextStyle(color: colors.textMuted, fontSize: 12)),
                 trailing: const Icon(Icons.chevron_right),
-              ),
+              )),
             ],
           ),
           SettingsSection(
             title: l10n.settingsData,
             children: [
-              ListTile(
+              Material(type: MaterialType.transparency, child: ListTile(
                 onTap: () => context.push('/settings/data'),
                 leading: const Icon(Icons.download_outlined),
                 title: Text(l10n.accountDownloadData),
                 subtitle: Text(l10n.settingsHubDataSubtitle,
                     style: TextStyle(color: colors.textMuted, fontSize: 12)),
                 trailing: const Icon(Icons.chevron_right),
-              ),
+              )),
             ],
           ),
           SettingsSection(
             title: l10n.accountLeaving,
             children: [
-              ListTile(
+              Material(type: MaterialType.transparency, child: ListTile(
                 key: const Key('account-deactivate-delete'),
                 onTap: () => context.push('/settings/delete'),
                 leading: Icon(Icons.no_accounts_outlined, color: colors.danger),
@@ -129,7 +188,7 @@ class _AccountScreenState extends State<AccountScreen> {
                 subtitle: Text(l10n.accountLeavingSubtitle,
                     style: TextStyle(color: colors.textMuted, fontSize: 12)),
                 trailing: const Icon(Icons.chevron_right),
-              ),
+              )),
             ],
           ),
           const SizedBox(height: Space.x32),
@@ -146,7 +205,8 @@ class _AccountScreenState extends State<AccountScreen> {
 /// always moves on to the code and shows the server's own notice. Pops the number of other sessions that
 /// were signed out, once the change is confirmed.
 class EmailChangeSheet extends StatefulWidget {
-  const EmailChangeSheet({super.key});
+  const EmailChangeSheet({super.key, required this.scope});
+  final SensitiveActionScope scope;
 
   @override
   State<EmailChangeSheet> createState() => _EmailChangeSheetState();
@@ -168,6 +228,7 @@ class _EmailChangeSheetState extends State<EmailChangeSheet> {
   }
 
   Future<void> _request() async {
+    if (!widget.scope.current || _busy) return;
     final l10n = L10n.of(context);
     final email = _email.text.trim();
     if (!email.contains('@') || email.length > 320) {
@@ -176,8 +237,8 @@ class _EmailChangeSheetState extends State<EmailChangeSheet> {
     }
     await _guard(() async {
       final requested =
-          await withStepUp(context, () => NexoraScope.of(context).account.requestEmailChange(email));
-      if (requested == null || !mounted) return;
+          await withStepUp(context, () => widget.scope.services.account.requestEmailChange(email));
+      if (requested == null || !mounted || !widget.scope.current) return;
       setState(() {
         _changeId = requested.changeId;
         _notice = requested.notice;
@@ -186,6 +247,7 @@ class _EmailChangeSheetState extends State<EmailChangeSheet> {
   }
 
   Future<void> _confirm() async {
+    if (!widget.scope.current || _busy) return;
     final l10n = L10n.of(context);
     final changeId = _changeId;
     final code = _code.text.trim();
@@ -197,11 +259,10 @@ class _EmailChangeSheetState extends State<EmailChangeSheet> {
     await _guard(() async {
       final ended = await withStepUp(
         context,
-        () => NexoraScope.of(context)
-            .account
+        () => widget.scope.services.account
             .confirmEmailChange(changeId: changeId, newEmail: _email.text.trim(), code: code),
       );
-      if (ended != null && mounted) Navigator.of(context).pop(ended);
+      if (ended != null && mounted && widget.scope.current) Navigator.of(context).pop(ended);
     });
   }
 
@@ -213,11 +274,11 @@ class _EmailChangeSheetState extends State<EmailChangeSheet> {
     try {
       await action();
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.fieldMessage('newEmail') ?? e.fieldMessage('code') ?? e.message);
+      if (mounted && widget.scope.current) setState(() => _error = e.fieldMessage('newEmail') ?? e.fieldMessage('code') ?? e.message);
     } catch (error) {
-      if (mounted) setState(() => _error = describeError(error));
+      if (mounted && widget.scope.current) setState(() => _error = describeError(error));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && widget.scope.current) setState(() => _busy = false);
     }
   }
 
