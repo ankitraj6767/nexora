@@ -7,7 +7,7 @@ import {
   signupOnboardingDestination,
 } from '@/lib/onboarding-session';
 import { ownProfileDraft } from './profile-draft';
-import { updateProfile } from '../settings/settings-actions';
+import { updateOnboardingProfile } from '../settings/settings-actions';
 import {
   advanceGuide,
   finishGuide,
@@ -26,7 +26,10 @@ vi.mock('@/lib/api', async (original) => ({
   api: vi.fn(),
 }));
 vi.mock('@/lib/analytics/pending', () => ({ queueAnalyticsEvent: vi.fn() }));
-vi.mock('../settings/settings-actions', () => ({ updateProfile: vi.fn() }));
+vi.mock('../settings/security/passkey-session', () => ({
+  currentPasskeyBinding: () => Promise.resolve('fixture-binding'),
+}));
+vi.mock('../settings/settings-actions', () => ({ updateOnboardingProfile: vi.fn() }));
 
 const absent: OnboardingView = {
   state: 'NOT_STARTED',
@@ -113,7 +116,7 @@ it('records an exact skipped step and does not report a malformed or unconfirmed
 
 it('records no progress for a refused profile save', async () => {
   vi.mocked(api).mockResolvedValueOnce(owner);
-  vi.mocked(updateProfile).mockResolvedValueOnce({ ok: false, error: 'Refused' });
+  vi.mocked(updateOnboardingProfile).mockResolvedValueOnce({ ok: false, error: 'Refused' });
   expect(await saveOnboardingProfile({ ok: false }, profileForm())).toEqual({
     ok: false,
     error: 'Refused',
@@ -122,7 +125,7 @@ it('records no progress for a refused profile save', async () => {
 });
 
 it('records the canonical profile steps after the real profile save succeeds', async () => {
-  vi.mocked(updateProfile).mockResolvedValueOnce({ ok: true });
+  vi.mocked(updateOnboardingProfile).mockResolvedValueOnce({ ok: true });
   vi.mocked(api)
     .mockResolvedValueOnce(owner)
     .mockResolvedValueOnce({ ...started, completedSteps: [4] })
@@ -134,8 +137,13 @@ it('records the canonical profile steps after the real profile save succeeds', a
     '/api/v1/users/me',
     ...[4, 5, 7, 10].map((step) => `/api/v1/users/me/onboarding/steps/${step}`),
   ]);
-  const patch = vi.mocked(updateProfile).mock.calls[0]?.[1];
-  expect(patch && Object.fromEntries(patch)).toEqual({ handle: owner.handle, bio: 'New bio' });
+  const patch = vi.mocked(updateOnboardingProfile).mock.calls[0]?.[1];
+  expect(patch && Object.fromEntries(patch)).toEqual({
+    handle: owner.handle,
+    bio: 'New bio',
+    expectedProfileUserId: owner.userId,
+    expectedProfileBinding: 'fixture-binding',
+  });
 });
 
 it('photo continuation requires an extant avatar, never claims an unavailable profile was skipped', async () => {
@@ -198,7 +206,7 @@ it('never writes when the own read failed or the active account changed', async 
       ok: false,
       error: 'common.genericError',
     });
-  expect(updateProfile).not.toHaveBeenCalled();
+  expect(updateOnboardingProfile).not.toHaveBeenCalled();
 });
 
 it('explicitly clearing a visible field writes only that field, and unchanged form does not rewrite remote data', async () => {
@@ -210,12 +218,17 @@ it('explicitly clearing a visible field writes only that field, and unchanged fo
   progress.forEach((receipt) => vi.mocked(api).mockResolvedValueOnce(receipt));
   vi.mocked(api).mockResolvedValueOnce({ ...owner, bio: 'Changed elsewhere' });
   progress.forEach((receipt) => vi.mocked(api).mockResolvedValueOnce(receipt));
-  vi.mocked(updateProfile).mockResolvedValueOnce({ ok: true });
+  vi.mocked(updateOnboardingProfile).mockResolvedValueOnce({ ok: true });
   expect(await saveOnboardingProfile({ ok: false }, profileForm(''))).toEqual({ ok: true });
-  const patch = vi.mocked(updateProfile).mock.calls[0]?.[1];
-  expect(patch && Object.fromEntries(patch)).toEqual({ handle: owner.handle, bio: '' });
+  const patch = vi.mocked(updateOnboardingProfile).mock.calls[0]?.[1];
+  expect(patch && Object.fromEntries(patch)).toEqual({
+    handle: owner.handle,
+    bio: '',
+    expectedProfileUserId: owner.userId,
+    expectedProfileBinding: 'fixture-binding',
+  });
   expect(await saveOnboardingProfile({ ok: false }, profileForm(owner.bio))).toEqual({ ok: true });
-  expect(updateProfile).toHaveBeenCalledTimes(1);
+  expect(updateOnboardingProfile).toHaveBeenCalledTimes(1);
 });
 
 it('returns only an acknowledged explicit continuation for client document navigation', async () => {

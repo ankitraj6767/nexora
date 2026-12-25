@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
-import { recordGuideStep } from '../onboarding-actions';
+import { recordOwnedPrivacyStep } from '../onboarding-actions';
+import { verifyCurrentStepUpScope } from '../../settings/security/step-up-actions';
 import { applyOnboardingPrivacyPreset } from '../../settings/settings-actions';
 
 /**
@@ -53,11 +54,21 @@ const OPTIONS: { key: PresetKey; label: MessageKey; description?: MessageKey }[]
   { key: 'keep', label: 'onboarding.privacyKeep' },
 ];
 
-export function PrivacyPresetForm({ current }: { current: Record<string, string> }) {
+export function PrivacyPresetForm({
+  current,
+  userId,
+  binding,
+}: {
+  current: Record<string, string> | null;
+  userId: string;
+  binding: string;
+}) {
   const t = useT();
   const [choice, setChoice] = useState<PresetKey>('keep');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const retired = useRef(false);
   const submission = useRef<{ href: string } | null>(null);
 
   useEffect(
@@ -67,40 +78,58 @@ export function PrivacyPresetForm({ current }: { current: Record<string, string>
     [],
   );
 
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (submission.current) return;
+  const submit = async (skipped: boolean) => {
+    if (submission.current || retired.current || (!current && !skipped)) return;
     setError(null);
-    // Only what moves. The server returns booleans as strings in this read, so compare as strings.
+    const selected = Object.entries(skipped || choice === 'keep' ? {} : PRESETS[choice]);
+    // A partial catalogue is not proof that a missing setting changed. Keep/skip remains
+    // explicit, but never turn an unknown current value into an override.
+    if (selected.some(([key]) => typeof current?.[key] !== 'string')) {
+      retired.current = true;
+      setUnconfirmed(true);
+      setError(t('privacySettings.loadError'));
+      return;
+    }
     const changes = Object.fromEntries(
-      Object.entries(choice === 'keep' ? {} : PRESETS[choice]).filter(
-        ([key, value]) => current[key] !== String(value),
-      ),
+      selected.filter(([key, value]) => current?.[key] !== String(value)),
     );
     const request = { href: window.location.href };
     submission.current = request;
     setPending(true);
     const isCurrent = () => submission.current === request && window.location.href === request.href;
+    const uncertain = () => {
+      retired.current = true;
+      setUnconfirmed(true);
+      setError(t('privacySettings.saveUnconfirmed'));
+    };
     let accepted = false;
     try {
-      const result =
-        choice === 'keep' ? { ok: true as const } : await applyOnboardingPrivacyPreset(changes);
-      if (!isCurrent()) return;
-      if (result.ok === true) {
-        const recorded = await recordGuideStep('privacy', false);
+      if (Object.keys(changes).length > 0) {
+        const result = await applyOnboardingPrivacyPreset(userId, binding, changes);
         if (!isCurrent()) return;
-        if (!recorded.ok) {
-          setError(recorded.error);
+        if (!result.ok) {
+          if (result.code === 'PRIVACY_SAVE_UNCONFIRMED') uncertain();
+          else setError(result.error ?? t('common.genericError'));
           return;
         }
-        // Do not tie the post-save navigation to the transition that carried the mutation.
-        accepted = true;
-        window.location.assign('/onboarding/notifications');
-      } else {
-        setError(result.error ?? t('common.genericError'));
       }
+      // The server checks the current owner before recording this explicit keep/preset/skip decision.
+      const recorded = await recordOwnedPrivacyStep(userId, binding, skipped);
+      if (!isCurrent()) return;
+      if (!recorded.ok || !['/onboarding/notifications', '/feed'].includes(recorded.next)) {
+        uncertain();
+        return;
+      }
+      const own = await verifyCurrentStepUpScope(userId, binding);
+      if (!isCurrent()) return;
+      if (!own.ok) {
+        uncertain();
+        return;
+      }
+      accepted = true;
+      window.location.assign(recorded.next);
     } catch {
-      if (isCurrent()) setError(t('common.genericError'));
+      if (isCurrent()) uncertain();
     } finally {
       if (!accepted && submission.current === request) {
         submission.current = null;
@@ -110,31 +139,39 @@ export function PrivacyPresetForm({ current }: { current: Record<string, string>
   };
 
   return (
-    <form onSubmit={(event) => void submit(event)} className="nx-card space-y-16 p-16">
-      <fieldset className="space-y-8" disabled={pending}>
-        <legend className="sr-only">{t('onboarding.privacyTitle')}</legend>
-        {OPTIONS.map((option) => (
-          <label
-            key={option.key}
-            className="flex cursor-pointer items-start gap-12 rounded-md border border-border p-12 hover:bg-surface-hover"
-          >
-            <input
-              type="radio"
-              name="privacy-preset"
-              value={option.key}
-              checked={choice === option.key}
-              onChange={() => setChoice(option.key)}
-              className="nx-focusable mt-2 h-16 w-16 accent-accent"
-            />
-            <span>
-              <span className="block text-sm font-medium text-text">{t(option.label)}</span>
-              {option.description ? (
-                <span className="block text-xs text-text-muted">{t(option.description)}</span>
-              ) : null}
-            </span>
-          </label>
-        ))}
-      </fieldset>
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit(false);
+      }}
+      className="nx-card space-y-16 p-16"
+    >
+      {current ? (
+        <fieldset className="space-y-8" disabled={pending || unconfirmed}>
+          <legend className="sr-only">{t('onboarding.privacyTitle')}</legend>
+          {OPTIONS.map((option) => (
+            <label
+              key={option.key}
+              className="flex cursor-pointer items-start gap-12 rounded-md border border-border p-12 hover:bg-surface-hover"
+            >
+              <input
+                type="radio"
+                name="privacy-preset"
+                value={option.key}
+                checked={choice === option.key}
+                onChange={() => setChoice(option.key)}
+                className="nx-focusable mt-2 h-16 w-16 accent-accent"
+              />
+              <span>
+                <span className="block text-sm font-medium text-text">{t(option.label)}</span>
+                {option.description ? (
+                  <span className="block text-xs text-text-muted">{t(option.description)}</span>
+                ) : null}
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
       <div aria-live="polite">
         {error ? (
           <p role="alert" className="text-sm text-danger">
@@ -143,9 +180,24 @@ export function PrivacyPresetForm({ current }: { current: Record<string, string>
         ) : null}
       </div>
       <div className="flex justify-end">
-        <button type="submit" className="nx-btn-primary" disabled={pending}>
-          <span aria-live="polite">{pending ? t('common.saving') : t('common.continue')}</span>
+        {current ? (
+          <button type="submit" className="nx-btn-primary" disabled={pending || unconfirmed}>
+            <span aria-live="polite">{pending ? t('common.saving') : t('common.continue')}</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="nx-btn-ghost px-12"
+          disabled={pending || unconfirmed}
+          onClick={() => void submit(true)}
+        >
+          {t('common.skipForNow')}
         </button>
+        {unconfirmed ? (
+          <a href="/onboarding/privacy" className="nx-btn-secondary">
+            {t('common.retry')}
+          </a>
+        ) : null}
       </div>
     </form>
   );

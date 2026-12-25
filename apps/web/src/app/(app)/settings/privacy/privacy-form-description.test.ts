@@ -1,6 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
-import { createElement, Fragment, useId, useMemo, useRef, useState, useTransition } from 'react';
+import {
+  createElement,
+  Fragment,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from 'react';
 import { Fragment as jsxFragment, jsx, jsxs } from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
@@ -22,10 +31,11 @@ const { outputText } = ts.transpileModule(
   },
 );
 const dependencies: Record<string, unknown> = {
-  react: { useId, useMemo, useRef, useState, useTransition },
+  react: { useEffect, useId, useMemo, useRef, useState, useTransition },
   'react/jsx-runtime': { Fragment: jsxFragment, jsx, jsxs },
   '@/i18n/client': { useT: () => translate },
   '../settings-actions': { updatePrivacySettings },
+  '../security/step-up-actions': { verifyCurrentStepUpScope: vi.fn() },
 };
 const compiled = {} as { PrivacyForm: PrivacyFormComponent };
 const load = compileFunction(outputText, ['exports', 'require']) as (
@@ -75,7 +85,13 @@ function render(minor: boolean, formCount = 1) {
       Fragment,
       null,
       ...Array.from({ length: formCount }, (_, index) =>
-        createElement(PrivacyForm, { key: index, settings, minor }),
+        createElement(PrivacyForm, {
+          key: index,
+          userId: 'fixture-owner',
+          binding: 'fixture-binding',
+          settings,
+          minor,
+        }),
       ),
     ),
   );

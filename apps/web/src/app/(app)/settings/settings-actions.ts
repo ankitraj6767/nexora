@@ -2,11 +2,17 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { ProfileLink, ProfileView } from '@/lib/types';
+import type { ProfileLink, ProfileView, ProfileViewWithLinks } from '@/lib/types';
 import { getMetaConfig } from '@/lib/meta';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
 import type { ActionResult } from '../actions';
+import { verifyCurrentStepUpScope } from './security/step-up-actions';
+import { readPrivacyCatalogue, privacyKey, privacyEnum } from './privacy/privacy-catalogue';
+import { readProfileScope } from './profile/profile-scope';
+import { parseProfileLinks, exactProfileLinks } from './profile/profile-receipts';
+
+import { editableGuideProfileFields } from '../onboarding/profile-draft';
 
 function failure(error: unknown, fallback: string): ActionResult {
   if (error instanceof ApiError) {
@@ -41,26 +47,6 @@ export interface ProfileActionResult extends ActionResult {
   profileSaved?: true;
 }
 
-/** The links JSON the editor submits, or undefined when the form did not carry it or it is malformed. */
-function parseLinks(raw: FormDataEntryValue | null): ProfileLink[] | undefined {
-  if (typeof raw !== 'string') return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return undefined;
-    return parsed
-      .filter(
-        (item): item is { url: unknown; label?: unknown } =>
-          typeof item === 'object' && item !== null && 'url' in item,
-      )
-      .map((item) => ({
-        url: typeof item.url === 'string' ? item.url : '',
-        ...(typeof item.label === 'string' && item.label !== '' ? { label: item.label } : {}),
-      }));
-  } catch {
-    return undefined;
-  }
-}
-
 /** The first field error on `links…` (`links`, `links[2].url`), with the server's presentable message. */
 function firstLinkError(error: ApiError): { code: string; message: string } | undefined {
   if (!Array.isArray(error.details)) return undefined;
@@ -78,16 +64,15 @@ const DISPLAY_NAME_CODES = {
   INVALID_CHARACTERS: 'settings.displayNameInvalid',
 } as const satisfies Record<string, MessageKey>;
 
-function invalidateProfileViews(data: FormData) {
+function invalidateProfileViews(handle: string, displayNameChanged: boolean) {
   revalidatePath('/settings/profile');
   // The profile page renders these fields, so it has to be invalidated too. Keyed by handle because
   // that is how the route is addressed.
-  const handle = data.get('handle');
-  if (typeof handle === 'string' && handle !== '') {
-    revalidatePath(`/u/${handle}`);
+  if (handle !== '') {
+    revalidatePath(`/u/${encodeURIComponent(handle)}`);
   }
   // Every surface shows the display name — the shell, post bylines — so the whole layout is stale.
-  if (data.has('displayName')) {
+  if (displayNameChanged) {
     revalidatePath('/', 'layout');
   }
 }
@@ -98,6 +83,8 @@ function confirmsBirthdayVisibility(response: unknown, expected: string): boolea
   if (
     !response ||
     typeof response !== 'object' ||
+    !('minor' in response) ||
+    typeof response.minor !== 'boolean' ||
     !('settings' in response) ||
     !Array.isArray(response.settings)
   )
@@ -122,124 +109,230 @@ export async function updateProfile(
   _previous: ProfileActionResult,
   data: FormData,
 ): Promise<ProfileActionResult> {
+  return saveOwnedProfile(data, true);
+}
+
+/** The guide reads the next document through the no-store API. Revalidating its current
+ * Flight tree would retire the confirmed action state before the explicit continuation. */
+export async function updateOnboardingProfile(
+  _previous: ProfileActionResult,
+  data: FormData,
+): Promise<ProfileActionResult> {
+  const permitted = new Set<string>([
+    'expectedProfileUserId',
+    'expectedProfileBinding',
+    'handle',
+    ...editableGuideProfileFields,
+  ]);
+  if ([...data.keys()].some((key) => !permitted.has(key)))
+    return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
+  return saveOwnedProfile(data, false);
+}
+
+async function saveOwnedProfile(
+  data: FormData,
+  invalidateViews: boolean,
+): Promise<ProfileActionResult> {
+  const t = await getT();
+  const uncertain = () => ({
+    ok: false,
+    code: 'PROFILE_SAVE_UNCONFIRMED',
+    error: t('settings.profilePage.saveUnconfirmed'),
+  });
   const field = (name: string): string => {
     const value = data.get(name);
     return typeof value === 'string' ? value.trim() : '';
   };
-
-  const displayName = data.has('displayName') ? field('displayName') : undefined;
-  // Native DisplayNames.normalise uses Java String.strip after the web form's trim.
-  // Match its edge whitespace without folding or otherwise changing the submitted name.
+  const userId = data.get('expectedProfileUserId');
+  const binding = data.get('expectedProfileBinding');
+  const expectedHandle = data.get('handle');
+  if (typeof userId !== 'string' || typeof binding !== 'string') return uncertain();
+  const owner = await readProfileScope(
+    userId,
+    binding,
+    typeof expectedHandle === 'string' && expectedHandle !== '' ? expectedHandle : undefined,
+  );
+  if (!owner) return uncertain();
+  // Settings submits the rendered baseline; onboarding already submits only deliberate sparse values.
+  const changed = (name: string) =>
+    data.has(name) && (!data.has('initial-' + name) || field(name) !== field('initial-' + name));
+  const displayName = changed('displayName') ? field('displayName') : undefined;
   /* eslint-disable no-control-regex */
   const nativeWhitespace =
     /^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$/g;
   /* eslint-enable no-control-regex */
   const expectedName = displayName?.replace(nativeWhitespace, '');
-
-  // The links editor submits one JSON field (V1074); when it is present the list replaces the old single website.
-  const links = parseLinks(data.get('links'));
-
-  let profileReceipt: ProfileView | undefined;
-  try {
-    profileReceipt = await api<ProfileView>('/api/v1/users/me/profile', {
-      method: 'PATCH',
-      body: {
-        ...(displayName === undefined ? {} : { displayName }),
-        ...(data.has('bio') ? { bio: field('bio') } : {}),
-        ...(data.has('pronouns') ? { pronouns: field('pronouns') } : {}),
-        ...(data.has('locationText') ? { locationText: field('locationText') } : {}),
-        ...(links ? { links } : data.has('websiteUrl') ? { websiteUrl: field('websiteUrl') } : {}),
-        ...(data.has('workplace') ? { workplace: field('workplace') } : {}),
-        ...(data.has('education') ? { education: field('education') } : {}),
-        ...(data.has('showBirthYearShown')
-          ? { showBirthYear: data.get('showBirthYear') === 'on' }
-          : {}),
-      },
-    });
-  } catch (error) {
-    const linkError = error instanceof ApiError ? firstLinkError(error) : undefined;
-    if (linkError) {
-      return { ok: false, field: 'links', code: linkError.code, error: linkError.message };
-    }
-    const nameCode = error instanceof ApiError ? error.fieldCode('displayName') : undefined;
-    if (error instanceof ApiError && nameCode !== undefined) {
-      const serverMessage = error.fieldMessage('displayName') ?? error.message;
-      const key = Object.hasOwn(DISPLAY_NAME_CODES, nameCode)
-        ? DISPLAY_NAME_CODES[nameCode as keyof typeof DISPLAY_NAME_CODES]
-        : undefined;
-      // TOO_LONG names the limit; without it from /meta/config the server's own sentence is the honest one.
-      const max =
-        key === 'settings.displayNameTooLong' ? (await getMetaConfig())?.displayNameMaxChars : 0;
+  let links: ProfileLink[] | undefined;
+  if (data.has('links')) {
+    const submitted = parseProfileLinks(data.get('links'));
+    if (submitted === null)
       return {
         ok: false,
-        field: 'displayName',
-        code: nameCode,
-        // Our own copy for the codes we know; the server's message for one we do not.
-        error: key && max !== undefined ? (await getT())(key, { max }) : serverMessage,
+        field: 'links',
+        code: 'VALIDATION_FAILED',
+        error: t('settings.profilePage.links.problem.invalid'),
       };
+    const initial = data.has('initial-links')
+      ? parseProfileLinks(data.get('initial-links'))
+      : undefined;
+    if (initial === null) return uncertain();
+    if (initial === undefined || JSON.stringify(initial) !== JSON.stringify(submitted))
+      links = submitted;
+  }
+  const initialYear = data.get('initial-showBirthYear');
+  if (data.has('initial-showBirthYear') && initialYear !== 'true' && initialYear !== 'false')
+    return uncertain();
+  const showYear = data.get('showBirthYear') === 'on';
+  const showYearChanged =
+    data.has('showBirthYearShown') &&
+    (!data.has('initial-showBirthYear') || String(showYear) !== data.get('initial-showBirthYear'));
+  const patch = {
+    ...(displayName === undefined ? {} : { displayName }),
+    ...Object.fromEntries(
+      (['bio', 'pronouns', 'locationText', 'workplace', 'education'] as const)
+        .filter(changed)
+        .map((key) => [key, field(key)]),
+    ),
+    ...(links === undefined
+      ? data.has('links')
+        ? {}
+        : changed('websiteUrl')
+          ? { websiteUrl: field('websiteUrl') }
+          : {}
+      : { links }),
+    ...(showYearChanged ? { showBirthYear: showYear } : {}),
+  };
+  const writes = Object.keys(patch);
+  let profileSaved = false;
+  let birthdaySaved = false;
+  if (writes.length > 0) {
+    let profileReceipt: ProfileViewWithLinks | undefined;
+    let complete = false;
+    try {
+      profileReceipt = await api<ProfileViewWithLinks>('/api/v1/users/me/profile', {
+        method: 'PATCH',
+        body: patch,
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          complete =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
+      });
+    } catch (error) {
+      const linkError = error instanceof ApiError ? firstLinkError(error) : undefined;
+      if (linkError)
+        return { ok: false, field: 'links', code: linkError.code, error: linkError.message };
+      const nameCode = error instanceof ApiError ? error.fieldCode('displayName') : undefined;
+      if (error instanceof ApiError && nameCode !== undefined) {
+        const serverMessage = error.fieldMessage('displayName') ?? error.message;
+        const key = Object.hasOwn(DISPLAY_NAME_CODES, nameCode)
+          ? DISPLAY_NAME_CODES[nameCode as keyof typeof DISPLAY_NAME_CODES]
+          : undefined;
+        const max =
+          key === 'settings.displayNameTooLong' ? (await getMetaConfig())?.displayNameMaxChars : 0;
+        return {
+          ok: false,
+          field: 'displayName',
+          code: nameCode,
+          error: key && max !== undefined ? t(key, { max }) : serverMessage,
+        };
+      }
+      if (
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408 &&
+        error.code !== 'UNKNOWN'
+      )
+        return failure(error, t('settings.profilePage.saveFailed'));
+      return uncertain();
     }
-    return failure(error, (await getT())('settings.profilePage.saveFailed'));
+    if (
+      !complete ||
+      profileReceipt?.isSelf !== true ||
+      profileReceipt.userId !== owner.userId ||
+      profileReceipt.handle !== owner.handle ||
+      (expectedName !== undefined &&
+        (expectedName === '' || profileReceipt.displayName !== expectedName)) ||
+      (['bio', 'pronouns', 'locationText', 'workplace', 'education'] as const).some(
+        (key) => changed(key) && (profileReceipt?.[key] ?? '') !== field(key),
+      ) ||
+      (links !== undefined &&
+        (!exactProfileLinks(profileReceipt.links, links) ||
+          (profileReceipt.websiteUrl ?? '') !== (links[0]?.url ?? ''))) ||
+      (writes.includes('websiteUrl') &&
+        (profileReceipt.websiteUrl ?? '') !== field('websiteUrl')) ||
+      (showYearChanged && profileReceipt.showBirthYear !== showYear)
+    )
+      return uncertain();
+    profileSaved = true;
   }
-
-  // A 2xx proxy response without a usable native self view cannot establish
-  // whether the profile committed. Do not start a second write or claim Saved.
-  const expectedHandle = data.get('handle');
-  if (
-    profileReceipt?.isSelf !== true ||
-    typeof profileReceipt.userId !== 'string' ||
-    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(profileReceipt.userId) ||
-    typeof profileReceipt.handle !== 'string' ||
-    profileReceipt.handle.trim() === '' ||
-    (expectedName !== undefined &&
-      (expectedName === '' || profileReceipt.displayName !== expectedName)) ||
-    (['bio', 'pronouns', 'locationText', 'workplace', 'education'] as const).some(
-      (key) => data.has(key) && (profileReceipt[key] ?? '') !== field(key),
-    ) ||
-    (typeof expectedHandle === 'string' &&
-      expectedHandle !== '' &&
-      profileReceipt.handle !== expectedHandle)
-  ) {
-    return { ok: false, error: (await getT())('settings.profilePage.saveUnconfirmed') };
-  }
-
-  // Who can see the birthday is a privacy setting, saved separately and only when it moved: sending it unchanged
-  // would mark it explicit and opt it out of any future default (see updatePrivacySettings).
+  // Separate privacy write is permitted only after exact profile acknowledgement (if edited) and a fresh own scope.
   const birthdayVisibility = data.get('birthdayVisibility');
   const birthdayInitial = data.get('birthdayVisibilityInitial');
   if (typeof birthdayVisibility === 'string' && birthdayVisibility !== birthdayInitial) {
-    let receipt: unknown;
+    const partial = (error: string, unconfirmed: boolean) => ({
+      ok: false,
+      field: 'birthday' as const,
+      ...(profileSaved ? { profileSaved: true as const } : {}),
+      ...(unconfirmed ? { code: 'PROFILE_SAVE_UNCONFIRMED' } : {}),
+      error,
+    });
+    const invalidate = () => {
+      if (invalidateViews && profileSaved)
+        invalidateProfileViews(owner.handle, displayName !== undefined);
+    };
     try {
-      receipt = await api<unknown>('/api/v1/privacy/settings', {
+      if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
+        invalidate();
+        return partial(t('settings.profilePage.birthday.visibilityUnconfirmed'), true);
+      }
+      let complete = false;
+      const receipt = await api<unknown>('/api/v1/privacy/settings', {
         method: 'PATCH',
         body: { changes: { [birthdayVisibilityKey]: birthdayVisibility } },
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        onHeaders: (headers) => {
+          complete =
+            !headers.has('content-range') &&
+            headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+        },
       });
+      if (invalidateViews) revalidatePath('/settings/privacy');
+      if (!complete || !confirmsBirthdayVisibility(receipt, birthdayVisibility)) {
+        invalidate();
+        return partial(t('settings.profilePage.birthday.visibilityUnconfirmed'), true);
+      }
+      birthdaySaved = true;
     } catch (error) {
-      // The profile write and privacy write are separate transactions. Refresh the committed
-      // profile surfaces even though this second setting could not be confirmed.
-      invalidateProfileViews(data);
-      const message = error instanceof ApiError ? error.message : undefined;
-      return {
-        ok: false,
-        field: 'birthday',
-        profileSaved: true,
-        error: message ?? (await getT())('privacySettings.saveFailed'),
-      };
-    }
-    revalidatePath('/settings/privacy');
-    // The native PATCH returns its own settings snapshot. Neither a bodyless
-    // success nor an inherited/default value proves the requested change.
-    if (!confirmsBirthdayVisibility(receipt, birthdayVisibility)) {
-      invalidateProfileViews(data);
-      return {
-        ok: false,
-        field: 'birthday',
-        profileSaved: true,
-        error: (await getT())('settings.profilePage.birthday.visibilityUnconfirmed'),
-      };
+      try {
+        invalidate();
+      } catch {
+        /* Already uncertain, never replay the confirmed profile write. */
+      }
+      const native =
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408 &&
+        error.code !== 'UNKNOWN';
+      return partial(
+        native ? error.message : t('settings.profilePage.birthday.visibilityUnconfirmed'),
+        !native,
+      );
     }
   }
-
-  invalidateProfileViews(data);
+  try {
+    if (invalidateViews && (profileSaved || birthdaySaved))
+      invalidateProfileViews(owner.handle, displayName !== undefined);
+  } catch {
+    return uncertain();
+  }
   return { ok: true, saved: true };
 }
 
@@ -247,22 +340,9 @@ function confirmsPrivacyChanges(
   response: unknown,
   requested: [string, string | boolean][],
 ): boolean {
-  if (
-    !response ||
-    typeof response !== 'object' ||
-    !('minor' in response) ||
-    typeof response.minor !== 'boolean' ||
-    !('settings' in response) ||
-    !Array.isArray(response.settings)
-  ) {
-    return false;
-  }
-
-  const entries: unknown[] = response.settings;
+  const catalogue = readPrivacyCatalogue(response);
+  if (!catalogue) return false;
   return requested.every(([key, expected]) => {
-    if (typeof expected !== 'string' && typeof expected !== 'boolean') return false;
-    // The native catalogue has one AUDIENCE setting. Other enum-valued
-    // settings are standing LEVEL rules, including similarly named levels.
     const kind =
       typeof expected === 'boolean'
         ? 'BOOLEAN'
@@ -270,19 +350,10 @@ function confirmsPrivacyChanges(
           ? 'AUDIENCE'
           : 'LEVEL';
     const value = typeof expected === 'boolean' ? String(expected) : expected.trim().toUpperCase();
-    const exact = entries.filter(
-      (entry): entry is Record<string, unknown> =>
-        entry !== null && typeof entry === 'object' && 'key' in entry && entry.key === key,
-    );
-    return (
-      exact.length === 1 &&
-      exact[0]?.kind === kind &&
-      exact[0].value === value &&
-      exact[0].explicit === true
-    );
+    const exact = catalogue.settings.find((entry) => entry.key === key);
+    return exact?.kind === kind && exact.value === value && exact.explicit;
   });
 }
-
 /**
  * Applies a sparse privacy-settings update.
  *
@@ -298,54 +369,97 @@ function confirmsPrivacyChanges(
 async function savePrivacySettings(
   changes: Record<string, string | boolean>,
 ): Promise<ActionResult> {
+  const uncertain = async () => ({
+    ok: false,
+    code: 'PRIVACY_SAVE_UNCONFIRMED',
+    error: (await getT())('privacySettings.saveUnconfirmed'),
+  });
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return uncertain();
   const requested = Object.entries(changes);
-  if (requested.length === 0) {
-    return { ok: true };
-  }
-
+  if (requested.length === 0) return { ok: true };
+  if (
+    requested.length > 500 ||
+    requested.some(
+      ([key, value]) =>
+        key.length > 150 ||
+        !privacyKey.test(key) ||
+        (typeof value !== 'boolean' &&
+          (typeof value !== 'string' || !privacyEnum.test(value.trim().toUpperCase()))),
+    )
+  )
+    return uncertain();
   let receipt: unknown;
+  let complete = false;
   try {
     receipt = await api<unknown>('/api/v1/privacy/settings', {
       method: 'PATCH',
       body: { changes },
       expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        complete =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
     });
   } catch (error) {
     if (
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
-      error.status !== 408
-    ) {
+      error.status !== 408 &&
+      error.code !== 'UNKNOWN'
+    )
       return failure(error, (await getT())('privacySettings.saveFailed'));
-    }
-    // An unexpected status or unreadable response cannot tell us whether
-    // the mutation committed. Leave recovery to the user, not a replay.
-    return { ok: false, error: (await getT())('privacySettings.saveUnconfirmed') };
+    return uncertain();
   }
-
-  if (!confirmsPrivacyChanges(receipt, requested)) {
-    return { ok: false, error: (await getT())('privacySettings.saveUnconfirmed') };
-  }
+  if (!complete || !confirmsPrivacyChanges(receipt, requested)) return uncertain();
   return { ok: true };
 }
-
 export async function updatePrivacySettings(
+  userId: string,
+  binding: string,
   changes: Record<string, string | boolean>,
 ): Promise<ActionResult> {
+  const uncertain = async () => ({
+    ok: false,
+    code: 'PRIVACY_SAVE_UNCONFIRMED',
+    error: (await getT())('privacySettings.saveUnconfirmed'),
+  });
+  if (
+    changes &&
+    typeof changes === 'object' &&
+    !Array.isArray(changes) &&
+    Object.keys(changes).length === 0
+  )
+    return { ok: true };
+  if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return uncertain();
   const result = await savePrivacySettings(changes);
-  if (result.ok && Object.keys(changes).length > 0) {
-    revalidatePath('/settings/privacy');
-    // Privacy changes alter what the feed and profile may show, so both are stale now.
-    revalidatePath('/feed');
+  if (result.ok) {
+    try {
+      revalidatePath('/settings/privacy');
+      // Privacy changes alter what the feed and profile may show, so both are stale now.
+      revalidatePath('/feed');
+    } catch {
+      return uncertain();
+    }
   }
   return result;
 }
 
 /** Onboarding leaves with a fresh document after acknowledgement, not a revalidated Flight tree. */
 export async function applyOnboardingPrivacyPreset(
+  userId: string,
+  binding: string,
   changes: Record<string, string | boolean>,
 ): Promise<ActionResult> {
+  if (!(await verifyCurrentStepUpScope(userId, binding)).ok)
+    return {
+      ok: false,
+      code: 'PRIVACY_SAVE_UNCONFIRMED',
+      error: (await getT())('privacySettings.saveUnconfirmed'),
+    };
   return savePrivacySettings(changes);
 }
 

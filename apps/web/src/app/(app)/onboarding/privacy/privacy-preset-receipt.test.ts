@@ -11,6 +11,9 @@ import {
   updatePrivacySettings,
 } from '../../settings/settings-actions';
 
+vi.mock('../../settings/security/step-up-actions', () => ({
+  verifyCurrentStepUpScope: vi.fn(() => Promise.resolve({ ok: true })),
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/api', async (original) => ({
   ...(await original<typeof import('@/lib/api')>()),
@@ -34,7 +37,11 @@ const baseReceipt = {
     },
   ],
 };
-const unconfirmed = { ok: false, error: 'privacySettings.saveUnconfirmed' };
+const unconfirmed = {
+  ok: false,
+  code: 'PRIVACY_SAVE_UNCONFIRMED',
+  error: 'privacySettings.saveUnconfirmed',
+};
 const current = {
   'privacy.profile.visibility': 'EVERYONE',
   'privacy.profile.searchability': 'FRIENDS',
@@ -44,26 +51,40 @@ const current = {
 };
 
 beforeEach(() => vi.resetAllMocks());
+const json =
+  (value: unknown) => (_path: string, options?: { onHeaders?: (headers: Headers) => void }) => {
+    options?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
+    return Promise.resolve(value);
+  };
 
 it('saves the exact onboarding changes once without inducing a Flight revalidation', async () => {
-  vi.mocked(api).mockResolvedValueOnce(baseReceipt);
-  const received = await applyOnboardingPrivacyPreset(update);
+  vi.mocked(api).mockImplementationOnce(json(baseReceipt));
+  const received = await applyOnboardingPrivacyPreset('fixture-owner', 'fixture-binding', update);
   expect(received).toEqual({ ok: true });
   expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/privacy/settings', {
     method: 'PATCH',
     body: { changes: update },
     expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    onHeaders: vi.mocked(api).mock.calls[0]?.[1]?.onHeaders,
   });
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
 it('keeps settings-screen invalidations unchanged and does not write an empty diff', async () => {
-  vi.mocked(api).mockResolvedValueOnce(baseReceipt);
-  expect(await updatePrivacySettings(update)).toEqual({ ok: true });
+  vi.mocked(api).mockImplementationOnce(json(baseReceipt));
+  expect(await updatePrivacySettings('fixture-owner', 'fixture-binding', update)).toEqual({
+    ok: true,
+  });
   expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/settings/privacy'], ['/feed']]);
-  await expect(updatePrivacySettings({})).resolves.toEqual({ ok: true });
+  await expect(updatePrivacySettings('fixture-owner', 'fixture-binding', {})).resolves.toEqual({
+    ok: true,
+  });
   expect(api).toHaveBeenCalledTimes(1);
-  await expect(applyOnboardingPrivacyPreset({})).resolves.toEqual({ ok: true });
+  await expect(
+    applyOnboardingPrivacyPreset('fixture-owner', 'fixture-binding', {}),
+  ).resolves.toEqual({ ok: true });
   expect(api).toHaveBeenCalledTimes(1);
   expect(revalidatePath).toHaveBeenCalledTimes(2);
 });
@@ -72,7 +93,9 @@ it('discloses an API refusal rather than reporting an accepted onboarding update
   vi.mocked(api).mockRejectedValueOnce(
     new ApiError(403, { error: { code: 'FORBIDDEN', message: 'Preference refused.' } }, ''),
   );
-  await expect(applyOnboardingPrivacyPreset(update)).resolves.toEqual({
+  await expect(
+    applyOnboardingPrivacyPreset('fixture-owner', 'fixture-binding', update),
+  ).resolves.toEqual({
     ok: false,
     code: 'FORBIDDEN',
     error: 'Preference refused.',
@@ -104,9 +127,13 @@ it.each([
     },
   ],
 ])('refuses to confirm %s for either entry point', async (_label, response) => {
-  vi.mocked(api).mockResolvedValue(response);
-  await expect(updatePrivacySettings(update)).resolves.toEqual(unconfirmed);
-  await expect(applyOnboardingPrivacyPreset(update)).resolves.toEqual(unconfirmed);
+  vi.mocked(api).mockImplementation(json(response));
+  await expect(updatePrivacySettings('fixture-owner', 'fixture-binding', update)).resolves.toEqual(
+    unconfirmed,
+  );
+  await expect(
+    applyOnboardingPrivacyPreset('fixture-owner', 'fixture-binding', update),
+  ).resolves.toEqual(unconfirmed);
   expect(api).toHaveBeenCalledTimes(2);
   expect(revalidatePath).not.toHaveBeenCalled();
 });
@@ -117,7 +144,9 @@ it.each([
   ['unreadable receipt', new SyntaxError('not JSON')],
 ])('does not retry or claim that a %s rejected the write', async (_label, failure) => {
   vi.mocked(api).mockRejectedValueOnce(failure);
-  await expect(applyOnboardingPrivacyPreset(update)).resolves.toEqual(unconfirmed);
+  await expect(
+    applyOnboardingPrivacyPreset('fixture-owner', 'fixture-binding', update),
+  ).resolves.toEqual(unconfirmed);
   expect(api).toHaveBeenCalledTimes(1);
   expect(revalidatePath).not.toHaveBeenCalled();
 });
@@ -138,15 +167,22 @@ it('requires every touched key but does not copy unrelated defaults back into th
   ];
   const untouched = { ...baseReceipt.settings[0], explicit: false };
   vi.mocked(api)
-    .mockResolvedValueOnce({ minor: true, settings: [...selected.slice(0, 1), untouched] })
-    .mockResolvedValueOnce({ minor: true, settings: [untouched, ...selected] });
+    .mockImplementationOnce(json({ minor: true, settings: [...selected.slice(0, 1), untouched] }))
+    .mockImplementationOnce(json({ minor: true, settings: [untouched, ...selected] }));
 
-  await expect(updatePrivacySettings(changes)).resolves.toEqual(unconfirmed);
+  await expect(updatePrivacySettings('fixture-owner', 'fixture-binding', changes)).resolves.toEqual(
+    unconfirmed,
+  );
   expect(revalidatePath).not.toHaveBeenCalled();
-  await expect(updatePrivacySettings(changes)).resolves.toEqual({ ok: true });
+  await expect(updatePrivacySettings('fixture-owner', 'fixture-binding', changes)).resolves.toEqual(
+    { ok: true },
+  );
   expect(api).toHaveBeenNthCalledWith(2, '/api/v1/privacy/settings', {
     method: 'PATCH',
     expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    onHeaders: vi.mocked(api).mock.calls[1]?.[1]?.onHeaders,
     body: { changes },
   });
   expect(vi.mocked(revalidatePath).mock.calls).toEqual([['/settings/privacy'], ['/feed']]);
@@ -168,7 +204,10 @@ type Form = typeof import('./PrivacyPresetForm').PrivacyPresetForm;
 type Receipt = Awaited<ReturnType<typeof applyOnboardingPrivacyPreset>>;
 type Entry = { type: string; props: Record<string, unknown> };
 
-function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
+function fixture(
+  actionImpl?: typeof applyOnboardingPrivacyPreset,
+  currentValues: Record<string, string> | null = current,
+) {
   const location = { href: origin, assign: vi.fn() };
   const push = vi.fn();
   const guide = vi.fn(() => Promise.resolve({ ok: true, next: destination }));
@@ -203,7 +242,10 @@ function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/navigation': { useRouter: () => ({ push }) },
     '@/i18n/client': { useT: () => (key: string) => key },
-    '../onboarding-actions': { recordGuideStep: guide },
+    '../onboarding-actions': { recordOwnedPrivacyStep: guide },
+    '../../settings/security/step-up-actions': {
+      verifyCurrentStepUpScope: () => Promise.resolve({ ok: true }),
+    },
     '../../settings/settings-actions': {
       applyOnboardingPrivacyPreset: action,
       updatePrivacySettings: action,
@@ -219,7 +261,11 @@ function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
 
   function render() {
     cursor = 0;
-    const tree = exports.PrivacyPresetForm({ current });
+    const tree = exports.PrivacyPresetForm({
+      current: currentValues,
+      userId: 'fixture-owner',
+      binding: 'fixture-binding',
+    });
     const entries: Entry[] = [];
     function visit(node: unknown) {
       if (Array.isArray(node)) return node.forEach(visit);
@@ -237,6 +283,12 @@ function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
         const preventDefault = vi.fn();
         (form?.props.onSubmit as (event: unknown) => void)({ preventDefault });
         expect(preventDefault).toHaveBeenCalledOnce();
+      },
+      skip: () => {
+        const button = entries.find(
+          (entry) => entry.type === 'button' && entry.props.children === 'common.skipForNow',
+        );
+        (button?.props.onClick as () => void)();
       },
       makePrivate: () => {
         const radio = entries.find(
@@ -258,13 +310,11 @@ function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
     settleActual: async () => {
       await action.mock.results.at(-1)?.value;
       // The component's async save continuation is part of the same microtask queue.
-      await Promise.resolve();
-      await Promise.resolve();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
     },
     reply: async (receipt: Receipt) => {
       resolve(receipt);
-      await Promise.resolve();
-      await Promise.resolve();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
     },
   };
 }
@@ -272,9 +322,9 @@ function fixture(actionImpl?: typeof applyOnboardingPrivacyPreset) {
 it('keeps default preferences unchanged but durably records explicit guide continuation', async () => {
   const f = fixture();
   f.render().submit();
-  await Promise.resolve();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
   expect(f.action).not.toHaveBeenCalled();
-  expect(f.guide).toHaveBeenCalledExactlyOnceWith('privacy', false);
+  expect(f.guide).toHaveBeenCalledExactlyOnceWith('fixture-owner', 'fixture-binding', false);
   expect(f.push).not.toHaveBeenCalled();
   expect(f.location.assign).toHaveBeenCalledExactlyOnceWith(destination);
 });
@@ -285,11 +335,11 @@ it('blocks double submit and advances the same live document once only after acc
   const form = f.render();
   form.submit();
   form.submit();
-  expect(f.action).toHaveBeenCalledExactlyOnceWith(update);
+  expect(f.action).toHaveBeenCalledExactlyOnceWith('fixture-owner', 'fixture-binding', update);
   expect(f.render().disabled).toBe(true);
   expect(f.location.assign).not.toHaveBeenCalled();
   await f.reply({ ok: true });
-  expect(f.guide).toHaveBeenCalledExactlyOnceWith('privacy', false);
+  expect(f.guide).toHaveBeenCalledExactlyOnceWith('fixture-owner', 'fixture-binding', false);
   expect(f.location.assign).toHaveBeenCalledExactlyOnceWith(destination);
   expect(f.push).not.toHaveBeenCalled();
 });
@@ -330,4 +380,42 @@ it('keeps the real onboarding form in place after an empty save response', async
   expect(f.location.assign).not.toHaveBeenCalled();
   expect(f.push).not.toHaveBeenCalled();
   expect(api).toHaveBeenCalledTimes(1);
+});
+
+it('keeps explicit skip even when catalogue unavailable without writing any privacy preference', async () => {
+  const f = fixture(undefined, null);
+  f.render().skip();
+  f.render().skip();
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  expect(f.action).not.toHaveBeenCalled();
+  expect(f.guide).toHaveBeenCalledExactlyOnceWith('fixture-owner', 'fixture-binding', true);
+  expect(f.location.assign).toHaveBeenCalledExactlyOnceWith(destination);
+});
+it('ambiguous preference receipt retires the form and never records a guide step or replays', async () => {
+  const f = fixture();
+  f.render().makePrivate();
+  const view = f.render();
+  view.submit();
+  await f.reply({
+    ok: false,
+    code: 'PRIVACY_SAVE_UNCONFIRMED',
+    error: 'privacySettings.saveUnconfirmed',
+  });
+  view.submit();
+  expect(f.action).toHaveBeenCalledOnce();
+  expect(f.guide).not.toHaveBeenCalled();
+  expect(f.render().disabled).toBe(true);
+});
+
+it('never treats a missing catalogue value as a deliberate override', async () => {
+  const partial = Object.fromEntries(
+    Object.entries(current).filter(([key]) => key !== 'privacy.profile.visibility'),
+  );
+  const f = fixture(undefined, partial);
+  f.render().makePrivate();
+  f.render().submit();
+  await Promise.resolve();
+  expect(f.action).not.toHaveBeenCalled();
+  expect(f.guide).not.toHaveBeenCalled();
+  expect(f.render().alert).toBe('privacySettings.loadError');
 });

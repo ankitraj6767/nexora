@@ -4,26 +4,11 @@ import { getT } from '@/i18n/server';
 import { api, ApiError } from '@/lib/api';
 import { getViewer } from '@/lib/viewer';
 import { PrivacyForm } from './PrivacyForm';
+import { readPrivacyCatalogue, type PrivacyCatalogue } from './privacy-catalogue';
+import { currentPasskeyBinding } from '../security/passkey-session';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.privacy') };
-}
-
-/** `GET /api/v1/privacy/settings` — `PrivacyController.SettingsResponse`. */
-interface SettingValue {
-  key: string;
-  kind: 'LEVEL' | 'AUDIENCE' | 'BOOLEAN';
-  value: string;
-  /** What this setting would be if never chosen, so "reset to default" is possible. */
-  defaultValue: string;
-  /** False when the value is following the live default rather than a choice. */
-  explicit: boolean;
-}
-
-interface SettingsResponse {
-  settings: SettingValue[];
-  /** True when minor defaults apply, so the screen can explain why some values start tighter. */
-  minor: boolean;
 }
 
 /**
@@ -42,16 +27,28 @@ interface SettingsResponse {
  */
 export default async function PrivacySettingsPage() {
   const [t, viewer] = await Promise.all([getT(), getViewer()]);
-  let settings: SettingsResponse | null = null;
+  let settings: PrivacyCatalogue | null = null;
+  const userId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
+  const binding = typeof userId === 'string' ? await currentPasskeyBinding(userId) : null;
   let error: string | null = null;
 
-  if (viewer.kind === 'signed-in') {
+  if (viewer.kind === 'signed-in' && binding) {
     try {
-      settings = await api<SettingsResponse>('/api/v1/privacy/settings');
+      const receipt = await api<unknown>('/api/v1/privacy/settings', {
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        boundedJsonBytes: 262144,
+        onHeaders: (headers) => {
+          if (headers.has('content-range')) throw Error('Incomplete privacy catalogue');
+        },
+      });
+      settings = readPrivacyCatalogue(receipt);
+      if (!settings) error = t('privacySettings.loadError');
     } catch (caught) {
       error = caught instanceof ApiError ? caught.message : t('privacySettings.loadError');
     }
-  }
+  } else if (viewer.kind === 'signed-in') error = t('privacySettings.loadError');
 
   return (
     <div className="space-y-16">
@@ -76,13 +73,19 @@ export default async function PrivacySettingsPage() {
         </div>
       ) : null}
 
-      {settings && viewer.kind === 'signed-in' ? (
+      {settings && userId && binding ? (
         <>
           {settings.minor ? (
             <p className="nx-card p-16 text-sm text-text-muted">{t('privacySettings.minor')}</p>
           ) : null}
 
-          <PrivacyForm key={viewer.me.userId} settings={settings.settings} minor={settings.minor} />
+          <PrivacyForm
+            key={userId + ':' + binding}
+            userId={userId}
+            binding={binding}
+            settings={settings.settings}
+            minor={settings.minor}
+          />
         </>
       ) : null}
     </div>

@@ -1,9 +1,10 @@
 'use client';
 
-import { useId, useRef, useState, useTransition } from 'react';
+import { useEffect, useId, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { updatePrivacySettings } from '../settings-actions';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 
 /**
  * The privacy settings form.
@@ -20,7 +21,7 @@ import { updatePrivacySettings } from '../settings-actions';
  * <h2>"Using the default" is shown, not hidden</h2>
  * `explicit: false` means the value is inherited and will move if we change the default. That is a real
  * and useful distinction — it is the difference between "I chose everyone" and "I never looked" — so it
- * is labelled, and a reset control appears once a value has been chosen.
+ * is labelled. An inherited value is never submitted as an explicit override merely by opening the form.
  */
 
 /** Levels, ordered from most open to most closed, so a select reads as a spectrum. */
@@ -186,9 +187,13 @@ function fallbackLabel(key: string): string {
 }
 
 export function PrivacyForm({
+  userId,
+  binding,
   settings,
   minor = false,
 }: {
+  userId: string;
+  binding: string;
   settings: SettingValue[];
   /** A 13–17 account: settings in {@link MINOR_LOCKED} render read-only. */
   minor?: boolean;
@@ -199,6 +204,16 @@ export function PrivacyForm({
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const draftRevision = useRef(0);
+  const active = useRef(false);
+  const mounted = useRef(true);
+  const retired = useRef(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [userId, binding]);
   const isLocked = (setting: SettingValue) => minor && MINOR_LOCKED.has(setting.key);
 
   // A revalidated page keeps this component mounted. Drop drafts that have converged or no longer
@@ -215,7 +230,7 @@ export function PrivacyForm({
   const changedCount = edits.size;
 
   function set(setting: SettingValue, value: string) {
-    if (isLocked(setting)) return;
+    if (isLocked(setting) || retired.current) return;
     draftRevision.current += 1;
     setSaved(false);
     setDraft((previous) => {
@@ -227,7 +242,8 @@ export function PrivacyForm({
   }
 
   function save() {
-    if (edits.size === 0 || isPending) return;
+    if (edits.size === 0 || isPending || active.current || !mounted.current || retired.current)
+      return;
     const submittedRevision = draftRevision.current;
     const changed = Object.fromEntries(
       [...edits].map(([key, { kind, value }]) => [
@@ -235,16 +251,34 @@ export function PrivacyForm({
         kind === 'BOOLEAN' ? value === 'true' : value,
       ]),
     );
+    active.current = true;
+    const href = window.location.href;
+    const alive = () => mounted.current && window.location.href === href;
+    const uncertain = () => {
+      retired.current = true;
+      setUnconfirmed(true);
+      setError(t('privacySettings.saveUnconfirmed'));
+    };
     setError(null);
+    setSaved(false);
     startTransition(async () => {
-      const result = await updatePrivacySettings(changed);
-      if (result.ok) {
-        // A successful receipt only covers the local edits that arrived with this submission.
-        if (draftRevision.current === submittedRevision) setSaved(true);
-        // The server revalidates this route. Matching drafts are reconciled against its new values
-        // independently of the success state, without losing a more recent local edit.
-      } else {
-        setError(result.error ?? t('privacySettings.saveFailed'));
+      try {
+        const result = await updatePrivacySettings(userId, binding, changed);
+        if (!alive()) return;
+        if (result.ok) {
+          const own = await verifyCurrentStepUpScope(userId, binding);
+          if (!alive()) return;
+          if (!own.ok) {
+            uncertain();
+            return;
+          }
+          if (draftRevision.current === submittedRevision) setSaved(true);
+        } else if (result.code === 'PRIVACY_SAVE_UNCONFIRMED') uncertain();
+        else setError(result.error ?? t('privacySettings.saveFailed'));
+      } catch {
+        if (alive()) uncertain();
+      } finally {
+        active.current = false;
       }
     });
   }
@@ -274,6 +308,7 @@ export function PrivacyForm({
                     value={edits.get(setting.key)?.value ?? setting.value}
                     onChange={(next) => set(setting, next)}
                     locked={isLocked(setting)}
+                    disabled={unconfirmed}
                   />
                 </li>
               ))}
@@ -295,6 +330,7 @@ export function PrivacyForm({
                   value={edits.get(setting.key)?.value ?? setting.value}
                   onChange={(next) => set(setting, next)}
                   locked={isLocked(setting)}
+                  disabled={unconfirmed}
                 />
               </li>
             ))}
@@ -328,13 +364,22 @@ export function PrivacyForm({
         <button
           type="button"
           onClick={save}
-          disabled={isPending || changedCount === 0}
+          disabled={isPending || unconfirmed || changedCount === 0}
           className="nx-btn-primary px-20"
         >
           <span aria-live="polite">
             {isPending ? t('common.saving') : t('privacySettings.saveChanges')}
           </span>
         </button>
+        {unconfirmed ? (
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => window.location.reload()}
+          >
+            {t('security.totp.reloadSettings')}
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -345,12 +390,14 @@ function SettingRow({
   value,
   onChange,
   locked = false,
+  disabled = false,
 }: {
   setting: SettingValue;
   value: string;
   onChange: (next: string) => void;
   /** Forced for this account; shown with the reason and not editable. */
   locked?: boolean;
+  disabled?: boolean;
 }) {
   const t = useT();
   const copy = COPY[setting.key];
@@ -393,6 +440,7 @@ function SettingRow({
           type="checkbox"
           aria-describedby={describedBy}
           checked={value === 'true'}
+          disabled={locked || disabled}
           onChange={(event) => onChange(String(event.target.checked))}
           className="nx-focusable size-20 shrink-0"
         />
@@ -402,7 +450,7 @@ function SettingRow({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           className="nx-input w-auto shrink-0 py-4 text-sm"
-          disabled={locked}
+          disabled={locked || disabled}
           aria-describedby={describedBy}
         >
           {/*

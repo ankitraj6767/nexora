@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useActionState, useEffect, useRef, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import Link from 'next/link';
 import { useT } from '@/i18n/client';
@@ -8,6 +8,8 @@ import type { MessageKey } from '@/i18n/translate';
 import type { ProfileLink } from '@/lib/types';
 import { updateProfile, type ProfileActionResult } from '../settings-actions';
 import { ProfileLinksEditor, linksSubmittable } from './ProfileLinksEditor';
+import { linksToSave } from '@/lib/profile-links';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 
 /**
  * The profile edit form.
@@ -24,9 +26,7 @@ import { ProfileLinksEditor, linksSubmittable } from './ProfileLinksEditor';
  * points and comes from `/meta/config`; `maxLength` counts UTF-16 units, so it is only set to the server's
  * 200-unit backstop and the real limit is stated in the hint.
  *
- * Avatar and cover are absent for a harder reason: `ProfileEntity` has the columns and there is no write
- * path to them at all. An upload control here would need an avatar rendition endpoint that does not
- * exist, so the field is not offered rather than offered and broken.
+ * Avatar and cover are edited separately by ProfileImages using their own upload receipts.
  *
  * <h2>Max lengths mirror the server</h2>
  * Each `maxLength` matches the `@Size` on the request record, so the field stops accepting input at the
@@ -78,13 +78,13 @@ const FIELDS = [
   hint: MessageKey | null;
 }[];
 
-function ProfileSaveControls({ handle }: { handle: string }) {
+function ProfileSaveControls({ handle, blocked }: { handle: string; blocked: boolean }) {
   const t = useT();
   const { pending } = useFormStatus();
   return (
     <>
       <div className="flex items-center gap-8">
-        <button type="submit" className="nx-btn-primary px-20" disabled={pending}>
+        <button type="submit" className="nx-btn-primary px-20" disabled={pending || blocked}>
           <span aria-live="polite">
             {pending ? t('common.saving') : t('privacySettings.saveChanges')}
           </span>
@@ -95,6 +95,11 @@ function ProfileSaveControls({ handle }: { handle: string }) {
           </Link>
         ) : null}
       </div>
+      {blocked ? (
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          {t('security.totp.reloadSettings')}
+        </button>
+      ) : null}
       <a
         href="/settings/profile"
         target="_blank"
@@ -117,6 +122,8 @@ const BIRTHDAY_LEVELS = [
 ] as const satisfies readonly { value: string; label: MessageKey }[];
 
 export function ProfileForm(props: {
+  userId: string;
+  binding: string;
   handle: string;
   displayName: string;
   /** `MetaConfig.displayNameMaxChars`, in code points; absent when the config could not be read. */
@@ -142,6 +149,92 @@ export function ProfileForm(props: {
   });
   const [displayName, setDisplayName] = useState(props.displayName);
   const [links, setLinks] = useState<ProfileLink[]>(props.links);
+  type AboutField = (typeof FIELDS)[number]['name'];
+  type About = Record<AboutField, string>;
+  const [about, setAbout] = useState<About>(
+    () => Object.fromEntries(FIELDS.map((field) => [field.name, props[field.name]])) as About,
+  );
+  const [birthdayVisibility, setBirthdayVisibility] = useState(props.birthdayVisibility);
+  const [showBirthYear, setShowBirthYear] = useState(props.showBirthYear);
+  type Snapshot = {
+    displayName: string;
+    about: About;
+    links: ProfileLink[];
+    birthdayVisibility?: string;
+    showBirthYear: boolean;
+  };
+  const [baseline, setBaseline] = useState<Snapshot>(() => ({
+    displayName: props.displayName,
+    about: Object.fromEntries(FIELDS.map((field) => [field.name, props[field.name]])) as About,
+    links: linksToSave(props.links),
+    birthdayVisibility: props.birthdayVisibility,
+    showBirthYear: props.showBirthYear,
+  }));
+  const submitted = useRef<Snapshot | null>(null);
+  const locked = useRef(false);
+  const [blocked, setBlocked] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [verifiedSaved, setVerifiedSaved] = useState(false);
+  const [verifiedPartial, setVerifiedPartial] = useState(false);
+  useEffect(() => {
+    const sent = submitted.current;
+    if (!sent) return;
+    let current = true;
+    const retire = () => {
+      if (current) {
+        setBlocked(true);
+        locked.current = true;
+      }
+    };
+    const ambiguous = state.code === 'PROFILE_SAVE_UNCONFIRMED';
+    if (!state.saved && !state.profileSaved) {
+      if (ambiguous) retire();
+      else locked.current = false;
+      setChecking(false);
+      submitted.current = null;
+      return;
+    }
+    void (async () => {
+      try {
+        const own = await verifyCurrentStepUpScope(props.userId, props.binding);
+        if (!current) return;
+        if (!own.ok) {
+          retire();
+          return;
+        }
+        setBaseline((previous) =>
+          state.saved ? sent : { ...sent, birthdayVisibility: previous.birthdayVisibility },
+        );
+        setVerifiedSaved(state.saved === true);
+        setVerifiedPartial(state.profileSaved === true);
+        if (ambiguous) retire();
+        else locked.current = false;
+      } catch {
+        retire();
+      } finally {
+        if (current) {
+          submitted.current = null;
+          setChecking(false);
+        }
+      }
+    })();
+    return () => {
+      current = false;
+    };
+  }, [state, props.userId, props.binding]);
+  const snapshot = (): Snapshot => ({
+    displayName,
+    about: { ...about },
+    links: linksToSave(links),
+    birthdayVisibility,
+    showBirthYear,
+  });
+  const dirty =
+    displayName.trim() !== baseline.displayName.trim() ||
+    FIELDS.some((field) => about[field.name].trim() !== baseline.about[field.name].trim()) ||
+    JSON.stringify(linksToSave(links)) !== JSON.stringify(baseline.links) ||
+    birthdayVisibility !== baseline.birthdayVisibility ||
+    showBirthYear !== baseline.showBirthYear;
   const nameError = state.field === 'displayName' ? state.error : undefined;
   const linksError = state.field === 'links' ? state.error : undefined;
   const birthdayError = state.field === 'birthday' ? state.error : undefined;
@@ -153,11 +246,36 @@ export function ProfileForm(props: {
       className="space-y-16"
       onSubmit={(event) => {
         // The rows' problems are already shown beside them; submitting would only get the same answer back.
-        if (!linksSubmittable(links)) event.preventDefault();
+        if (
+          locked.current ||
+          blocked ||
+          (!linksSubmittable(links) &&
+            JSON.stringify(linksToSave(links)) !== JSON.stringify(baseline.links))
+        ) {
+          event.preventDefault();
+          return;
+        }
+        locked.current = true;
+        setChecking(true);
+        submitted.current = snapshot();
+        setVerifiedSaved(false);
+        setVerifiedPartial(false);
       }}
     >
       {/* Carried so the action can invalidate the public profile route, which is keyed by handle. */}
       <input type="hidden" name="handle" value={props.handle} />
+      <input type="hidden" name="expectedProfileUserId" value={props.userId} />
+      <input type="hidden" name="expectedProfileBinding" value={props.binding} />
+      <input type="hidden" name="initial-displayName" value={baseline.displayName} />
+      <input type="hidden" name="initial-links" value={JSON.stringify(baseline.links)} />
+      {FIELDS.map((field) => (
+        <input
+          key={field.name}
+          type="hidden"
+          name={'initial-' + field.name}
+          value={baseline.about[field.name]}
+        />
+      ))}
 
       <div className="nx-card p-16">
         <h2 className="text-base font-semibold">{t('settings.profilePage.identity')}</h2>
@@ -207,7 +325,10 @@ export function ProfileForm(props: {
               <textarea
                 id={field.name}
                 name={field.name}
-                defaultValue={props[field.name]}
+                value={about[field.name]}
+                onChange={(event) =>
+                  setAbout((previous) => ({ ...previous, [field.name]: event.target.value }))
+                }
                 rows={3}
                 maxLength={field.max}
                 className="nx-input resize-y"
@@ -218,7 +339,10 @@ export function ProfileForm(props: {
                 id={field.name}
                 name={field.name}
                 type="text"
-                defaultValue={props[field.name]}
+                value={about[field.name]}
+                onChange={(event) =>
+                  setAbout((previous) => ({ ...previous, [field.name]: event.target.value }))
+                }
                 maxLength={field.max}
                 className="nx-input"
                 aria-describedby={field.hint ? `${field.name}-hint` : undefined}
@@ -265,7 +389,7 @@ export function ProfileForm(props: {
             <input
               type="hidden"
               name="birthdayVisibilityInitial"
-              value={props.birthdayVisibility}
+              value={baseline.birthdayVisibility ?? ''}
             />
             <div>
               <label htmlFor="birthdayVisibility" className="nx-label">
@@ -275,7 +399,8 @@ export function ProfileForm(props: {
                 id="birthdayVisibility"
                 name="birthdayVisibility"
                 className="nx-input"
-                defaultValue={props.birthdayVisibility}
+                value={birthdayVisibility}
+                onChange={(event) => setBirthdayVisibility(event.target.value)}
                 aria-describedby="birthdayVisibility-hint"
               >
                 {!BIRTHDAY_LEVELS.some((level) => level.value === props.birthdayVisibility) ? (
@@ -295,10 +420,16 @@ export function ProfileForm(props: {
               {/* Carried so the action knows the form rendered the checkbox; an unchecked box submits nothing. */}
               <input type="hidden" name="showBirthYearShown" value="1" />
               <input
+                type="hidden"
+                name="initial-showBirthYear"
+                value={String(baseline.showBirthYear)}
+              />
+              <input
                 id="showBirthYear"
                 name="showBirthYear"
                 type="checkbox"
-                defaultChecked={props.showBirthYear}
+                checked={showBirthYear}
+                onChange={(event) => setShowBirthYear(event.target.checked)}
                 className="nx-focusable size-20 shrink-0"
               />
               <label htmlFor="showBirthYear" className="text-sm text-text">
@@ -307,7 +438,7 @@ export function ProfileForm(props: {
             </div>
           </>
         )}
-        {state.profileSaved ? (
+        {verifiedPartial ? (
           <p role="status" className="text-sm text-text">
             {t('settings.profilePage.birthday.partialSave')}
           </p>
@@ -325,14 +456,19 @@ export function ProfileForm(props: {
         </p>
       ) : null}
 
-      {state.saved ? (
+      {blocked && !state.error ? (
+        <p role="alert" className="text-sm text-danger">
+          {t('settings.profilePage.saveUnconfirmed')}
+        </p>
+      ) : null}
+      {verifiedSaved && !dirty ? (
         // Only after a confirmed save — the initial state is not one. Announced rather than only seen.
         <p aria-live="polite" className="text-sm text-success">
           {t('common.saved')}
         </p>
       ) : null}
 
-      <ProfileSaveControls handle={props.handle} />
+      <ProfileSaveControls handle={props.handle} blocked={blocked || checking} />
     </form>
   );
 }

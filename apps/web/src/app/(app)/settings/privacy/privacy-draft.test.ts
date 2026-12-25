@@ -7,7 +7,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api';
 import { revalidatePath } from 'next/cache';
 import { updatePrivacySettings as saveSettingsAction } from '../settings-actions';
+import { readPrivacyCatalogue } from './privacy-catalogue';
 
+vi.mock('../security/step-up-actions', () => ({
+  verifyCurrentStepUpScope: vi.fn(() => Promise.resolve({ ok: true })),
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/i18n/server', () => ({ getT: () => Promise.resolve((key: string) => key) }));
 vi.mock('@/lib/api', async (original) => ({
@@ -42,9 +46,10 @@ const { outputText } = ts.transpileModule(
     },
   },
 );
-const load = compileFunction(outputText, ['exports', 'require']) as (
+const load = compileFunction(outputText, ['exports', 'require', 'window']) as (
   module: { PrivacyForm: Component },
   dependency: (specifier: string) => unknown,
+  window: unknown,
 ) => void;
 
 type Props = {
@@ -67,8 +72,13 @@ function mount(actionImpl?: typeof saveSettingsAction) {
   let index = 0;
   let changed = false;
   let pending: Promise<void> | undefined;
+  let cleanup: (() => void) | undefined;
   const updatePrivacySettings = vi.fn<
-    (patch: Record<string, string | boolean>) => Promise<{ ok: boolean; error?: string }>
+    (
+      userId: string,
+      binding: string,
+      patch: Record<string, string | boolean>,
+    ) => Promise<{ ok: boolean; error?: string; code?: string }>
   >(actionImpl ?? (() => Promise.resolve({ ok: true })));
   const dependencies: Record<string, unknown> = {
     react: {
@@ -95,6 +105,9 @@ function mount(actionImpl?: typeof saveSettingsAction) {
         if (!(at in slots)) slots[at] = { current: initial };
         return slots[at];
       },
+      useEffect: (effect: () => () => void) => {
+        cleanup ??= effect();
+      },
       useMemo: (derive: () => unknown) => derive(),
       useTransition: () => [
         false,
@@ -106,21 +119,36 @@ function mount(actionImpl?: typeof saveSettingsAction) {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     '@/i18n/client': { useT: () => (key: string) => key },
     '../settings-actions': { updatePrivacySettings },
+    '../security/step-up-actions': {
+      verifyCurrentStepUpScope: () => Promise.resolve({ ok: true }),
+    },
   };
   const compiled = {} as { PrivacyForm: Component };
-  load(compiled, (key) => {
-    if (!(key in dependencies)) throw new Error(`Unexpected dependency: ${key}`);
-    return dependencies[key];
-  });
+  load(
+    compiled,
+    (key) => {
+      if (!(key in dependencies)) throw new Error(`Unexpected dependency: ${key}`);
+      return dependencies[key];
+    },
+    { location: { href: 'https://fixture.test/settings/privacy' } },
+  );
   return {
     updatePrivacySettings,
+    detach: () => cleanup?.(),
     render(settings: Setting[], minor = false) {
       let nodes: ReactElement<Props>[] = [];
       // React immediately discards a render that reconciles local state during render.
       for (let pass = 0; pass < 3; pass++) {
         changed = false;
         index = 0;
-        nodes = elements(compiled.PrivacyForm({ settings, minor }));
+        nodes = elements(
+          compiled.PrivacyForm({
+            userId: 'fixture-owner',
+            binding: 'fixture-binding',
+            settings,
+            minor,
+          }),
+        );
         if (!changed) break;
       }
       if (changed) throw new Error('Unstable render');
@@ -137,6 +165,7 @@ function mount(actionImpl?: typeof saveSettingsAction) {
         canSave: !button.disabled,
         error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
         saved: nodes.some(({ props }) => props.children === 'common.saved'),
+        rawSubmit: button.onClick,
         submit: async () => {
           if (button.disabled) throw new Error('Save is disabled');
           button.onClick?.();
@@ -164,7 +193,11 @@ describe('privacy settings submit a deliberate, current draft only', () => {
     const latest = form.render([bool(suggestions, false), level(search, 'FOLLOWERS')]);
     expect(latest.current(search)).toBe('NO_ONE');
     await latest.submit();
-    expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith({ [search]: 'NO_ONE' });
+    expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith(
+      'fixture-owner',
+      'fixture-binding',
+      { [search]: 'NO_ONE' },
+    );
   });
 
   it('never includes removed or newly locked draft keys in another save', async () => {
@@ -176,7 +209,11 @@ describe('privacy settings submit a deliberate, current draft only', () => {
     const latest = form.render([level(birthday, 'NO_ONE'), level(search, 'FRIENDS')], true);
     expect(latest.current(birthday)).toBe('NO_ONE');
     await latest.submit();
-    expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith({ [search]: 'NO_ONE' });
+    expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith(
+      'fixture-owner',
+      'fixture-binding',
+      { [search]: 'NO_ONE' },
+    );
   });
 
   it('does not resurrect draft values after the server confirms them and then changes again', () => {
@@ -195,7 +232,11 @@ describe('privacy settings submit a deliberate, current draft only', () => {
     form.updatePrivacySettings.mockResolvedValueOnce({ ok: false, error: 'Save refused' });
     form.render(current).edit(suggestions, 'false');
     await form.render(current).submit();
-    expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith({ [suggestions]: false });
+    expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith(
+      'fixture-owner',
+      'fixture-binding',
+      { [suggestions]: false },
+    );
     const later = form.render(current);
     expect(later.canSave).toBe(true);
     expect(later.error).toBe('Save refused');
@@ -234,6 +275,10 @@ it('uses the existing authoritative viewer to keep the draft mount scoped to one
     '@/lib/api': { api },
     '@/lib/viewer': { getViewer },
     './PrivacyForm': { PrivacyForm: Form },
+    '../security/passkey-session': {
+      currentPasskeyBinding: (user: string) => Promise.resolve('binding-' + user),
+    },
+    './privacy-catalogue': { readPrivacyCatalogue },
   };
   execute(compiled, (key) => {
     if (!(key in dependencies)) throw Error(`Unexpected dependency: ${key}`);
@@ -255,15 +300,22 @@ it('uses the existing authoritative viewer to keep the draft mount scoped to one
   await expect(mountedKey()).rejects.toThrow('Viewer unavailable');
   expect(getViewer).toHaveBeenCalledTimes(5);
   expect(api).toHaveBeenCalledTimes(3);
-  expect(api).toHaveBeenNthCalledWith(1, '/api/v1/privacy/settings');
+  expect(api).toHaveBeenNthCalledWith(
+    1,
+    '/api/v1/privacy/settings',
+    expect.objectContaining({ expectedStatus: 200, noRetry: true, rejectRedirect: true }),
+  );
 });
 
 it('keeps the actual settings draft unsaved when the PATCH cannot confirm it', async () => {
   vi.mocked(api)
     .mockReset()
-    .mockResolvedValueOnce({
-      minor: false,
-      settings: [{ ...bool(suggestions, false), explicit: false }],
+    .mockImplementationOnce((_path, options) => {
+      options?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
+      return Promise.resolve({
+        minor: false,
+        settings: [{ ...bool(suggestions, false), explicit: false }],
+      });
     });
   vi.mocked(revalidatePath).mockClear();
   const form = mount(saveSettingsAction);
@@ -271,12 +323,15 @@ it('keeps the actual settings draft unsaved when the PATCH cannot confirm it', a
   form.render(current).edit(suggestions, 'false');
   await form.render(current).submit();
   const latest = form.render(current);
-  expect(latest.canSave).toBe(true);
+  expect(latest.canSave).toBe(false);
   expect(latest.current(suggestions)).toBe('false');
   expect(latest.error).toBe('privacySettings.saveUnconfirmed');
   expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/privacy/settings', {
     method: 'PATCH',
     expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    onHeaders: vi.mocked(api).mock.calls[0]?.[1]?.onHeaders,
     body: { changes: { [suggestions]: false } },
   });
   expect(revalidatePath).not.toHaveBeenCalled();
@@ -294,7 +349,11 @@ it('never claims a newer unsent privacy edit was covered by an older save receip
   form.render(first).edit(suggestions, 'false');
   const submission = form.render(first).submit();
   form.render(first).edit(search, 'NO_ONE');
-  expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith({ [suggestions]: false });
+  expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith(
+    'fixture-owner',
+    'fixture-binding',
+    { [suggestions]: false },
+  );
   release({ ok: true });
   await submission;
 
@@ -322,7 +381,44 @@ it('still confirms a current successful privacy save and preserves a known refus
   expect(rejected.current(search)).toBe('NO_ONE');
   expect(rejected.error).toBe('Synthetic refusal');
   expect(form.updatePrivacySettings.mock.calls).toEqual([
-    [{ [search]: 'FRIENDS' }],
-    [{ [search]: 'NO_ONE' }],
+    ['fixture-owner', 'fixture-binding', { [search]: 'FRIENDS' }],
+    ['fixture-owner', 'fixture-binding', { [search]: 'NO_ONE' }],
   ]);
+});
+
+it('ignores duplicate synchronous save and a late detached response', async () => {
+  let settle!: (result: { ok: boolean }) => void;
+  const form = mount(
+    () =>
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+  );
+  const rows = [bool(suggestions, true)];
+  form.render(rows).edit(suggestions, 'false');
+  const view = form.render(rows);
+  const submit = view.submit();
+  view.rawSubmit?.();
+  expect(form.updatePrivacySettings).toHaveBeenCalledOnce();
+  form.detach();
+  settle({ ok: true });
+  await submit;
+  expect(form.render(rows).saved).toBe(false);
+});
+it('retains uncertain draft for review but cannot replay until a fresh page', async () => {
+  const form = mount();
+  const rows = [bool(suggestions, true)];
+  form.updatePrivacySettings.mockResolvedValueOnce({
+    ok: false,
+    code: 'PRIVACY_SAVE_UNCONFIRMED',
+    error: 'Review',
+  });
+  form.render(rows).edit(suggestions, 'false');
+  const view = form.render(rows);
+  await view.submit();
+  view.rawSubmit?.();
+  const latest = form.render(rows);
+  expect(latest.current(suggestions)).toBe('false');
+  expect(latest.canSave).toBe(false);
+  expect(form.updatePrivacySettings).toHaveBeenCalledOnce();
 });
