@@ -9718,6 +9718,7 @@ export interface components {
         };
         readonly SaveRequest: {
             readonly collection?: string;
+            readonly preserveExisting?: boolean;
         };
         readonly Saved: {
             readonly collection?: string;

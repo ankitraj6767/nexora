@@ -61,7 +61,8 @@ public class BookmarkController {
     public BookmarkService.Saved save(@PathVariable UUID postId,
                                       @Valid @RequestBody(required = false) SaveRequest request) {
         return bookmarks.save(CurrentPrincipal.require(), postId,
-                request == null ? null : request.collection());
+                request == null ? null : request.collection(),
+                request != null && Boolean.TRUE.equals(request.preserveExisting()));
     }
 
     /**
@@ -128,8 +129,13 @@ public class BookmarkController {
 
     // ------------------------------------------------------------------ payloads
 
-    /** @param collection null or blank files it under the default collection */
-    public record SaveRequest(@Size(max = BookmarkEntity.COLLECTION_MAX) String collection) {
+    /**
+     * @param collection null or blank files it under the default collection (legacy behavior)
+     * @param preserveExisting true saves into the default only when absent, otherwise keeps the existing
+     *                         collection; collection must be omitted or null
+     */
+    public record SaveRequest(@Size(max = BookmarkEntity.COLLECTION_MAX) String collection,
+                              Boolean preserveExisting) {
     }
 
     public record RenameRequest(

@@ -8921,6 +8921,9 @@
             "maxLength": 60,
             "minLength": 0,
             "type": "string"
+          },
+          "preserveExisting": {
+            "type": "boolean"
           }
         },
         "type": "object"

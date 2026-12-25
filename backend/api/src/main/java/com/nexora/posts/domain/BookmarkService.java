@@ -1,5 +1,6 @@
 package com.nexora.posts.domain;
 
+import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
@@ -59,6 +60,7 @@ public class BookmarkService {
     public static final int MAX_COLLECTIONS = 50;
 
     private final BookmarkRepository bookmarks;
+    private final AccountDirectory accounts;
     private final PostRepository posts;
     private final PostVisibility visibility;
     private final com.nexora.posts.api.PostFeedHydration hydration;
@@ -67,6 +69,7 @@ public class BookmarkService {
     private final Clock clock;
 
     public BookmarkService(BookmarkRepository bookmarks,
+                          AccountDirectory accounts,
                           PostRepository posts,
                           PostVisibility visibility,
                           com.nexora.posts.api.PostFeedHydration hydration,
@@ -74,6 +77,7 @@ public class BookmarkService {
                           NexoraProperties properties,
                           Clock clock) {
         this.bookmarks = bookmarks;
+        this.accounts = accounts;
         this.posts = posts;
         this.visibility = visibility;
         this.hydration = hydration;
@@ -89,15 +93,20 @@ public class BookmarkService {
      *
      * <p>Idempotent, and deliberately shaped as a {@code PUT}: saving something twice is a normal consequence of
      * a double tap or a retried request, and answering {@code 409} would make a client show an error for an
-     * action that already succeeded. A second call with a different collection moves it.
+     * action that already succeeded. A second call with a different collection moves it, unless the caller
+     * explicitly requests an add-only save that preserves a previously selected collection.
      *
      * @throws NexoraException {@code POST_NOT_FOUND} when the post is absent, deleted, or invisible to the
      *         caller — one response for all three, because distinguishing them would make this endpoint a probe
      *         for the existence of posts the caller may not read
      */
     @Transactional
-    public Saved save(NexoraPrincipal actor, UUID postId, String collection) {
+    public Saved save(NexoraPrincipal actor, UUID postId, String collection, boolean preserveExisting) {
         UUID userId = actor.userId();
+        if (preserveExisting && collection != null) {
+            throw NexoraException.validation("collection", "CONFLICT",
+                    "Omit the collection when preserving an existing bookmark.");
+        }
         String cleaned = normaliseCollection(collection);
 
         // The gate first. Saving is a read of somebody else's content, so it has to pass the same check the
@@ -108,11 +117,12 @@ public class BookmarkService {
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         visibility.enforce(actor, post);
 
+        lockBookmarkOwner(actor);
         Optional<BookmarkEntity> existing = bookmarks.find(userId, postId);
         if (existing.isPresent()) {
             BookmarkEntity bookmark = existing.get();
             boolean moved = !java.util.Objects.equals(bookmark.getCollection(), cleaned);
-            if (moved) {
+            if (!preserveExisting && moved) {
                 requireCollectionHeadroom(userId, cleaned);
                 bookmark.refile(cleaned);
                 bookmarks.save(bookmark);
@@ -122,7 +132,7 @@ public class BookmarkService {
 
         requireCollectionHeadroom(userId, cleaned);
 
-        Instant now = clock.instant();
+        Instant now = clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         BookmarkEntity bookmark = BookmarkEntity.of(userId, postId, cleaned, now);
         bookmarks.save(bookmark);
 
@@ -143,6 +153,7 @@ public class BookmarkService {
      */
     @Transactional
     public void remove(NexoraPrincipal actor, UUID postId) {
+        lockBookmarkOwner(actor);
         bookmarks.find(actor.userId(), postId).ifPresent(bookmarks::delete);
         log.debug("Bookmark removed by {} for post {}", actor.userId(), postId);
     }
@@ -166,6 +177,7 @@ public class BookmarkService {
             throw NexoraException.validation("to", "REQUIRED", "Give the collection a new name.");
         }
 
+        lockBookmarkOwner(actor);
         int moved = bookmarks.renameCollection(actor.userId(), oldName, newName);
         if (moved == 0) {
             throw NexoraException.notFound(ErrorCode.NOT_FOUND);
@@ -250,6 +262,18 @@ public class BookmarkService {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** All own collection writes share the same short account row lock. */
+    private void lockBookmarkOwner(NexoraPrincipal actor) {
+        var state = accounts.lockStateForSecurityChange(actor.userId())
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        if (!state.canAuthenticate()) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
+        if (!state.canWrite()) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+    }
 
     /**
      * Refuses a new collection name once the caller is at the ceiling.
