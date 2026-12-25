@@ -70,6 +70,51 @@ class MessageService {
     return conversations;
   }
 
+  /// Newest-first, caller-bound signed inbox. Cache only a valid first page
+  /// and never persist held incoming request rows in ordinary inbox history.
+  Future<CursorPage<Conversation>> inboxPage({String? cursor, int limit = 30}) async {
+    final viewer = _viewerId?.call();
+    final session = _api.sessionGeneration;
+    final store = _store;
+    final generation = store?.privatePageGeneration;
+    final sequence = cursor == null ? ++_inboxSequence : _inboxSequence;
+    final json = await _api.get('/api/v1/conversations/page',
+        query: {'limit': limit, 'cursor': ?cursor});
+    if (json is! Map<String, dynamic> || json['items'] is! List ||
+        !json.containsKey('nextCursor')) {
+      throw const FormatException('Invalid inbox page.');
+    }
+    final next = json['nextCursor'];
+    if (next != null && (next is! String || next.isEmpty || next.length > 8192)) {
+      throw const FormatException('Invalid inbox cursor.');
+    }
+    final rows = <Map<String, dynamic>>[];
+    final conversations = <Conversation>[];
+    final ids = <String>{};
+    for (final row in json['items'] as List) {
+      if (row is! Map<String, dynamic> || row['id'] is! String ||
+          (row['id'] as String).isEmpty || !ids.add(row['id'] as String)) {
+        throw const FormatException('Invalid inbox item.');
+      }
+      rows.add(row);
+      conversations.add(Conversation.fromJson(row));
+    }
+    if (cursor == null &&
+        store != null &&
+        generation != null &&
+        viewer != null &&
+        viewer == _viewerId?.call() &&
+        session == _api.sessionGeneration &&
+        sequence == _inboxSequence &&
+        generation == store.privatePageGeneration) {
+      store.writeCachedInbox([
+        for (var i = 0; i < rows.length; i++)
+          if (!conversations[i].isIncomingRequest) rows[i],
+      ], viewerId: viewer, generation: generation).ignore();
+    }
+    return CursorPage(items: conversations, nextCursor: next as String?);
+  }
+
   /// The last inbox page fetched online, or null when there is none. A row that no longer parses is
   /// skipped rather than failing the whole list.
   Future<List<Conversation>?> cachedInbox() async {

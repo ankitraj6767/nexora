@@ -38,10 +38,19 @@ class _MessagesScreenState extends State<MessagesScreen> {
   int _loadGeneration = 0;
   StreamSubscription<RealtimeFrame>? _frames;
 
-  /// Inbox pages are keyed by the oldest conversation's last-message time. A short page is the end.
+  /// Signed cursor is opaque and remains authoritative even on an empty page.
   static const _pageSize = 30;
   bool _hasMore = false;
   bool _loadingMore = false;
+  bool _signedInbox = true;
+  String? _inboxCursor;
+  DateTime? _legacyBefore;
+  final _consumedCursors = <String>{};
+
+  DateTime? _oldestTime(List<Conversation> rows) => rows
+      .map((c) => c.lastMessageAt ?? c.createdAt)
+      .whereType<DateTime>()
+      .fold<DateTime?>(null, (oldest, t) => oldest == null || t.isBefore(oldest) ? t : oldest);
 
   final _search = TextEditingController();
   String _query = '';
@@ -96,6 +105,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _query = '';
       _offlineCopy = false;
       _hasMore = false;
+      _inboxCursor = null;
+      _legacyBefore = null;
+      _consumedCursors.clear();
       _loadingMore = false;
       _error = null;
       _loading = true;
@@ -116,20 +128,32 @@ class _MessagesScreenState extends State<MessagesScreen> {
     });
     final services = _services;
     try {
-      final conversations = await services.messages.inbox(limit: _pageSize);
+      List<Conversation> conversations;
+      String? cursor;
+      var signed = true;
+      try {
+        final page = await services.messages.inboxPage(limit: _pageSize);
+        conversations = page.items;
+        cursor = page.nextCursor;
+      } on ApiException catch (error) {
+        if (!error.isNotFound || !current()) rethrow;
+        signed = false;
+        conversations = await services.messages.inbox(limit: _pageSize);
+      }
       if (!mounted || !current()) return;
       final requests = await services.messages.requestCount();
       if (!mounted || !current()) return;
       setState(() {
-        // A quiet refresh replaces the first page; keep older loaded rows.
-        // The original, unfiltered server rows drive paging even when incoming
-        // requests are hidden from ordinary conversation rendering.
-        final freshIds = conversations.map((c) => c.id).toSet();
-        final older = quiet && _conversations.length > _pageSize
-            ? _conversations.where((c) => !freshIds.contains(c.id))
-            : const <Conversation>[];
-        _conversations = [...conversations, ...older];
-        if (!quiet) _hasMore = conversations.length >= _pageSize;
+        // A refresh is a new authorized cursor chain. Older rows from
+        // the previous snapshot must not survive a membership/privacy change.
+        _conversations = conversations;
+        _presence = const {};
+        _signedInbox = signed;
+        _inboxCursor = cursor;
+        _legacyBefore = !signed && conversations.length >= _pageSize
+            ? _oldestTime(conversations) : null;
+        _consumedCursors.clear();
+        _hasMore = signed ? cursor != null : _legacyBefore != null;
         _requestCount = requests;
         _loading = false;
         _error = null;
@@ -138,9 +162,17 @@ class _MessagesScreenState extends State<MessagesScreen> {
       _loadPresence(conversations, generation);
     } catch (error) {
       if (!mounted || !current()) return;
-      // A quiet refresh that fails leaves current readable content alone.
-      if (quiet) {
-        setState(() => _requestCount = null);
+      // A quiet refresh can retain the same viewer's visible copy only
+      // when disconnected. A denied or malformed response is not a live inbox.
+      if (quiet && error is ApiException && error.isNetwork) {
+        setState(() {
+          _requestCount = null;
+          _offlineCopy = true;
+          _hasMore = false;
+          _inboxCursor = null;
+          _legacyBefore = null;
+          _consumedCursors.clear();
+        });
         return;
       }
       if (error is ApiException && error.isNetwork) {
@@ -152,6 +184,9 @@ class _MessagesScreenState extends State<MessagesScreen> {
             _requestCount = null;
             _presence = const {};
             _hasMore = false;
+            _inboxCursor = null;
+            _legacyBefore = null;
+            _consumedCursors.clear();
             _offlineCopy = true;
             _loading = false;
             _error = null;
@@ -160,6 +195,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
         }
       }
       setState(() {
+        _conversations = const [];
+        _presence = const {};
+        _hasMore = false;
+        _inboxCursor = null;
+        _legacyBefore = null;
+        _consumedCursors.clear();
         _requestCount = null;
         _error = error;
         _loading = false;
@@ -190,27 +231,43 @@ class _MessagesScreenState extends State<MessagesScreen> {
   /// The next page of the inbox, older than anything loaded. Cursor is from
   /// the unfiltered list so a full page of held requests cannot hide later rows.
   Future<void> _loadMore() async {
-    if (!_ownsScope || _loadingMore || !_hasMore || _conversations.isEmpty) return;
+    if (!_ownsScope || _loadingMore || !_hasMore) return;
     final generation = _loadGeneration;
     bool current() => mounted && _ownsScope && generation == _loadGeneration;
-    final before = _conversations
-        .map((c) => c.lastMessageAt ?? c.createdAt)
-        .whereType<DateTime>()
-        .fold<DateTime?>(null, (oldest, t) => oldest == null || t.isBefore(oldest) ? t : oldest);
-    if (before == null) {
-      setState(() => _hasMore = false);
-      return;
-    }
+    final cursor = _inboxCursor;
+    final before = _legacyBefore;
+    if (_signedInbox ? cursor == null : before == null) return;
     setState(() => _loadingMore = true);
     try {
-      final page = await _services.messages.inbox(before: before, limit: _pageSize);
-      if (!mounted || !current()) return;
+      List<Conversation> rows;
+      String? next;
+      if (_signedInbox) {
+        final page = await _services.messages.inboxPage(cursor: cursor, limit: _pageSize);
+        next = page.nextCursor;
+        if (next != null && (next == cursor || _consumedCursors.contains(next))) {
+          throw const FormatException('Inbox cursor did not advance.');
+        }
+        rows = page.items;
+      } else {
+        rows = await _services.messages.inbox(before: before, limit: _pageSize);
+      }
+      if (!current()) return;
       setState(() {
         final known = _conversations.map((c) => c.id).toSet();
-        _conversations = [..._conversations, ...page.where((c) => !known.contains(c.id))];
-        _hasMore = page.length >= _pageSize;
+        _conversations = [..._conversations, ...rows.where((c) => known.add(c.id))];
+        if (_signedInbox) {
+          if (cursor != null) _consumedCursors.add(cursor);
+          _inboxCursor = next;
+          _hasMore = next != null;
+        } else {
+          final oldest = _oldestTime(rows);
+          _legacyBefore = rows.length >= _pageSize && oldest != null &&
+              oldest.isBefore(before!) ? oldest : null;
+          _hasMore = _legacyBefore != null;
+        }
         _loadingMore = false;
       });
+      _loadPresence(_conversations, generation);
     } catch (error) {
       if (!mounted || !current()) return;
       setState(() => _loadingMore = false);
@@ -316,7 +373,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                             icon: Icons.search_off,
                           ),
                         )
-                      else if (visible.isEmpty)
+                      else if (visible.isEmpty && !_hasMore)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: Space.x48),
                           child: EmptyStateView(
