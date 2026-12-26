@@ -186,6 +186,20 @@ public class SocialGraphService implements SocialGraph {
 
     @Override
     @Transactional
+    public Set<UUID> outgoingPendingFolloweeIdsAmong(UUID viewerId, Collection<UUID> candidateIds) {
+        if (viewerId == null || candidateIds == null || candidateIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> pending = new LinkedHashSet<>(follows.findPendingFolloweeIdsIn(viewerId, Set.copyOf(candidateIds)));
+        pending.remove(viewerId);
+        if (!pending.isEmpty()) {
+            pending.removeAll(blockedAmong(viewerId, pending));
+        }
+        return Set.copyOf(pending);
+    }
+
+    @Override
+    @Transactional
     public Optional<UUID> outgoingPendingFriendRequest(UUID viewerId, UUID targetId) {
         if (viewerId == null || targetId == null || viewerId.equals(targetId)) {
             return Optional.empty();

@@ -437,6 +437,9 @@ public class RecommendationService {
         // with a "Follow" button on an account they already follow. One batch lookup for the page.
         Map<UUID, com.nexora.socialgraph.api.Relationship> relationships =
                 socialGraph.relationships(viewer.userId(), ids);
+        // Pending requests grant no visibility, but this is a distribution control: do not suggest
+        // following somebody whose approval the viewer is already waiting for.
+        Set<UUID> pending = socialGraph.outgoingPendingFolloweeIdsAmong(viewer.userId(), ids);
 
         List<CandidateEntity> permitted = new ArrayList<>(live.size());
         for (CandidateEntity candidate : live) {
@@ -445,7 +448,8 @@ public class RecommendationService {
                     relationships.get(candidate.getCandidateId());
             boolean alreadyConnected = relationship != null
                     && (relationship.viewerFollowsTarget() || relationship.friends());
-            if (decision != null && decision.isAllowed() && !alreadyConnected) {
+            if (decision != null && decision.isAllowed() && !alreadyConnected
+                    && !pending.contains(candidate.getCandidateId())) {
                 permitted.add(candidate);
             }
         }

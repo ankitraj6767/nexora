@@ -65,6 +65,14 @@ public interface FollowRepository extends JpaRepository<FollowEntity, UUID> {
     List<UUID> findActiveFolloweeIdsIn(@Param("followerId") UUID followerId,
                                        @Param("followeeIds") Collection<UUID> followeeIds);
 
+    /** Pending outgoing targets only; these ids must never be used as an access grant. */
+    @Query("""
+            SELECT f.followeeId FROM FollowEntity f
+             WHERE f.followerId = :followerId AND f.followeeId IN :followeeIds AND f.state = 'PENDING'
+            """)
+    List<UUID> findPendingFolloweeIdsIn(@Param("followerId") UUID followerId,
+                                        @Param("followeeIds") Collection<UUID> followeeIds);
+
     /** The reverse direction, for the same batch. */
     @Query("""
             SELECT f.followerId FROM FollowEntity f

@@ -46,6 +46,12 @@ public interface SocialGraph {
     enum OutgoingFollowState { NONE, PENDING, ACTIVE, BLOCKED }
 
     /**
+     * The viewer's own pending outgoing targets among a bounded candidate page. Distribution only:
+     * not a visibility grant, and never includes incoming, inactive or blocked edges.
+     */
+    Set<UUID> outgoingPendingFolloweeIdsAmong(UUID viewerId, Collection<UUID> candidateIds);
+
+    /**
      * The viewer's own currently pending outgoing friend-request ID for cancel. Never returns an
      * incoming or terminal request. A blocked pair has the same not-found outcome as the profile gate.
      */
