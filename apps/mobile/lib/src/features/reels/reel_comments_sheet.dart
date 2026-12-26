@@ -78,7 +78,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     }
   }
 
-  Future<String?> _revealMuted(Comment selected) async {
+  Future<Comment?> _revealMuted(Comment selected) async {
     if (!_current || !_commentPageCursors.containsKey(selected.id)) return null;
     final seq = _seq,
         id = widget.postId,
@@ -95,7 +95,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     }
     for (final root in page.items) {
       final match = root.find(selected.id);
-      if (match != null && !match.bodyWithheld) return match.body;
+      if (match != null && !match.bodyWithheld) return match;
     }
     return null;
   }
@@ -562,7 +562,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
           comment: comment,
           onReply: _canComment == true ? _startReply : (_) {},
           onChanged: _loadFirst,
-          onRevealMuted: _revealMuted,
+          onRevealMutedComment: _revealMuted,
         );
       },
     );

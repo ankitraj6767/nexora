@@ -32,7 +32,7 @@ class CommentService {
         if (showMuted) 'showMuted': true,
       },
     );
-    return _decode(json);
+    return _decode(json, showMuted: showMuted);
   }
 
   /// One page of a thread in [sort] order, paged by the server's opaque cursor.
@@ -43,53 +43,81 @@ class CommentService {
   /// `after`, which the server refuses alongside `sort`.
   Future<CursorPage<Comment>> threadPage(
     String postId, {
-    CommentSort sort=CommentSort.relevant,
+    CommentSort sort = CommentSort.relevant,
     String? cursor,
-    int limit=20,
-    bool showMuted=false,
+    int limit = 20,
+    bool showMuted = false,
   }) async {
     String? next;
-    var complete=false;
-    final path=Uri(pathSegments:['','api','v1','posts',postId,'comments'],
-      queryParameters:{'limit':'$limit','sort':sort.wire,'cursor':?cursor,if(showMuted)'showMuted':'true'}).toString();
-    final raw=await _api.readExactSession(path,onHeaders:(headers) {
-      // HTTP header names are case-insensitive. Reject ambiguous duplicate
-      // spellings rather than losing a legitimate continuation or guessing one.
-      final normalized=<String,String>{};
-      var duplicate=false;
-      for(final entry in headers.entries) {
-        final name=entry.key.toLowerCase();
-        if (normalized.containsKey(name)) duplicate=true;
-        normalized[name]=entry.value;
-      }
-      complete=!duplicate && _wholeModerationJson(normalized);
-      next=normalized['x-next-cursor'];
-    });
-    if (!complete || raw is! List || raw.length>limit ||
-        (next!=null && (next!.isEmpty || next!.contains(',') || next==cursor))) {
+    var complete = false;
+    final path = Uri(
+      pathSegments: ['', 'api', 'v1', 'posts', postId, 'comments'],
+      queryParameters: {
+        'limit': '$limit',
+        'sort': sort.wire,
+        'cursor': ?cursor,
+        if (showMuted) 'showMuted': 'true',
+      },
+    ).toString();
+    final raw = await _api.readExactSession(
+      path,
+      onHeaders: (headers) {
+        // HTTP header names are case-insensitive. Reject ambiguous duplicate
+        // spellings rather than losing a legitimate continuation or guessing one.
+        final normalized = <String, String>{};
+        var duplicate = false;
+        for (final entry in headers.entries) {
+          final name = entry.key.toLowerCase();
+          if (normalized.containsKey(name)) duplicate = true;
+          normalized[name] = entry.value;
+        }
+        complete = !duplicate && _wholeModerationJson(normalized);
+        next = normalized['x-next-cursor'];
+      },
+    );
+    if (!complete ||
+        raw is! List ||
+        raw.length > limit ||
+        (next != null &&
+            (next!.isEmpty || next!.contains(',') || next == cursor))) {
       throw _threadPageUnconfirmed();
     }
-    final seen=<String>{};
-    bool valid(Object? row,[int depth=0]) {
-      if (depth>32 || row is! Map<String,dynamic> || row['id'] is! String ||
-          (row['id'] as String).isEmpty || !seen.add(row['id'] as String) ||
-          row['postId']!=postId || row['replies'] is! List) {
+    final seen = <String>{};
+    bool valid(Object? row, [int depth = 0]) {
+      if (depth > 32 ||
+          row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          (row['id'] as String).isEmpty ||
+          !seen.add(row['id'] as String) ||
+          row['postId'] != postId ||
+          row['replies'] is! List) {
         return false;
       }
-      for(final reply in row['replies'] as List) {
-        if(!valid(reply,depth+1)) return false;
+      for (final reply in row['replies'] as List) {
+        if (!valid(reply, depth + 1)) return false;
       }
       return true;
     }
+
     if (!raw.every(valid)) throw _threadPageUnconfirmed();
     try {
-      return CursorPage(items:raw.cast<Map<String,dynamic>>().map(Comment.fromJson).toList(growable:false),
-          nextCursor:next);
-    } catch (_) {throw _threadPageUnconfirmed();}
+      return CursorPage(
+        items: raw
+            .cast<Map<String, dynamic>>()
+            .map((row) => Comment.fromJson(row, showMuted: showMuted))
+            .toList(growable: false),
+        nextCursor: next,
+      );
+    } catch (_) {
+      throw _threadPageUnconfirmed();
+    }
   }
 
-  static ApiException _threadPageUnconfirmed()=>ApiException(status:409,code:'COMMENT_PAGE_UNCONFIRMED',
-      message:'Could not confirm this page of comments. Try reading it again.');
+  static ApiException _threadPageUnconfirmed() => ApiException(
+    status: 409,
+    code: 'COMMENT_PAGE_UNCONFIRMED',
+    message: 'Could not confirm this page of comments. Try reading it again.',
+  );
 
   /// Comments held for review on the caller's own post.
   ///
@@ -123,31 +151,43 @@ class CommentService {
   /// must match the requested current thread; an unexpected clamp is review-only.
   Future<Comment> createExact(
     String postId, {
-    required String body, String? parentCommentId,
-    required String owner, required String idempotencyKey,
+    required String body,
+    String? parentCommentId,
+    required String owner,
+    required String idempotencyKey,
   }) async {
     var complete = false;
     final raw = await _api.postExactSession(
       '/api/v1/posts/${Uri.encodeComponent(postId)}/comments',
-      expectedStatus:201, idempotencyKey:idempotencyKey,
-      body:{'body':body,'parentCommentId':?parentCommentId},
-      onHeaders:(headers) {
-        final type=headers['content-type'];
-        complete=!headers.containsKey('content-range') && type!=null &&
-            !type.contains(',') && type.split(';').first.trim().toLowerCase()=='application/json';
+      expectedStatus: 201,
+      idempotencyKey: idempotencyKey,
+      body: {'body': body, 'parentCommentId': ?parentCommentId},
+      onHeaders: (headers) {
+        final type = headers['content-type'];
+        complete =
+            !headers.containsKey('content-range') &&
+            type != null &&
+            !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json';
       },
     );
     final expected = body.trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
-    if (!complete || raw is! Map<String,dynamic> || raw['id'] is! String ||
-        !_commentId.hasMatch(raw['id'] as String) || raw['postId'] != postId ||
-        raw['authorId'] != owner || raw['isOwn'] != true ||
-        raw['body'] != expected || raw['parentCommentId'] != parentCommentId ||
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_commentId.hasMatch(raw['id'] as String) ||
+        raw['postId'] != postId ||
+        raw['authorId'] != owner ||
+        raw['isOwn'] != true ||
+        raw['body'] != expected ||
+        raw['parentCommentId'] != parentCommentId ||
         raw['collapsed'] != false ||
-        raw['depth'] is! int || (raw['depth'] as int) < 0 ||
+        raw['depth'] is! int ||
+        (raw['depth'] as int) < 0 ||
         (parentCommentId == null ? raw['depth'] != 0 : raw['depth'] == 0) ||
-        !const ['PUBLISHED','HELD'].contains(raw['state']) ||
+        !const ['PUBLISHED', 'HELD'].contains(raw['state']) ||
         raw['pendingReview'] is! bool ||
-        raw['pendingReview'] != (raw['state']=='HELD') ||
+        raw['pendingReview'] != (raw['state'] == 'HELD') ||
         raw['createdAt'] is! String ||
         DateTime.tryParse(raw['createdAt'] as String) == null) {
       throw _commentUnconfirmed();
@@ -159,15 +199,20 @@ class CommentService {
     }
   }
 
-  static final _commentId = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+  static final _commentId = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
   static ApiException _commentUnconfirmed() => ApiException(
-    status:409, code:'COMMENT_CREATE_UNCONFIRMED',
-    message:'The comment could not be confirmed. Review the thread before trying again.',
+    status: 409,
+    code: 'COMMENT_CREATE_UNCONFIRMED',
+    message:
+        'The comment could not be confirmed. Review the thread before trying again.',
   );
 
   Future<void> delete(String commentId) async {
     if (!await _api.deleteExactSessionNoContent(
-      '/api/v1/comments/${Uri.encodeComponent(commentId)}',requireEmptyBody:true,
+      '/api/v1/comments/${Uri.encodeComponent(commentId)}',
+      requireEmptyBody: true,
     )) {
       throw _moderationUnconfirmed();
     }
@@ -176,52 +221,82 @@ class CommentService {
   /// The currently published moderation row can be hidden. A no-content
   /// receipt is not a claim that a held row changed terminal state.
   Future<void> hide(String commentId) async {
-    if (!await _api.postExactSessionNoContent('/api/v1/comments/${Uri.encodeComponent(commentId)}/hide')) {
+    if (!await _api.postExactSessionNoContent(
+      '/api/v1/comments/${Uri.encodeComponent(commentId)}/hide',
+    )) {
       throw _moderationUnconfirmed();
     }
   }
 
   /// Held approval is an exact published current post-author projection.
   Future<Comment> approve(Comment selected) async {
-    var complete=false;
-    final raw=await _api.postExactSession('/api/v1/comments/${Uri.encodeComponent(selected.id)}/approve',
-        expectedStatus:200,onHeaders:(headers)=>complete=_wholeModerationJson(headers));
-    if (!_sameModerationComment(raw,selected,complete) || raw is! Map<String,dynamic> ||
-        raw['body']!=selected.body || raw['state']!='PUBLISHED' || raw['pendingReview']!=false) {
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/comments/${Uri.encodeComponent(selected.id)}/approve',
+      expectedStatus: 200,
+      onHeaders: (headers) => complete = _wholeModerationJson(headers),
+    );
+    if (!_sameModerationComment(raw, selected, complete) ||
+        raw is! Map<String, dynamic> ||
+        raw['body'] != selected.body ||
+        raw['state'] != 'PUBLISHED' ||
+        raw['pendingReview'] != false) {
       throw _moderationUnconfirmed();
     }
     return _parseModeration(raw);
   }
 
   /// The exact desired pinned state is returned, not an inferred toggle.
-  Future<Comment> pin(Comment selected,{required bool pinned}) async {
-    var complete=false;
-    final raw=await _api.putExactSession('/api/v1/comments/${Uri.encodeComponent(selected.id)}/pin',
-        body:{'pinned':pinned},onHeaders:(headers)=>complete=_wholeModerationJson(headers));
-    if (!_sameModerationComment(raw,selected,complete) || raw is! Map<String,dynamic> ||
-        raw['pinned']!=pinned ||
-        (pinned && (raw['state']!='PUBLISHED' || raw['pendingReview']!=false))) {
+  Future<Comment> pin(Comment selected, {required bool pinned}) async {
+    var complete = false;
+    final raw = await _api.putExactSession(
+      '/api/v1/comments/${Uri.encodeComponent(selected.id)}/pin',
+      body: {'pinned': pinned},
+      onHeaders: (headers) => complete = _wholeModerationJson(headers),
+    );
+    if (!_sameModerationComment(raw, selected, complete) ||
+        raw is! Map<String, dynamic> ||
+        raw['pinned'] != pinned ||
+        (pinned &&
+            (raw['state'] != 'PUBLISHED' || raw['pendingReview'] != false))) {
       throw _moderationUnconfirmed();
     }
     return _parseModeration(raw);
   }
 
-  static bool _sameModerationComment(Object? raw,Comment selected,bool complete) =>
-      complete && raw is Map<String,dynamic> && raw['id']==selected.id &&
-      raw['postId']==selected.postId && raw['authorId']==selected.authorId && raw['canModerate']==true;
+  static bool _sameModerationComment(
+    Object? raw,
+    Comment selected,
+    bool complete,
+  ) =>
+      complete &&
+      raw is Map<String, dynamic> &&
+      raw['id'] == selected.id &&
+      raw['postId'] == selected.postId &&
+      raw['authorId'] == selected.authorId &&
+      raw['canModerate'] == true;
 
-  static bool _wholeModerationJson(Map<String,String> headers) {
-    final type=headers['content-type'];
-    return !headers.containsKey('content-range') && type!=null &&
-        !type.contains(',') && type.split(';').first.trim().toLowerCase()=='application/json';
+  static bool _wholeModerationJson(Map<String, String> headers) {
+    final type = headers['content-type'];
+    return !headers.containsKey('content-range') &&
+        type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json';
   }
 
-  static Comment _parseModeration(Map<String,dynamic> raw) {
-    try {return Comment.fromJson(raw);} catch (_) {throw _moderationUnconfirmed();}
+  static Comment _parseModeration(Map<String, dynamic> raw) {
+    try {
+      return Comment.fromJson(raw);
+    } catch (_) {
+      throw _moderationUnconfirmed();
+    }
   }
 
-  static ApiException _moderationUnconfirmed()=>ApiException(status:409,
-      code:'COMMENT_MODERATION_UNCONFIRMED',message:'Could not confirm the comment moderation action.');
+  static ApiException _moderationUnconfirmed() => ApiException(
+    status: 409,
+    code: 'COMMENT_MODERATION_UNCONFIRMED',
+    message: 'Could not confirm the comment moderation action.',
+  );
 
   /// The caller's own comment controls, e.g. which words are filtered.
   Future<Map<String, dynamic>> controls() async {
@@ -229,16 +304,23 @@ class CommentService {
     return json is Map<String, dynamic> ? json : <String, dynamic>{};
   }
 
-  Future<Map<String, dynamic>> updateControls(Map<String, Object?> changes) async {
+  Future<Map<String, dynamic>> updateControls(
+    Map<String, Object?> changes,
+  ) async {
     final json = await _api.patch('/api/v1/comments/controls', body: changes);
     return json is Map<String, dynamic> ? json : <String, dynamic>{};
   }
 
-  static List<Comment> _decode(Object? json) {
+  static List<Comment> _decode(Object? json, {bool showMuted = false}) {
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().map(Comment.fromJson).toList();
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
+    return items
+        .whereType<Map<String, dynamic>>()
+        .map((row) => Comment.fromJson(row, showMuted: showMuted))
+        .toList();
   }
 }
 
@@ -262,11 +344,12 @@ class ReactionService {
     if (cached != null) return cached;
     try {
       final json = await _api.get('/api/v1/meta/reaction-types');
-      final parsed = (json as List<dynamic>)
-          .whereType<Map<String, dynamic>>()
-          .map(ReactionType.fromJson)
-          .toList()
-        ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+      final parsed =
+          (json as List<dynamic>)
+              .whereType<Map<String, dynamic>>()
+              .map(ReactionType.fromJson)
+              .toList()
+            ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
       _cachedTypes = parsed;
       return parsed;
     } catch (_) {
@@ -281,14 +364,17 @@ class ReactionService {
     required String targetType,
     required String targetId,
     required String reactionType,
-  }) =>
-      _api.put(
-        '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}',
-        body: {'reactionType': reactionType},
-      );
+  }) => _api.put(
+    '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}',
+    body: {'reactionType': reactionType},
+  );
 
-  Future<void> unreact({required String targetType, required String targetId}) => _api.delete(
-      '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}');
+  Future<void> unreact({
+    required String targetType,
+    required String targetId,
+  }) => _api.delete(
+    '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}',
+  );
 
   /// Both desired-state actions return the exact current reaction summary.
   /// This is one session-bound request; no redirect, token refresh or generic replay.
@@ -297,12 +383,18 @@ class ReactionService {
     required String targetId,
     required String? reactionType,
   }) async {
-    final path = '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}';
+    final path =
+        '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}';
     var complete = false;
-    void headers(Map<String,String> values) => complete = _wholeReactionJson(values);
+    void headers(Map<String, String> values) =>
+        complete = _wholeReactionJson(values);
     final raw = reactionType == null
         ? await _api.deleteExactSessionJson(path, onHeaders: headers)
-        : await _api.putExactSession(path, body: {'reactionType':reactionType}, onHeaders:headers);
+        : await _api.putExactSession(
+            path,
+            body: {'reactionType': reactionType},
+            onHeaders: headers,
+          );
     final summary = _parseExactReaction(raw, complete);
     if (summary.viewerReaction != reactionType) throw _reactionUnconfirmed();
     return summary;
@@ -320,40 +412,56 @@ class ReactionService {
     return _parseExactReaction(raw, complete);
   }
 
-  static bool _wholeReactionJson(Map<String,String> headers) {
+  static bool _wholeReactionJson(Map<String, String> headers) {
     final content = headers['content-type'];
-    return !headers.containsKey('content-range') && content != null &&
-        !content.contains(',') && content.split(';').first.trim().toLowerCase() == 'application/json';
+    return !headers.containsKey('content-range') &&
+        content != null &&
+        !content.contains(',') &&
+        content.split(';').first.trim().toLowerCase() == 'application/json';
   }
 
   static ReactionSummary _parseExactReaction(Object? raw, bool complete) {
-    if (!complete || raw is! Map<String,dynamic> || raw['total'] is! int ||
-        (raw['total'] as int) < 0 || raw['breakdown'] is! Map<String,dynamic>) {
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['total'] is! int ||
+        (raw['total'] as int) < 0 ||
+        raw['breakdown'] is! Map<String, dynamic>) {
       throw _reactionUnconfirmed();
     }
-    final counts = <String,int>{};
-    for (final entry in (raw['breakdown'] as Map<String,dynamic>).entries) {
-      if (entry.key.isEmpty || entry.value is! int || (entry.value as int) <= 0) {
+    final counts = <String, int>{};
+    for (final entry in (raw['breakdown'] as Map<String, dynamic>).entries) {
+      if (entry.key.isEmpty ||
+          entry.value is! int ||
+          (entry.value as int) <= 0) {
         throw _reactionUnconfirmed();
       }
       counts[entry.key] = entry.value as int;
     }
     final own = raw['ownReaction'];
     if ((own != null && (own is! String || !counts.containsKey(own))) ||
-        counts.values.fold<int>(0, (n,v)=>n+v) != raw['total']) {
+        counts.values.fold<int>(0, (n, v) => n + v) != raw['total']) {
       throw _reactionUnconfirmed();
     }
-    return ReactionSummary(total:raw['total'] as int, byType:counts, viewerReaction:own as String?);
+    return ReactionSummary(
+      total: raw['total'] as int,
+      byType: counts,
+      viewerReaction: own as String?,
+    );
   }
 
   static ApiException _reactionUnconfirmed() => ApiException(
-    status: 409, code:'REACTION_UNCONFIRMED',
-    message:'The reaction outcome could not be confirmed.',
+    status: 409,
+    code: 'REACTION_UNCONFIRMED',
+    message: 'The reaction outcome could not be confirmed.',
   );
 
-  Future<ReactionSummary> summary({required String targetType, required String targetId}) async {
+  Future<ReactionSummary> summary({
+    required String targetType,
+    required String targetId,
+  }) async {
     final json = await _api.get(
-        '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}');
+      '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}',
+    );
     return ReactionSummary.fromJson(json as Map<String, dynamic>);
   }
 
@@ -373,9 +481,14 @@ class ReactionService {
       '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}/actors/page',
       query: {'type': type, 'cursor': cursor, 'limit': limit},
     );
-    final page = CursorPage.fromJson(json as Map<String, dynamic>, ReactionActor.fromJson);
+    final page = CursorPage.fromJson(
+      json as Map<String, dynamic>,
+      ReactionActor.fromJson,
+    );
     return CursorPage(
-      items: page.items.where((actor) => actor.userId.isNotEmpty).toList(growable: false),
+      items: page.items
+          .where((actor) => actor.userId.isNotEmpty)
+          .toList(growable: false),
       nextCursor: page.nextCursor,
       totalCount: page.totalCount,
     );

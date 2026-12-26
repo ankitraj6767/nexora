@@ -2310,5 +2310,7 @@
   "onboardingCommunityReview": "समीक्षा करें",
   "onboardingCommunityUnavailable": "समुदाय के वर्तमान सुझाव उपलब्ध नहीं हैं",
   "onboardingCommunityMoreMayExist": "और समुदाय उपलब्ध हो सकते हैं। वर्तमान सुझाव रीफ़्रेश करें या अभी छोड़ें।",
-  "onboardingCommunityPartial": "कुछ वर्तमान सुझावों की पुष्टि नहीं हो सकी। रीफ़्रेश करें या दिखाए गए सुझावों के साथ जारी रखें।"
+  "onboardingCommunityPartial": "कुछ वर्तमान सुझावों की पुष्टि नहीं हो सकी। रीफ़्रेश करें या दिखाए गए सुझावों के साथ जारी रखें।",
+  "commentGifAttachment": "GIF अटैचमेंट",
+  "commentGifUnavailable": "GIF उपलब्ध नहीं है"
 }

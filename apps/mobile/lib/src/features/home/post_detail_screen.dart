@@ -15,6 +15,7 @@ import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
+import '../../widgets/comment_gif_view.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../widgets/reaction_bar.dart';
 import '../../widgets/states.dart';
@@ -314,7 +315,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   /// The body of one comment collapsed by the viewer's muted words: the same page re-read with `showMuted`, so
   /// revealing one does not reveal every other muted comment on it. Null when it is no longer there.
-  Future<String?> _revealMuted(Comment comment) async {
+  Future<Comment?> _revealMuted(Comment comment) async {
     if (!_current) return null;
     final generation = _readGeneration, id = widget.postId, sort = _sort;
     if (!_commentPageCursors.containsKey(comment.id)) return null;
@@ -328,7 +329,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     if (!_readCurrent(generation, id, sort)) return null;
     for (final root in page.items) {
       final found = root.find(comment.id);
-      if (found != null && !found.bodyWithheld) return found.body;
+      if (found != null && !found.bodyWithheld) return found;
     }
     return null;
   }
@@ -568,7 +569,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                               comment: comment,
                               onReply: _startReply,
                               onChanged: _reloadComments,
-                              onRevealMuted: _revealMuted,
+                              onRevealMutedComment: _revealMuted,
                               postLanguage: post.language,
                             ),
                         if (_nextCursor != null)
@@ -759,6 +760,7 @@ class CommentTile extends StatefulWidget {
     required this.onReply,
     required this.onChanged,
     this.onRevealMuted,
+    this.onRevealMutedComment,
     this.postLanguage,
   });
 
@@ -774,6 +776,9 @@ class CommentTile extends StatefulWidget {
   /// collapsed comment offers no Show control rather than one that cannot work.
   final Future<String?> Function(Comment comment)? onRevealMuted;
 
+  /// Current explicitly revealed projection (including authorized GIF).
+  final Future<Comment?> Function(Comment comment)? onRevealMutedComment;
+
   @override
   State<CommentTile> createState() => _CommentTileState();
 }
@@ -788,6 +793,8 @@ class _CommentTileState extends State<CommentTile> {
   StreamSubscription<void>? _moderationCredentials;
   ValueNotifier<bool>? _activeMenuRetired;
   int _revealGeneration = 0;
+  late int _gifEpoch;
+  Comment? _revealedComment;
   bool _moderationBusy = false;
   bool _moderationReview = false;
 
@@ -805,6 +812,7 @@ class _CommentTileState extends State<CommentTile> {
     _reactionServices = NexoraScope.of(context);
     _reactionOwner = _reactionServices.session.profileCacheOwner;
     _reactionSession = _reactionServices.api.sessionGeneration;
+    _gifEpoch = _reactionServices.api.credentialEpoch;
     _reactionServices.session.addListener(_viewerChanged);
     _moderationCredentials = _reactionServices.api.credentialEpochChanges
         .listen((_) => _viewerChanged(force: true));
@@ -844,6 +852,7 @@ class _CommentTileState extends State<CommentTile> {
     _retireModerationMenu();
     setState(() {
       _revealed = null;
+      _revealedComment = null;
       _revealing = false;
     });
   }
@@ -855,8 +864,10 @@ class _CommentTileState extends State<CommentTile> {
       _revealGeneration++;
       _retireModerationMenu();
       _revealed = null;
+      _revealedComment = null;
       _revealing = false;
       _moderationReview = false;
+      _gifEpoch = _reactionServices.api.credentialEpoch;
     }
   }
 
@@ -881,9 +892,10 @@ class _CommentTileState extends State<CommentTile> {
 
   Future<void> _reveal() async {
     final reveal = widget.onRevealMuted;
+    final revealComment = widget.onRevealMutedComment;
     if (!_reactionScope ||
         !_reactionServices.session.isValidated ||
-        reveal == null ||
+        (reveal == null && revealComment == null) ||
         _revealing) {
       return;
     }
@@ -899,11 +911,27 @@ class _CommentTileState extends State<CommentTile> {
     final l10n = L10n.of(context);
     setState(() => _revealing = true);
     try {
-      final body = await reveal(selected);
+      final fresh = revealComment == null
+          ? null
+          : await revealComment(selected);
+      final same =
+          fresh != null &&
+          fresh.id == selected.id &&
+          fresh.postId == selected.postId &&
+          fresh.authorId == selected.authorId &&
+          !fresh.bodyWithheld &&
+          fresh.state == selected.state;
+      final body = revealComment == null
+          ? await reveal!(selected)
+          : same
+          ? fresh.body
+          : null;
       if (!mounted || !current()) return;
       setState(() {
         _revealing = false;
         _revealed = body;
+        _revealedComment = same ? fresh : null;
+        _gifEpoch = epoch;
       });
       if (body == null) {
         showMessage(context, l10n.commentMutedRevealFailed, isError: true);
@@ -931,7 +959,8 @@ class _CommentTileState extends State<CommentTile> {
             style: TextStyle(color: colors.textMuted, fontSize: 13),
           ),
         ),
-        if (widget.onRevealMuted != null) ...[
+        if (widget.onRevealMuted != null ||
+            widget.onRevealMutedComment != null) ...[
           Text(' · ', style: TextStyle(color: colors.textSubtle, fontSize: 13)),
           TextButton(
             onPressed: _revealing ? null : _reveal,
@@ -1250,6 +1279,9 @@ class _CommentTileState extends State<CommentTile> {
     final l10n = L10n.of(context);
     final replies = _comment.replies;
     final visibleReplies = _expanded ? replies : replies.take(2).toList();
+    final gifProjection = _gifEpoch == _reactionServices.api.credentialEpoch
+        ? (_revealedComment ?? _comment)
+        : null;
 
     return Padding(
       // Indented by server-reported depth, capped so a deep thread does not squeeze text to one word per
@@ -1347,6 +1379,13 @@ class _CommentTileState extends State<CommentTile> {
                             style: const TextStyle(fontSize: 14, height: 1.4),
                           ),
                         ),
+                      if (gifProjection != null &&
+                          (gifProjection.gif != null ||
+                              gifProjection.gifUnavailable))
+                        CommentGifView(
+                          key: ObjectKey(gifProjection),
+                          gif: gifProjection.gif,
+                        ),
                       if (_comment.pendingReview)
                         Padding(
                           padding: const EdgeInsetsDirectional.only(
@@ -1425,6 +1464,7 @@ class _CommentTileState extends State<CommentTile> {
               onReply: widget.onReply,
               onChanged: widget.onChanged,
               onRevealMuted: widget.onRevealMuted,
+              onRevealMutedComment: widget.onRevealMutedComment,
               postLanguage: widget.postLanguage,
             ),
           if (replies.length > 2 && !_expanded)
@@ -1686,6 +1726,12 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
                           comment.body,
                           style: const TextStyle(fontSize: 14, height: 1.4),
                         ),
+                        if (!comment.bodyWithheld &&
+                            (comment.gif != null || comment.gifUnavailable))
+                          CommentGifView(
+                            key: ObjectKey(comment),
+                            gif: comment.gif,
+                          ),
                         const SizedBox(height: Space.x6),
                         if (_busy.contains(comment.id))
                           const SizedBox(

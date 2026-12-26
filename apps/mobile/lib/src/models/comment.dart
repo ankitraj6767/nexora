@@ -1,3 +1,5 @@
+import 'media.dart';
+
 /// One comment — the API's `CommentView`, including its nested replies.
 ///
 /// The server returns replies inline to a bounded depth rather than requiring a call per level, so this
@@ -33,6 +35,8 @@ class Comment {
     required this.state,
     this.collapsed = false,
     this.bodyWithheld = false,
+    this.gif,
+    this.gifUnavailable = false,
   });
 
   final String id;
@@ -73,38 +77,67 @@ class Comment {
   /// is then empty, and the tile must render the collapsed row rather than an empty comment.
   final bool bodyWithheld;
 
+  /// Present only if the current projection includes a validated, playable
+  /// sanitized GIF. Never preserve an unauthorized or malformed asset ID/URL.
+  final CommentGif? gif;
+  final bool gifUnavailable;
+
   String get authorTitle =>
       authorDisplayName.isNotEmpty ? authorDisplayName : '@$authorHandle';
 
   bool get isHidden => state == 'HIDDEN';
 
-  factory Comment.fromJson(Map<String, dynamic> json) => Comment(
-        id: json['id'] as String,
-        postId: json['postId'] as String? ?? '',
-        authorId: json['authorId'] as String? ?? '',
-        authorHandle: json['authorHandle'] as String? ?? '',
-        authorDisplayName: json['authorDisplayName'] as String? ?? '',
-        body: json['body'] as String? ?? '',
-        createdAt: _date(json['createdAt']) ?? DateTime.now(),
-        editedAt: _date(json['editedAt']),
-        parentCommentId: json['parentCommentId'] as String?,
-        depth: (json['depth'] as num?)?.toInt() ?? 0,
-        reactionCount: (json['reactionCount'] as num?)?.toInt() ?? 0,
-        viewerReaction: json['viewerReaction'] as String?,
-        replyCount: (json['replyCount'] as num?)?.toInt() ?? 0,
-        replies: (json['replies'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(Comment.fromJson)
-            .toList(),
-        isOwn: json['isOwn'] as bool? ?? false,
-        canReply: json['canReply'] as bool? ?? false,
-        canModerate: json['canModerate'] as bool? ?? false,
-        pendingReview: json['pendingReview'] as bool? ?? false,
-        pinned: json['pinned'] as bool? ?? false,
-        state: json['state'] as String? ?? 'PUBLISHED',
-        collapsed: json['collapsed'] as bool? ?? false,
-        bodyWithheld: (json['collapsed'] as bool? ?? false) && json['body'] == null,
-      );
+  factory Comment.fromJson(
+    Map<String, dynamic> json, {
+    bool showMuted = false,
+  }) {
+    final collapsed = json['collapsed'] == true;
+    final bodyWithheld = collapsed && json['body'] == null;
+    final state = json['state'];
+    final mayReadGif =
+        !bodyWithheld &&
+        (!collapsed || showMuted) &&
+        json['body'] is String &&
+        (state == 'PUBLISHED' ||
+            (state == 'HELD' &&
+                (json['isOwn'] == true || json['canModerate'] == true)));
+    final flag = json['gifUnavailable'];
+    final rawGif = json['gif'];
+    final gif = mayReadGif && (flag == null || flag == false)
+        ? CommentGif.fromJson(rawGif)
+        : null;
+    return Comment(
+      id: json['id'] as String,
+      postId: json['postId'] as String? ?? '',
+      authorId: json['authorId'] as String? ?? '',
+      authorHandle: json['authorHandle'] as String? ?? '',
+      authorDisplayName: json['authorDisplayName'] as String? ?? '',
+      body: json['body'] as String? ?? '',
+      createdAt: _date(json['createdAt']) ?? DateTime.now(),
+      editedAt: _date(json['editedAt']),
+      parentCommentId: json['parentCommentId'] as String?,
+      depth: (json['depth'] as num?)?.toInt() ?? 0,
+      reactionCount: (json['reactionCount'] as num?)?.toInt() ?? 0,
+      viewerReaction: json['viewerReaction'] as String?,
+      replyCount: (json['replyCount'] as num?)?.toInt() ?? 0,
+      replies: (json['replies'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map((row) => Comment.fromJson(row, showMuted: showMuted))
+          .toList(),
+      isOwn: json['isOwn'] as bool? ?? false,
+      canReply: json['canReply'] as bool? ?? false,
+      canModerate: json['canModerate'] as bool? ?? false,
+      pendingReview: json['pendingReview'] as bool? ?? false,
+      pinned: json['pinned'] as bool? ?? false,
+      state: json['state'] as String? ?? 'PUBLISHED',
+      collapsed: json['collapsed'] as bool? ?? false,
+      bodyWithheld: bodyWithheld,
+      gif: gif,
+      gifUnavailable:
+          mayReadGif &&
+          (gif == null && (rawGif != null || (flag != null && flag != false))),
+    );
+  }
 
   /// This comment or one of its replies, by id.
   Comment? find(String commentId) {
@@ -114,6 +147,107 @@ class Comment {
       if (found != null) return found;
     }
     return null;
+  }
+}
+
+/// The narrow authorized GIF rendition contract. A legacy flattened static
+/// image is not an animated GIF, and unspecified expiry is not permission to
+/// keep a signed URL indefinitely.
+class CommentGif {
+  const CommentGif._({
+    required this.id,
+    required this.original,
+    this.thumbnail,
+    this.altText,
+    this.aspectRatio = 1,
+  });
+
+  final String id;
+  final Rendition original;
+  final Rendition? thumbnail;
+  final String? altText;
+  final double aspectRatio;
+
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
+  static CommentGif? fromJson(Object? raw, {DateTime? now}) {
+    if (raw is! Map<String, dynamic> ||
+        raw['kind'] != 'GIF' ||
+        raw['status'] != 'READY' ||
+        raw['contentType'] != 'image/gif' ||
+        raw['id'] is! String ||
+        !_uuid.hasMatch(raw['id'] as String) ||
+        raw['renditions'] is! List) {
+      return null;
+    }
+    final at = now ?? DateTime.now();
+    Rendition? original, thumbnail;
+    var seenOriginal = false, seenThumbnail = false;
+    for (final entry in raw['renditions'] as List) {
+      if (entry is! Map<String, dynamic>) continue;
+      if (entry['variant'] == 'ORIGINAL') {
+        if (seenOriginal) return null;
+        seenOriginal = true;
+        original = _rendition(entry, const {'image/gif'}, at);
+      } else if (entry['variant'] == 'THUMB') {
+        if (seenThumbnail) return null;
+        seenThumbnail = true;
+        thumbnail = _rendition(entry, const {'image/png', 'image/jpeg'}, at);
+      }
+    }
+    if (original == null) return null;
+    final width = raw['width'], height = raw['height'];
+    final ratio = width is int && width > 0 && height is int && height > 0
+        ? width / height
+        : 1.0;
+    return CommentGif._(
+      id: raw['id'] as String,
+      original: original,
+      thumbnail: thumbnail,
+      altText: raw['altText'] is String ? raw['altText'] as String : null,
+      aspectRatio: ratio.clamp(0.5, 2.0).toDouble(),
+    );
+  }
+
+  static Rendition? _rendition(
+    Map<String, dynamic> raw,
+    Set<String> allowed,
+    DateTime now,
+  ) {
+    final url = raw['url'];
+    final expiry = raw['expiresAt'];
+    if (url is! String ||
+        raw['contentType'] is! String ||
+        !allowed.contains(raw['contentType']) ||
+        expiry is! String ||
+        !expiry.endsWith('Z') ||
+        RegExp(r'\s').hasMatch(url)) {
+      return null;
+    }
+    final uri = Uri.tryParse(url);
+    final expiresAt = DateTime.tryParse(expiry);
+    if (uri == null ||
+        !{'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasFragment ||
+        expiresAt == null ||
+        !expiresAt.isAfter(now)) {
+      return null;
+    }
+    return Rendition(
+      variant: raw['variant'] as String,
+      url: url,
+      expiresAt: expiresAt,
+      contentType: raw['contentType'] as String,
+    );
+  }
+
+  Rendition? renditionAt(DateTime now, {required bool animate}) {
+    final rendition = animate ? original : thumbnail;
+    return rendition?.expiresAt?.isAfter(now) == true ? rendition : null;
   }
 }
 
@@ -136,17 +270,21 @@ enum CommentSort {
 /// hardcodes six buttons breaks the moment a seventh is added — and worse, silently fails to render an
 /// existing reaction it does not recognise, so a post shows a count of 5 with 4 visible reactions.
 class ReactionType {
-  const ReactionType({required this.key, required this.iconKey, required this.sortOrder});
+  const ReactionType({
+    required this.key,
+    required this.iconKey,
+    required this.sortOrder,
+  });
 
   final String key;
   final String iconKey;
   final int sortOrder;
 
   factory ReactionType.fromJson(Map<String, dynamic> json) => ReactionType(
-        key: json['key'] as String,
-        iconKey: json['iconKey'] as String? ?? json['key'] as String,
-        sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
-      );
+    key: json['key'] as String,
+    iconKey: json['iconKey'] as String? ?? json['key'] as String,
+    sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// One row of the paged "who reacted" list, `GET /reactions/{type}/{id}/actors/page`.
@@ -154,22 +292,30 @@ class ReactionType {
 /// Ids only by design: the person is hydrated through `GET /users/summaries`, which withholds anybody the
 /// viewer may not see.
 class ReactionActor {
-  const ReactionActor({required this.userId, required this.reactionType, this.reactedAt});
+  const ReactionActor({
+    required this.userId,
+    required this.reactionType,
+    this.reactedAt,
+  });
 
   final String userId;
   final String reactionType;
   final DateTime? reactedAt;
 
   factory ReactionActor.fromJson(Map<String, dynamic> json) => ReactionActor(
-        userId: json['userId'] as String? ?? '',
-        reactionType: json['reactionType'] as String? ?? '',
-        reactedAt: _date(json['reactedAt']),
-      );
+    userId: json['userId'] as String? ?? '',
+    reactionType: json['reactionType'] as String? ?? '',
+    reactedAt: _date(json['reactedAt']),
+  );
 }
 
 /// A reaction summary for one target, from `GET /reactions/{type}/{id}`.
 class ReactionSummary {
-  const ReactionSummary({required this.total, required this.byType, this.viewerReaction});
+  const ReactionSummary({
+    required this.total,
+    required this.byType,
+    this.viewerReaction,
+  });
 
   final int total;
   final Map<String, int> byType;
@@ -187,16 +333,19 @@ class ReactionSummary {
       });
     } else if (raw is List<dynamic>) {
       for (final entry in raw.whereType<Map<String, dynamic>>()) {
-        final key = entry['reactionType'] as String? ?? entry['type'] as String?;
+        final key =
+            entry['reactionType'] as String? ?? entry['type'] as String?;
         final count = (entry['count'] as num?)?.toInt();
         if (key != null && count != null) counts[key] = count;
       }
     }
     return ReactionSummary(
-      total: (json['total'] as num?)?.toInt() ??
+      total:
+          (json['total'] as num?)?.toInt() ??
           counts.values.fold<int>(0, (sum, value) => sum + value),
       byType: counts,
-      viewerReaction: json['ownReaction'] as String? ?? json['viewerReaction'] as String?,
+      viewerReaction:
+          json['ownReaction'] as String? ?? json['viewerReaction'] as String?,
     );
   }
 }

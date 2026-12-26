@@ -2309,5 +2309,7 @@
   "onboardingCommunityReview": "مراجعة",
   "onboardingCommunityUnavailable": "اقتراحات المجتمعات الحالية غير متاحة",
   "onboardingCommunityMoreMayExist": "قد تتوفر مجتمعات أخرى. حدّث الاقتراحات الحالية أو تخطَّ هذه الخطوة الآن.",
-  "onboardingCommunityPartial": "تعذر التحقق من بعض الاقتراحات الحالية. يمكنك التحديث أو المتابعة بالاقتراحات الظاهرة."
+  "onboardingCommunityPartial": "تعذر التحقق من بعض الاقتراحات الحالية. يمكنك التحديث أو المتابعة بالاقتراحات الظاهرة.",
+  "commentGifAttachment": "صورة GIF مرفقة",
+  "commentGifUnavailable": "صورة GIF غير متاحة"
 }
