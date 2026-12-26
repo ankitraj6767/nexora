@@ -4075,7 +4075,14 @@ is a test that calls the function directly.
         own reasoning for not defaulting to a duration). No pin-date control on announcements (the server does
         not filter expired pins, so the control's only effect would be a line of text elsewhere — it would
         misrepresent itself). No reorder for rules (the API exposes no way to change `sortOrder`).
-      - _Gaps._ Editing a rule (`PATCH /rules/{id}` exists and nothing calls it). Inviting somebody to a
+      - _Delivered rule editing._ The owner manage page now uses the native scoped `PATCH /rules/{id}` with an exact 200 receipt,
+        current actor and current rule-list readback, confirmed-only projection, stable surviving `sortOrder` values, and
+        read-only review on lost or mismatched receipts. The native create 201 and remove 204 routes have the same receipt
+        discipline. The rule read distinguishes an unavailable list from an empty one. Local focused rule coverage passed
+        26/26, full web typecheck, lint, formatter and endpoint inventory passed, and the added browser journey was discovered;
+        hosted browser execution of this exact revision has not yet been confirmed. Historical sort-number reuse after deleting
+        the highest existing rule remains a backend concern; no claim of lifetime monotonic allocation is made here.
+      - _Gaps._ Inviting somebody to a
         community (the endpoint is wired in the action layer and no UI calls it, so `memberInviteEnabled` is a
         setting with no surface). Naming the community on the "requests you have sent" list —
         `JoinRequestView` carries a `communityId` and no name or slug, so that row cannot say which community it
