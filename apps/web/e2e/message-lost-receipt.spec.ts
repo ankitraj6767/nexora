@@ -53,6 +53,7 @@ test('a lost send receipt confirms by read or explicit capability-gated same-key
   await main.getByRole('button', { name: 'Send', exact: true }).click();
   const review = main.getByRole('button', { name: 'Check whether sent', exact: true });
   await expect(review).toBeVisible();
+  await expect(review).toBeEnabled();
   await expect(draft).toHaveValue(text);
   await expect(main.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
   expect(dropped).toBe(1);
@@ -86,6 +87,7 @@ test('a lost send receipt confirms by read or explicit capability-gated same-key
   await draft.fill(dropText);
   await main.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(review).toBeVisible();
+  await expect(review).toBeEnabled();
   if (enabled) await expect(retry).toBeVisible();
   const later = 'Later unsent draft ' + Date.now();
   await draft.fill(later);

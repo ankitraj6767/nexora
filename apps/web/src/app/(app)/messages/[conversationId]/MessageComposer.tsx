@@ -1,6 +1,6 @@
 'use client';
 
-import { useLayoutEffect, useRef, useState, useTransition } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
 import {
@@ -76,7 +76,8 @@ export function MessageComposer({
   const [draft, setDraft] = useState({ body: '', revision: 0 });
   const { body } = draft;
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  // An unrelated App Router Flight or typing action must not keep a completed send/review busy.
+  const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const visit = useRef(0);
@@ -117,6 +118,7 @@ export function MessageComposer({
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [replayAvailable, setReplayAvailable] = useState(false);
   const replayRetired = useRef(false);
+  const capabilityRead = useRef(0);
 
   function confirmed(submitted: Submitted, measured = true) {
     if (visit.current !== submitted.visit) return;
@@ -135,6 +137,7 @@ export function MessageComposer({
     setDraft((current) => (current.revision === revision ? { ...current, body: '' } : current));
     photo.forgetSent(assets);
     pendingReceipt.current = null;
+    capabilityRead.current += 1;
     replayRetired.current = false;
     setUnconfirmed(false);
     setError(null);
@@ -142,16 +145,41 @@ export function MessageComposer({
     inputRef.current?.focus();
   }
 
-  async function rememberUnconfirmed(submitted: Submitted) {
+  function refreshReplayAvailability(submitted: Submitted) {
+    const read = ++capabilityRead.current;
+    setReplayAvailable(false);
+    // Capability discovery is optional/read-only. Do not keep the independent check button
+    // disabled while this request waits in Next's action queue.
+    void readKeyedMessageReplay(submitted.options.expectedViewerId)
+      .catch(() => false)
+      .then((enabled) => {
+        if (
+          capabilityRead.current === read &&
+          pendingReceipt.current === submitted &&
+          visit.current === submitted.visit &&
+          !replayRetired.current
+        )
+          setReplayAvailable(enabled);
+      });
+  }
+
+  function rememberUnconfirmed(submitted: Submitted) {
+    if (visit.current !== submitted.visit) return;
     pendingReceipt.current = submitted;
     replayRetired.current = false;
     setUnconfirmed(true);
-    setReplayAvailable(false);
-    const enabled = await readKeyedMessageReplay(submitted.options.expectedViewerId).catch(
-      () => false,
-    );
-    if (pendingReceipt.current === submitted && visit.current === submitted.visit)
-      setReplayAvailable(enabled);
+    refreshReplayAvailability(submitted);
+  }
+
+  function beginOperation() {
+    sending.current = true;
+    setBusy(true);
+  }
+
+  function endOperation(submitted: Submitted) {
+    if (visit.current !== submitted.visit) return;
+    sending.current = false;
+    setBusy(false);
   }
 
   function submit() {
@@ -160,13 +188,12 @@ export function MessageComposer({
       (trimmed === '' && !attached) ||
       sending.current ||
       pendingReceipt.current ||
-      isPending ||
       uploading ||
       photo.failed ||
       !online
     )
       return;
-    sending.current = true;
+    beginOperation();
     const submitted: Submitted = {
       body: trimmed,
       revision: draft.revision,
@@ -180,7 +207,7 @@ export function MessageComposer({
       },
     };
     setError(null);
-    startTransition(async () => {
+    void (async () => {
       let attemptedWrite = false;
       try {
         await Promise.all(
@@ -196,26 +223,26 @@ export function MessageComposer({
           result.code === 'MESSAGE_WRITE_UNCONFIRMED' ||
           result.code === 'DRAFT_SCOPE_CHANGED'
         ) {
-          await rememberUnconfirmed(submitted);
+          rememberUnconfirmed(submitted);
         } else setError(result.error ?? t('messages.sendFailed'));
       } catch {
         if (visit.current === submitted.visit) {
           if (attemptedWrite) {
-            await rememberUnconfirmed(submitted);
+            rememberUnconfirmed(submitted);
           } else setError(t('messages.sendFailed'));
         }
       } finally {
-        sending.current = false;
+        endOperation(submitted);
       }
       if (visit.current === submitted.visit) inputRef.current?.focus();
-    });
+    })();
   }
 
   function check() {
     const submitted = pendingReceipt.current;
-    if (!submitted || sending.current || !online) return;
-    sending.current = true;
-    startTransition(async () => {
+    if (!submitted || sending.current || !online || submitted.visit !== visit.current) return;
+    beginOperation();
+    void (async () => {
       try {
         const result = await checkSentMessage(conversationId, submitted.body, submitted.options);
         if (result.ok && pendingReceipt.current === submitted) confirmed(submitted, false);
@@ -224,13 +251,13 @@ export function MessageComposer({
           pendingReceipt.current === submitted &&
           visit.current === submitted.visit
         )
-          setReplayAvailable(await readKeyedMessageReplay(submitted.options.expectedViewerId));
+          refreshReplayAvailability(submitted);
       } catch {
         // Still unknown; leave the draft and attachments intact.
       } finally {
-        sending.current = false;
+        endOperation(submitted);
       }
-    });
+    })();
   }
 
   function retrySame() {
@@ -245,24 +272,26 @@ export function MessageComposer({
       submitted.visit !== visit.current
     )
       return;
-    sending.current = true;
-    startTransition(async () => {
+    beginOperation();
+    void (async () => {
       try {
         const result = await retryKeyedMessage(conversationId, submitted.body, submitted.options);
-        if (result.ok && pendingReceipt.current === submitted) confirmed(submitted, false);
+        if (visit.current !== submitted.visit || pendingReceipt.current !== submitted) return;
+        if (result.ok) confirmed(submitted, false);
         else if (
           result.code === 'MESSAGE_REPLAY_CONFLICT' ||
           result.code?.startsWith('DRAFT_SCOPE_')
         ) {
           replayRetired.current = true;
+          capabilityRead.current += 1;
           setReplayAvailable(false);
         } else if (result.code === 'MESSAGE_REPLAY_UNAVAILABLE') setReplayAvailable(false);
       } catch {
         // Still unknown. The same immutable key is preserved and no automatic repeat is scheduled.
       } finally {
-        sending.current = false;
+        endOperation(submitted);
       }
-    });
+    })();
   }
 
   /**
@@ -334,7 +363,7 @@ export function MessageComposer({
         className="nx-input resize-none"
       />
 
-      <fieldset disabled={isPending || unconfirmed} className="min-w-0">
+      <fieldset disabled={busy || unconfirmed} className="min-w-0">
         <AttachmentTray
           items={photo.items}
           onRemove={(id) => {
@@ -372,7 +401,7 @@ export function MessageComposer({
           type="button"
           className="nx-btn-ghost px-8 text-xs"
           onClick={() => fileRef.current?.click()}
-          disabled={full || isPending || unconfirmed}
+          disabled={full || busy || unconfirmed}
         >
           {t('onboarding.photo')}
         </button>
@@ -396,7 +425,7 @@ export function MessageComposer({
           type="button"
           className="nx-btn-ghost px-8 text-xs"
           onClick={() => setGifOpen(true)}
-          disabled={full || isPending || unconfirmed}
+          disabled={full || busy || unconfirmed}
         >
           {t('composer.addGif')}
         </button>
@@ -408,7 +437,7 @@ export function MessageComposer({
             allowedTypes={voice.allowedTypes}
             maxSeconds={voice.maxSeconds}
             maxBytes={voice.maxBytes}
-            disabled={photo.items.length > 0 || isPending || unconfirmed}
+            disabled={photo.items.length > 0 || busy || unconfirmed}
             onSent={() => {
               router.refresh();
               inputRef.current?.focus();
@@ -438,7 +467,7 @@ export function MessageComposer({
         <button
           type="submit"
           disabled={
-            isPending ||
+            busy ||
             unconfirmed ||
             uploading ||
             photo.failed ||
@@ -448,7 +477,11 @@ export function MessageComposer({
           aria-describedby={online ? undefined : 'message-offline'}
           className={`nx-btn-primary px-16 ${online ? 'ms-auto' : ''}`}
         >
-          {isPending ? t('common.sending') : uploading ? t('composer.uploading') : t('common.send')}
+          {busy && !unconfirmed
+            ? t('common.sending')
+            : uploading
+              ? t('composer.uploading')
+              : t('common.send')}
         </button>
       </div>
 
@@ -458,7 +491,7 @@ export function MessageComposer({
           <button
             type="button"
             onClick={check}
-            disabled={isPending || !online}
+            disabled={busy || !online}
             className="nx-btn-secondary"
           >
             {t('messages.checkSentMessage')}
@@ -469,7 +502,7 @@ export function MessageComposer({
             <button
               type="button"
               onClick={retrySame}
-              disabled={isPending || !online}
+              disabled={busy || !online}
               className="nx-btn-secondary"
             >
               {t('messages.retrySameMessage')}
