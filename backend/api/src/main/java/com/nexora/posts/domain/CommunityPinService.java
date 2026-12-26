@@ -95,6 +95,12 @@ public class CommunityPinService {
     @Transactional
     public List<PostView> pin(NexoraPrincipal actor, UUID communityId, UUID postId) {
         requireModerator(actor, communityId);
+        // Post first, then actor membership and live community row, matching other post mutations.
+        // The shared community lock serializes the live pin cap across distinct posts as well.
+        if (posts.lockCommunityPost(communityId, postId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
+        communities.requireCurrentModeratorForPostMutation(communityId, actor.userId());
 
         PostEntity post = posts.findLive(postId)
                 .filter(candidate -> communityId.equals(candidate.getCommunityId()))
@@ -123,6 +129,7 @@ public class CommunityPinService {
     @Transactional
     public void unpin(NexoraPrincipal actor, UUID communityId, UUID postId) {
         requireModerator(actor, communityId);
+        communities.requireCurrentModeratorForPostMutation(communityId, actor.userId());
         pins.find(communityId, postId).ifPresent(pin -> {
             pins.delete(pin);
             moderationLog.recordPostAction(communityId, actor.userId(),

@@ -77,6 +77,7 @@ class CommunityPinServiceTest {
         @DisplayName("pinning past the cap is refused rather than evicting an older pin")
         void refusedAtTheCap() {
             PostEntity post = communityPost(COMMUNITY);
+            when(posts.lockCommunityPost(COMMUNITY, post.getId())).thenReturn(List.of(post.getId()));
             when(posts.findLive(post.getId())).thenReturn(Optional.of(post));
             when(pins.find(COMMUNITY, post.getId())).thenReturn(Optional.empty());
             when(pins.countLive(COMMUNITY)).thenReturn(3L);
@@ -98,6 +99,7 @@ class CommunityPinServiceTest {
         @DisplayName("below the cap the pin is saved and written to the moderation log")
         void savedBelowTheCap() {
             PostEntity post = communityPost(COMMUNITY);
+            when(posts.lockCommunityPost(COMMUNITY, post.getId())).thenReturn(List.of(post.getId()));
             when(posts.findLive(post.getId())).thenReturn(Optional.of(post));
             when(pins.find(COMMUNITY, post.getId())).thenReturn(Optional.empty());
             when(pins.countLive(COMMUNITY)).thenReturn(2L);
@@ -113,6 +115,7 @@ class CommunityPinServiceTest {
         @DisplayName("re-pinning a pinned post is a no-op even at the cap")
         void idempotentAtTheCap() {
             PostEntity post = communityPost(COMMUNITY);
+            when(posts.lockCommunityPost(COMMUNITY, post.getId())).thenReturn(List.of(post.getId()));
             when(posts.findLive(post.getId())).thenReturn(Optional.of(post));
             when(pins.find(COMMUNITY, post.getId()))
                     .thenReturn(Optional.of(CommunityPinEntity.of(COMMUNITY, post.getId(), MODERATOR, NOW)));
@@ -163,6 +166,7 @@ class CommunityPinServiceTest {
             when(communities.canReadContent(COMMUNITY, owner)).thenReturn(true);
             when(communities.roleOf(COMMUNITY, owner)).thenReturn(Optional.of(CommunityRole.OWNER));
             PostEntity post = communityPost(COMMUNITY);
+            when(posts.lockCommunityPost(COMMUNITY, post.getId())).thenReturn(List.of(post.getId()));
             when(posts.findLive(post.getId())).thenReturn(Optional.of(post));
             when(pins.find(COMMUNITY, post.getId())).thenReturn(Optional.empty());
 
@@ -189,6 +193,7 @@ class CommunityPinServiceTest {
             PostEntity held = PostEntity.publishToCommunity(Uuid7.generate(), MEMBER, PostEntity.Kind.TEXT,
                     "waiting", Audience.PUBLIC, PostEntity.ReplySettings.EVERYONE, true, "en", null,
                     COMMUNITY, true, NOW);
+            when(posts.lockCommunityPost(COMMUNITY, held.getId())).thenReturn(List.of(held.getId()));
             when(posts.findLive(held.getId())).thenReturn(Optional.of(held));
 
             assertThatThrownBy(() -> service(3).pin(principal(MODERATOR), COMMUNITY, held.getId()))

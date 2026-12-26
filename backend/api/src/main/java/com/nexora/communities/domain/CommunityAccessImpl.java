@@ -5,6 +5,8 @@ import com.nexora.communities.api.CommunityRole;
 import com.nexora.communities.infrastructure.BanRepository;
 import com.nexora.communities.infrastructure.CommunityRepository;
 import com.nexora.communities.infrastructure.MembershipRepository;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -135,6 +137,23 @@ public class CommunityAccessImpl implements CommunityAccess {
         }
         return !community.isQuarantinedAt(clock.instant())
                 && community.getVisibility().contentReadableWithoutMembership();
+    }
+
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void requireCurrentModeratorForPostMutation(UUID communityId, UUID actorId) {
+        if (actorId == null) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+        String current = memberships.lockCurrentMembership(communityId, actorId).orElse("");
+        if (!"OWNER:ACTIVE".equals(current) && !"MODERATOR:ACTIVE".equals(current)) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+        UUID owner = communities.lockCurrentOwner(communityId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
+        if ("OWNER:ACTIVE".equals(current) && !actorId.equals(owner)) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
     }
 
     @Override

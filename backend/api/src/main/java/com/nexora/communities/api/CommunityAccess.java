@@ -81,6 +81,13 @@ public interface CommunityAccess {
     boolean canReadContent(UUID communityId, UUID viewerId);
 
     /**
+     * Recheck the current moderator/owner under membership then live community row locks in the caller's
+     * transaction. A post mutation that needs a post row lock obtains it before calling this method.
+     * Call only after ordinary community visibility and moderator authorization have succeeded.
+     */
+    void requireCurrentModeratorForPostMutation(UUID communityId, UUID actorId);
+
+    /**
      * Locks current community growth standing in the caller's transaction, after its own mutation rows
      * are acquired. Refuses deleted or currently quarantined communities; no authority is granted by this
      * method. Callers must separately check membership, visibility and posting permissions.
