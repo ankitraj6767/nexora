@@ -97,6 +97,7 @@ function fixture() {
     './comment-thread-fingerprint': { commentThreadFingerprint },
     './comment-sort-actions': { readSortedComments: read },
     '@/app/_post/Translatable': {},
+    '@/app/(app)/ReportDialog': { ReportDialog: () => null },
   };
   const exports = {} as typeof import('./CommentThread');
   const load = compileFunction(compiled, ['exports', 'require', 'window']) as (

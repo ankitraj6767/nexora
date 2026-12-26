@@ -5,7 +5,7 @@ import type { ReasonOption } from '@/lib/types';
 import { useT } from '@/i18n/client';
 import { useReactionViewer } from '@/app/_post/reactions';
 import { reportReasonLabel } from '@/lib/report-reason-label';
-import { fileReport } from './report-actions';
+import { fileReport, type ReportTarget } from './report-actions';
 
 /**
  * The report form, in a modal dialog.
@@ -39,13 +39,15 @@ export function ReportDialog({
   targetLabel,
   sourceSurface,
   reasons,
+  compact = false,
 }: {
-  targetType: 'POST' | 'PROFILE';
+  targetType: ReportTarget;
   targetId: string;
   expectedViewerId: string;
   targetLabel: string;
   sourceSurface: string;
   reasons: ReasonOption[];
+  compact?: boolean;
 }) {
   const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -94,12 +96,14 @@ export function ReportDialog({
 
   // Alphabetical by the label a person actually reads, with the catch-all pinned last. Sorting by the
   // enum value would order by an implementation detail and scatter related reasons.
-  const ordered = [...reasons].sort((a, b) => {
-    if (a.isCatchAll !== b.isCatchAll) {
-      return Number(a.isCatchAll) - Number(b.isCatchAll);
-    }
-    return reportReasonLabel(t, a.reason).localeCompare(reportReasonLabel(t, b.reason));
-  });
+  const ordered = open
+    ? [...reasons].sort((a, b) => {
+        if (a.isCatchAll !== b.isCatchAll) {
+          return Number(a.isCatchAll) - Number(b.isCatchAll);
+        }
+        return reportReasonLabel(t, a.reason).localeCompare(reportReasonLabel(t, b.reason));
+      })
+    : [];
 
   const detailLength = Array.from(detail).length;
   const detailOver = detailLength > MAX_DETAIL;
@@ -155,7 +159,10 @@ export function ReportDialog({
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="nx-btn-ghost w-full justify-start px-12 text-xs"
+        aria-label={compact ? t('report.title', { name: targetLabel }) : undefined}
+        className={
+          compact ? 'nx-btn-ghost px-8 text-xs' : 'nx-btn-ghost w-full justify-start px-12 text-xs'
+        }
       >
         {t('report.open')}
       </button>
@@ -183,130 +190,139 @@ export function ReportDialog({
         aria-labelledby={`${formId}-title`}
         className="nx-card m-auto w-[min(32rem,calc(100vw-2rem))] p-0 shadow-xl backdrop:bg-overlay"
       >
-        <div className="p-24">
-          {sent ? (
-            <>
-              <h2 id={`${formId}-title`} className="text-lg">
-                {t('report.sentTitle')}
-              </h2>
-              {/*
+        {open ? (
+          <div className="p-24">
+            {sent ? (
+              <>
+                <h2 id={`${formId}-title`} className="text-lg">
+                  {t('report.sentTitle')}
+                </h2>
+                {/*
                 Deliberately vague about the outcome. We do not say the content will be removed,
                 because that is a promise a reviewer may not keep, and we do not report what we
                 decided, because that is another account's enforcement history.
               */}
-              <p className="mt-8 text-sm text-text-muted">
-                {t('report.sentBody', { name: targetLabel })}
-              </p>
-              <div className="mt-24 flex justify-end">
-                <button type="button" onClick={() => setOpen(false)} className="nx-btn-primary">
-                  {t('common.done')}
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <h2 id={`${formId}-title`} className="text-lg">
-                {t('report.title', { name: targetLabel })}
-              </h2>
-              <p className="mt-4 text-sm text-text-muted">{t('report.lead')}</p>
-
-              {ordered.length === 0 ? (
-                // The reasons failed to load. A form with no reasons must not look submittable, so
-                // there is no select and no submit button in this branch at all.
-                <p role="alert" className="mt-16 text-sm text-danger">
-                  {t('report.reasonsError')}
+                <p className="mt-8 text-sm text-text-muted">
+                  {targetType === 'POST' || targetType === 'PROFILE'
+                    ? t('report.sentBody', { name: targetLabel })
+                    : t('reportHistory.sentPrivate')}
                 </p>
-              ) : (
-                <>
-                  <div className="mt-16">
-                    <label htmlFor={`${formId}-reason`} className="nx-label">
-                      {t('report.reason')}
-                    </label>
-                    <select
-                      id={`${formId}-reason`}
-                      value={reason}
-                      onChange={(event) => setReason(event.target.value)}
-                      className="nx-input"
-                      disabled={isPending || unconfirmed}
-                    >
-                      {/* An empty default rather than a preselected first reason: preselecting
+                <div className="mt-24 flex justify-end">
+                  <button type="button" onClick={() => setOpen(false)} className="nx-btn-primary">
+                    {t('common.done')}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 id={`${formId}-title`} className="text-lg">
+                  {t('report.title', { name: targetLabel })}
+                </h2>
+                <p className="mt-4 text-sm text-text-muted">{t('report.lead')}</p>
+                {targetType === 'MESSAGE' ? (
+                  <p className="mt-8 text-sm text-text-muted">
+                    {t('reportHistory.messageContext')}
+                  </p>
+                ) : null}
+
+                {ordered.length === 0 ? (
+                  // The reasons failed to load. A form with no reasons must not look submittable, so
+                  // there is no select and no submit button in this branch at all.
+                  <p role="alert" className="mt-16 text-sm text-danger">
+                    {t('report.reasonsError')}
+                  </p>
+                ) : (
+                  <>
+                    <div className="mt-16">
+                      <label htmlFor={`${formId}-reason`} className="nx-label">
+                        {t('report.reason')}
+                      </label>
+                      <select
+                        id={`${formId}-reason`}
+                        value={reason}
+                        onChange={(event) => setReason(event.target.value)}
+                        className="nx-input"
+                        disabled={isPending || unconfirmed}
+                      >
+                        {/* An empty default rather than a preselected first reason: preselecting
                           "Adult sexual content" because it sorts first would attach a serious
                           accusation to an accidental submit. */}
-                      <option value="">{t('report.chooseReason')}</option>
-                      {ordered.map((option) => (
-                        <option key={option.reason} value={option.reason}>
-                          {reportReasonLabel(t, option.reason)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                        <option value="">{t('report.chooseReason')}</option>
+                        {ordered.map((option) => (
+                          <option key={option.reason} value={option.reason}>
+                            {reportReasonLabel(t, option.reason)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                  <div className="mt-16">
-                    <label htmlFor={`${formId}-detail`} className="nx-label">
-                      {t('report.detail')}{' '}
-                      <span className="font-normal text-text-muted">{t('report.optional')}</span>
-                    </label>
-                    <textarea
-                      id={`${formId}-detail`}
-                      value={detail}
-                      onChange={(event) => setDetail(event.target.value)}
-                      rows={3}
-                      disabled={isPending || unconfirmed}
-                      className="nx-input resize-y"
-                      // Free text on purpose: a taxonomy is always incomplete, and the thing that
-                      // happened may not fit one.
-                      placeholder={t('report.detailPlaceholder')}
-                    />
-                    {detailLength > MAX_DETAIL * 0.8 ? (
-                      <p
-                        aria-live="polite"
-                        className={`mt-4 text-xs ${detailOver ? 'text-danger' : 'text-text-muted'}`}
-                      >
-                        {MAX_DETAIL - detailLength}
+                    <div className="mt-16">
+                      <label htmlFor={`${formId}-detail`} className="nx-label">
+                        {t('report.detail')}{' '}
+                        <span className="font-normal text-text-muted">{t('report.optional')}</span>
+                      </label>
+                      <textarea
+                        id={`${formId}-detail`}
+                        value={detail}
+                        onChange={(event) => setDetail(event.target.value)}
+                        rows={3}
+                        disabled={isPending || unconfirmed}
+                        className="nx-input resize-y"
+                        // Free text on purpose: a taxonomy is always incomplete, and the thing that
+                        // happened may not fit one.
+                        placeholder={t('report.detailPlaceholder')}
+                      />
+                      {detailLength > MAX_DETAIL * 0.8 ? (
+                        <p
+                          aria-live="polite"
+                          className={`mt-4 text-xs ${detailOver ? 'text-danger' : 'text-text-muted'}`}
+                        >
+                          {MAX_DETAIL - detailLength}
+                        </p>
+                      ) : null}
+                    </div>
+
+                    {unconfirmed ? (
+                      <div className="mt-16 space-y-8">
+                        <p role="alert" className="text-sm text-danger">
+                          {t('reportHistory.unconfirmed')}
+                        </p>
+                        <a href="/settings/reports" className="nx-focusable text-sm underline">
+                          {t('reportHistory.review')}
+                        </a>
+                      </div>
+                    ) : null}
+                    {error ? (
+                      <p role="alert" className="mt-16 text-sm text-danger">
+                        {error}
                       </p>
                     ) : null}
-                  </div>
 
-                  {unconfirmed ? (
-                    <div className="mt-16 space-y-8">
-                      <p role="alert" className="text-sm text-danger">
-                        {t('reportHistory.unconfirmed')}
-                      </p>
-                      <a href="/settings/reports" className="nx-focusable text-sm underline">
-                        {t('reportHistory.review')}
-                      </a>
+                    <div className="mt-24 flex justify-end gap-8">
+                      <button
+                        type="button"
+                        onClick={() => setOpen(false)}
+                        className="nx-btn-secondary"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={submit}
+                        disabled={isPending || unconfirmed || reason === '' || detailOver}
+                        className="nx-btn-primary"
+                      >
+                        <span aria-live="polite">
+                          {isPending ? t('common.sending') : t('report.send')}
+                        </span>
+                      </button>
                     </div>
-                  ) : null}
-                  {error ? (
-                    <p role="alert" className="mt-16 text-sm text-danger">
-                      {error}
-                    </p>
-                  ) : null}
-
-                  <div className="mt-24 flex justify-end gap-8">
-                    <button
-                      type="button"
-                      onClick={() => setOpen(false)}
-                      className="nx-btn-secondary"
-                    >
-                      {t('common.cancel')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={submit}
-                      disabled={isPending || unconfirmed || reason === '' || detailOver}
-                      className="nx-btn-primary"
-                    >
-                      <span aria-live="polite">
-                        {isPending ? t('common.sending') : t('report.send')}
-                      </span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </>
-          )}
-        </div>
+                  </>
+                )}
+              </>
+            )}
+          </div>
+        ) : null}
       </dialog>
     </>
   );

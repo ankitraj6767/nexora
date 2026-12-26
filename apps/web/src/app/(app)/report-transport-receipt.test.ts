@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { fileReport } from './report-actions';
+import { fileReport, type ReportTarget } from './report-actions';
 
 vi.mock('@/lib/session', () => ({
   getAccessToken: vi.fn(() => Promise.resolve('synthetic-session')),
@@ -142,3 +142,40 @@ it('a report draft from a different current viewer cannot file or expose a recei
     expect.objectContaining({ method: 'GET' }),
   );
 });
+
+it.each(['COMMENT', 'MESSAGE', 'STORY'] as const)(
+  'confirms only the exact supported privacy-gated %s submission',
+  async (targetType) => {
+    fetchMock
+      .mockResolvedValueOnce(Response.json({ userId: viewer }))
+      .mockResolvedValueOnce(Response.json(receipt, { status: 201 }));
+    expect(await fileReport(targetType, target, 'SPAM', '', false, 'SYNTHETIC', viewer)).toEqual({
+      ok: true,
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('/api/v1/reports'),
+      expect.objectContaining({
+        method: 'POST',
+        redirect: 'error',
+        body: JSON.stringify({
+          reason: 'SPAM',
+          targetType,
+          targetId: target,
+          alsoBlock: false,
+          sourceSurface: 'SYNTHETIC',
+        }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  },
+);
+it.each(['SHORT_VIDEO', 'COMMUNITY', 'PAGE'])(
+  'does not offer an unsupported target as a successful report: %s',
+  async (unsupported) => {
+    expect(
+      await fileReport(unsupported as ReportTarget, target, 'SPAM', '', false, 'SYNTHETIC', viewer),
+    ).toEqual({ ok: false, code: 'REPORT_SCOPE_CHANGED' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  },
+);

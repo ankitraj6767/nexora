@@ -30,7 +30,13 @@ const output = ts.transpileModule(
 ).outputText;
 const fixtureId = '11111111-1111-4111-8111-111111111111';
 const fixtureViewer = '22222222-2222-4222-8222-222222222222';
-const sources = { POST: 'POST_DETAIL', PROFILE: 'PROFILE' } as const;
+const sources = {
+  POST: 'POST_DETAIL',
+  PROFILE: 'PROFILE',
+  COMMENT: 'COMMENT_THREAD',
+  MESSAGE: 'MESSAGE_THREAD',
+  STORY: 'STORY_VIEWER',
+} as const;
 
 function elements(node: ReactNode): ReactElement<Props>[] {
   if (!isValidElement<Props>(node)) return [];
@@ -85,6 +91,7 @@ function mount(targetType: keyof typeof sources, haveReasons = true) {
       targetLabel: 'Fixture target',
       sourceSurface: sources[targetType],
       reasons: haveReasons ? [{ reason: 'SPAM', isCatchAll: false }] : [],
+      compact: targetType !== 'POST' && targetType !== 'PROFILE',
     });
   }
   function button(label: string) {
@@ -221,3 +228,29 @@ it('retiring the owner hides the previous account draft and ignores a late succe
   expect(dialog.html()).not.toContain('report.sentTitle');
   expect(dialog.report).toHaveBeenCalledTimes(1);
 });
+
+it.each(['COMMENT', 'MESSAGE', 'STORY'] as const)(
+  'renders a true %s receipt for the current owner and describes private review',
+  async (targetType) => {
+    const dialog = mount(targetType);
+    dialog.open();
+    dialog.choose();
+    if (targetType === 'MESSAGE') expect(dialog.html()).toContain('reportHistory.messageContext');
+    else expect(dialog.html()).not.toContain('reportHistory.messageContext');
+    dialog.report.mockResolvedValueOnce({ ok: true });
+    dialog.submit();
+    await dialog.completed();
+    expect(dialog.report).toHaveBeenCalledExactlyOnceWith(
+      targetType,
+      fixtureId,
+      'SPAM',
+      '',
+      false,
+      sources[targetType],
+      fixtureViewer,
+    );
+    expect(dialog.html()).toContain('report.sentTitle');
+    expect(dialog.html()).toContain('reportHistory.sentPrivate');
+    expect(dialog.html()).not.toContain('report.sentBlocked');
+  },
+);

@@ -4,6 +4,8 @@ import { useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { editMessage, hideMessage, unsendMessage } from '../messaging-actions';
 import { ForwardDialog } from './ForwardDialog';
+import type { ReasonOption } from '@/lib/types';
+import { ReportDialog } from '@/app/(app)/ReportDialog';
 
 /**
  * Per-message controls: edit, unsend, forward, hide.
@@ -32,6 +34,7 @@ export function MessageActions({
   conversationId,
   messageId,
   isOwn,
+  reportOptions = [],
   body,
   canModerate,
 }: {
@@ -39,6 +42,7 @@ export function MessageActions({
   conversationId: string;
   messageId: string;
   isOwn: boolean;
+  reportOptions?: ReasonOption[];
   body: string;
   canModerate: boolean;
 }) {
@@ -207,60 +211,69 @@ export function MessageActions({
         <span aria-hidden="true">···</span>
       </button>
 
-      {open ? (
-        <div
-          role="group"
-          aria-label={
-            canModerate ? t('messages.messageOptionsAdmin') : t('messages.messageOptions')
-          }
-          className="flex items-center gap-4"
+      <div
+        role="group"
+        hidden={!open}
+        aria-label={canModerate ? t('messages.messageOptionsAdmin') : t('messages.messageOptions')}
+        className={open ? 'flex flex-wrap items-center gap-4' : 'hidden'}
+      >
+        {isOwn ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(body);
+                setEditing(true);
+              }}
+              className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
+            >
+              {t('messages.edit')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmingUnsend(true)}
+              className="nx-focusable rounded-sm px-4 text-2xs text-danger hover:underline"
+            >
+              {t('messages.unsend')}
+            </button>
+          </>
+        ) : null}
+
+        <button
+          type="button"
+          onClick={() => setForwarding(true)}
+          className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
         >
-          {isOwn ? (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraft(body);
-                  setEditing(true);
-                }}
-                className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
-              >
-                {t('messages.edit')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmingUnsend(true)}
-                className="nx-focusable rounded-sm px-4 text-2xs text-danger hover:underline"
-              >
-                {t('messages.unsend')}
-              </button>
-            </>
-          ) : null}
+          {t('messages.forward')}
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setForwarding(true)}
-            className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
-          >
-            {t('messages.forward')}
-          </button>
+        <button
+          type="button"
+          onClick={() => setConfirmingHide(true)}
+          disabled={isPending}
+          className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
+        >
+          {isPending ? t('messages.hiding') : t('messages.hideForMe')}
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setConfirmingHide(true)}
-            disabled={isPending}
-            className="nx-focusable rounded-sm px-4 text-2xs text-text-muted hover:text-text"
-          >
-            {isPending ? t('messages.hiding') : t('messages.hideForMe')}
-          </button>
-
-          {error ? (
-            <p role="alert" className="text-2xs text-danger">
-              {error}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
+        {!isOwn && viewerId ? (
+          <ReportDialog
+            key={`${viewerId}:${messageId}`}
+            targetType="MESSAGE"
+            targetId={messageId}
+            expectedViewerId={viewerId}
+            targetLabel={t('reportHistory.messageTarget')}
+            sourceSurface="MESSAGE_THREAD"
+            reasons={reportOptions}
+            compact
+          />
+        ) : null}
+        {error ? (
+          <p role="alert" className="text-2xs text-danger">
+            {error}
+          </p>
+        ) : null}
+      </div>
 
       <ForwardDialog
         open={forwarding}

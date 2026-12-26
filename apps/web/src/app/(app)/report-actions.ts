@@ -25,6 +25,8 @@ import type { ActionResult } from './actions';
  * So the acknowledgement is deliberately plain: we have it, a person will look at it.
  */
 
+export type ReportTarget = 'POST' | 'PROFILE' | 'COMMENT' | 'MESSAGE' | 'STORY';
+const SUPPORTED_TARGETS = new Set<ReportTarget>(['POST', 'PROFILE', 'COMMENT', 'MESSAGE', 'STORY']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UNCONFIRMED = {
   ok: false,
@@ -64,15 +66,13 @@ export async function reportReasons(): Promise<ReasonOption[]> {
 /**
  * Files a report.
  *
- * @param targetType `POST` or `PROFILE`. `COMMENT`, `MESSAGE` and `STORY` are accepted by the schema
- *                   and resolve to nothing, so they return the same 404 as an unknown id — this client
- *                   therefore only offers the two that work. Reporting a comment is not wired up, and
- *                   a menu item that always 404s would be worse than its absence.
+ * @param targetType One of the five current ReportableTargetResolver privacy-gated target types.
+ *                   SHORT_VIDEO, COMMUNITY and PAGE are not supported by the resolver and are not offered.
  * @param alsoBlock  report metadata only. Filing does not block the account, and the Web report
  *                   dialog does not claim a block.
  */
 export async function fileReport(
-  targetType: 'POST' | 'PROFILE',
+  targetType: ReportTarget,
   targetId: string,
   reason: string,
   detail: string,
@@ -85,7 +85,7 @@ export async function fileReport(
   }
 
   if (
-    (targetType !== 'POST' && targetType !== 'PROFILE') ||
+    !SUPPORTED_TARGETS.has(targetType) ||
     typeof targetId !== 'string' ||
     !UUID.test(targetId) ||
     typeof expectedViewerId !== 'string' ||

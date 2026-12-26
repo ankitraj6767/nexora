@@ -19,6 +19,7 @@ import { getMetaConfig } from '@/lib/meta';
 import { loadMessageHistory, messageHistoryHref, type HistoryPage } from '@/lib/message-history';
 import { Avatar } from '../../Avatar';
 import { MessageBubble } from './MessageBubble';
+import { reportReasons } from '@/app/(app)/report-actions';
 import { MessageComposer } from './MessageComposer';
 import { MarkRead } from './MarkRead';
 import { LiveConversation } from './LiveConversation';
@@ -118,7 +119,7 @@ export default async function ConversationPage({
   const olderPosition = historyPage.next;
 
   // Voice-note limits and types. Fails soft: without them the recorder is simply not offered.
-  const meta = await getMetaConfig();
+  const [meta, reportOptions] = await Promise.all([getMetaConfig(), reportReasons()]);
   const viewerId = me.userId ?? '';
   const title = conversationTitle(conversation, viewerId);
   const others = otherParticipants(conversation, viewerId);
@@ -315,6 +316,7 @@ export default async function ConversationPage({
               <MessageBubble
                 message={message}
                 viewerId={viewerId}
+                reportOptions={reportOptions}
                 isGroup={conversation.type === 'GROUP'}
                 /*
                   Whether to repeat the sender's name. Consecutive messages from one person in a group

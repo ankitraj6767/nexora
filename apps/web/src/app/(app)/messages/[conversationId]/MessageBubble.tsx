@@ -1,3 +1,4 @@
+import type { ReasonOption } from '@/lib/types';
 import Link from 'next/link';
 import type { MessageView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
@@ -37,12 +38,14 @@ import { collapsesAsBlocked } from '@/lib/blocked-messages';
 export async function MessageBubble({
   message,
   viewerId,
+  reportOptions = [],
   isGroup,
   showSender,
   canModerate,
 }: {
   message: MessageView;
   viewerId: string;
+  reportOptions?: ReasonOption[];
   isGroup: boolean;
   showSender: boolean;
   /** True when the viewer is a group admin. Does not grant deleting other people's messages. */
@@ -247,6 +250,7 @@ export async function MessageBubble({
             conversationId={message.conversationId}
             messageId={message.id}
             isOwn={isOwn}
+            reportOptions={reportOptions}
             body={message.body ?? ''}
             canModerate={canModerate}
           />

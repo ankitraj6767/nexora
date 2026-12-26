@@ -4,6 +4,8 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { StoryHighlightDetail } from '@/lib/types';
 import { getT } from '@/i18n/server';
+import { getViewer } from '@/lib/viewer';
+import { reportReasons } from '@/app/(app)/report-actions';
 import { StoryViewer } from '../../[userId]/StoryViewer';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -56,9 +58,20 @@ export default async function HighlightPage({
     );
   }
 
+  const [viewer, reportOptions] = await Promise.all([
+    getViewer().catch(() => null),
+    reportReasons(),
+  ]);
+  const viewerId = viewer?.kind === 'signed-in' ? viewer.me.userId : undefined;
   return (
     <div className="space-y-16">
-      <StoryViewer frames={detail.stories} exitHref={exitHref} heading={detail.highlight.title} />
+      <StoryViewer
+        frames={detail.stories}
+        viewerId={viewerId}
+        reportOptions={reportOptions}
+        exitHref={exitHref}
+        heading={detail.highlight.title}
+      />
       <div className="text-center">
         <Link href={exitHref} className="nx-btn-ghost px-12 text-sm">
           {t('stories.highlights.back')}

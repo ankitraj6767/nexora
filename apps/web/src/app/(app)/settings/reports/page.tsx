@@ -16,6 +16,14 @@ const STATUS: Record<OwnReportEntry['status'], MessageKey> = {
   REVIEWED: 'reportHistory.reviewed',
 };
 
+const TARGET: Record<string, MessageKey> = {
+  POST: 'reportHistory.post',
+  PROFILE: 'reportHistory.profile',
+  COMMENT: 'reportHistory.comment',
+  MESSAGE: 'reportHistory.message',
+  STORY: 'reportHistory.story',
+};
+
 export default async function ReportsPage() {
   const [t, viewer] = await Promise.all([getT(), getViewer().catch(() => null)]);
   const viewerId =
@@ -44,11 +52,7 @@ export default async function ReportsPage() {
                     {reportReasonLabel(t, row.reason)}
                   </p>
                   <p className="text-xs text-text-muted">
-                    {row.targetType === 'POST'
-                      ? t('reportHistory.post')
-                      : row.targetType === 'PROFILE'
-                        ? t('reportHistory.profile')
-                        : t('reportHistory.otherTarget')}
+                    {t(TARGET[row.targetType] ?? 'reportHistory.otherTarget')}
                   </p>
                   <time dateTime={row.createdAt} className="block text-xs text-text-muted">
                     {absoluteTime(row.createdAt)}

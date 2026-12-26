@@ -158,7 +158,7 @@ export default async function PostPage({
     api<CommentView[]>(`/api/v1/posts/${postId}/comments?limit=${COMMENT_PAGE_SIZE}&sort=${sort}`, {
       anonymous,
     }).catch(() => null),
-    post.isOwn || anonymous ? Promise.resolve([]) : reportReasons(),
+    anonymous ? Promise.resolve([]) : reportReasons(),
     anonymous ? publicAuthor(post) : Promise.resolve(null),
     // The edit dialog's feeling picker; only the author can open it.
     post.isOwn ? getFeelings() : Promise.resolve([]),
@@ -469,6 +469,8 @@ export default async function PostPage({
           postId={post.id}
           postLanguage={post.language}
           comments={comments}
+          reportViewerId={ownerId}
+          reportOptions={reasons}
           sort={sort}
           sorts={COMMENT_SORTS}
           pageSize={COMMENT_PAGE_SIZE}

@@ -142,6 +142,7 @@ function fixture({
     '@/lib/api': { api, ApiError },
     '@/lib/conversations': { conversationTitle, otherParticipants, participantName },
     '@/lib/meta': { getMetaConfig: () => Promise.resolve(null) },
+    '@/app/(app)/report-actions': { reportReasons: () => Promise.resolve([]) },
     '@/i18n/server': { getT: () => Promise.resolve(t) },
     '../../Avatar': { Avatar: () => null },
     './MessageBubble': {

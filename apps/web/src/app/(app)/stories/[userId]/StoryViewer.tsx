@@ -1,5 +1,8 @@
 'use client';
 
+import type { ReasonOption } from '@/lib/types';
+import { ReportDialog } from '@/app/(app)/ReportDialog';
+
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { StoryView } from '@/lib/types';
@@ -49,10 +52,14 @@ function StoryPhoto({ media }: { media: MediaView }) {
  */
 export function StoryViewer({
   frames,
+  viewerId,
+  reportOptions = [],
   exitHref = '/stories',
   heading,
 }: {
   frames: StoryView[];
+  viewerId?: string;
+  reportOptions?: ReasonOption[];
   /** Where advancing past the last frame goes — the tray by default, the profile for a highlight. */
   exitHref?: string;
   /** Shown above the author's name, e.g. a highlight's title. */
@@ -211,7 +218,7 @@ export function StoryViewer({
         <StoryInteractions story={frame} />
       ) : null}
 
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <button type="button" onClick={prev} disabled={index === 0} className="nx-btn-ghost px-12">
           {t('common.previous')}
         </button>
@@ -228,6 +235,21 @@ export function StoryViewer({
           >
             {t('stories.viewersCount', { count: frame.viewCount })}
           </button>
+        ) : null}
+        {viewerId &&
+        frame.authorId !== viewerId &&
+        frame.viewCount == null &&
+        new Date(frame.expiresAt).getTime() > Date.now() ? (
+          <ReportDialog
+            key={`${viewerId}:${frame.id}`}
+            targetType="STORY"
+            targetId={frame.id}
+            expectedViewerId={viewerId}
+            targetLabel={t('reportHistory.storyTarget')}
+            sourceSurface="STORY_VIEWER"
+            reasons={reportOptions}
+            compact
+          />
         ) : null}
         <button type="button" onClick={next} className="nx-btn-ghost px-12">
           {index + 1 < frames.length ? t('common.next') : t('common.done')}

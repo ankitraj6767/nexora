@@ -3557,6 +3557,14 @@
     }
   },
   "reportHistory": {
+    "comment": "Comment",
+    "message": "Message",
+    "story": "Story",
+    "commentTarget": "this comment",
+    "messageTarget": "this message",
+    "storyTarget": "this story",
+    "messageContext": "Reporting a message shares the relevant nearby conversation context with authorized reviewers so they can assess the report.",
+    "sentPrivate": "A reviewer will look at this. The person being reported will not be told who reported them.",
     "title": "Your reports",
     "description": "Review the reports you have submitted.",
     "lead": "See up to your 50 most recent reports. The status shows whether a report has been reviewed, not the outcome of any action on another account. This list cannot confirm an individual submission if its receipt was lost.",

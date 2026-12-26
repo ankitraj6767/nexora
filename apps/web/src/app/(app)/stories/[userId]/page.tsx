@@ -4,6 +4,8 @@ import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
 import type { StoryView } from '@/lib/types';
 import { getT } from '@/i18n/server';
+import { getViewer } from '@/lib/viewer';
+import { reportReasons } from '@/app/(app)/report-actions';
 import { StoryViewer } from './StoryViewer';
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -35,9 +37,14 @@ export default async function StoryAuthorPage({ params }: { params: Promise<{ us
   }
   const t = await getT();
 
+  const [viewer, reportOptions] = await Promise.all([
+    getViewer().catch(() => null),
+    reportReasons(),
+  ]);
+  const viewerId = viewer?.kind === 'signed-in' ? viewer.me.userId : undefined;
   return (
     <div className="space-y-16">
-      <StoryViewer frames={frames} />
+      <StoryViewer frames={frames} viewerId={viewerId} reportOptions={reportOptions} />
       <div className="text-center">
         <Link href="/stories" className="nx-btn-ghost px-12 text-sm">
           {t('stories.backToStories')}

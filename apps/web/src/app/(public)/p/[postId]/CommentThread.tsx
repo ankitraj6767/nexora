@@ -1,5 +1,8 @@
 'use client';
 
+import type { ReasonOption } from '@/lib/types';
+import { ReportDialog } from '@/app/(app)/ReportDialog';
+
 import { useEffect, useOptimistic, useRef, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -67,6 +70,8 @@ export function CommentThread({
   postId,
   postLanguage,
   comments,
+  reportViewerId,
+  reportOptions = [],
   canComment,
   /** Copy for why commenting is closed, straight from the server's refusal. */
   closedReason,
@@ -87,6 +92,8 @@ export function CommentThread({
    */
   postLanguage?: string;
   comments: CommentView[];
+  reportViewerId?: string;
+  reportOptions?: ReasonOption[];
   canComment: boolean;
   closedReason?: React.ReactNode;
   interactive?: boolean;
@@ -320,6 +327,8 @@ export function CommentThread({
                 postId={postId}
                 postLanguage={postLanguage}
                 comment={comment}
+                reportViewerId={reportViewerId}
+                reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}
                 onPin={updatePin}
@@ -462,6 +471,8 @@ function CommentItem({
   postId,
   postLanguage,
   comment,
+  reportViewerId,
+  reportOptions,
   interactive,
   canPin,
   onPin,
@@ -472,6 +483,8 @@ function CommentItem({
   postId: string;
   postLanguage?: string;
   comment: CommentView;
+  reportViewerId?: string;
+  reportOptions: ReasonOption[];
   interactive: boolean;
   canPin: boolean;
   onPin: (commentId: string, pinned: boolean) => Promise<{ ok: boolean; error?: string }>;
@@ -706,6 +719,24 @@ function CommentItem({
                     </button>
                   ) : null}
 
+                  {reportViewerId &&
+                  comment.authorId !== reportViewerId &&
+                  !comment.isOwn &&
+                  comment.state === 'PUBLISHED' &&
+                  !comment.pendingReview &&
+                  !hidden ? (
+                    <ReportDialog
+                      key={`${reportViewerId}:${comment.id}`}
+                      targetType="COMMENT"
+                      targetId={comment.id}
+                      expectedViewerId={reportViewerId}
+                      targetLabel={t('reportHistory.commentTarget')}
+                      sourceSurface="COMMENT_THREAD"
+                      reasons={reportOptions}
+                      compact
+                    />
+                  ) : null}
+
                   {/*
                   Pin: the post author, a root comment, and one that is published — the server refuses a held
                   comment. The server returns the exact order after pinning, which may also unpin another.
@@ -794,6 +825,8 @@ function CommentItem({
                 postId={postId}
                 postLanguage={postLanguage}
                 comment={reply}
+                reportViewerId={reportViewerId}
+                reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}
                 onPin={onPin}
