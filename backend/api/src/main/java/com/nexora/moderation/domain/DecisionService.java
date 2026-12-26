@@ -80,6 +80,7 @@ public class DecisionService {
     private final Clock clock;
     private final com.nexora.moderation.api.CommunityQuarantineCapability quarantine;
     private final com.nexora.communities.api.CommunityAccess communities;
+    private final com.nexora.identity.api.CurrentRoleAuthority currentRoles;
 
     public DecisionService(CaseRepository cases,
                            DecisionRepository decisions,
@@ -87,7 +88,8 @@ public class DecisionService {
                            ModerationAuditPort audit,
                            Clock clock,
                            com.nexora.moderation.api.CommunityQuarantineCapability quarantine,
-                           com.nexora.communities.api.CommunityAccess communities) {
+                           com.nexora.communities.api.CommunityAccess communities,
+                           com.nexora.identity.api.CurrentRoleAuthority currentRoles) {
         this.cases = cases;
         this.decisions = decisions;
         this.enforcement = enforcement;
@@ -95,6 +97,7 @@ public class DecisionService {
         this.clock = clock;
         this.quarantine = quarantine;
         this.communities = communities;
+        this.currentRoles = currentRoles;
     }
 
     /**
@@ -144,6 +147,7 @@ public class DecisionService {
         boolean communityQuarantine = action == DecisionEntity.Action.COMMUNITY_QUARANTINE;
         if (communityQuarantine) {
             requireQuarantineIssue(reviewer, moderationCase, command.durationSeconds(), command.strikeDelta());
+            requireCurrentQuarantineRoles(List.of(reviewer.userId()));
         } else {
             EnforcementService.requireSupportedTargetAction(action, moderationCase.getTargetType());
         }
@@ -327,6 +331,9 @@ public class DecisionService {
             throw new NexoraException(ErrorCode.CONFLICT, "This decision does not require confirmation.");
         }
         if (decision.isConfirmed()) {
+            if (decision.isCommunityQuarantineV1()) {
+                requireCurrentQuarantineRoles(List.of(confirmer.userId()));
+            }
             // Idempotent, and now load-bearing: see the class comment. A second call must not apply a second
             // strike for one decision.
             return;
@@ -338,6 +345,7 @@ public class DecisionService {
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
         if (decision.isCommunityQuarantineV1()) {
             requireQuarantineIssue(confirmer, moderationCase, decision.getDurationSeconds(), decision.getStrikeDelta());
+            requireCurrentQuarantineRoles(List.of(decision.getDecidedBy(), confirmer.userId()));
             CaseService.requireCurrentQueueAccess(confirmer, moderationCase.getQueueName());
             if (cases.hasReporterConflict(moderationCase.getId(), confirmer.userId())) {
                 throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
@@ -374,6 +382,21 @@ public class DecisionService {
         }
     }
 
+    private void requireCurrentQuarantineRoles(List<UUID> actors) {
+        List<UUID> sorted = actors.stream().distinct().sorted().toList();
+        for (UUID actor : sorted) {
+            if (!currentRoles.lockCurrentRole(actor, Role.TRUST_SAFETY_ADMIN)) {
+                throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+            }
+        }
+        // An issuer's time-boxed grant may have expired while waiting for the second lock.
+        for (UUID actor : sorted) {
+            if (!currentRoles.hasCurrentRole(actor, Role.TRUST_SAFETY_ADMIN)) {
+                throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+            }
+        }
+    }
+
     private void requireQuarantineIssue(NexoraPrincipal actor, CaseEntity moderationCase,
                                         Integer duration, Integer strikes) {
         if (!quarantine.available()) {
@@ -399,9 +422,12 @@ public class DecisionService {
     }
 
     /** Severe decisions still waiting for a second approver. */
-    @Transactional(readOnly = true)
+    @Transactional
     public List<Pending> awaitingConfirmation(NexoraPrincipal reviewer, int limit) {
-        return decisions.findAwaitingConfirmation(hasQuarantineAuthority(reviewer),
+        // Primary rather than potentially lagged read replica; current grant is checked, not cached.
+        boolean allowCommunity = hasQuarantineAuthority(reviewer)
+                && currentRoles.hasCurrentRole(reviewer.userId(), Role.TRUST_SAFETY_ADMIN);
+        return decisions.findAwaitingConfirmation(allowCommunity,
                 Limit.of(Math.max(1, Math.min(limit, 100)))).stream()
                 .map(decision -> new Pending(
                         decision.getId(),

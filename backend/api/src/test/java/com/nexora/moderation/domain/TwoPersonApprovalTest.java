@@ -63,7 +63,7 @@ class TwoPersonApprovalTest {
             Mockito.mock(DecisionService.ModerationAuditPort.class);
 
     private final DecisionService service = new DecisionService(
-            cases, decisions, enforcement, audit, Clock.fixed(NOW, ZoneOffset.UTC), () -> false, Mockito.mock(com.nexora.communities.api.CommunityAccess.class));
+            cases, decisions, enforcement, audit, Clock.fixed(NOW, ZoneOffset.UTC), () -> false, Mockito.mock(com.nexora.communities.api.CommunityAccess.class), org.mockito.Mockito.mock(com.nexora.identity.api.CurrentRoleAuthority.class));
 
     private CaseEntity moderationCase;
 

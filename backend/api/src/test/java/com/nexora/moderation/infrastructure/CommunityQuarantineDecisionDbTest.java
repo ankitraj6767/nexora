@@ -8,6 +8,7 @@ import com.nexora.communities.domain.BanEntity;
 import com.nexora.communities.infrastructure.*;
 import com.nexora.identity.api.RolePermissions;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.*;
 import com.nexora.moderation.api.ReportReason;
 import com.nexora.moderation.domain.*;
 import com.nexora.platform.PlatformConfiguration;
@@ -131,6 +132,90 @@ class CommunityQuarantineDecisionDbTest {
         }
     }
 
+    @Test void stalePrincipalCannotIssueOrConfirmAfterCurrentGrantRevocationOrExpiry() {
+        try (var f = new Fixture()) {
+            Claimed c = f.claim("COMMUNITY");
+            f.revoke(f.reviewer);
+            code(ErrorCode.FORBIDDEN, () -> f.decide(c, f.reviewer, 86400, 0));
+            assertThat(f.decisionCount(c)).isZero();
+            f.grant(f.reviewer, NOW);
+            code(ErrorCode.FORBIDDEN, () -> f.decide(c, f.reviewer, 86400, 0));
+            f.revoke(f.reviewer);
+            f.grant(f.reviewer, null);
+            var issued = f.decide(c, f.reviewer, 86400, 0);
+            f.revoke(f.second);
+            assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(f.second, 100)))
+                    .extracting(DecisionService.Pending::decisionId).doesNotContain(issued.decisionId());
+            code(ErrorCode.FORBIDDEN, () -> f.confirm(f.second, issued.decisionId()));
+            f.grant(f.second, null);
+            f.revoke(f.reviewer);
+            code(ErrorCode.FORBIDDEN, () -> f.confirm(f.second, issued.decisionId()));
+            f.grant(f.reviewer, null);
+            f.jdbc.update("UPDATE identity_user SET state='SUSPENDED' WHERE id=?", f.second.userId());
+            code(ErrorCode.FORBIDDEN, () -> f.confirm(f.second, issued.decisionId()));
+            f.jdbc.update("UPDATE identity_user SET state='ACTIVE' WHERE id=?", f.second.userId());
+            f.assertNoEffects(c);
+            f.confirm(f.second, issued.decisionId());
+            assertThat(f.quarantined(c)).isTrue();
+            assertThat(f.outbox(c)).isOne();
+        }
+    }
+
+    @Test void currentGrantRevocationAndConfirmationSerializeBothOrderings() throws Exception {
+        try (var f = new Fixture(); var pool = Executors.newFixedThreadPool(2)) {
+            Claimed first = f.claim("COMMUNITY");
+            var issued = f.decide(first, f.reviewer, 86400, 0);
+            var applied = new CountDownLatch(1);
+            var commit = new CountDownLatch(1);
+            doAnswer(call -> { applied.countDown(); await(commit); return null; })
+                    .when(f.audit).recordConfirmation(any(), any());
+            var confirming = pool.submit(() -> f.confirm(f.second, issued.decisionId()));
+            try {
+                assertThat(applied.await(20, TimeUnit.SECONDS)).isTrue();
+                var revoking = pool.submit(() -> f.revoke(f.reviewer));
+                assertThatThrownBy(() -> revoking.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                commit.countDown();
+                confirming.get(30, TimeUnit.SECONDS);
+                revoking.get(30, TimeUnit.SECONDS);
+                assertThat(f.quarantined(first)).isTrue();
+                assertThat(f.outbox(first)).isOne();
+            } finally {
+                commit.countDown();
+            }
+            f.grant(f.reviewer, null);
+            Claimed second = f.claim("COMMUNITY");
+            var next = f.decide(second, f.reviewer, 86400, 0);
+            var revoked = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var revokingFirst = pool.submit(() -> f.tx.executeWithoutResult(status -> {
+                f.revoke(f.reviewer); revoked.countDown(); await(release);
+            }));
+            try {
+                assertThat(revoked.await(20, TimeUnit.SECONDS)).isTrue();
+                var later = pool.submit(() -> f.confirm(f.second, next.decisionId()));
+                assertThatThrownBy(() -> later.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                release.countDown();
+                revokingFirst.get(30, TimeUnit.SECONDS);
+                assertThatThrownBy(() -> later.get(30, TimeUnit.SECONDS)).isInstanceOfSatisfying(
+                        ExecutionException.class, e -> assertThat(e.getCause()).isInstanceOfSatisfying(
+                                NexoraException.class, failure -> assertThat(failure.code()).isEqualTo(ErrorCode.FORBIDDEN)));
+                assertThat(f.quarantined(second)).isFalse();
+                f.assertNoEffects(second);
+            } finally {
+                release.countDown();
+            }
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(20, TimeUnit.SECONDS)) throw new AssertionError("Synthetic fixture timeout");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
+
     @Test void legacyDecisionRemainsUnsupportedAndOtherRoleNeverReceivesGrant() {
         try (var f = new Fixture()) {
             for (Role role : Role.values()) {
@@ -184,6 +269,8 @@ class CommunityQuarantineDecisionDbTest {
         Fixture() {
             var ds = ThrowawayPostgres.dataSource();
             jdbc = new JdbcTemplate(ds);
+            staff(reviewer);
+            staff(second);
             var cfg = new Configuration().addAnnotatedClass(CaseEntity.class).addAnnotatedClass(DecisionEntity.class)
                     .addAnnotatedClass(AppealEntity.class).addAnnotatedClass(ReportEntity.class)
                     .addAnnotatedClass(StrikeEntity.class).addAnnotatedClass(RestrictionEntity.class)
@@ -215,8 +302,29 @@ class CommunityQuarantineDecisionDbTest {
                     factory.getRepository(ReachLimitRepository.class),
                     new StaticListableBeanFactory().getBeanProvider(SecuritySignals.class),
                     new CommunityQuarantineStore(jdbc), enabled::get, cases);
-            service = new DecisionService(cases, decisions, enforcement, audit, clock, enabled::get, communityAccess);
+            service = new DecisionService(cases, decisions, enforcement, audit, clock, enabled::get, communityAccess, new com.nexora.identity.domain.CurrentRoleAuthorityService(jdbc, clock));
             appeal = new AppealService(factory.getRepository(AppealRepository.class), decisions, cases, enforcement, audit, clock);
+        }
+
+        void staff(NexoraPrincipal actor) {
+            String handle = "qf" + actor.userId().toString().replace("-", "").substring(0, 19);
+            jdbc.update("""
+                    INSERT INTO identity_user(id,handle,handle_normalized,display_name,state,age_band,region)
+                    VALUES (?,?,?,?, 'ACTIVE','ADULT_18_PLUS','ROW')
+                    """, actor.userId(), handle, handle, "Synthetic fixture");
+            grant(actor, null);
+        }
+
+        void grant(NexoraPrincipal actor, Instant expiry) {
+            jdbc.update("""
+                    INSERT INTO identity_user_role(id,user_id,role,granted_at,expires_at)
+                    VALUES (?,?,'TRUST_SAFETY_ADMIN',?,?)
+                    """, UUID.randomUUID(), actor.userId(), java.sql.Timestamp.from(NOW.minusSeconds(60)),
+                    expiry == null ? null : java.sql.Timestamp.from(expiry));
+        }
+
+        void revoke(NexoraPrincipal actor) {
+            jdbc.update("DELETE FROM identity_user_role WHERE user_id=? AND role='TRUST_SAFETY_ADMIN'", actor.userId());
         }
 
         Claimed claim(String type) {
@@ -300,6 +408,7 @@ class CommunityQuarantineDecisionDbTest {
                 jdbc.update("DELETE FROM moderation_case WHERE id=?", c.id());
                 jdbc.update("DELETE FROM communities_community WHERE id=? AND owner_id=?", c.target(), c.subject());
             }
+            jdbc.update("DELETE FROM identity_user WHERE id IN (?,?)", reviewer.userId(), second.userId());
             emf.close();
         }
     }

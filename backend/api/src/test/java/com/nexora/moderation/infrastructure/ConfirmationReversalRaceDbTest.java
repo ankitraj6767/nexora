@@ -83,7 +83,7 @@ class ConfirmationReversalRaceDbTest {
             var audit = mock(DecisionService.ModerationAuditPort.class);
             var clock = Clock.fixed(NOW, ZoneOffset.UTC);
             var appealService = new AppealService(appeals, decisions, cases, enforcement, audit, clock);
-            var decisionService = new DecisionService(cases, decisions, enforcement, audit, clock, () -> false, org.mockito.Mockito.mock(com.nexora.communities.api.CommunityAccess.class));
+            var decisionService = new DecisionService(cases, decisions, enforcement, audit, clock, () -> false, org.mockito.Mockito.mock(com.nexora.communities.api.CommunityAccess.class), org.mockito.Mockito.mock(com.nexora.identity.api.CurrentRoleAuthority.class));
             when(enforcement.apply(any(), any(), any())).thenReturn(
                     new EnforcementService.Applied(List.of(), List.of(), null, null));
 

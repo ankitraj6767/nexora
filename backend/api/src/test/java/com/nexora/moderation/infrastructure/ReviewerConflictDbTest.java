@@ -83,7 +83,7 @@ class ReviewerConflictDbTest {
             var clock = Clock.fixed(NOW, ZoneOffset.UTC);
             var caseService = new CaseService(cases, reports, decisions, mock(StrikeRepository.class), optOuts,
                     mock(AccountDirectory.class), mock(ModerationQueryStore.class), mock(AuditRecorder.class), clock);
-            var decisionService = new DecisionService(cases, decisions, enforcement, decisionAudit, clock, () -> false, org.mockito.Mockito.mock(com.nexora.communities.api.CommunityAccess.class));
+            var decisionService = new DecisionService(cases, decisions, enforcement, decisionAudit, clock, () -> false, org.mockito.Mockito.mock(com.nexora.communities.api.CommunityAccess.class), org.mockito.Mockito.mock(com.nexora.identity.api.CurrentRoleAuthority.class));
             when(enforcement.apply(any(), any(), any())).thenReturn(
                     new EnforcementService.Applied(List.of(), List.of(), null, null));
 
