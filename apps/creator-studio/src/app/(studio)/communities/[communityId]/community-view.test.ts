@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { CommunityRead } from './community-read';
+import type { PostMediaRead } from '@/lib/post-media-preview';
 type Page = typeof import('./page').default;
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
@@ -50,6 +51,16 @@ async function render(result: CommunityRead, joinCursor?: string) {
       exactCount: (v: number) => String(v),
       relativeTime: (v: string) => v,
       shortDate: (v: string) => v,
+    },
+    '@/components/PostMediaPreview': {
+      PostMediaPreview: ({ media }: { media: PostMediaRead }) =>
+        createElement(
+          'p',
+          { 'data-media': media.status },
+          media.status === 'ready'
+            ? media.items.map((item) => item.id).join(',')
+            : 'Unconfirmed media fixture',
+        ),
     },
     './ModerationControls': {
       JoinRequestControls: ({
@@ -108,7 +119,15 @@ it('exact own moderator queue cards keep route-community and exact request/post 
     },
     pending: {
       status: 'ready',
-      value: [{ id: post, authorId: owner, createdAt: date, body: 'Synthetic held' }],
+      value: [
+        {
+          id: post,
+          authorId: owner,
+          createdAt: date,
+          body: 'Synthetic held',
+          attachments: { status: 'ready', items: [] },
+        },
+      ],
     },
   });
   expect(result.read).toHaveBeenCalledExactlyOnceWith(id, undefined);
@@ -162,12 +181,47 @@ it('stale query shows first page recovery; safe held queue remains visible', asy
       requests: { status: 'unavailable' },
       pending: {
         status: 'ready',
-        value: [{ id: post, authorId: owner, createdAt: date, body: 'Synthetic held' }],
+        value: [
+          {
+            id: post,
+            authorId: owner,
+            createdAt: date,
+            body: 'Synthetic held',
+            attachments: { status: 'ready', items: [] },
+          },
+        ],
       },
     },
     'stale_cursor',
   );
   expect(result.read).toHaveBeenCalledExactlyOnceWith(id, 'stale_cursor');
   expect(result.html).toContain('Back to the first page');
+  expect(result.html).toContain('Held ' + id + ' ' + post);
+});
+
+it('held media-only post carries exact attachment into preview without changing existing moderation authority', async () => {
+  const result = await render({
+    status: 'ready',
+    community,
+    requests: { status: 'ready', value: { items: [], nextCursor: null } },
+    pending: {
+      status: 'ready',
+      value: [
+        {
+          id: post,
+          authorId: owner,
+          createdAt: date,
+          body: '',
+          attachments: {
+            status: 'ready',
+            items: [{ id: request, kind: 'VIDEO', status: 'READY' }],
+          },
+        },
+      ],
+    },
+  });
+  expect(result.html).toContain('data-media="ready"');
+  expect(result.html).toContain(request);
+  expect(result.html).toContain('(no caption)');
   expect(result.html).toContain('Held ' + id + ' ' + post);
 });

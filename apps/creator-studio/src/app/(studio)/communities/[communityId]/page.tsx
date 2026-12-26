@@ -5,6 +5,7 @@ import { exactCount, relativeTime, shortDate } from '@/lib/format';
 import { AccessNotice, ErrorNote, PageHeader, StatTile } from '@/components/ui';
 import { JoinRequestControls, PendingPostControls } from './ModerationControls';
 import { readCommunity, QUEUE_LIMIT } from './community-read';
+import { PostMediaPreview } from '@/components/PostMediaPreview';
 
 export const metadata: Metadata = { title: 'Community' };
 
@@ -197,7 +198,10 @@ export default async function CommunityModerationPage({
                   written {relativeTime(post.createdAt)}
                 </time>
               </div>
-              <p className="whitespace-pre-wrap text-sm text-text">{post.body}</p>
+              <p className="whitespace-pre-wrap text-sm text-text">
+                {post.body || <span className="text-text-subtle">(no caption)</span>}
+              </p>
+              <PostMediaPreview media={post.attachments} />
               <PendingPostControls communityId={community.id} postId={post.id} />
             </li>
           ))}

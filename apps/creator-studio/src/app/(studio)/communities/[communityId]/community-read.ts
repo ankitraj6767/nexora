@@ -1,4 +1,5 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
+import { checkedPostMedia, type PostMediaRead } from '@/lib/post-media-preview';
 import { isUuid, ownAuthorId } from '../../content/post-receipt';
 import { instantKey } from '../../content/scheduled/scheduled-receipt';
 import { validScheduledCursor } from '../../content/scheduled/scheduled-list';
@@ -144,6 +145,7 @@ export function checkedJoinQueue(raw: unknown, communityId: string): JoinPage | 
   return { items, nextCursor: typeof page.nextCursor === 'string' ? page.nextCursor : null };
 }
 interface HeldRow {
+  attachments: PostMediaRead;
   id: string;
   authorId: string;
   authorHandle?: string;
@@ -191,6 +193,7 @@ export function checkedHeldQueue(
       id: row.id,
       authorId: row.authorId,
       body: row.body ?? '',
+      attachments: checkedPostMedia(row.media),
       createdAt: row.createdAt,
       ...(typeof row.authorHandle === 'string' ? { authorHandle: row.authorHandle } : {}),
       ...(typeof row.authorDisplayName === 'string'

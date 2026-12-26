@@ -1,4 +1,5 @@
 import type { Audience, CommentView, PostInsights, ReactionState } from '@/lib/types';
+import { checkedPostMedia, type PostMediaRead } from '@/lib/post-media-preview';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const audiences: readonly Audience[] = [
   'PUBLIC',
@@ -41,6 +42,7 @@ export function checkedPost(
   audience: Audience;
   createdAt: string;
   reactionCount: number;
+  attachments: PostMediaRead;
 } | null {
   const p = object(raw);
   if (
@@ -59,6 +61,7 @@ export function checkedPost(
     audience: p.audience as Audience,
     createdAt: p.createdAt,
     reactionCount: p.reactionCount,
+    attachments: checkedPostMedia(p.media),
   };
 }
 export function checkedInsights(raw: unknown, postId: string): PostInsights | null {

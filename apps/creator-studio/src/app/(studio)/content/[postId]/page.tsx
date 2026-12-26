@@ -7,6 +7,7 @@ import { AccessNotice, ErrorNote, PageHeader, StatTile } from '@/components/ui';
 import { checkedPost, checkedInsights, checkedReactions, postIdentity } from './insights-receipt';
 import type { PostInsights, ReactionState } from '@/lib/types';
 import { PostComments } from './PostComments';
+import { PostMediaPreview } from '@/components/PostMediaPreview';
 
 export const metadata: Metadata = { title: 'Post insights' };
 
@@ -110,8 +111,9 @@ export default async function PostInsightsPage({
 
       <article className="nx-card mb-24 p-16">
         <p className="whitespace-pre-wrap break-words text-base text-text">
-          {post.body ?? <span className="text-text-subtle">(media post, no caption)</span>}
+          {post.body ?? <span className="text-text-subtle">(no caption)</span>}
         </p>
+        <PostMediaPreview media={post.attachments} />
       </article>
 
       {insights ? (

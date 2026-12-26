@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import * as receipts from './insights-receipt';
 import * as formats from '@/lib/format';
+import type { PostMediaRead } from '@/lib/post-media-preview';
 type Page = typeof import('./page').default;
 type Comments = typeof import('./PostComments').PostComments;
 const postId = '00000000-0000-4000-8000-000000000001';
@@ -107,6 +108,16 @@ async function renderPost(values: unknown[]) {
   const Page = load<Page>('./page.tsx', 'default', {
     ...base(api),
     './PostComments': { PostComments: () => createElement('p', null, 'Synthetic comments panel') },
+    '@/components/PostMediaPreview': {
+      PostMediaPreview: ({ media }: { media: PostMediaRead }) =>
+        createElement(
+          'p',
+          { 'data-media': media.status },
+          media.status === 'ready'
+            ? media.items.map((item) => item.id).join(',')
+            : 'Unconfirmed media fixture',
+        ),
+    },
   });
   const node = await Page({
     params: Promise.resolve({ postId }),
@@ -232,4 +243,18 @@ it('expired or malformed cursor provides newest comments recovery, no fake empty
   expect(result.html).toContain('Return to the newest comments.');
   expect(result.html).toContain('Newest comments');
   expect(result.html).not.toContain('No more comments.');
+});
+
+it('exact post carries native attachment receipt to preview, missing media not falsely empty', async () => {
+  const media = { id: other, kind: 'IMAGE', status: 'READY', renditions: [] };
+  const ready = await renderPost([
+    { ...post, body: null, media: [media] },
+    insights,
+    { total: 0, breakdown: {} },
+  ]);
+  expect(ready.html).toContain('data-media="ready"');
+  expect(ready.html).toContain(other);
+  expect(ready.html).toContain('(no caption)');
+  const unknown = await renderPost([post, insights, { total: 0, breakdown: {} }]);
+  expect(unknown.html).toContain('Unconfirmed media fixture');
 });
