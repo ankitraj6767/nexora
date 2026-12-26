@@ -74,8 +74,12 @@ elif tool == "xcrun":
     elif args[:2] in (["simctl", "shutdown"], ["simctl", "delete"]):
         assert args[2:] == [device]
     elif args[:4] == ["xcresulttool", "get", "test-results", "summary"]:
-        print(json.dumps({"passedTests": 0 if scenario == "summary-fail" else 1,
-                          "failedTests": 1 if scenario == "summary-fail" else 0,
+        if scenario == "native-bad-result":
+            print(json.dumps({"passedTests": "private synthetic invalid value", "failedTests": 0,
+                              "skippedTests": 0, "expectedFailures": 0, "totalTestCount": 1}))
+            sys.exit(0)
+        print(json.dumps({"passedTests": 0 if scenario in ("summary-fail", "native-started-fail") else 1,
+                          "failedTests": 1 if scenario in ("summary-fail", "native-started-fail") else 0,
                           "skippedTests": 0, "expectedFailures": 0, "totalTestCount": 1}))
     else:
         sys.exit(91)
@@ -104,6 +108,14 @@ elif tool == "xcodebuild":
         assert "platform=iOS Simulator,id=" + device in args
         assert args[args.index("-collect-test-diagnostics") + 1] == "never"
         if scenario == "test-fail":
+            sys.exit(1)
+        if scenario in ("native-started-fail", "native-bad-result"):
+            print("Test Case '-[ArtifactSmokeUITests.FirstScreenSmoke testFirstScreen]' started.")
+            print("private synthetic failure detail", file=sys.stderr)
+            Path(args[args.index("-resultBundlePath") + 1]).mkdir()
+            sys.exit(1)
+        if scenario == "native-no-result":
+            print("Testing started")
             sys.exit(1)
     else:
         sys.exit(92)
@@ -225,6 +237,29 @@ class SmokeGuard(unittest.TestCase):
         result, calls = self.execute("test-fail")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(c[:2] == ["xcrun", "xcresulttool"] for c in calls))
+
+    def test_native_failure_reports_only_fixed_phase_and_partial_counts(self):
+        result, calls = self.execute("native-started-fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("last recognized native test phase: required-case-started", result.stderr)
+        self.assertNotIn("private synthetic failure detail", result.stderr)
+        self.assertIn("partial result summary (not a pass): passedTests=0 failedTests=1", result.stdout)
+        self.assertTrue(any(c[:2] == ["xcrun", "xcresulttool"] for c in calls))
+        self.assertNotIn("opened the signed-out welcome", result.stdout)
+
+    def test_native_failure_without_result_still_fails_closed(self):
+        result, calls = self.execute("native-no-result")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("last recognized native test phase: testing-started", result.stderr)
+        self.assertIn("partial result summary: unavailable", result.stderr)
+        self.assertFalse(any(c[:2] == ["xcrun", "xcresulttool"] for c in calls))
+
+    def test_invalid_partial_result_is_not_displayed_or_treated_as_success(self):
+        result, _ = self.execute("native-bad-result")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("partial result summary: unavailable", result.stderr)
+        self.assertNotIn("private synthetic invalid value", result.stdout + result.stderr)
+        self.assertNotIn("opened the signed-out welcome", result.stdout)
 
     def test_failed_summary_is_not_success(self):
         result, _ = self.execute("summary-fail")

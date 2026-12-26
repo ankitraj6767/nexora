@@ -115,6 +115,56 @@ def report_last_build_phase(output):
     print("iOS smoke last recognized isolated build phase: " + observed, file=sys.stderr)
 
 
+def report_last_native_test_phase(output):
+    observed = "unclassified"
+    try:
+        end = output.seek(0, os.SEEK_END)
+        start = max(0, end - 65536)
+        output.seek(start)
+        tail = output.read(end - start)
+        lines = tail.splitlines()
+        if start:
+            lines = lines[1:]
+        if tail and not tail.endswith((b"\n", b"\r")):
+            lines = lines[:-1]
+        for raw in reversed(lines):
+            line = raw.strip()
+            if line in (b"** TEST EXECUTE SUCCEEDED **", b"** TEST SUCCEEDED **"):
+                observed = "xcode-test-completed"
+            elif line in (b"** TEST EXECUTE FAILED **", b"** TEST FAILED **"):
+                observed = "xcode-test-failed"
+            elif line.startswith(b"Test Case ") and b"testFirstScreen" in line:
+                if b" passed " in line or line.endswith(b" passed."):
+                    observed = "required-case-completed"
+                elif b" failed " in line or line.endswith(b" failed."):
+                    observed = "required-case-failed"
+                elif line.endswith(b" started."):
+                    observed = "required-case-started"
+                else:
+                    continue
+            elif line.startswith(b"Test Suite ") and b" started" in line:
+                observed = "test-suite-started"
+            elif line == b"Testing started":
+                observed = "testing-started"
+            elif line.startswith(b"t =") and b"Launch com.nexora.nexoraMobile" in line:
+                observed = "target-app-launch"
+            elif line.startswith(b"t =") and b"Start Test at" in line:
+                observed = "required-case-started"
+            elif line.startswith(b"t =") and line.endswith(b"Tear Down"):
+                observed = "case-teardown"
+            else:
+                continue
+            break
+    except OSError:
+        pass
+    print("iOS smoke last recognized native test phase: " + observed, file=sys.stderr)
+
+
+observe_native = (
+    os.environ.get("NEXORA_SMOKE_OBSERVE_NATIVE") == "1"
+    and sys.argv[2] == "xcodebuild"
+    and "test-without-building" in sys.argv[3:]
+)
 observe_build = (
     os.environ.get("NEXORA_SMOKE_OBSERVE_BUILD") == "1"
     and sys.argv[2] == "xcodebuild"
@@ -129,7 +179,7 @@ with tempfile.TemporaryFile() as output:
         child = subprocess.Popen(
             sys.argv[2:],
             stdout=output,
-            stderr=output if observe_boot or observe_build else subprocess.DEVNULL,
+            stderr=output if observe_boot or observe_build or observe_native else subprocess.DEVNULL,
             start_new_session=True,
         )
     except OSError:
@@ -148,6 +198,8 @@ with tempfile.TemporaryFile() as output:
             report_last_boot_phase(output)
         elif observe_build:
             report_last_build_phase(output)
+        elif observe_native:
+            report_last_native_test_phase(output)
         sys.exit(124)
     except KeyboardInterrupt:
         stop(child)
@@ -157,6 +209,8 @@ with tempfile.TemporaryFile() as output:
             report_last_boot_phase(output)
         elif observe_build:
             report_last_build_phase(output)
+        elif observe_native:
+            report_last_native_test_phase(output)
         sys.exit(125)
     output.seek(0)
     shutil.copyfileobj(output, sys.stdout.buffer)
@@ -269,13 +323,29 @@ check_installed() {
 }
 check_installed before-test || fail 'The installed application does not match the simulator build.'
 
-phase native-first-screen 145 xcodebuild test-without-building -xctestrun "$plan" \
+if ! NEXORA_SMOKE_OBSERVE_NATIVE=1 phase native-first-screen 145 xcodebuild test-without-building -xctestrun "$plan" \
   -destination "platform=iOS Simulator,id=$device" \
   -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES \
   -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
   -only-testing:ArtifactSmokeUITests/FirstScreenSmoke/testFirstScreen \
-  -resultBundlePath "$private/result.xcresult" >/dev/null ||
+  -resultBundlePath "$private/result.xcresult" >/dev/null; then
+  # A timed-out runner may not have finished writing an xcresult. If a partial
+  # result is readable, print only bounded numeric counts as diagnostics. This
+  # path always fails, regardless of any partial result, and never retries.
+  remaining=$((deadline - SECONDS - 5))
+  if (( remaining > 0 )) && [[ -d "$private/result.xcresult" ]]; then
+    if (( remaining > 12 )); then remaining=12; fi
+    if partial="$(run_bounded "$remaining" xcrun xcresulttool get test-results summary --path "$private/result.xcresult" 2>/dev/null)" &&
+        run_bounded 4 "$tool_dir/verify.py" diagnostic-summary <<< "$partial" 2>/dev/null; then
+      :
+    else
+      printf '%s\n' 'iOS smoke partial result summary: unavailable' >&2
+    fi
+  else
+    printf '%s\n' 'iOS smoke partial result summary: unavailable' >&2
+  fi
   fail 'The unsigned app did not pass the first-screen UI test.'
+fi
 summary="$(phase native-result-read 20 xcrun xcresulttool get test-results summary --path "$private/result.xcresult")" ||
   fail 'Could not read the first-screen test result.'
 phase native-result-witness 10 "$tool_dir/verify.py" summary <<< "$summary" ||

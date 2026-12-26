@@ -175,6 +175,16 @@ def verify_summary(summary):
         raise ValueError("The one required first-screen test did not pass")
 
 
+def diagnostic_summary(summary):
+    keys = ("passedTests", "failedTests", "skippedTests", "expectedFailures", "totalTestCount")
+    if not isinstance(summary, dict) or any(type(summary.get(key)) is not int or
+                                           not 0 <= summary[key] <= 1 for key in keys):
+        raise ValueError("Partial result counts are unavailable")
+    # Counts only; never print test names, attachments, messages, paths, or call stacks.
+    print("iOS smoke partial result summary (not a pass): " +
+          " ".join(f"{key}={summary[key]}" for key in keys))
+
+
 def main():
     command = sys.argv[1]
     if command == "select":
@@ -185,6 +195,8 @@ def main():
         print(boot_state(json.load(sys.stdin), sys.argv[2]))
     elif command == "summary":
         verify_summary(json.load(sys.stdin))
+    elif command == "diagnostic-summary":
+        diagnostic_summary(json.load(sys.stdin))
     elif command == "test-config":
         print(configure_test_run(sys.argv[2]))
     else:
