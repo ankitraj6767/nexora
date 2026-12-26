@@ -415,6 +415,8 @@ public class ModerationBrowseService {
                         || (action == DecisionEntity.Action.COMMUNITY_QUARANTINE
                             && Short.valueOf((short) 1).equals(row.communityEnforcementVersion())),
                 row.confirmedAt() != null,
+                action == DecisionEntity.Action.COMMUNITY_QUARANTINE
+                        && !Short.valueOf((short) 1).equals(row.communityEnforcementVersion()),
                 row.appealId() == null ? null
                         : new AppealState(row.appealId(), row.appealStatus(), row.appealOutcome()));
     }
@@ -448,7 +450,8 @@ public class ModerationBrowseService {
     public record DecisionView(UUID decisionId, UUID caseId, String action, String caseReason, String policyRule,
                                int policyVersion, UUID subjectUserId, UUID decidedBy, boolean decidedByYou,
                                Instant createdAt, boolean reversed, Instant reversedAt,
-                               boolean requiresConfirmation, boolean confirmed, AppealState appeal) {
+                               boolean requiresConfirmation, boolean confirmed,
+                               boolean legacyUnsupportedQuarantine, AppealState appeal) {
     }
 
     public record AppealState(UUID appealId, String status, String outcome) {

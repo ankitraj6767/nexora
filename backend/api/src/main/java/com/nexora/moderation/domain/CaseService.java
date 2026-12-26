@@ -477,7 +477,10 @@ public class CaseService {
                                 decision.getAction().name(),
                                 decision.getPolicyRule(),
                                 decision.isReversed(),
-                                decision.getCreatedAt()))
+                                decision.getCreatedAt(),
+                                decision.requiresConfirmation(),
+                                decision.isConfirmed(),
+                                decision.isLegacyUnsupportedQuarantine()))
                         .toList());
     }
 
@@ -546,7 +549,9 @@ public class CaseService {
     }
 
     public record PriorDecision(UUID decisionId, String action, String policyRule,
-                                boolean reversed, Instant createdAt) {
+                                boolean reversed, Instant createdAt,
+                                boolean requiresConfirmation, boolean confirmed,
+                                boolean legacyUnsupportedQuarantine) {
     }
 
     /**

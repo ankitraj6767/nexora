@@ -413,6 +413,11 @@ public class ReportService {
         if (!reason.isImmediateEscalation()) {
             return false;
         }
+        // Container readers do not consume this label. Future report intake for these types must
+        // not advertise containment until a real current visibility policy exists.
+        if ("COMMUNITY".equals(target.type()) || "PAGE".equals(target.type())) {
+            return false;
+        }
         SafetyLabelEntity.ContentType contentType;
         try {
             contentType = SafetyLabelEntity.ContentType.valueOf(target.type());

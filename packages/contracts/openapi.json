@@ -2872,6 +2872,9 @@
             "format": "uuid",
             "type": "string"
           },
+          "legacyUnsupportedQuarantine": {
+            "type": "boolean"
+          },
           "policyRule": {
             "type": "string"
           },
@@ -7544,6 +7547,9 @@
           "action": {
             "type": "string"
           },
+          "confirmed": {
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -7552,8 +7558,14 @@
             "format": "uuid",
             "type": "string"
           },
+          "legacyUnsupportedQuarantine": {
+            "type": "boolean"
+          },
           "policyRule": {
             "type": "string"
+          },
+          "requiresConfirmation": {
+            "type": "boolean"
           },
           "reversed": {
             "type": "boolean"

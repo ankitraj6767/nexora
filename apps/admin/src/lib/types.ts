@@ -282,6 +282,10 @@ export interface PriorDecision {
   policyRule: string;
   reversed: boolean;
   createdAt: string;
+  requiresConfirmation?: boolean;
+  confirmed?: boolean;
+  /** True for old unsupported quarantine records; absent is unknown during rolling versions. */
+  legacyUnsupportedQuarantine?: boolean;
 }
 
 export interface CaseDetail {
@@ -906,6 +910,7 @@ export interface DecisionView {
   reversedAt?: string;
   requiresConfirmation: boolean;
   confirmed: boolean;
+  legacyUnsupportedQuarantine?: boolean;
   appeal?: DecisionAppealState;
 }
 /** `ModerationBrowseService.LabelView`. At most one active per target. */

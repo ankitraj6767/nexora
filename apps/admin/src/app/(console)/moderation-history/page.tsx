@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { quarantineProvenance } from '@/lib/decision-provenance';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { apiOrForbidden } from '@/lib/api';
@@ -308,76 +309,81 @@ export default async function ModerationHistoryPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {decisions.data.items.map((decision) => (
-                    <tr key={decision.decisionId}>
-                      <td className="text-xs">{timestamp(decision.createdAt)}</td>
-                      <td>
-                        {humanise(decision.action)}
-                        <span className="mt-2 flex flex-wrap gap-4">
-                          {decision.reversed ? (
-                            <span
-                              className="nx-pill-neutral"
-                              title={
-                                decision.reversedAt ? timestamp(decision.reversedAt) : undefined
-                              }
-                            >
-                              reversed
-                            </span>
-                          ) : null}
-                          {decision.requiresConfirmation ? (
-                            decision.confirmed ? (
-                              <span className="nx-pill-success">confirmed</span>
-                            ) : (
-                              <span className="nx-pill-warning">awaiting second approver</span>
-                            )
-                          ) : null}
-                        </span>
-                      </td>
-                      <td>
-                        <Link
-                          href={`/cases/${decision.caseId}`}
-                          className={link}
-                          title={decision.caseId}
-                        >
-                          {shortId(decision.caseId)}
-                        </Link>
-                      </td>
-                      <td className="text-xs">
-                        {humanise(decision.caseReason)}
-                        <span className="block text-text-subtle">
-                          {decision.policyRule} · policy v{decision.policyVersion}
-                        </span>
-                      </td>
-                      <td>
-                        {decision.subjectUserId ? (
-                          <Link
-                            href={`/users/${decision.subjectUserId}`}
-                            className={link}
-                            title={decision.subjectUserId}
-                          >
-                            {shortId(decision.subjectUserId)}
-                          </Link>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>
-                        <DecidedBy decision={decision} canSeeDeciders={canSeeDeciders} />
-                      </td>
-                      <td className="text-xs">
-                        {decision.appeal ? (
-                          <span title={decision.appeal.appealId}>
-                            {humanise(decision.appeal.status)}
-                            {decision.appeal.outcome
-                              ? ` · ${humanise(decision.appeal.outcome).toLowerCase()}`
-                              : ''}
+                  {decisions.data.items.map((decision) => {
+                    const provenance = quarantineProvenance(decision);
+                    return (
+                      <tr key={decision.decisionId}>
+                        <td className="text-xs">{timestamp(decision.createdAt)}</td>
+                        <td>
+                          {humanise(decision.action)}
+                          <span className="mt-2 flex flex-wrap gap-4">
+                            {decision.reversed ? (
+                              <span
+                                className="nx-pill-neutral"
+                                title={
+                                  decision.reversedAt ? timestamp(decision.reversedAt) : undefined
+                                }
+                              >
+                                reversed
+                              </span>
+                            ) : null}
+                            {provenance ? (
+                              <span className={provenance.className}>{provenance.label}</span>
+                            ) : decision.requiresConfirmation ? (
+                              decision.confirmed ? (
+                                <span className="nx-pill-success">confirmed</span>
+                              ) : (
+                                <span className="nx-pill-warning">awaiting second approver</span>
+                              )
+                            ) : null}
                           </span>
-                        ) : (
-                          'none'
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td>
+                          <Link
+                            href={`/cases/${decision.caseId}`}
+                            className={link}
+                            title={decision.caseId}
+                          >
+                            {shortId(decision.caseId)}
+                          </Link>
+                        </td>
+                        <td className="text-xs">
+                          {humanise(decision.caseReason)}
+                          <span className="block text-text-subtle">
+                            {decision.policyRule} · policy v{decision.policyVersion}
+                          </span>
+                        </td>
+                        <td>
+                          {decision.subjectUserId ? (
+                            <Link
+                              href={`/users/${decision.subjectUserId}`}
+                              className={link}
+                              title={decision.subjectUserId}
+                            >
+                              {shortId(decision.subjectUserId)}
+                            </Link>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <DecidedBy decision={decision} canSeeDeciders={canSeeDeciders} />
+                        </td>
+                        <td className="text-xs">
+                          {decision.appeal ? (
+                            <span title={decision.appeal.appealId}>
+                              {humanise(decision.appeal.status)}
+                              {decision.appeal.outcome
+                                ? ` · ${humanise(decision.appeal.outcome).toLowerCase()}`
+                                : ''}
+                            </span>
+                          ) : (
+                            'none'
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

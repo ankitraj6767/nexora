@@ -216,6 +216,10 @@ public class DecisionEntity {
         return getAction() == Action.COMMUNITY_QUARANTINE && Short.valueOf((short) 1).equals(communityEnforcementVersion);
     }
 
+    public boolean isLegacyUnsupportedQuarantine() {
+        return getAction() == Action.COMMUNITY_QUARANTINE && !isCommunityQuarantineV1();
+    }
+
     public boolean requiresConfirmation() {
         return getAction().requiresSeniorApproval() || isCommunityQuarantineV1();
     }

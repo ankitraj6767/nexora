@@ -71,6 +71,7 @@ class CommunityQuarantineDecisionDbTest {
             f.assertNoEffects(c);
             var issued = f.decide(c, f.reviewer, 86400, 0);
             assertThat(issued.awaitingConfirmation()).isTrue();
+            f.assertDecisionFlags(c, issued.decisionId(), true, false, false);
             assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(f.second, 10))).extracting(DecisionService.Pending::decisionId)
                     .contains(issued.decisionId());
             assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(
@@ -85,6 +86,7 @@ class CommunityQuarantineDecisionDbTest {
             f.enabled.set(true);
             f.confirm(f.second, issued.decisionId());
             f.confirm(f.second, issued.decisionId());
+            f.assertDecisionFlags(c, issued.decisionId(), true, true, false);
             assertThat(f.quarantined(c)).isTrue();
             assertThat(f.notices(c)).isOne();
             assertThat(f.outbox(c)).isOne();
@@ -231,8 +233,32 @@ class CommunityQuarantineDecisionDbTest {
             assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(f.second, 100))).extracting(DecisionService.Pending::decisionId)
                     .doesNotContain(old.getId());
             code(ErrorCode.NOT_IMPLEMENTED, () -> f.confirm(f.second, old.getId()));
+            f.assertDecisionFlags(c, old.getId(), false, false, true);
             assertThat(f.quarantined(c)).isFalse();
             f.assertNoEffects(c);
+            // Even a legacy row with an old signature remains explicitly unsupported/unapplied.
+            Claimed historical = f.claim("COMMUNITY");
+            var signedLegacy = f.legacy(historical,"COMMUNITY_QUARANTINE");
+            signedLegacy.confirm(f.second.userId(),NOW);
+            f.tx.executeWithoutResult(s -> {
+                f.decisions.save(signedLegacy);
+                f.cases.findByIdForUpdate(historical.id()).orElseThrow().markDecided(NOW);
+            });
+            f.assertDecisionFlags(historical,signedLegacy.getId(),false,true,true);
+            f.assertNoEffects(historical);
+        }
+    }
+
+    @Test void urgentStaffContainerCasesPersistWithoutFalseContainment() {
+        try (var f = new Fixture()) {
+            for (String type : List.of("COMMUNITY","PAGE")) {
+                Claimed c = f.openUrgentContainer(type);
+                assertThat(f.jdbc.queryForObject("SELECT queue_name FROM moderation_case WHERE id=?",
+                        String.class,c.id())).isEqualTo("SEV_CRITICAL");
+                assertThat(f.jdbc.queryForObject("SELECT count(*) FROM moderation_safety_label WHERE case_id=?",
+                        Integer.class,c.id())).isZero();
+                assertThat(f.notices(c)).isZero();
+            }
         }
     }
 
@@ -256,6 +282,10 @@ class CommunityQuarantineDecisionDbTest {
         final CommunityRepository communities;
         final MembershipRepository memberships;
         final AppealService appeal;
+        final CaseService caseReader;
+        final ModerationBrowseService browse;
+        final StaffCaseService staffCases;
+        final StaffTargetResolver staffTargets = mock(StaffTargetResolver.class);
         final JdbcTemplate jdbc;
         final EntityManagerFactory emf;
         final TransactionTemplate tx;
@@ -304,6 +334,25 @@ class CommunityQuarantineDecisionDbTest {
                     new CommunityQuarantineStore(jdbc), enabled::get, cases);
             service = new DecisionService(cases, decisions, enforcement, audit, clock, enabled::get, communityAccess, new com.nexora.identity.domain.CurrentRoleAuthorityService(jdbc, clock));
             appeal = new AppealService(factory.getRepository(AppealRepository.class), decisions, cases, enforcement, audit, clock);
+            var store = new ModerationQueryStore(jdbc);
+            var optOuts = mock(CaseService.WellbeingOptOutRepositoryPort.class);
+            when(optOuts.activeCategoriesFor(any(),any())).thenReturn(Set.of());
+            var accounts = mock(com.nexora.identity.api.AccountDirectory.class);
+            when(accounts.findById(any())).thenReturn(Optional.empty());
+            var auditRecorder = mock(com.nexora.platform.security.audit.AuditRecorder.class);
+            var labels = factory.getRepository(SafetyLabelRepository.class);
+            caseReader = new CaseService(cases, factory.getRepository(ReportRepository.class), decisions,
+                    factory.getRepository(StrikeRepository.class), optOuts, accounts, store, auditRecorder, clock);
+            browse = new ModerationBrowseService(store,cases,caseReader,labels,staffTargets,auditRecorder,
+                    new com.nexora.platform.pagination.SignedCursor(com.nexora.testing.PropertiesFixture.defaults(),clock),clock);
+            var policies = mock(PolicyCatalogue.class);
+            when(policies.inForce()).thenReturn(new PolicyCatalogue.Policy(1,Instant.EPOCH,null,
+                    Map.of(ReportReason.CHILD_SAFETY,new PolicyCatalogue.ReasonPolicy(ReportReason.CHILD_SAFETY,
+                            5,Duration.ofMinutes(15),null,"IMMEDIATE")),Map.of("severityNorm",40)));
+            var standing = mock(AccountStandingService.class);
+            when(standing.standingOf(any())).thenReturn(com.nexora.moderation.api.AccountStanding.Standing.CLEAN);
+            staffCases = new StaffCaseService(cases,caseReader,staffTargets,policies,new TriageScorer(),standing,accounts,
+                    labels,store,auditRecorder,clock);
         }
 
         void staff(NexoraPrincipal actor) {
@@ -325,6 +374,32 @@ class CommunityQuarantineDecisionDbTest {
 
         void revoke(NexoraPrincipal actor) {
             jdbc.update("DELETE FROM identity_user_role WHERE user_id=? AND role='TRUST_SAFETY_ADMIN'", actor.userId());
+        }
+
+        void assertDecisionFlags(Claimed c, UUID decisionId, boolean confirmation, boolean confirmed, boolean legacy) {
+            var prior = tx.execute(s -> caseReader.read(reviewer,c.id())).priorDecisions().stream()
+                    .filter(row -> row.decisionId().equals(decisionId)).findFirst().orElseThrow();
+            assertThat(prior.requiresConfirmation()).isEqualTo(confirmation);
+            assertThat(prior.confirmed()).isEqualTo(confirmed);
+            assertThat(prior.legacyUnsupportedQuarantine()).isEqualTo(legacy);
+            var listed = tx.execute(s -> browse.decisions(reviewer,"COMMUNITY_QUARANTINE",null,c.subject(),
+                    null,null,null,20)).items().stream().filter(row -> row.decisionId().equals(decisionId)).findFirst().orElseThrow();
+            assertThat(listed.requiresConfirmation()).isEqualTo(confirmation);
+            assertThat(listed.confirmed()).isEqualTo(confirmed);
+            assertThat(listed.legacyUnsupportedQuarantine()).isEqualTo(legacy);
+        }
+
+        Claimed openUrgentContainer(String type) {
+            UUID target = UUID.randomUUID(), subject = UUID.randomUUID();
+            when(staffTargets.resolve(type,target)).thenReturn(Optional.of(new StaffTargetResolver.Resolved(
+                    type,target,subject,"Synthetic shell",List.of())));
+            var opened = tx.execute(s -> staffCases.open(reviewer,new StaffCaseService.Command(type,target,
+                    "CHILD_SAFETY","Synthetic case fixture",null)));
+            assertThat(opened.created()).isTrue();
+            assertThat(opened.contained()).isFalse();
+            Claimed c = new Claimed(opened.caseId(),target,subject,null);
+            fixtures.add(c);
+            return c;
         }
 
         Claimed claim(String type) {

@@ -214,6 +214,11 @@ public class StaffCaseService {
         if (!reason.isImmediateEscalation()) {
             return false;
         }
+        // Container readers do not consume a PENDING_REVIEW label. Keep urgent queue routing,
+        // but never record or promise containment which does not actually withhold the container.
+        if ("COMMUNITY".equals(moderationCase.getTargetType()) || "PAGE".equals(moderationCase.getTargetType())) {
+            return false;
+        }
         SafetyLabelEntity.ContentType contentType;
         try {
             contentType = SafetyLabelEntity.ContentType.valueOf(moderationCase.getTargetType());

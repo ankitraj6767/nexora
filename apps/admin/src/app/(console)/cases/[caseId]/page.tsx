@@ -11,6 +11,7 @@ import {
   timestamp,
 } from '@/lib/format';
 import { callerPermissions } from '@/lib/permissions';
+import { quarantineProvenance } from '@/lib/decision-provenance';
 import { param } from '@/lib/read';
 import { readCaseNotes } from '@/lib/case-notes';
 import type { CaseDetail } from '@/lib/types';
@@ -271,23 +272,29 @@ export default async function CasePage({
               <Empty>No previous decisions.</Empty>
             ) : (
               <ul className="divide-y divide-border">
-                {detail.priorDecisions.map((decision) => (
-                  <li key={decision.decisionId} className="px-16 py-12 text-sm">
-                    <div className="flex items-center gap-8">
-                      <span className="font-medium text-text">{humanise(decision.action)}</span>
-                      {/* A reversed decision must be visible as reversed. Counting it against the
+                {detail.priorDecisions.map((decision) => {
+                  const provenance = quarantineProvenance(decision);
+                  return (
+                    <li key={decision.decisionId} className="px-16 py-12 text-sm">
+                      <div className="flex items-center gap-8">
+                        <span className="font-medium text-text">{humanise(decision.action)}</span>
+                        {/* A reversed decision must be visible as reversed. Counting it against the
                           subject after an appeal overturned it is the specific unfairness the appeal
                           process exists to correct. */}
-                      {decision.reversed ? (
-                        <span className="nx-pill-success">reversed on appeal</span>
-                      ) : null}
-                    </div>
-                    <p className="mt-2 text-text-muted">{decision.policyRule}</p>
-                    <time className="text-xs text-text-subtle" dateTime={decision.createdAt}>
-                      {timestamp(decision.createdAt)}
-                    </time>
-                  </li>
-                ))}
+                        {provenance ? (
+                          <span className={provenance.className}>{provenance.label}</span>
+                        ) : null}
+                        {decision.reversed ? (
+                          <span className="nx-pill-success">reversed on appeal</span>
+                        ) : null}
+                      </div>
+                      <p className="mt-2 text-text-muted">{decision.policyRule}</p>
+                      <time className="text-xs text-text-subtle" dateTime={decision.createdAt}>
+                        {timestamp(decision.createdAt)}
+                      </time>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Panel>

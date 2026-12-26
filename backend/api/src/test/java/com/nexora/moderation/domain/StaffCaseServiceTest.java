@@ -20,6 +20,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
@@ -166,6 +168,22 @@ class StaffCaseServiceTest {
             verify(labels).save(label.capture());
             assertThat(label.getValue().getLabelType()).isEqualTo(SafetyLabelEntity.LabelType.PENDING_REVIEW);
             assertThat(label.getValue().getContentId()).isEqualTo(POST_ID);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"COMMUNITY", "PAGE"})
+        void urgentContainerCaseIsEscalatedWithoutClaimingUnsupportedContainment(String type) {
+            UUID id = Uuid7.generate();
+            when(targets.resolve(type,id)).thenReturn(Optional.of(new StaffTargetResolver.Resolved(
+                    type,id,AUTHOR,"synthetic shell",List.of())));
+            when(cases.findOpenForTarget(type,id)).thenReturn(Optional.empty());
+            var opened = service.open(moderator(), new StaffCaseService.Command(type,id,"CHILD_SAFETY",NOTE,null));
+            assertThat(opened.created()).isTrue();
+            assertThat(opened.contained()).isFalse();
+            ArgumentCaptor<CaseEntity> saved = ArgumentCaptor.forClass(CaseEntity.class);
+            verify(cases).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getQueueName()).isEqualTo("SEV_CRITICAL");
+            verify(labels, never()).save(any());
         }
     }
 

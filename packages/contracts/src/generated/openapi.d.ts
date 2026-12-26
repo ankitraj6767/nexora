@@ -7660,6 +7660,7 @@ export interface components {
             readonly decidedByYou?: boolean;
             /** Format: uuid */
             readonly decisionId?: string;
+            readonly legacyUnsupportedQuarantine?: boolean;
             readonly policyRule?: string;
             /** Format: int32 */
             readonly policyVersion?: number;
@@ -9266,11 +9267,14 @@ export interface components {
         };
         readonly PriorDecision: {
             readonly action?: string;
+            readonly confirmed?: boolean;
             /** Format: date-time */
             readonly createdAt?: string;
             /** Format: uuid */
             readonly decisionId?: string;
+            readonly legacyUnsupportedQuarantine?: boolean;
             readonly policyRule?: string;
+            readonly requiresConfirmation?: boolean;
             readonly reversed?: boolean;
         };
         readonly ProfileSummary: {
