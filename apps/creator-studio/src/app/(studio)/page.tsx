@@ -1,21 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { api, apiOrForbidden } from '@/lib/api';
+import { api, apiOrForbidden, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { compactCount, exactCount, percent, shortDate } from '@/lib/format';
-import { sumByDate } from '@/lib/series';
-import { MANAGED_PAGE_LIMIT, listedPageAudience } from '@/lib/audience-summary';
-import { AccessNotice, PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
+import { checkedRecentEngagement, checkedManagedPages, alignedPageGains } from './overview-receipt';
+import { checkedPageInsights } from './pages/[pageId]/insights/insights-receipt';
+import { MANAGED_PAGE_LIMIT } from '@/lib/audience-summary';
+import { AccessNotice, ErrorNote, PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
 import { EngagementPanel } from '@/components/EngagementPanel';
-import type {
-  CreatorDashboard,
-  CreatorEngagementSeries,
-  Page,
-  PageInsights,
-  PageView,
-  PostView,
-  ProfileView,
-} from '@/lib/types';
+import type { CreatorDashboard, CreatorEngagementSeries, ProfileView } from '@/lib/types';
 
 /** The windows the page-engagement comparison reads. Each is a real total from the server. */
 const WINDOWS = [7, 30, 90] as const;
@@ -57,26 +50,33 @@ export const metadata: Metadata = { title: 'Overview' };
 export default async function OverviewPage() {
   const me = await api<ProfileView>('/api/v1/users/me');
 
-  // Recent posts. `/posts/mine` returns a bare array (newest first), not a Page envelope.
-  const recent = (await apiOrForbidden<PostView[]>('/api/v1/posts/mine?limit=20')) ?? [];
+  // A denied or malformed recent post list is not an authoritative count of zero posts.
+  const read = { expectedStatus: 200, cache: 'no-store' as const };
+  let recent: ReturnType<typeof checkedRecentEngagement> = null,
+    recentDenied = false;
+  try {
+    recent = checkedRecentEngagement(
+      await api<unknown>('/api/v1/posts/mine?limit=20', read),
+      me.userId,
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
+    if (error instanceof ApiError && error.isForbidden) recentDenied = true;
+  }
 
-  // Pages the creator holds a role on. This is a Page<PageView> envelope.
-  const pageList = await apiOrForbidden<Page<PageView>>(
-    `/api/v1/pages/mine?limit=${MANAGED_PAGE_LIMIT}`,
-  );
-  const pages = pageList?.items ?? [];
-
-  const engagement = recent.reduce(
-    (acc, post) => {
-      acc.reactions += post.reactionCount;
-      acc.comments += post.commentCount;
-      acc.shares += post.shareCount;
-      return acc;
-    },
-    { reactions: 0, comments: 0, shares: 0 },
-  );
-
-  const pageAudience = listedPageAudience(pageList);
+  // Pages the creator holds a role on. No query is sent for a malformed or duplicated page id.
+  let pageList: ReturnType<typeof checkedManagedPages> = null,
+    pagesDenied = false;
+  try {
+    pageList = checkedManagedPages(
+      await api<unknown>(`/api/v1/pages/mine?limit=${MANAGED_PAGE_LIMIT}`, read),
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
+    if (error instanceof ApiError && error.isForbidden) pagesDenied = true;
+  }
+  const pageIds = pageList?.ids;
+  const pageAudience = pageList ?? { pageCount: null, followers: null };
 
   // Daily engagement on the account's own posts. `null` for an account without the creator permission, which
   // then simply has no chart rather than a refusal in the middle of its overview.
@@ -96,27 +96,21 @@ export default async function OverviewPage() {
   );
   const hasDashboard = windows.some((entry) => entry.dashboard !== null);
 
-  // Daily follower gains, summed by date across the pages whose insights this account may read.
-  const insightPages = pages.slice(0, INSIGHT_PAGES_MAX);
+  // Daily follower gains, summed only across exact native scoped identities in one UTC window.
+  const insightPages = (pageIds ?? []).slice(0, INSIGHT_PAGES_MAX);
   const insights = await Promise.all(
-    insightPages.map(async (page) => {
+    insightPages.map(async (pageId) => {
       try {
-        return await apiOrForbidden<PageInsights>(
-          `/api/v1/pages/${encodeURIComponent(page.id)}/insights?days=30`,
+        return checkedPageInsights(
+          await api<unknown>(`/api/v1/pages/${encodeURIComponent(pageId)}/insights?days=30`, read),
+          pageId,
         );
       } catch {
-        // A page deleted or unpublished between the two reads. One page must not take down the overview.
         return null;
       }
     }),
   );
-  const readable = insights.filter((entry): entry is PageInsights => entry !== null);
-  const followerGains = sumByDate(
-    readable.map((entry) =>
-      entry.series.map((point) => ({ date: point.date, value: point.gained })),
-    ),
-  );
-
+  const followerGains = alignedPageGains(insights);
   return (
     <>
       <PageHeader
@@ -163,19 +157,31 @@ export default async function OverviewPage() {
       {/* Recent engagement, computed from the returned posts */}
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Recent engagement
-        <span className="ml-8 font-normal normal-case tracking-normal text-text-subtle">
-          across your last {recent.length} {recent.length === 1 ? 'post' : 'posts'}
-        </span>
+        {recent ? (
+          <span className="ml-8 font-normal normal-case tracking-normal text-text-subtle">
+            across your last {recent.posts} {recent.posts === 1 ? 'post' : 'posts'}
+          </span>
+        ) : null}
       </h2>
-      <div className="mb-24 grid grid-cols-2 gap-12 sm:grid-cols-4">
-        <StatTile value={recent.length} label="Posts counted" />
-        <StatTile value={engagement.reactions} label="Reactions" />
-        <StatTile value={engagement.comments} label="Comments" />
-        <StatTile value={engagement.shares} label="Shares" />
-      </div>
+      {recent ? (
+        <div className="mb-24 grid grid-cols-2 gap-12 sm:grid-cols-4">
+          <StatTile value={recent.posts} label="Posts counted" />
+          <StatTile value={recent.reactions} label="Reactions" />
+          <StatTile value={recent.comments} label="Comments" />
+          <StatTile value={recent.shares} label="Shares" />
+        </div>
+      ) : (
+        <div className="mb-24">
+          {recentDenied ? (
+            <AccessNotice what="recent post engagement" />
+          ) : (
+            <ErrorNote message="Your recent post engagement could not be confirmed." />
+          )}
+        </div>
+      )}
 
       <p className="-mt-12 mb-24 text-xs text-text-subtle">
-        Lifetime totals of those posts.
+        {recent ? 'Lifetime totals of those posts.' : 'Recent lifetime totals are unavailable.'}
         {engagementSeries ? ' The chart below counts activity on the day it happened.' : ''}{' '}
         Follower growth is on{' '}
         <Link href="/audience" className="nx-focusable rounded-sm underline">
@@ -244,20 +250,20 @@ export default async function OverviewPage() {
         </>
       ) : null}
 
-      {readable.length > 0 ? (
+      {followerGains && followerGains.covered > 0 ? (
         <div className="mb-24">
           <DailyBars
             label={`New page followers per day, last 30 days${
-              readable.length > 1 ? ` (${readable.length} pages combined)` : ''
+              followerGains.covered > 1 ? ` (${followerGains.covered} pages combined)` : ''
             }`}
-            points={followerGains}
+            points={followerGains.points}
           />
           <p className="mt-8 text-xs text-text-subtle">
             Gross additions — unfollows are not counted, because an unfollow leaves no row to count.
-            Covers {readable.length} of {pages.length} listed pages.
+            Covers {followerGains.covered} of {pageIds?.length} listed pages in the same UTC window.
           </p>
         </div>
-      ) : pages.length > 0 ? (
+      ) : (pageIds?.length ?? 0) > 0 || (pageList === null && !pagesDenied) ? (
         <p className="mb-24 text-sm text-text-muted">
           Daily page follower gains are unavailable for the listed pages.
         </p>
@@ -269,10 +275,12 @@ export default async function OverviewPage() {
         <StatTile value={pageAudience.pageCount} label="Pages listed" />
         <StatTile value={pageAudience.followers} label="Listed page followers" />
       </div>
-      {pageList === null ? (
+      {pagesDenied ? (
         <div className="mb-12">
           <AccessNotice what="your pages and their followers" />
         </div>
+      ) : pageList === null ? (
+        <ErrorNote message="The listed pages could not be confirmed." />
       ) : (
         <p className="mb-12 text-xs text-text-subtle">
           Counts cover up to {MANAGED_PAGE_LIMIT} pages returned by the management API. Followers
