@@ -77,6 +77,7 @@ REQUIRED = {
     "com.nexora.pages.domain.PageVerificationConcurrencyDbTest": 1,
     "com.nexora.posts.domain.BookmarkPreserveDbTest": 2,
     "com.nexora.posts.domain.CommunityHeldDecisionDbTest": 1,
+    "com.nexora.posts.domain.CommunityPinArchiveDbTest": 5,
     "com.nexora.posts.domain.CommunityPinConcurrencyDbTest": 4,
     "com.nexora.posts.domain.CommunityPostQuarantineDbTest": 2,
     "com.nexora.posts.domain.CommunityPostRemovalDbTest": 2,
