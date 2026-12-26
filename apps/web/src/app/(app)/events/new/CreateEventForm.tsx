@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { EventVisibility } from '@/lib/types';
 import { visibilityExplanation, visibilityLabel } from '@/lib/events';
 import { useT } from '@/i18n/client';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { createEvent } from '../event-actions';
 
 /** A community the caller may host in: an active, unbanned membership. Resolved by the page. */
@@ -72,9 +73,11 @@ function toLocalInputValue(date: Date): string {
  * the input is on screen.
  */
 export function CreateEventForm({
+  expectedViewerId,
   communities,
   initialCommunityId,
 }: {
+  expectedViewerId: string;
   communities: HostableCommunity[];
   initialCommunityId?: string;
 }) {
@@ -97,7 +100,24 @@ export function CreateEventForm({
   const [locationName, setLocationName] = useState('');
 
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const [isPending, setPending] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [createdId, setCreatedId] = useState<string | null>(null);
+  const lock = useRef(false);
+  const terminal = useRef(false);
+  const mounted = useRef(false);
+  const retired = useRef(false);
+  const initialOwner = useRef(expectedViewerId);
+  const activeViewer = useReactionViewer();
+  if (activeViewer !== expectedViewerId || initialOwner.current !== expectedViewerId)
+    retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const frozen = isPending || unconfirmed || !!createdId;
 
   const now = new Date();
   const min = toLocalInputValue(now);
@@ -106,227 +126,271 @@ export function CreateEventForm({
   const endsBeforeStart =
     startsAt !== '' && endsAt !== '' && new Date(endsAt) <= new Date(startsAt);
   const missingUrl = online && onlineUrl.trim() === '';
-  const missingCommunity = visibility === 'COMMUNITY' && communityId === '';
+  const missingCommunity =
+    visibility === 'COMMUNITY' && !communities.some((c) => c.id === communityId);
   const submittable =
     title.trim() !== '' && startsAt !== '' && !endsBeforeStart && !missingUrl && !missingCommunity;
 
+  if (retired.current) return null;
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (isPending || !submittable) {
+        if (lock.current || terminal.current || frozen || !submittable || retired.current) return;
+        const start = new Date(startsAt),
+          end = endsAt ? new Date(endsAt) : undefined;
+        if (
+          !Number.isFinite(start.getTime()) ||
+          toLocalInputValue(start) !== startsAt ||
+          (end && (!Number.isFinite(end.getTime()) || toLocalInputValue(end) !== endsAt))
+        ) {
+          setError(t('events.form.invalidLocalTime'));
           return;
         }
+        lock.current = true;
+        setPending(true);
         setError(null);
-        startTransition(async () => {
-          // Redirects to the new event on success, so a returned result only ever means failure.
-          const result = await createEvent({
-            title,
-            description,
-            visibility,
-            // Only with COMMUNITY: the server refuses a community id paired with any other visibility.
-            ...(visibility === 'COMMUNITY' ? { communityId } : {}),
-            startsAt: new Date(startsAt).toISOString(),
-            ...(endsAt ? { endsAt: new Date(endsAt).toISOString() } : {}),
-            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            online,
-            onlineUrl,
-            locationName,
-          });
-          setError(result.error ?? t('events.form.createError'));
-        });
+        void (async () => {
+          try {
+            const result = await createEvent({
+              expectedViewerId,
+              title,
+              description,
+              visibility,
+              ...(visibility === 'COMMUNITY' ? { communityId } : {}),
+              startsAt: start.toISOString(),
+              ...(end ? { endsAt: end.toISOString() } : {}),
+              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+              online,
+              onlineUrl,
+              locationName,
+            });
+            if (!mounted.current || retired.current) return;
+            if (
+              result.ok &&
+              typeof result.eventId === 'string' &&
+              /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(result.eventId)
+            ) {
+              terminal.current = true;
+              setCreatedId(result.eventId);
+              try {
+                window.location.assign(`/e/${result.eventId}`);
+              } catch {
+                /* Exact created receipt remains represented. */
+              }
+            } else if (result.ok || result.unconfirmed) {
+              terminal.current = true;
+              setUnconfirmed(true);
+              setError(t('events.form.creationUnconfirmed'));
+            } else {
+              setError(result.error ?? t('events.form.createError'));
+            }
+          } catch {
+            if (mounted.current && !retired.current) {
+              terminal.current = true;
+              setUnconfirmed(true);
+              setError(t('events.form.creationUnconfirmed'));
+            }
+          } finally {
+            lock.current = false;
+            if (mounted.current && !retired.current) setPending(false);
+          }
+        })();
       }}
       className="space-y-16"
     >
-      <div className="nx-card space-y-16 p-16">
-        <div>
-          <label htmlFor="event-title" className="nx-label">
-            {t('events.form.name')}
-          </label>
-          <input
-            id="event-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            maxLength={160}
-            required
-            placeholder={t('events.form.namePlaceholder')}
-            className="nx-input"
-          />
-        </div>
-
-        <div>
-          <label htmlFor="event-description" className="nx-label">
-            {t('events.form.details')}
-          </label>
-          <textarea
-            id="event-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            rows={4}
-            maxLength={5000}
-            aria-describedby="event-description-hint"
-            className="nx-input resize-none"
-          />
-          <p id="event-description-hint" className="mt-4 text-2xs text-text-subtle">
-            {t('events.form.detailsHint')}
-          </p>
-        </div>
-      </div>
-
-      <div className="nx-card space-y-16 p-16">
-        <div>
-          <label htmlFor="event-starts" className="nx-label">
-            {t('events.form.starts')}
-          </label>
-          <input
-            id="event-starts"
-            type="datetime-local"
-            value={startsAt}
-            onChange={(event) => setStartsAt(event.target.value)}
-            min={min}
-            max={max}
-            required
-            aria-describedby="event-starts-hint"
-            className="nx-input"
-          />
-          <p id="event-starts-hint" className="mt-4 text-2xs text-text-subtle">
-            {t('events.form.startsHint', {
-              zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            })}
-          </p>
-        </div>
-
-        <div>
-          <label htmlFor="event-ends" className="nx-label">
-            {t('events.form.ends')}
-          </label>
-          <input
-            id="event-ends"
-            type="datetime-local"
-            value={endsAt}
-            onChange={(event) => setEndsAt(event.target.value)}
-            min={startsAt || min}
-            max={max}
-            aria-describedby={endsBeforeStart ? 'event-ends-error' : undefined}
-            aria-invalid={endsBeforeStart || undefined}
-            className="nx-input"
-          />
-          {endsBeforeStart ? (
-            <p id="event-ends-error" role="alert" className="mt-4 text-2xs text-danger">
-              {t('events.form.endsBeforeStart')}
-            </p>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="nx-card space-y-16 p-16">
-        <label className="flex cursor-pointer items-start gap-8">
-          <input
-            type="checkbox"
-            checked={online}
-            onChange={(event) => setOnline(event.target.checked)}
-            className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
-          />
-          <span>
-            <span className="block text-sm font-medium text-text">{t('events.form.online')}</span>
-            <span className="block text-2xs text-text-muted">{t('events.form.onlineHint')}</span>
-          </span>
-        </label>
-
-        {online ? (
+      <fieldset disabled={frozen} className="space-y-16 border-0 p-0">
+        <div className="nx-card space-y-16 p-16">
           <div>
-            <label htmlFor="event-url" className="nx-label">
-              {t('events.form.joiningLink')}
+            <label htmlFor="event-title" className="nx-label">
+              {t('events.form.name')}
             </label>
             <input
-              id="event-url"
-              type="url"
-              value={onlineUrl}
-              onChange={(event) => setOnlineUrl(event.target.value)}
-              maxLength={500}
+              id="event-title"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              maxLength={160}
               required
-              placeholder="https://meet.example.com/saturday-ride"
-              aria-describedby="event-url-hint"
+              placeholder={t('events.form.namePlaceholder')}
               className="nx-input"
             />
-            <p id="event-url-hint" className="mt-4 text-2xs text-text-subtle">
-              {t('events.form.joiningLinkHint')}
+          </div>
+
+          <div>
+            <label htmlFor="event-description" className="nx-label">
+              {t('events.form.details')}
+            </label>
+            <textarea
+              id="event-description"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              rows={4}
+              maxLength={5000}
+              aria-describedby="event-description-hint"
+              className="nx-input resize-none"
+            />
+            <p id="event-description-hint" className="mt-4 text-2xs text-text-subtle">
+              {t('events.form.detailsHint')}
             </p>
           </div>
-        ) : null}
-
-        <div>
-          <label htmlFor="event-location" className="nx-label">
-            {online ? t('events.form.venueAlso') : t('events.form.where')}
-          </label>
-          <input
-            id="event-location"
-            value={locationName}
-            onChange={(event) => setLocationName(event.target.value)}
-            maxLength={200}
-            placeholder={t('events.form.wherePlaceholder')}
-            aria-describedby="event-location-hint"
-            className="nx-input"
-          />
-          <p id="event-location-hint" className="mt-4 text-2xs text-text-subtle">
-            {t('events.form.whereHint')}
-          </p>
         </div>
-      </div>
 
-      <fieldset className="nx-card space-y-8 p-16">
-        <legend className="nx-label">{t('events.form.whoCanSee')}</legend>
-        {visibilities.map((option) => (
-          <label
-            key={option}
-            className="flex cursor-pointer items-start gap-8 rounded-md border border-border p-12 transition-colors duration-fast hover:bg-surface-hover"
-          >
+        <div className="nx-card space-y-16 p-16">
+          <div>
+            <label htmlFor="event-starts" className="nx-label">
+              {t('events.form.starts')}
+            </label>
             <input
-              type="radio"
-              name="visibility"
-              value={option}
-              checked={visibility === option}
-              onChange={() => setVisibility(option)}
-              className="nx-focusable mt-2 size-16 shrink-0 accent-accent"
+              id="event-starts"
+              type="datetime-local"
+              value={startsAt}
+              onChange={(event) => setStartsAt(event.target.value)}
+              min={min}
+              max={max}
+              required
+              aria-describedby="event-starts-hint"
+              className="nx-input"
             />
-            <span className="min-w-0">
-              <span className="block text-sm font-medium text-text">{visibilityLabel(option)}</span>
-              <span className="block text-2xs text-text-muted">
-                {visibilityExplanation(option)}
-              </span>
+            <p id="event-starts-hint" className="mt-4 text-2xs text-text-subtle">
+              {t('events.form.startsHint', {
+                zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+              })}
+            </p>
+          </div>
+
+          <div>
+            <label htmlFor="event-ends" className="nx-label">
+              {t('events.form.ends')}
+            </label>
+            <input
+              id="event-ends"
+              type="datetime-local"
+              value={endsAt}
+              onChange={(event) => setEndsAt(event.target.value)}
+              min={startsAt || min}
+              max={max}
+              aria-describedby={endsBeforeStart ? 'event-ends-error' : undefined}
+              aria-invalid={endsBeforeStart || undefined}
+              className="nx-input"
+            />
+            {endsBeforeStart ? (
+              <p id="event-ends-error" role="alert" className="mt-4 text-2xs text-danger">
+                {t('events.form.endsBeforeStart')}
+              </p>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="nx-card space-y-16 p-16">
+          <label className="flex cursor-pointer items-start gap-8">
+            <input
+              type="checkbox"
+              checked={online}
+              onChange={(event) => setOnline(event.target.checked)}
+              className="nx-focusable mt-2 size-16 shrink-0 rounded-sm accent-accent"
+            />
+            <span>
+              <span className="block text-sm font-medium text-text">{t('events.form.online')}</span>
+              <span className="block text-2xs text-text-muted">{t('events.form.onlineHint')}</span>
             </span>
           </label>
-        ))}
 
-        {visibility === 'COMMUNITY' ? (
-          <div className="pt-8">
-            <label htmlFor="event-community" className="nx-label">
-              {t('events.form.community')}
+          {online ? (
+            <div>
+              <label htmlFor="event-url" className="nx-label">
+                {t('events.form.joiningLink')}
+              </label>
+              <input
+                id="event-url"
+                type="url"
+                value={onlineUrl}
+                onChange={(event) => setOnlineUrl(event.target.value)}
+                maxLength={500}
+                required
+                placeholder="https://meet.example.com/saturday-ride"
+                aria-describedby="event-url-hint"
+                className="nx-input"
+              />
+              <p id="event-url-hint" className="mt-4 text-2xs text-text-subtle">
+                {t('events.form.joiningLinkHint')}
+              </p>
+            </div>
+          ) : null}
+
+          <div>
+            <label htmlFor="event-location" className="nx-label">
+              {online ? t('events.form.venueAlso') : t('events.form.where')}
             </label>
-            <select
-              id="event-community"
-              value={communityId}
-              onChange={(event) => setCommunityId(event.target.value)}
-              required
-              aria-describedby="event-community-hint"
+            <input
+              id="event-location"
+              value={locationName}
+              onChange={(event) => setLocationName(event.target.value)}
+              maxLength={200}
+              placeholder={t('events.form.wherePlaceholder')}
+              aria-describedby="event-location-hint"
               className="nx-input"
-            >
-              <option value="">{t('events.form.chooseCommunity')}</option>
-              {communities.map((community) => (
-                <option key={community.id} value={community.id}>
-                  {community.name}
-                </option>
-              ))}
-            </select>
-            <p id="event-community-hint" className="mt-4 text-2xs text-text-subtle">
-              {t('events.form.communityHint')}
+            />
+            <p id="event-location-hint" className="mt-4 text-2xs text-text-subtle">
+              {t('events.form.whereHint')}
             </p>
           </div>
-        ) : null}
-      </fieldset>
+        </div>
 
+        <fieldset className="nx-card space-y-8 p-16">
+          <legend className="nx-label">{t('events.form.whoCanSee')}</legend>
+          {visibilities.map((option) => (
+            <label
+              key={option}
+              className="flex cursor-pointer items-start gap-8 rounded-md border border-border p-12 transition-colors duration-fast hover:bg-surface-hover"
+            >
+              <input
+                type="radio"
+                name="visibility"
+                value={option}
+                checked={visibility === option}
+                onChange={() => setVisibility(option)}
+                className="nx-focusable mt-2 size-16 shrink-0 accent-accent"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-text">
+                  {visibilityLabel(option)}
+                </span>
+                <span className="block text-2xs text-text-muted">
+                  {visibilityExplanation(option)}
+                </span>
+              </span>
+            </label>
+          ))}
+
+          {visibility === 'COMMUNITY' ? (
+            <div className="pt-8">
+              <label htmlFor="event-community" className="nx-label">
+                {t('events.form.community')}
+              </label>
+              <select
+                id="event-community"
+                value={communityId}
+                onChange={(event) => setCommunityId(event.target.value)}
+                required
+                aria-describedby="event-community-hint"
+                className="nx-input"
+              >
+                <option value="">{t('events.form.chooseCommunity')}</option>
+                {communities.map((community) => (
+                  <option key={community.id} value={community.id}>
+                    {community.name}
+                  </option>
+                ))}
+              </select>
+              <p id="event-community-hint" className="mt-4 text-2xs text-text-subtle">
+                {t('events.form.communityHint')}
+              </p>
+            </div>
+          ) : null}
+        </fieldset>
+      </fieldset>
       <div className="flex items-center gap-8">
-        <button type="submit" disabled={isPending || !submittable} className="nx-btn-primary">
+        <button type="submit" disabled={frozen || !submittable} className="nx-btn-primary">
           {isPending ? t('events.form.creating') : t('events.form.submit')}
         </button>
         <p className="text-2xs text-text-subtle">{t('events.form.hostNote')}</p>
@@ -336,6 +400,23 @@ export function CreateEventForm({
         <p role="alert" className="text-xs text-danger">
           {error}
         </p>
+      ) : null}
+      {unconfirmed ? (
+        <a
+          href="/events#mine-heading"
+          target="_blank"
+          rel="noreferrer"
+          className="nx-focusable text-sm underline"
+        >
+          {t('events.form.reviewEvents')}
+        </a>
+      ) : null}
+      {createdId ? (
+        <div role="status">
+          <a href={`/e/${createdId}`} className="nx-btn-primary">
+            {t('events.form.createdOpen')}
+          </a>
+        </div>
       ) : null}
     </form>
   );

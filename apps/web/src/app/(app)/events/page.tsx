@@ -110,30 +110,41 @@ export default async function EventsPage({
 
       {/* ------------------------------------------------------------- mine */}
 
-      {mine && mine.items.length > 0 ? (
-        <section aria-labelledby="mine-heading" className="space-y-8">
-          <h2 id="mine-heading" className="text-base font-semibold text-text">
-            {t('events.yourEvents')}
-          </h2>
-          <ul className="nx-card divide-y divide-border">
-            {mine.items.map((event) => (
-              <li key={event.id}>
-                <EventCard event={event} />
-              </li>
-            ))}
-          </ul>
-          {/*
+      <section aria-labelledby="mine-heading" className="space-y-8">
+        <h2 id="mine-heading" className="text-base font-semibold text-text">
+          {t('events.yourEvents')}
+        </h2>
+        {!mine ? (
+          <div role="alert" className="nx-card p-16">
+            <p>{t('events.mineUnavailable')}</p>
+            <a href="/events#mine-heading" className="nx-btn-secondary mt-8">
+              {t('common.retry')}
+            </a>
+          </div>
+        ) : mine.items.length === 0 ? (
+          <p className="nx-card p-16 text-sm text-text-muted">{t('events.mineEmpty')}</p>
+        ) : (
+          <>
+            <ul className="nx-card divide-y divide-border">
+              {mine.items.map((event) => (
+                <li key={event.id}>
+                  <EventCard event={event} />
+                </li>
+              ))}
+            </ul>
+            {/*
             No pagination control. `mine.nextCursor` is always null server-side, so a "more" link would render
             once and never work. If somebody hosts or has answered more than 20 events this list is genuinely
             incomplete, and saying so is better than a dead button.
           */}
-          {mine.items.length >= PAGE_SIZE ? (
-            <p className="text-xs text-text-subtle">
-              {t('events.mineTruncated', { count: PAGE_SIZE })}
-            </p>
-          ) : null}
-        </section>
-      ) : null}
+            {mine.items.length >= PAGE_SIZE ? (
+              <p className="text-xs text-text-subtle">
+                {t('events.mineTruncated', { count: PAGE_SIZE })}
+              </p>
+            ) : null}
+          </>
+        )}
+      </section>
 
       {/* ------------------------------------------------------------- discover */}
 

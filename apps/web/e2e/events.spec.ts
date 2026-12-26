@@ -117,6 +117,106 @@ test.describe('events', () => {
     await expect(page).toHaveURL(/\/login/);
   });
 
+  test('a committed private event with lost receipt stays locked and can be reviewed only by its owner', async ({
+    page,
+    context,
+    browser,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic event only',
+    );
+    const host = await createVerifiedAccount('evlostcreate');
+    const stranger = await createVerifiedAccount('evcreateviewer');
+    const token = await tokenFor(host),
+      strangerToken = await tokenFor(stranger);
+    const me = await apiAs<{ userId: string }>(token, 'GET', '/api/v1/users/me');
+    await signIn(page, host);
+    await page.goto('/events/new?community=11111111-1111-4111-8111-111111111111');
+    const main = page.locator('main#main');
+    await expect(main.getByRole('alert')).toContainText(
+      'This community is unavailable for hosting an event.',
+    );
+    await expect(main.getByRole('button', { name: 'Create event', exact: true })).toHaveCount(0);
+    await page.goto('/events/new');
+    const title = `Synthetic private event lost receipt ${Date.now()}`;
+    await main.getByLabel('Name', { exact: true }).fill(title);
+    const starts = soon(72);
+    await main.getByLabel('Starts', { exact: true }).fill(starts.local);
+    await main.getByRole('radio', { name: /Invite only/ }).check();
+    const submit = main.getByRole('button', { name: 'Create event', exact: true });
+    let writes = 0;
+    await page.route('**/events/new', async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(title)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const result = await route.fetch({ maxRedirects: 0 });
+      expect(result.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await submit.click();
+    await expect(main.getByRole('alert')).toContainText(
+      'We couldn’t confirm whether your event was created.',
+    );
+    await expect(main.getByLabel('Name', { exact: true })).toHaveValue(title);
+    await expect(main.getByRole('radio', { name: /Invite only/ })).toBeChecked();
+    await expect(submit).toBeDisabled();
+    expect(writes).toBe(1);
+    const own = await apiAs<{
+      items: {
+        id: string;
+        title: string;
+        visibility: string;
+        hostId: string;
+        canManage: boolean;
+        viewerRsvp: string;
+        startsAt: string;
+      }[];
+    }>(token, 'GET', '/api/v1/events/mine?limit=20');
+    const matches = own.items.filter((row) => row.title === title);
+    expect(matches).toHaveLength(1);
+    const confirmed = matches[0]!;
+    expect(confirmed).toMatchObject({
+      visibility: 'PRIVATE',
+      hostId: me.userId,
+      canManage: true,
+      viewerRsvp: 'GOING',
+    });
+    expect(Date.parse(confirmed.startsAt)).toBe(Date.parse(starts.iso));
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review your events (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    const mine = review.locator('main#main section[aria-labelledby="mine-heading"]');
+    await expect(mine.getByRole('link', { name: new RegExp(title) })).toBeVisible();
+    await review.close();
+    const strangerContext = await browser.newContext();
+    try {
+      const strangerPage = await strangerContext.newPage();
+      await signIn(strangerPage, stranger);
+      await strangerPage.goto(`/e/${confirmed.id}`);
+      await expect(strangerPage.locator('main#main').getByText(title, { exact: true })).toHaveCount(
+        0,
+      );
+      const blocked = await fetch(`${API_URL}/api/v1/events/${confirmed.id}`, {
+        headers: {
+          Authorization: `Bearer ${strangerToken}`,
+          'X-Nexora-Platform': 'web',
+          'X-Nexora-App-Version': '0.1.0',
+        },
+      });
+      expect(blocked.status).toBe(404);
+    } finally {
+      await strangerContext.close();
+    }
+    expect(writes).toBe(1);
+  });
+
   test('creating an event makes you its host and counts you as going', async ({ page }) => {
     test.slow();
 

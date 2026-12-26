@@ -31,7 +31,11 @@ const load = compileFunction(outputText, ['exports', 'require']) as (
   require: (scope: string) => unknown,
 ) => void;
 
-function setup(locale: 'en' | 'hi', invitations: Event[] | Error) {
+function setup(
+  locale: 'en' | 'hi',
+  invitations: Event[] | Error,
+  own: Event[] | Error = [mine, answered],
+) {
   const dict = locale === 'en' ? en : hi;
   const t = createTranslator(locale, dict, en);
   const calls: string[] = [];
@@ -51,7 +55,9 @@ function setup(locale: 'en' | 'hi', invitations: Event[] | Error) {
           return Promise.resolve({ items: [discover], nextCursor: null });
         }
         if (request === start + '/mine?limit=20') {
-          return Promise.resolve({ items: [mine, answered], nextCursor: null });
+          return own instanceof Error
+            ? Promise.reject(own)
+            : Promise.resolve({ items: own, nextCursor: null });
         }
         if (request === start + '/invitations?limit=20') {
           return invitations instanceof Error
@@ -150,4 +156,18 @@ it('renders confirmed unanswered invitations alongside the other panels, not dup
   expect(html.split(answered.title)).toHaveLength(2);
   expect(html).not.toContain(f.dict.events.invitationsUnavailable);
   expect(f.controls).toEqual([]);
+});
+
+it('own review anchor remains visible and differentiates unavailable from genuine empty list', async () => {
+  const unavailable = setup('en', [], new TypeError('Own read unavailable'));
+  const html = await unavailable.render();
+  expect(html).toContain('id="mine-heading"');
+  expect(html).toContain(unavailable.dict.events.mineUnavailable);
+  expect(html).not.toContain(unavailable.dict.events.mineEmpty);
+  expect(html).not.toContain(mine.title);
+  const empty = setup('en', [], []);
+  const emptyHtml = await empty.render();
+  expect(emptyHtml).toContain('id="mine-heading"');
+  expect(emptyHtml).toContain(empty.dict.events.mineEmpty);
+  expect(emptyHtml).not.toContain(empty.dict.events.mineUnavailable);
 });

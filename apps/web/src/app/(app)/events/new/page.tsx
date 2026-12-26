@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api } from '@/lib/api';
-import type { CommunityView, Page } from '@/lib/types';
+import type { CommunityView, Page, ProfileView } from '@/lib/types';
 import { getT } from '@/i18n/server';
 import { CreateEventForm, type HostableCommunity } from './CreateEventForm';
 export async function generateMetadata(): Promise<Metadata> {
@@ -37,7 +37,13 @@ export default async function NewEventPage({
 }: {
   searchParams: Promise<{ community?: string }>;
 }) {
-  const [{ community }, communities] = await Promise.all([searchParams, hostableCommunities()]);
+  const [{ community }, communities, viewer] = await Promise.all([
+    searchParams,
+    hostableCommunities(),
+    api<ProfileView>('/api/v1/users/me', { expectedStatus: 200, rejectRedirect: true }).catch(
+      () => null,
+    ),
+  ]);
   // A preselection only counts when it names one of the caller's own communities.
   const t = await getT();
   const initialCommunityId = communities.some((c) => c.id === community) ? community : undefined;
@@ -53,7 +59,27 @@ export default async function NewEventPage({
         </h1>
       </div>
 
-      <CreateEventForm communities={communities} initialCommunityId={initialCommunityId} />
+      {!viewer?.userId || (community !== undefined && initialCommunityId === undefined) ? (
+        <div role="alert" className="nx-card p-16 space-y-8">
+          <p>
+            {t(
+              community !== undefined && initialCommunityId === undefined
+                ? 'events.form.communityUnavailable'
+                : 'events.form.createError',
+            )}
+          </p>
+          <a href="/events" className="nx-btn-secondary">
+            {t('events.backToEvents')}
+          </a>
+        </div>
+      ) : (
+        <CreateEventForm
+          key={viewer.userId}
+          expectedViewerId={viewer.userId}
+          communities={communities}
+          initialCommunityId={initialCommunityId}
+        />
+      )}
     </section>
   );
 }

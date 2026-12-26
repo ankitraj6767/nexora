@@ -1,7 +1,6 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { isConfirmedInviteRejection, isExactInviteReceipt } from '@/lib/event-invite-settlement';
 import type {
@@ -12,6 +11,11 @@ import type {
   RsvpStatus,
 } from '@/lib/types';
 import { exactEventRsvpReceipt } from '@/lib/event-rsvp-receipt';
+import {
+  eventCreateBody,
+  exactEventCreateReceipt,
+  type EventCreateDraft,
+} from '@/lib/event-create-receipt';
 import type { ActionResult } from '../actions';
 
 /**
@@ -135,45 +139,37 @@ export async function respondToEvent(
  * `communityId` is sent only with `COMMUNITY` visibility. The server refuses a community id paired with any
  * other visibility, and re-checks membership and bans, so the form's picker is a convenience, not the gate.
  */
-export async function createEvent(input: {
-  title: string;
-  description?: string;
-  visibility: EventVisibility;
-  communityId?: string;
-  startsAt: string;
-  endsAt?: string;
-  timezone: string;
-  online: boolean;
-  onlineUrl?: string;
-  locationName?: string;
-}): Promise<ActionResult> {
-  let created: EventView;
+export async function createEvent(
+  input: EventCreateDraft,
+): Promise<{ ok: true; eventId: string } | { ok: false; error?: string; unconfirmed?: boolean }> {
+  const body = eventCreateBody(input);
+  if (!body) return { ok: false };
   try {
-    created = await api<EventView>('/api/v1/events', {
-      method: 'POST',
-      body: {
-        title: input.title.trim(),
-        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
-        visibility: input.visibility,
-        ...(input.visibility === 'COMMUNITY' && input.communityId
-          ? { communityId: input.communityId }
-          : {}),
-        startsAt: input.startsAt,
-        ...(input.endsAt ? { endsAt: input.endsAt } : {}),
-        timezone: input.timezone,
-        // Sent explicitly. The server treats a null `online` as false, and an online event with a blank url is
-        // refused — so the two travel together or the refusal is confusing.
-        online: input.online,
-        ...(input.online && input.onlineUrl?.trim() ? { onlineUrl: input.onlineUrl.trim() } : {}),
-        ...(input.locationName?.trim() ? { locationName: input.locationName.trim() } : {}),
-      },
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
     });
-  } catch (error) {
-    return failure(error, 'We could not create that event.');
+    if (me?.userId !== input.expectedViewerId) return { ok: false, unconfirmed: true };
+  } catch {
+    return { ok: false, unconfirmed: true };
   }
-
-  revalidatePath('/events');
-  redirect(`/e/${created.id}`);
+  try {
+    const created = await api<EventView>('/api/v1/events', {
+      method: 'POST',
+      body,
+      expectedStatus: 201,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    if (!exactEventCreateReceipt(created, input.expectedViewerId, body))
+      return { ok: false, unconfirmed: true };
+    // The new event route is opened natively by the confirmed caller; no partial Flight redirect.
+    return { ok: true, eventId: created.id };
+  } catch (error) {
+    if (error instanceof ApiError && [400, 403, 422, 429].includes(error.status))
+      return { ok: false, error: error.message };
+    return { ok: false, unconfirmed: true };
+  }
 }
 
 // ------------------------------------------------------------------ host controls
