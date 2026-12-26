@@ -18,11 +18,13 @@ test.describe('profile, graph lists, tags and insights', () => {
     await signIn(page, account);
     await page.goto('/settings/profile');
 
-    const name = page.getByLabel('Display name', { exact: true });
+    const main = page.locator('main#main');
+    const name = main.getByLabel('Display name', { exact: true });
+    await expect(name).toBeEnabled();
     // Whitespace passes `required` in the browser and is stripped to nothing by the server: BLANK.
     await name.fill('   ');
-    await page.getByRole('button', { name: 'Save changes' }).click();
-    await expect(page.getByText('Enter a name to show on your profile.')).toBeVisible();
+    await main.getByRole('button', { name: 'Save changes' }).click();
+    await expect(main.getByText('Enter a name to show on your profile.')).toBeVisible();
     await expect(name).toHaveAttribute('aria-invalid', 'true');
 
     const renamed = `Renamed ${account.handle.slice(-6)}`;
@@ -30,14 +32,14 @@ test.describe('profile, graph lists, tags and insights', () => {
     let failed = true;
     try {
       await name.fill(renamed);
-      await page.getByRole('button', { name: 'Save changes' }).click();
-      await expect(page.getByText('Saved.')).toBeVisible();
+      await main.getByRole('button', { name: 'Save changes' }).click();
+      await expect(main.getByText('Saved.', { exact: true })).toBeVisible();
       failed = false;
     } finally {
       await render.finish(failed, testInfo);
     }
     // The ordinary link reads a new document, not a cached or revalidated Flight view.
-    const viewProfile = page.getByRole('link', { name: 'View profile', exact: true });
+    const viewProfile = main.getByRole('link', { name: 'View profile', exact: true });
     await expect(viewProfile).toHaveAttribute('href', `/u/${account.handle}`);
     const fresh = page.waitForRequest(
       (request) =>
@@ -48,6 +50,45 @@ test.describe('profile, graph lists, tags and insights', () => {
     await viewProfile.click();
     await fresh;
     await expect(page.getByRole('heading', { level: 1, name: renamed })).toBeVisible();
+  });
+
+  test('hydrated own profile link editor saves exact ordered links and preserves durable readback', async ({
+    page,
+  }) => {
+    const account = await createVerifiedAccount('e2elinks');
+    const token = await tokenFor(account);
+    type Profile = { links?: { url: string; label?: string }[] };
+    await signIn(page, account);
+    await page.goto('/settings/profile');
+    const main = page.locator('main#main');
+    const add = main.getByRole('button', { name: 'Add a link', exact: true });
+    await expect(add).toBeEnabled();
+    await add.click();
+    const addresses = main.getByLabel('Address', { exact: true });
+    const labels = main.getByLabel('Label (optional)', { exact: true });
+    await expect(addresses).toHaveCount(1);
+    await addresses.nth(0).fill('https://example.invalid/one');
+    await labels.nth(0).fill('First link');
+    await add.click();
+    await expect(addresses).toHaveCount(2);
+    await addresses.nth(1).fill('https://example.invalid/two');
+    await labels.nth(1).fill('Second link');
+    await main.getByRole('button', { name: 'Move link 2 up', exact: true }).click();
+    await expect(addresses.nth(0)).toHaveValue('https://example.invalid/two');
+    await expect(addresses.nth(1)).toHaveValue('https://example.invalid/one');
+    await main.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(main.getByText('Saved.', { exact: true })).toBeVisible();
+    const stored = await apiAs<Profile>(token, 'GET', '/api/v1/users/me');
+    expect(stored.links).toEqual([
+      { url: 'https://example.invalid/two', label: 'Second link' },
+      { url: 'https://example.invalid/one', label: 'First link' },
+    ]);
+    await page.reload();
+    await expect(addresses.nth(0)).toBeEnabled();
+    await expect(addresses.nth(0)).toHaveValue('https://example.invalid/two');
+    await expect(addresses.nth(1)).toHaveValue('https://example.invalid/one');
+    await expect(labels.nth(0)).toHaveValue('Second link');
+    await expect(labels.nth(1)).toHaveValue('First link');
   });
 
   test('a short followers list offers no Load more', async ({ page }) => {

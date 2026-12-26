@@ -80,11 +80,13 @@ const FIELDS = [
 
 function ProfileSaveControls({
   handle,
+  ready,
   blocked,
   checking,
   canRefresh,
 }: {
   handle: string;
+  ready: boolean;
   blocked: boolean;
   checking: boolean;
   canRefresh: boolean;
@@ -97,7 +99,7 @@ function ProfileSaveControls({
         <button
           type="submit"
           className="nx-btn-primary px-20"
-          disabled={pending || blocked || checking}
+          disabled={!ready || pending || blocked || checking}
         >
           <span aria-live="polite">
             {pending || checking ? t('common.saving') : t('privacySettings.saveChanges')}
@@ -159,6 +161,15 @@ export function ProfileForm(props: {
   showBirthYear: boolean;
 }) {
   const t = useT();
+  const [ready, setReady] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    setReady(true);
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [state, formAction] = useActionState<ProfileActionResult, FormData>(updateProfile, {
     ok: true,
   });
@@ -262,6 +273,7 @@ export function ProfileForm(props: {
       onSubmit={(event) => {
         // The rows' problems are already shown beside them; submitting would only get the same answer back.
         if (
+          !mounted.current ||
           locked.current ||
           blocked ||
           (!linksSubmittable(links) &&
@@ -292,178 +304,185 @@ export function ProfileForm(props: {
         />
       ))}
 
-      <div className="nx-card p-16">
-        <h2 className="text-base font-semibold">{t('settings.profilePage.identity')}</h2>
-        <div className="mt-12">
-          <label htmlFor="displayName" className="nx-label">
-            {t('settings.displayName')}
-          </label>
-          <input
-            id="displayName"
-            name="displayName"
-            type="text"
-            value={displayName}
-            onChange={(event) => setDisplayName(event.target.value)}
-            required
-            maxLength={200}
-            autoComplete="name"
-            className="nx-input"
-            aria-invalid={nameError ? true : undefined}
-            aria-describedby={nameError ? 'displayName-hint displayName-error' : 'displayName-hint'}
-          />
-          <p id="displayName-hint" className="mt-4 text-xs text-text-muted">
-            {props.displayNameMax
-              ? t('settings.displayNameHintMax', { max: props.displayNameMax })
-              : t('settings.displayNameHint')}
-          </p>
-          {nameError ? (
-            <p id="displayName-error" role="alert" className="mt-4 text-xs text-danger">
-              {nameError}
-            </p>
-          ) : null}
-        </div>
-        <dl className="mt-12">
-          <dt className="text-xs text-text-muted">{t('settings.handle')}</dt>
-          <dd className="text-sm text-text">@{props.handle}</dd>
-        </dl>
-      </div>
-
-      <div className="nx-card space-y-16 p-16">
-        <h2 className="text-base font-semibold">{t('settings.profilePage.about')}</h2>
-
-        {FIELDS.map((field) => (
-          <div key={field.name}>
-            <label htmlFor={field.name} className="nx-label">
-              {t(field.label)}
+      {/* Disable every native editable control until React owns its value, including nested link rows.
+          Hidden baseline fields stay outside the gate; the gate is open before ordinary form submission. */}
+      <fieldset className="min-w-0 space-y-16" disabled={!ready}>
+        <legend className="sr-only">{t('settings.profile')}</legend>
+        <div className="nx-card p-16">
+          <h2 className="text-base font-semibold">{t('settings.profilePage.identity')}</h2>
+          <div className="mt-12">
+            <label htmlFor="displayName" className="nx-label">
+              {t('settings.displayName')}
             </label>
-            {field.multiline ? (
-              <textarea
-                id={field.name}
-                name={field.name}
-                value={about[field.name]}
-                onChange={(event) =>
-                  setAbout((previous) => ({ ...previous, [field.name]: event.target.value }))
-                }
-                rows={3}
-                maxLength={field.max}
-                className="nx-input resize-y"
-                aria-describedby={field.hint ? `${field.name}-hint` : undefined}
-              />
-            ) : (
-              <input
-                id={field.name}
-                name={field.name}
-                type="text"
-                value={about[field.name]}
-                onChange={(event) =>
-                  setAbout((previous) => ({ ...previous, [field.name]: event.target.value }))
-                }
-                maxLength={field.max}
-                className="nx-input"
-                aria-describedby={field.hint ? `${field.name}-hint` : undefined}
-              />
-            )}
-            {field.hint ? (
-              <p id={`${field.name}-hint`} className="mt-4 text-xs text-text-muted">
-                {t(field.hint)}
+            <input
+              id="displayName"
+              name="displayName"
+              type="text"
+              value={displayName}
+              onChange={(event) => setDisplayName(event.target.value)}
+              required
+              maxLength={200}
+              autoComplete="name"
+              className="nx-input"
+              aria-invalid={nameError ? true : undefined}
+              aria-describedby={
+                nameError ? 'displayName-hint displayName-error' : 'displayName-hint'
+              }
+            />
+            <p id="displayName-hint" className="mt-4 text-xs text-text-muted">
+              {props.displayNameMax
+                ? t('settings.displayNameHintMax', { max: props.displayNameMax })
+                : t('settings.displayNameHint')}
+            </p>
+            {nameError ? (
+              <p id="displayName-error" role="alert" className="mt-4 text-xs text-danger">
+                {nameError}
               </p>
             ) : null}
           </div>
-        ))}
+          <dl className="mt-12">
+            <dt className="text-xs text-text-muted">{t('settings.handle')}</dt>
+            <dd className="text-sm text-text">@{props.handle}</dd>
+          </dl>
+        </div>
 
-        <ProfileLinksEditor links={links} onChange={setLinks} serverError={linksError} />
+        <div className="nx-card space-y-16 p-16">
+          <h2 className="text-base font-semibold">{t('settings.profilePage.about')}</h2>
 
-        <p className="text-xs text-text-subtle">{t('settings.profilePage.clearNote')}</p>
-      </div>
-
-      <div className="nx-card space-y-12 p-16">
-        <h2 className="text-base font-semibold">{t('settings.profilePage.birthday.title')}</h2>
-        <p className="text-sm text-text">
-          {props.birthdayText
-            ? t('settings.profilePage.birthday.date', { date: props.birthdayText })
-            : t('settings.profilePage.birthday.notRecorded')}
-        </p>
-        <p className="text-xs text-text-muted">{t('settings.profilePage.birthday.fixed')}</p>
-
-        {props.minor ? (
-          <p className="text-sm text-text-muted">
-            {t('settings.profilePage.birthday.minorLocked')}
-          </p>
-        ) : props.birthdayVisibility === undefined ? (
-          <p className="text-sm text-text-muted">
-            {t('settings.profilePage.birthday.unavailable')}{' '}
-            <Link
-              href="/settings/privacy"
-              className="nx-focusable rounded-sm text-accent-text underline"
-            >
-              {t('settings.privacy')}
-            </Link>
-          </p>
-        ) : (
-          <>
-            <input
-              type="hidden"
-              name="birthdayVisibilityInitial"
-              value={baseline.birthdayVisibility ?? ''}
-            />
-            <div>
-              <label htmlFor="birthdayVisibility" className="nx-label">
-                {t('settings.profilePage.birthday.visibility')}
+          {FIELDS.map((field) => (
+            <div key={field.name}>
+              <label htmlFor={field.name} className="nx-label">
+                {t(field.label)}
               </label>
-              <select
-                id="birthdayVisibility"
-                name="birthdayVisibility"
-                className="nx-input"
-                value={birthdayVisibility}
-                onChange={(event) => setBirthdayVisibility(event.target.value)}
-                aria-describedby="birthdayVisibility-hint"
-              >
-                {!BIRTHDAY_LEVELS.some((level) => level.value === props.birthdayVisibility) ? (
-                  <option value={props.birthdayVisibility}>{props.birthdayVisibility}</option>
-                ) : null}
-                {BIRTHDAY_LEVELS.map((level) => (
-                  <option key={level.value} value={level.value}>
-                    {t(level.label)}
-                  </option>
-                ))}
-              </select>
-              <p id="birthdayVisibility-hint" className="mt-4 text-xs text-text-muted">
-                {t('settings.profilePage.birthday.visibilityHelp')}
-              </p>
+              {field.multiline ? (
+                <textarea
+                  id={field.name}
+                  name={field.name}
+                  value={about[field.name]}
+                  onChange={(event) =>
+                    setAbout((previous) => ({ ...previous, [field.name]: event.target.value }))
+                  }
+                  rows={3}
+                  maxLength={field.max}
+                  className="nx-input resize-y"
+                  aria-describedby={field.hint ? `${field.name}-hint` : undefined}
+                />
+              ) : (
+                <input
+                  id={field.name}
+                  name={field.name}
+                  type="text"
+                  value={about[field.name]}
+                  onChange={(event) =>
+                    setAbout((previous) => ({ ...previous, [field.name]: event.target.value }))
+                  }
+                  maxLength={field.max}
+                  className="nx-input"
+                  aria-describedby={field.hint ? `${field.name}-hint` : undefined}
+                />
+              )}
+              {field.hint ? (
+                <p id={`${field.name}-hint`} className="mt-4 text-xs text-text-muted">
+                  {t(field.hint)}
+                </p>
+              ) : null}
             </div>
-            <div className="flex items-center gap-12">
-              {/* Carried so the action knows the form rendered the checkbox; an unchecked box submits nothing. */}
-              <input type="hidden" name="showBirthYearShown" value="1" />
+          ))}
+
+          <ProfileLinksEditor links={links} onChange={setLinks} serverError={linksError} />
+
+          <p className="text-xs text-text-subtle">{t('settings.profilePage.clearNote')}</p>
+        </div>
+
+        <div className="nx-card space-y-12 p-16">
+          <h2 className="text-base font-semibold">{t('settings.profilePage.birthday.title')}</h2>
+          <p className="text-sm text-text">
+            {props.birthdayText
+              ? t('settings.profilePage.birthday.date', { date: props.birthdayText })
+              : t('settings.profilePage.birthday.notRecorded')}
+          </p>
+          <p className="text-xs text-text-muted">{t('settings.profilePage.birthday.fixed')}</p>
+
+          {props.minor ? (
+            <p className="text-sm text-text-muted">
+              {t('settings.profilePage.birthday.minorLocked')}
+            </p>
+          ) : props.birthdayVisibility === undefined ? (
+            <p className="text-sm text-text-muted">
+              {t('settings.profilePage.birthday.unavailable')}{' '}
+              <Link
+                href="/settings/privacy"
+                className="nx-focusable rounded-sm text-accent-text underline"
+              >
+                {t('settings.privacy')}
+              </Link>
+            </p>
+          ) : (
+            <>
               <input
                 type="hidden"
-                name="initial-showBirthYear"
-                value={String(baseline.showBirthYear)}
+                name="birthdayVisibilityInitial"
+                value={baseline.birthdayVisibility ?? ''}
               />
-              <input
-                id="showBirthYear"
-                name="showBirthYear"
-                type="checkbox"
-                checked={showBirthYear}
-                onChange={(event) => setShowBirthYear(event.target.checked)}
-                className="nx-focusable size-20 shrink-0"
-              />
-              <label htmlFor="showBirthYear" className="text-sm text-text">
-                {t('settings.profilePage.birthday.showYear')}
-              </label>
-            </div>
-          </>
-        )}
-        {verifiedPartial ? (
-          <p role="status" className="text-sm text-text">
-            {t('settings.profilePage.birthday.partialSave')}
-          </p>
-        ) : null}
-        {birthdayError ? (
-          <p role="alert" className="text-xs text-danger">
-            {birthdayError}
-          </p>
-        ) : null}
-      </div>
+              <div>
+                <label htmlFor="birthdayVisibility" className="nx-label">
+                  {t('settings.profilePage.birthday.visibility')}
+                </label>
+                <select
+                  id="birthdayVisibility"
+                  name="birthdayVisibility"
+                  className="nx-input"
+                  value={birthdayVisibility}
+                  onChange={(event) => setBirthdayVisibility(event.target.value)}
+                  aria-describedby="birthdayVisibility-hint"
+                >
+                  {!BIRTHDAY_LEVELS.some((level) => level.value === props.birthdayVisibility) ? (
+                    <option value={props.birthdayVisibility}>{props.birthdayVisibility}</option>
+                  ) : null}
+                  {BIRTHDAY_LEVELS.map((level) => (
+                    <option key={level.value} value={level.value}>
+                      {t(level.label)}
+                    </option>
+                  ))}
+                </select>
+                <p id="birthdayVisibility-hint" className="mt-4 text-xs text-text-muted">
+                  {t('settings.profilePage.birthday.visibilityHelp')}
+                </p>
+              </div>
+              <div className="flex items-center gap-12">
+                {/* Carried so the action knows the form rendered the checkbox; an unchecked box submits nothing. */}
+                <input type="hidden" name="showBirthYearShown" value="1" />
+                <input
+                  type="hidden"
+                  name="initial-showBirthYear"
+                  value={String(baseline.showBirthYear)}
+                />
+                <input
+                  id="showBirthYear"
+                  name="showBirthYear"
+                  type="checkbox"
+                  checked={showBirthYear}
+                  onChange={(event) => setShowBirthYear(event.target.checked)}
+                  className="nx-focusable size-20 shrink-0"
+                />
+                <label htmlFor="showBirthYear" className="text-sm text-text">
+                  {t('settings.profilePage.birthday.showYear')}
+                </label>
+              </div>
+            </>
+          )}
+          {verifiedPartial ? (
+            <p role="status" className="text-sm text-text">
+              {t('settings.profilePage.birthday.partialSave')}
+            </p>
+          ) : null}
+          {birthdayError ? (
+            <p role="alert" className="text-xs text-danger">
+              {birthdayError}
+            </p>
+          ) : null}
+        </div>
+      </fieldset>
 
       {state.error && !fieldError ? (
         <p role="alert" className="text-sm text-danger">
@@ -485,6 +504,7 @@ export function ProfileForm(props: {
 
       <ProfileSaveControls
         handle={props.handle}
+        ready={ready}
         blocked={blocked}
         checking={checking}
         canRefresh={verifiedSaved && !dirty}
