@@ -863,6 +863,35 @@ class PostService {
   // ------------------------------------------------------------------- shares
 
   /// Reposts, optionally as a quote when [comment] is given.
+  /// A quote is a new own PostView tied to the selected immediate original.
+  /// An uncertain receipt is not a successful ordinary post or a reason to retry.
+  Future<Post> quoteExact(String postId, {required String body,
+    required String audience, required String owner, required String idempotencyKey}) async {
+    if (body.trim().isEmpty || body.length > 5000 || audience == 'CUSTOM') {
+      throw ApiException(status: 400, code: 'QUOTE_INVALID', message: 'A quote requires text and a supported audience.');
+    }
+    var complete = false;
+    try {
+      final raw = await _api.postExactSession(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}/share',
+        expectedStatus: 201, idempotencyKey: idempotencyKey,
+        body: {'body': body, 'audience': audience},
+        onHeaders: (headers) => complete = _wholeScheduledJson(headers),
+      );
+      if (!_exactCreateReceipt(raw, complete, owner, null, null, null, audience, body) ||
+          raw is! Map<String,dynamic> || raw['kind'] != 'QUOTE' ||
+          raw['originalPost'] is! Map<String,dynamic> ||
+          (raw['originalPost'] as Map<String,dynamic>)['id'] != postId) {
+        throw _unconfirmedCreate();
+      }
+      return Post.fromJson(raw);
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw _unconfirmedCreate();
+    }
+  }
+
   Future<Post?> share(String postId, {String? comment}) async {
     final json = await _api.post(
       '/api/v1/posts/${Uri.encodeComponent(postId)}/share',

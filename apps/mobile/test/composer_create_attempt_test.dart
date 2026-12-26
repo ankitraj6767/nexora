@@ -86,16 +86,47 @@ void main(){
   h.backend.on('POST',path,(_) => FakeBackend.json(receipt(state:'SCHEDULED',time:time,audience:'FRIENDS'),201));
   expect((await h.services.posts.create(body:text,scheduledFor:time,exactOwner:'u-me')).scheduledFor,time);
  });
- testWidgets('quote context never falls through to unrelated ordinary post',(t)async{
+ testWidgets('quote exact route and immediate original receipt, never ordinary create',(t)async{
   final h=TestHarness();await bootApp(t,h);
-  GoRouter.of(t.element(find.byType(HomeShell))).push<String>('/compose',extra:{'quotePostId':id});
-  await t.pumpAndSettle();await submit(t);await t.pumpAndSettle();
+  const target='22222222-2222-4222-8222-222222222222';
+  h.backend.on('POST','/api/v1/posts/$target/share',(_) => FakeBackend.json({
+    ...receipt(),'kind':'QUOTE','originalPost':{'id':target,'authorId':'another-user'},
+  },201));
+  GoRouter.of(t.element(find.byType(HomeShell))).push<String>('/compose',extra:{'quotePostId':target});
+  await t.pumpAndSettle();
+  final words=await english();
+  expect(find.byTooltip(words.composerAddPhoto),findsNothing);
+  expect(find.byTooltip(words.composerAddGif),findsNothing);
+  expect(find.byKey(const Key('composer-schedule')),findsNothing);
+  await submit(t);await t.pumpAndSettle();
   expect(h.backend.calls('POST',path),isEmpty);
+  final sent=h.backend.calls('POST','/api/v1/posts/$target/share');
+  expect(sent,hasLength(1));
+  expect(jsonDecode(sent.single.body),{'body':text,'audience':'PUBLIC'});
+  expect(find.byType(ComposerScreen),findsNothing);
   expect(h.services.outbox.entries,isEmpty);
-  expect(find.byType(ComposerScreen),findsOneWidget);
-  expect(find.text((await english()).postUnavailableTitle),findsOneWidget);
  });
-
+ testWidgets('wrong quote original receipt remains durable review only',(t)async{
+  final h=TestHarness();await bootApp(t,h);
+  const target='22222222-2222-4222-8222-222222222222';
+  h.backend.on('POST','/api/v1/posts/$target/share',(_) => FakeBackend.json({
+    ...receipt(),'kind':'QUOTE','originalPost':{'id':'wrong-target','authorId':'another-user'},
+  },201));
+  GoRouter.of(t.element(find.byType(HomeShell))).push<String>('/compose',extra:{'quotePostId':target});
+  await t.pumpAndSettle();await submit(t);await t.pumpAndSettle();
+  final words=await english();
+  expect(find.text(words.composerPublishUnconfirmed),findsOneWidget);
+  expect(h.backend.calls('POST',path),isEmpty);
+  expect(h.backend.calls('POST','/api/v1/posts/$target/share'),hasLength(1));
+  expect(h.services.outbox.entries,isEmpty);
+  GoRouter.of(t.element(find.byType(ComposerScreen))).pop();await t.pumpAndSettle();
+  GoRouter.of(t.element(find.byType(HomeShell))).push<String>('/compose',extra:{'quotePostId':target});
+  await t.pumpAndSettle();
+  expect(find.text(text),findsOneWidget);
+  expect(find.text(words.composerPublishUnconfirmed),findsOneWidget);
+  expect(find.widgetWithText(FilledButton,words.actionPost),findsNothing);
+  expect(h.backend.calls('POST','/api/v1/posts/$target/share'),hasLength(1));
+ });
  testWidgets('ambiguous page review survives reopening without touching ordinary draft',(t)async{
   final h=TestHarness();await bootApp(t,h);
   await h.services.store.writeDraft({'body':'ordinary draft'},viewerId:'u-me',generation:h.services.store.privatePageGeneration);

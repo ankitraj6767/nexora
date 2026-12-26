@@ -870,6 +870,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
       return false;
     }
     final hasText = _body.text.trim().isNotEmpty;
+    if (widget.quotePostId != null) return hasText && _body.text.trim().length <= 5000 && _audience != Audience.custom;
     final hasMedia = _attachments.any((a) => a.isUsable);
     final hasPoll =
         _pollEnabled &&
@@ -883,11 +884,6 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   Future<void> _submit() async {
     if (!_canSubmit) return;
-    // This context must never fall through to creation of an unrelated post.
-    if (widget.quotePostId != null) {
-      showMessage(context, L10n.of(context).postUnavailableTitle, isError: true);
-      return;
-    }
     final services = _editorServices;
     final scope = _draftReadScope(services);
     final owner = _editorOwner;
@@ -898,6 +894,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     _submitEpoch = services.api.credentialEpoch;
     setState(() => _submitting = true);
     final text = _body.text.trim();
+    final quoteId = widget.quotePostId;
     final audience = _audience.wire;
     final replySettings = _replySettings.wire;
     final mediaIds = List<String>.unmodifiable(
@@ -917,7 +914,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (options.length >= 2) poll = {'options': options};
     }
     final queueable = mediaIds.isEmpty && poll == null &&
-        widget.authorPageId == null && scheduled == null && custom == null;
+        widget.authorPageId == null && scheduled == null && custom == null && quoteId == null;
     // Only a physical interface known absent before any dispatch proves
     // there has been no attempt. An unreachable API or lost response does not.
     final offlineBeforeDispatch = services.network.deviceOffline;
@@ -928,7 +925,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
     }
     final fingerprint = sha256.convert(utf8.encode(jsonEncode({
       'body': text, 'audience': audience, 'media': mediaIds,
-      'community': widget.communityId, 'page': widget.authorPageId,
+      'community': widget.communityId, 'page': widget.authorPageId, 'quote': quoteId,
       'reply': replySettings, 'custom': custom, 'poll': poll,
       'feeling': feeling, 'place': place, 'scheduled': scheduled?.toUtc().toIso8601String(),
     }))).toString();
@@ -1015,7 +1012,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
         widget.authorPageId == null && scheduled == null
         ? PostAttachmentObservation(owner, _submitEpoch!) : null;
     try {
-      final created = await services.posts.create(
+      final created = quoteId != null
+          ? await services.posts.quoteExact(quoteId, body: text, audience: audience, owner: owner, idempotencyKey: key)
+          : await services.posts.create(
         body: text, audience: audience,
         mediaAssetIds: mediaIds.isEmpty ? null : mediaIds,
         communityId: widget.communityId, authorPageId: widget.authorPageId,
@@ -1034,7 +1033,9 @@ class _ComposerScreenState extends State<ComposerScreen> {
       if (!scope()) return;
       await clearReview();
       if (!scope()) return;
-      if (!created.isScheduled && !created.pendingApproval) {
+      if (quoteId != null) {
+        services.analytics.record('share_created', properties: {'postId': quoteId, 'channel': 'quote'});
+      } else if (!created.isScheduled && !created.pendingApproval) {
         services.analytics.record('post_created', properties: {
           'postId': created.id, 'kind': created.kind, 'audience': created.audience,
           'mediaCount': created.media.length, 'bodyLength': text.runes.length,
@@ -1288,7 +1289,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
         ]),
       );
     }
-    final remaining = _config.postBodyMaxChars - _body.text.characters.length;
+    final bodyLimit = widget.quotePostId == null ? _config.postBodyMaxChars : min(_config.postBodyMaxChars, 5000);
+    final remaining = bodyLimit - _body.text.characters.length;
 
     return PopScope(
       canPop: false,
@@ -1386,7 +1388,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
               autofocus: !_reviewOnly,
               minLines: 5,
               maxLines: null,
-              maxLength: _config.postBodyMaxChars,
+              maxLength: bodyLimit,
               textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration(
                 hintText: l10n.composerHint,
@@ -1479,7 +1481,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
               children: [
                 // Scrolls rather than wraps: seven tools do not fit a 360 dp phone, and a second row of icons
                 // would push the reply settings below the keyboard.
-                Expanded(
+                if (widget.quotePostId == null) Expanded(
                   child: SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
                     child: Row(
@@ -1547,6 +1549,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                     ),
                   ),
                 ),
+                if (widget.quotePostId != null) const Spacer(),
                 const SizedBox(width: Space.x8),
                 Text(
                   '$remaining',
@@ -1561,7 +1564,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 ),
               ],
             ),
-            if (!_config.videoUploadAvailable)
+            if (widget.quotePostId == null && !_config.videoUploadAvailable)
               Padding(
                 padding: const EdgeInsetsDirectional.only(top: Space.x8),
                 child: Text(
@@ -1572,7 +1575,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 ),
               ),
             const SizedBox(height: Space.x16),
-            _replySettingsRow(context),
+            if (widget.quotePostId == null) _replySettingsRow(context),
           ],
         ),
       ),
@@ -1639,7 +1642,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (final value in Audience.values)
-                            ListTile(
+                            if (widget.quotePostId == null || value != Audience.custom) ListTile(
                               key: Key('composer-audience-${value.wire}'),
                               title: Text(audienceLabelOf(l10n, value.wire)),
                               subtitle: Text(
