@@ -222,7 +222,7 @@ class ShortVideoReportDbTest {
                     mock(RateLimiter.class), events, new SignedCursor(props, clock), props, clock);
             var messages = mock(MessageAccess.class);
             var targets = new ReportableTargetResolver(access, mock(CommentAccess.class), mock(StoryAccess.class),
-                    videoAccess, messages, accounts, privacy);
+                    videoAccess, messages, accounts, privacy, mock(CommunityAccess.class));
             var policies = mock(PolicyCatalogue.class);
             var reasons = new EnumMap<ReportReason, PolicyCatalogue.ReasonPolicy>(ReportReason.class);
             for (ReportReason reason : ReportReason.values()) {

@@ -1,6 +1,9 @@
 package com.nexora.moderation.domain;
 
 import com.nexora.comments.api.CommentAccess;
+import com.nexora.communities.api.CommunityAccess;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.messaging.api.MessageAccess;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -36,7 +39,8 @@ import java.util.UUID;
  * <h2>Unimplemented types return empty rather than throwing</h2>
  * {@code POST}, {@code PROFILE}, {@code MESSAGE}, {@code COMMENT} and {@code STORY} resolve.
  * {@code SHORT_VIDEO} is an alias for its readable companion POST, the canonical case and enforcement target.
- * {@code COMMUNITY} and {@code PAGE} do not yet, and answer empty — which the caller turns
+ * {@code COMMUNITY} resolves a visible community shell, not its private contents. {@code PAGE} does not yet,
+ * and answers empty — which the caller turns
  * into the same {@code 404} as a missing post. That is honest rather than convenient: from the reporter's side,
  * reporting something we cannot resolve did not work, and returning a receipt would promise them a case nobody
  * will ever see.
@@ -64,6 +68,7 @@ public class ReportableTargetResolver {
     private final MessageAccess messages;
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
+    private final CommunityAccess communities;
 
     public ReportableTargetResolver(PostAccess posts,
                                     CommentAccess comments,
@@ -71,7 +76,8 @@ public class ReportableTargetResolver {
                                     ShortVideoAccess shortVideos,
                                     MessageAccess messages,
                                     AccountDirectory accounts,
-                                    PrivacyDecisionService privacy) {
+                                    PrivacyDecisionService privacy,
+                                    CommunityAccess communities) {
         this.posts = posts;
         this.comments = comments;
         this.stories = stories;
@@ -79,6 +85,7 @@ public class ReportableTargetResolver {
         this.messages = messages;
         this.accounts = accounts;
         this.privacy = privacy;
+        this.communities = communities;
     }
 
     /**
@@ -100,7 +107,8 @@ public class ReportableTargetResolver {
             case "COMMENT" -> resolveComment(reporter, targetId);
             case "STORY" -> resolveStory(reporter, targetId);
             case "SHORT_VIDEO" -> resolveShortVideo(reporter, targetId);
-            case "COMMUNITY", "PAGE" -> {
+            case "COMMUNITY" -> resolveCommunity(reporter, targetId);
+            case "PAGE" -> {
                 // Reachable: a client can send any of these. Empty rather than an exception, so the caller's
                 // 404 is the same one an unknown post id produces and nothing distinguishes "not supported"
                 // from "not there".
@@ -109,6 +117,21 @@ public class ReportableTargetResolver {
             }
             default -> Optional.empty();
         };
+    }
+
+    private Optional<Target> resolveCommunity(NexoraPrincipal reporter, UUID communityId) {
+        return communities.reportableShellOwner(communityId, reporter.userId())
+                .map(owner -> new Target("COMMUNITY", communityId, owner,
+                        accounts.findById(owner).map(ReportableTargetResolver::isMinor).orElse(false), 0, false));
+    }
+
+    /** Current owner/visibility must agree after the target + open case lock, before any report write. */
+    public void requireCurrentCommunityTarget(NexoraPrincipal reporter, Target target) {
+        UUID owner = communities.lockReportableShellOwner(target.id(), reporter.userId(), target.ownerId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        if (!owner.equals(target.ownerId())) {
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
     }
 
     private Optional<Target> resolvePost(NexoraPrincipal reporter, UUID postId) {

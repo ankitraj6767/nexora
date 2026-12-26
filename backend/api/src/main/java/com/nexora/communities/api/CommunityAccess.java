@@ -39,6 +39,15 @@ public interface CommunityAccess {
      */
     Optional<Summary> summary(UUID communityId);
 
+    /** A report about the visible community shell, not its contents. Returns only the active current owner. */
+    Optional<UUID> reportableShellOwner(UUID communityId, UUID viewerId);
+
+    /**
+     * Current shell/owner proof in the report transaction, after the moderation target/case lock.
+     * Locks the expected owner and viewer memberships, then the live community row, in lifecycle order.
+     */
+    Optional<UUID> lockReportableShellOwner(UUID communityId, UUID viewerId, UUID expectedOwnerId);
+
     /** Batch form for list surfaces. Every requested id that exists appears; missing ids are absent. */
     Map<UUID, Summary> summaries(Collection<UUID> communityIds);
 

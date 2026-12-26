@@ -62,6 +62,28 @@ public class CommunityAccessImpl implements CommunityAccess {
 
     @Override
     @Transactional(readOnly = true)
+    public Optional<UUID> reportableShellOwner(UUID communityId, UUID viewerId) {
+        return viewerId == null ? Optional.empty() : communities.findReportableShellOwner(communityId, viewerId);
+    }
+
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Optional<UUID> lockReportableShellOwner(UUID communityId, UUID viewerId, UUID expectedOwnerId) {
+        if (viewerId == null || expectedOwnerId == null) {
+            return Optional.empty();
+        }
+        // Same order as transfer/removal: memberships, then the live community row. Scalar re-read avoids
+        // retaining the preliminary JPA snapshot after a concurrent membership or ownership change.
+        java.util.stream.Stream.of(viewerId, expectedOwnerId).distinct().sorted()
+                .forEach(userId -> memberships.lockCurrentMembership(communityId, userId));
+        if (communities.lockCurrentOwner(communityId).isEmpty()) {
+            return Optional.empty();
+        }
+        return communities.findReportableShellOwner(communityId, viewerId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public Map<UUID, Summary> summaries(Collection<UUID> communityIds) {
         if (communityIds == null || communityIds.isEmpty()) {
             return Map.of();

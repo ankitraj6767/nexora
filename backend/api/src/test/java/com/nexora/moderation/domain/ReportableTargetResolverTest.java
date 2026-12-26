@@ -1,6 +1,7 @@
 package com.nexora.moderation.domain;
 
 import com.nexora.comments.api.CommentAccess;
+import com.nexora.communities.api.CommunityAccess;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.messaging.api.MessageAccess;
 import com.nexora.platform.id.Uuid7;
@@ -58,8 +59,10 @@ class ReportableTargetResolverTest {
     private final AccountDirectory accounts = Mockito.mock(AccountDirectory.class);
     private final PrivacyDecisionService privacy = Mockito.mock(PrivacyDecisionService.class);
 
+    private final CommunityAccess communities = Mockito.mock(CommunityAccess.class);
+
     private final ReportableTargetResolver resolver =
-            new ReportableTargetResolver(posts, comments, stories, shortVideos, messages, accounts, privacy);
+            new ReportableTargetResolver(posts, comments, stories, shortVideos, messages, accounts, privacy, communities);
 
     @Nested
     @DisplayName("comments")
@@ -254,7 +257,7 @@ class ReportableTargetResolverTest {
          */
         @Test
         void resolveToEmptyWithoutThrowing() {
-            for (String type : new String[]{"COMMUNITY", "PAGE", "NONSENSE", ""}) {
+            for (String type : new String[]{"PAGE", "NONSENSE", ""}) {
                 assertThat(resolver.resolveForReporter(principal(REPORTER), type, Uuid7.generate()))
                         .as("%s", type)
                         .isEmpty();

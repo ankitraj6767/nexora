@@ -146,6 +146,18 @@ public class ReportService {
         // The duplicate check must also happen after this lock so a simultaneous same-reporter retry
         // sees the first committed report instead of becoming a uniqueness violation/500.
         cases.lockTargetCase(target.type(), target.id());
+        boolean community = "COMMUNITY".equals(target.type());
+        Optional<CaseEntity> communityCase = community
+                ? cases.findOpenForTarget(target.type(), target.id()) : Optional.empty();
+        if (community) {
+            // Current case row precedes any community locks, matching the enforcement decision path.
+            // Never retarget an existing immutable case subject after ownership changes.
+            targets.requireCurrentCommunityTarget(reporter, target);
+            if (communityCase.isPresent()
+                    && !java.util.Objects.equals(communityCase.get().getSubjectUserId(), target.ownerId())) {
+                throw NexoraException.conflict(ErrorCode.CONFLICT);
+            }
+        }
         Optional<ReportEntity> existing = reports.findByReporterAndTarget(
                 reporter.userId(), target.type(), target.id());
         if (existing.isPresent()) {
@@ -158,7 +170,7 @@ public class ReportService {
         PolicyCatalogue.Policy policy = policies.inForce();
         PolicyCatalogue.ReasonPolicy reasonPolicy = policy.of(reason);
 
-        Optional<CaseEntity> openCase = cases.findOpenForTarget(target.type(), target.id());
+        Optional<CaseEntity> openCase = community ? communityCase : cases.findOpenForTarget(target.type(), target.id());
         boolean newCase = openCase.isEmpty();
         CaseEntity moderationCase = openCase
                 .map(existingCase -> joinExistingCase(existingCase, reasonPolicy, now))

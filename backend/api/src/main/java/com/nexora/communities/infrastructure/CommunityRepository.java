@@ -40,6 +40,18 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
             nativeQuery = true)
     Optional<UUID> lockCurrentOwner(@Param("id") UUID communityId);
 
+    /** Scope public/restricted shell or a private shell visible to the active viewer, and prove its active owner. */
+    @Query(value = """
+            SELECT c.owner_id FROM communities_community c
+             WHERE c.id=:id AND c.deleted_at IS NULL
+               AND EXISTS (SELECT 1 FROM communities_membership m
+                    WHERE m.community_id=c.id AND m.user_id=c.owner_id
+                      AND m.status='ACTIVE' AND m.community_role='OWNER')
+               AND (c.visibility <> 'PRIVATE' OR EXISTS (SELECT 1 FROM communities_membership v
+                    WHERE v.community_id=c.id AND v.user_id=:viewerId AND v.status='ACTIVE'))
+            """, nativeQuery = true)
+    Optional<UUID> findReportableShellOwner(@Param("id") UUID communityId, @Param("viewerId") UUID viewerId);
+
     /** Current primary growth standing, locked after the caller's existing mutation rows. */
     @Query(value = """
             SELECT (quarantined_at IS NULL OR
