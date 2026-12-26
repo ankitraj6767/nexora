@@ -191,6 +191,9 @@ jobs:
           done
           exit $status
 
+      - name: Verify Playwright discovery and execution evidence checker
+        run: python3 -m unittest discover -s scripts -p 'test_ci_playwright*.py'
+
       - name: Restore drill regression (mock AWS only)
         run: env -u DRILL_FIXTURE_SCRIPT python3 -I scripts/dr/test_restore_drill.py -v
       - name: Verify deployment smoke checks on loopback
@@ -2144,7 +2147,7 @@ jobs:
             echo "::error::browser PostgreSQL fixture identity did not match"
             exit 1
           fi
-          pnpm --filter @nexora/web test:e2e --project="$NEXORA_BROWSER_PROJECT"
+          bash scripts/ci-playwright-evidence.sh web "$NEXORA_BROWSER_PROJECT"
 
       - name: Verify candidate comment recovery on disposable loopback
         if: >-
@@ -2407,7 +2410,7 @@ jobs:
         # playwright.config.ts starts the console itself, as a production build on
         # port 3201 with NEXORA_ADMIN_COOKIE_SECURE=false — the suite runs over plain
         # HTTP, and a Secure cookie would silently never be stored.
-        run: pnpm --filter @nexora/admin test:e2e
+        run: bash scripts/ci-playwright-evidence.sh staff
 
       - name: Upload the Playwright report
         if: always()
@@ -2610,7 +2613,7 @@ jobs:
         # The suite's playwright.config.ts owns how the studio is started (as the admin
         # config does: a production build over plain HTTP with Secure cookies off).
         if: steps.probe.outputs.found == 'true'
-        run: pnpm --filter @nexora/creator-studio test:e2e
+        run: bash scripts/ci-playwright-evidence.sh creator
 
       - name: Upload the Playwright report
         if: always() && steps.probe.outputs.found == 'true'
