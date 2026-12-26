@@ -47,6 +47,7 @@ class PagedListView<T> extends StatefulWidget {
     this.endLabel,
     this.physics,
     this.onLoaded,
+    this.emptyContinuationLabel,
   });
 
   /// Loads one page. Receives the cursor from the previous page, or null for the first.
@@ -70,6 +71,9 @@ class PagedListView<T> extends StatefulWidget {
 
   /// Shown once the list has ended, when there is something worth saying.
   final String? endLabel;
+
+  /// Opt-in explicit continuation for privacy-filtered empty/short pages.
+  final String? emptyContinuationLabel;
 
   final ScrollPhysics? physics;
 
@@ -247,6 +251,21 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
       );
     }
 
+    if (_items.isEmpty && _hasMore && widget.emptyContinuationLabel!=null) {
+      return RefreshIndicator(
+        onRefresh:refresh,
+        child:Column(children:[
+          ?header,
+          Expanded(child:ListView(controller:_scrollController,physics:const AlwaysScrollableScrollPhysics(),children:[
+            if (_loadingMore || _pageError!=null)
+              PaginationFooter(isLoading:_loadingMore,error:_pageError,onRetry:_retryPage,hasMore:true)
+            else
+              Center(child:TextButton(onPressed:_loadMore,child:Text(widget.emptyContinuationLabel!))),
+          ])),
+        ]),
+      );
+    }
+
     if (_items.isEmpty) {
       return RefreshIndicator(
         onRefresh: refresh,
@@ -291,6 +310,9 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
               itemBuilder: (context, index) {
                 final lastIndex = _items.length * (separator == null ? 1 : 2);
                 if (index == lastIndex) {
+                  if (widget.emptyContinuationLabel!=null && _hasMore && !_loadingMore && _pageError==null) {
+                    return Center(child:TextButton(onPressed:_loadMore,child:Text(widget.emptyContinuationLabel!)));
+                  }
                   return PaginationFooter(
                     isLoading: _loadingMore,
                     error: _pageError,

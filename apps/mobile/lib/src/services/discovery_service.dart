@@ -237,6 +237,42 @@ class BookmarkService {
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
+  /// Exact own signed page. A concurrently unsaved row is explicitly not a
+  /// saved item; filter only that known false state and keep the raw cursor.
+  Future<CursorPage<Post>> listExact({String? collection,String? cursor,int limit=20}) async {
+    var complete=false;
+    final path=Uri(path:'/api/v1/bookmarks',queryParameters:{
+      'limit':'$limit','collection':?collection,'cursor':?cursor,
+    }).toString();
+    final raw=await _api.readExactSession(path,onHeaders:(headers)=>complete=_completeCollectionsJson(headers));
+    if (!complete || raw is! Map<String,dynamic> || raw['items'] is! List ||
+        !raw.containsKey('nextCursor') || !raw.containsKey('totalCount') || raw['totalCount']!=null ||
+        (raw['items'] as List).length>limit) {
+      throw _savedReadUnconfirmed();
+    }
+    final next=raw['nextCursor'];
+    if (next!=null && (next is! String || next.isEmpty || next==cursor)) {
+      throw _savedReadUnconfirmed();
+    }
+    final items=<Post>[];
+    final seen=<String>{};
+    for(final item in raw['items'] as List) {
+      if (item is! Map<String,dynamic> || item['id'] is! String ||
+          !_savedPostId.hasMatch(item['id'] as String) ||
+          !seen.add((item['id'] as String).toLowerCase()) || item['viewerBookmarked'] is! bool) {
+        throw _savedReadUnconfirmed();
+      }
+      if (item['viewerBookmarked']==false) continue;
+      try { items.add(Post.fromJson(item)); }
+      catch (_) { throw _savedReadUnconfirmed(); }
+    }
+    return CursorPage(items:items,nextCursor:next as String?);
+  }
+
+  static final _savedPostId=RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+  static ApiException _savedReadUnconfirmed()=>ApiException(status:409,code:'SAVED_PAGE_UNCONFIRMED',
+      message:'Could not confirm the current saved items.');
+
   /// The caller's collections with a count each, including the unlabelled default (name null).
   Future<List<BookmarkCollection>> collections() async {
     final json = await _api.get('/api/v1/bookmarks/collections');

@@ -227,38 +227,63 @@ class _RenameCollectionDialog extends StatefulWidget {
 }
 
 class _RenameCollectionDialogState extends State<_RenameCollectionDialog> {
-  late final _controller = TextEditingController(text: widget.current);
+  late final _controller = TextEditingController(text:widget.current);
+  late final Services _services;
+  late final String? _owner;
+  late final int _epoch;
+  bool _retired=false;
+  StreamSubscription<void>? _credentials;
+
+  bool get _current=>mounted && !_retired && _owner!=null &&
+      _services.api.hasSession && _services.session.isValidated &&
+      _services.session.status==AuthStatus.signedIn &&
+      _services.session.profileCacheOwner==_owner && _services.api.credentialEpoch==_epoch;
+
+  @override
+  void initState() {
+    super.initState();
+    _services=NexoraScope.of(context);
+    _owner=_services.session.profileCacheOwner;
+    _epoch=_services.api.credentialEpoch;
+    _services.session.addListener(_scopeChanged);
+    _credentials=_services.api.credentialEpochChanges.listen((_)=>_scopeChanged());
+  }
+
+  void _scopeChanged() {
+    if (!mounted || _retired || _current) return;
+    _retired=true;
+    _controller.clear();
+    setState((){});
+  }
 
   @override
   void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
+    final l10n=L10n.of(context);
+    if (!_current) {
+      return AlertDialog(content:Text(l10n.deleteAccountScreenSessionChanged),actions:[
+        TextButton(onPressed:()=>Navigator.of(context).pop(),child:Text(l10n.actionClose)),
+      ]);
+    }
     return AlertDialog(
-      title: Text(l10n.savedRenameCollection),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        maxLength: kCollectionNameMaxChars,
-        decoration: InputDecoration(
-          labelText: l10n.savedCollectionName,
-          helperText: l10n.savedRenameMergeHint,
-          helperMaxLines: 3,
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(l10n.actionCancel),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
-          child: Text(l10n.actionSave),
-        ),
+      title:Text(l10n.savedRenameCollection),
+      content:TextField(controller:_controller,autofocus:true,maxLength:kCollectionNameMaxChars,
+        decoration:InputDecoration(labelText:l10n.savedCollectionName,helperText:l10n.savedRenameMergeHint,helperMaxLines:3)),
+      actions:[
+        TextButton(onPressed:()=>Navigator.of(context).pop(),child:Text(l10n.actionCancel)),
+        TextButton(onPressed:(){
+          if (!_current) return;
+          final value=_controller.text.trim();
+          if (value.length>kCollectionNameMaxChars) return;
+          Navigator.of(context).pop(value);
+        },child:Text(l10n.actionSave)),
       ],
     );
   }

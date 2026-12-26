@@ -22,7 +22,7 @@ Future<void> _submit(WidgetTester tester, TestHarness harness) async {
   harness.backend.on(
     'GET',
     '/api/v1/bookmarks',
-    (_) => FakeBackend.json({'items': [], 'nextCursor': null}),
+    (_) => FakeBackend.json({'items': [], 'nextCursor': null,'totalCount':null}),
   );
   await harness.boot();
   await pumpScreen(tester, harness, const SavedScreen());
@@ -51,7 +51,7 @@ void main() {
     h.backend.on(
       'GET',
       '/api/v1/bookmarks',
-      (_) => FakeBackend.json({'items': [], 'nextCursor': null}),
+      (_) => FakeBackend.json({'items': [], 'nextCursor': null,'totalCount':null}),
     );
     await h.boot();
     await pumpScreen(tester, h, const SavedScreen());
@@ -181,6 +181,7 @@ void main() {
             '/api/v1/users/me',
             (_) => {...viewerProfile, 'userId': 'different-fixture-user'},
           );
+          h.backend.on('GET',_collections,(_)=>FakeBackend.json([_row('Replacement',1)]));
         }
         await h.services.session.adoptSession(
           const TokenPair(
@@ -192,16 +193,20 @@ void main() {
         await tester.pumpAndSettle();
         final words = await english();
         expect(find.text(words.savedRenamed('Destination')), findsNothing);
-        expect(
-          find.text('Source (2)'),
-          switchActor ? findsNothing : findsOneWidget,
-        );
-        expect(
-          find.text(words.savedRenameUnconfirmed),
-          switchActor ? findsNothing : findsOneWidget,
-        );
-        expect(h.backend.calls('POST', _rename), hasLength(1));
-        expect(h.backend.calls('GET', _collections), hasLength(1));
+        expect(find.text('Source (2)'),findsNothing);
+        expect(find.text(words.savedRenameUnconfirmed),switchActor?findsNothing:findsOneWidget);
+        expect(h.backend.calls('POST',_rename),hasLength(1));
+        expect(h.backend.calls('GET',_collections),hasLength(switchActor?2:1));
+        if(switchActor) {
+          expect(find.text('Replacement (1)'),findsOneWidget);
+        } else {
+          await tester.tap(find.text(words.savedCollectionsRetry));
+          await tester.pumpAndSettle();
+          expect(find.text('Source (2)'),findsOneWidget);
+          expect(find.text(words.savedRenameUnconfirmed),findsNothing);
+          expect(find.text(words.savedRenamed('Destination')),findsNothing);
+          expect(h.backend.calls('GET',_collections),hasLength(2));
+        }
         expect(h.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
       },
     );
