@@ -168,8 +168,11 @@ export default async function CasePage({
                 </Empty>
               ) : (
                 <CaseMessagesReveal
+                  key={JSON.stringify([summary.caseId, lock])}
                   caseId={summary.caseId}
                   subjectHandle={detail.subject?.handle}
+                  subjectId={detail.subject?.userId}
+                  anchorMessageId={summary.targetType === 'MESSAGE' ? summary.targetId : undefined}
                 />
               )}
             </Panel>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import { humanise, timestamp } from '@/lib/format';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
@@ -42,9 +42,13 @@ function senderLabel(message: CaseMessage, subjectHandle: string | undefined): s
 export function CaseMessagesReveal({
   caseId,
   subjectHandle,
+  anchorMessageId,
+  subjectId,
 }: {
   caseId: string;
   subjectHandle: string | undefined;
+  anchorMessageId?: string;
+  subjectId?: string;
 }) {
   const presets: [string, ...string[]] = [
     `Reviewing the reported message on case ${caseId}`,
@@ -54,6 +58,7 @@ export function CaseMessagesReveal({
   const [custom, setCustom] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
   const [read, setRead] = useState<CaseMessages | null>(null);
+  const reading = useRef(false);
   const { guard, prompt } = useStepUp();
   const selectId = useId();
   const customId = useId();
@@ -174,11 +179,31 @@ export function CaseMessagesReveal({
         pendingLabel="Reading…"
         disabled={length < JUSTIFICATION_MIN}
         onConfirm={async () => {
+          if (reading.current) return;
+          reading.current = true;
           setResult(null);
-          const outcome = await guard(() => readCaseMessages(caseId, justification));
-          setResult(outcome);
-          if ('messages' in outcome && outcome.messages) {
-            setRead(outcome.messages as CaseMessages);
+          try {
+            const outcome = await guard(() =>
+              readCaseMessages(caseId, justification, { anchorMessageId, subjectId }),
+            );
+            if (outcome.actionUnconfirmed) {
+              setResult({
+                error:
+                  'We could not confirm the reported message read. Nothing has been displayed; the read may have been audited.',
+              });
+              return;
+            }
+            setResult(outcome);
+            if ('messages' in outcome && outcome.messages && outcome.success) {
+              setRead(outcome.messages as CaseMessages);
+            }
+          } catch {
+            setResult({
+              error:
+                'We could not confirm the reported message read. Nothing has been displayed; the read may have been audited.',
+            });
+          } finally {
+            reading.current = false;
           }
         }}
       >

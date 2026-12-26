@@ -13,6 +13,7 @@ import {
 import type { CaseMessages, CaseNote, DecisionOutcome } from '@/lib/types';
 import { checkedDecisionOutcome, readDecisionInput } from './decision-input';
 import { isUuid } from '@/lib/validate';
+import { checkedMessageContext, type MessageContextScope } from './message-context-receipt';
 
 export interface DecisionState {
   error?: string;
@@ -143,7 +144,6 @@ export async function escalateCase(caseId: string, note?: string): Promise<Escal
   };
 }
 
-const CASE_ID_PATTERN = /^[0-9a-f-]{36}$/i;
 const NOTE_RECEIPT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
@@ -219,10 +219,19 @@ export async function addCaseNote(
 export async function readCaseMessages(
   caseId: string,
   justification: string,
+  scope: MessageContextScope = {},
 ): Promise<ActionResult & { messages?: CaseMessages }> {
-  if (!CASE_ID_PATTERN.test(caseId)) {
-    return { error: 'That is not a valid case id.' };
+  if (
+    !isUuid(caseId) ||
+    !scope ||
+    typeof scope !== 'object' ||
+    Array.isArray(scope) ||
+    (scope.anchorMessageId !== undefined && !isUuid(scope.anchorMessageId)) ||
+    (scope.subjectId !== undefined && !isUuid(scope.subjectId))
+  ) {
+    return { error: 'That is not a valid case context.' };
   }
+  if (typeof justification !== 'string') return { error: 'Write a valid justification.' };
   const folded = justification.replace(/\s+/g, ' ').trim();
   if (folded.length < JUSTIFICATION_MIN) {
     return {
@@ -239,12 +248,29 @@ export async function readCaseMessages(
     };
   }
   try {
-    const messages = await api<CaseMessages>(
+    const receipt = await api<unknown>(
       `/api/v1/moderation/cases/${encodeURIComponent(caseId)}/messages`,
-      { justification: folded },
+      { justification: folded, expectedStatus: 200 },
     );
+    const messages = checkedMessageContext(receipt, caseId, scope);
+    if (!messages)
+      return {
+        error:
+          'We could not confirm the exact reported message context. Nothing has been displayed; the read may have been audited.',
+      };
     return { messages, success: 'Read and recorded in the audit trail with your reason.' };
   } catch (error) {
+    if (
+      !(error instanceof ApiError) ||
+      error.status >= 500 ||
+      (error.status >= 200 && error.status < 300) ||
+      error.status === 408
+    ) {
+      return {
+        error:
+          'We could not confirm the reported message read. Nothing has been displayed; the read may have been audited.',
+      };
+    }
     return describeFailure(error, 'moderation:message:read:case (and the case assigned to you)');
   }
 }
