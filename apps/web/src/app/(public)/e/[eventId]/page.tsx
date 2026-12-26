@@ -400,12 +400,18 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
           <HostControls key={`${viewerId}:${event.id}`} event={event} viewerId={viewerId} />
         ) : null}
 
-        {event.canManage && event.state === 'SCHEDULED' ? (
+        {event.canManage && viewerId && event.state === 'SCHEDULED' ? (
           <section aria-labelledby="invite-heading" className="nx-card space-y-12 p-16">
             <h2 id="invite-heading" className="text-base font-semibold text-text">
               {t('events.invitePeople')}
             </h2>
-            <InvitePanel eventId={event.id} candidates={candidates} />
+            <InvitePanel
+              key={`${viewerId}:${event.id}`}
+              eventId={event.id}
+              expectedHostId={event.hostId}
+              viewerId={viewerId}
+              candidates={candidates}
+            />
           </section>
         ) : null}
 

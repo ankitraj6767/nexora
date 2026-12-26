@@ -152,6 +152,48 @@ test.describe('event hosting', () => {
     expect(writes).toBe(1);
   });
 
+  test('selected event invitees persist across search and confirmation reports only exact aggregate counts', async ({
+    page,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic invite only',
+    );
+    const host = await createVerifiedAccount('evcountshost'),
+      first = await createVerifiedAccount('evcountsfirst'),
+      second = await createVerifiedAccount('evcountssecond');
+    await befriend(host, first);
+    await befriend(host, second);
+    const title = `Synthetic aggregate invite ${Date.now()}`;
+    const id = await createEvent(host, title);
+    await signIn(page, host);
+    await page.goto(`/e/${id}`);
+    const main = page.locator('main#main');
+    const candidates = main.getByRole('list', { name: 'Friends you can invite' });
+    await candidates.getByRole('checkbox', { name: new RegExp(first.handle) }).check();
+    await main.getByLabel('Find a friend', { exact: true }).fill(second.handle);
+    await expect(candidates.getByRole('checkbox')).toHaveCount(1);
+    await candidates.getByRole('checkbox', { name: new RegExp(second.handle) }).check();
+    const send = main.getByRole('button', { name: 'Invite 2', exact: true });
+    await send.click();
+    const status = main.getByRole('status').filter({ hasText: 'Invited 2 people.' });
+    await expect(status).toHaveCount(1);
+    await expect(status).toHaveText('Invited 2 people.');
+    await expect(status).not.toContainText(first.handle);
+    await expect(status).not.toContainText(second.handle);
+    for (const recipient of [first, second]) {
+      const token = await tokenFor(recipient);
+      const current = await apiAs<{ id: string; viewerInvited: boolean }>(
+        token,
+        'GET',
+        `/api/v1/events/${id}`,
+      );
+      expect(current).toMatchObject({ id, viewerInvited: true });
+    }
+  });
+
   test('a committed invite whose response is lost cannot be sent again without reloading', async ({
     page,
     browser,
@@ -208,7 +250,7 @@ test.describe('event hosting', () => {
     await expect(choice).toBeChecked();
     await expect(choice).toBeDisabled();
     await expect(send).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Reload event', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Reload event', exact: true })).toBeEnabled();
     await expect(page.getByRole('status').filter({ hasText: /invited 1 person/i })).toHaveCount(0);
 
     const friendContext = await browser.newContext();

@@ -1,9 +1,8 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { isConfirmedInviteRejection, isExactInviteReceipt } from '@/lib/event-invite-settlement';
-import type { EventView, InviteReceipt, ProfileView, RsvpStatus } from '@/lib/types';
+import type { EventView, FriendView, ProfileView, RsvpStatus } from '@/lib/types';
 import { exactEventRsvpReceipt } from '@/lib/event-rsvp-receipt';
 import {
   currentEventManager,
@@ -44,20 +43,6 @@ function failure(error: unknown, fallback: string): ActionResult {
     return { ok: false, error: error.message, code: error.code };
   }
   return { ok: false, error: fallback };
-}
-
-/**
- * Refreshes the surfaces an event change can affect.
- *
- * All three lists, not just the one the user was looking at: `/events` carries discovery *and* the caller's own
- * events *and* their invitations, and an RSVP moves an event between the second and third. Revalidating only the
- * detail page would leave the list showing an answer the user has already changed.
- */
-function refresh(eventId?: string) {
-  revalidatePath('/events');
-  if (eventId) {
-    revalidatePath(`/e/${eventId}`);
-  }
 }
 
 // ------------------------------------------------------------------ rsvp
@@ -290,31 +275,83 @@ export async function updateEvent(
  * <h2>A shorter list is the normal outcome, not a failure</h2>
  * Each invitee is gated on *their* `privacy.events.who_can_invite`, which defaults to friends-of-friends. Anybody
  * whose setting refuses this host is skipped, the request still returns 200, and the receipt reports how many.
- * So this returns the receipt rather than a bare ok, and the caller reports the number.
+ * So the native receipt is validated on the server and only aggregate counts reach the browser.
  *
  * What the caller must **not** do is name which setting refused, or which person. That would turn an invite form
  * into a probe for other people's privacy settings — which is also why the rate limit is spent per invitee,
  * before the check, so probing is not free either.
  */
+export type EventInviteScope = {
+  eventId: string;
+  expectedHostId: string;
+  expectedViewerId: string;
+};
 export async function inviteToEvent(
-  eventId: string,
+  scope: EventInviteScope,
   inviteeIds: string[],
-): Promise<ActionResult & { receipt?: InviteReceipt; unconfirmed?: true }> {
-  if (inviteeIds.length === 0 || new Set(inviteeIds).size !== inviteeIds.length) {
-    return { ok: false, error: 'Choose at least one person to invite.' };
+): Promise<ActionResult & { receipt?: { sent: number; skipped: number }; unconfirmed?: true }> {
+  const unknown = { ok: false, unconfirmed: true } as const;
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if (
+    !scope ||
+    ![scope.eventId, scope.expectedHostId, scope.expectedViewerId].every(
+      (id) => typeof id === 'string' && uuid.test(id),
+    )
+  )
+    return unknown;
+  if (
+    !Array.isArray(inviteeIds) ||
+    inviteeIds.length === 0 ||
+    inviteeIds.length > 50 ||
+    new Set(inviteeIds).size !== inviteeIds.length ||
+    inviteeIds.some(
+      (id) => typeof id !== 'string' || !uuid.test(id) || id === scope.expectedViewerId,
+    )
+  ) {
+    return { ok: false, error: 'Choose valid people to invite.' };
+  }
+  const read = { expectedStatus: 200, rejectRedirect: true } as const;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', read);
+    if (me?.userId !== scope.expectedViewerId) return unknown;
+    const event = await api<EventView>(`/api/v1/events/${scope.eventId}`, read);
+    if (
+      event?.id !== scope.eventId ||
+      event.hostId !== scope.expectedHostId ||
+      event.state !== 'SCHEDULED' ||
+      event.canManage !== true
+    )
+      return unknown;
+    // The web picker only offers the actor's current authorized friends. Do not send a guessed
+    // or stale previously selectable ID through the broader native invite policy.
+    const friends = await api<FriendView[]>(
+      `/api/v1/graph/friends/${scope.expectedViewerId}?limit=200`,
+      read,
+    );
+    if (
+      !Array.isArray(friends) ||
+      !inviteeIds.every((id) => friends.some((friend) => friend?.userId === id))
+    )
+      return unknown;
+  } catch {
+    return unknown;
   }
   try {
-    const receipt = await api<unknown>(`/api/v1/events/${eventId}/invites`, {
+    const receipt = await api<unknown>(`/api/v1/events/${scope.eventId}/invites`, {
       method: 'POST',
       body: { inviteeIds },
+      ...read,
+      noRetry: true,
     });
-    if (!isExactInviteReceipt(receipt, inviteeIds)) return { ok: false, unconfirmed: true };
-    refresh(eventId);
-    return { ok: true, receipt };
+    if (!isExactInviteReceipt(receipt, inviteeIds)) return unknown;
+    // Exact native subset is validated here; the Web Flight receipt needs only aggregate counts.
+    return { ok: true, receipt: { sent: receipt.invited.length, skipped: receipt.skipped } };
   } catch (error) {
-    return error instanceof ApiError && isConfirmedInviteRejection(error.status, error.code)
+    return error instanceof ApiError &&
+      [400, 422].includes(error.status) &&
+      isConfirmedInviteRejection(error.status, error.code)
       ? failure(error, 'We could not send those invitations.')
-      : { ok: false, unconfirmed: true };
+      : unknown;
   }
 }
 

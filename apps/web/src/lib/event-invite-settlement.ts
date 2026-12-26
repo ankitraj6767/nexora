@@ -15,15 +15,34 @@ export async function settleEventInvite(
     const result = await send([...inviteeIds]);
     if (result.unconfirmed === true) return { kind: 'unconfirmed' };
     if (result.ok === false) return { kind: 'rejected', error: result.error };
-    if (result.ok !== true || !isExactInviteReceipt(result.receipt, inviteeIds)) {
+    if (result.ok !== true || !isExactInviteCounts(result.receipt, inviteeIds.length)) {
       return { kind: 'unconfirmed' };
     }
-    const { invited, skipped } = result.receipt;
-    return { kind: 'confirmed', sent: invited.length, skipped };
+    const { sent, skipped } = result.receipt;
+    return { kind: 'confirmed', sent, skipped };
   } catch {
     // Native creation can be committed even if Flight never returns a readable receipt.
     return { kind: 'unconfirmed' };
   }
+}
+
+/** Private per-recipient native receipt is validated server-side. Client accepts only the exact
+ * aggregate, with a complete conserved count and no extra per-recipient identifiers. */
+export function isExactInviteCounts(
+  receipt: unknown,
+  selected: number,
+): receipt is { sent: number; skipped: number } {
+  if (!receipt || typeof receipt !== 'object' || Object.keys(receipt).length !== 2) return false;
+  const { sent, skipped } = receipt as { sent?: unknown; skipped?: unknown };
+  return (
+    typeof sent === 'number' &&
+    Number.isSafeInteger(sent) &&
+    sent >= 0 &&
+    typeof skipped === 'number' &&
+    Number.isSafeInteger(skipped) &&
+    skipped >= 0 &&
+    sent + skipped === selected
+  );
 }
 
 export function isExactInviteReceipt(

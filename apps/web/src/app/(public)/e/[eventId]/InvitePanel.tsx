@@ -1,9 +1,9 @@
 'use client';
 
-import { useMemo, useRef, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { brand } from '@nexora/design-tokens';
 import { useT } from '@/i18n/client';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { inviteToEvent } from '@/app/(app)/events/event-actions';
 import { settleEventInvite } from '@/lib/event-invite-settlement';
 
@@ -26,12 +26,15 @@ const MAX_PER_SEND = 50;
  */
 export function InvitePanel({
   eventId,
+  expectedHostId,
+  viewerId,
   candidates,
 }: {
   eventId: string;
+  expectedHostId: string;
+  viewerId: string;
   candidates: InviteCandidate[];
 }) {
-  const router = useRouter();
   const t = useT();
   const [query, setQuery] = useState('');
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -39,7 +42,29 @@ export function InvitePanel({
   const sendLocked = useRef(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [receipt, setReceipt] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [pending, setPending] = useState(false);
+  const mounted = useRef(false),
+    retired = useRef(false);
+  const initialScope = useRef(JSON.stringify([eventId, expectedHostId, viewerId]));
+  const revision = useRef(0);
+  const renderRevision = revision.current;
+  const activeViewer = useReactionViewer();
+  if (
+    activeViewer !== viewerId ||
+    initialScope.current !== JSON.stringify([eventId, expectedHostId, viewerId])
+  )
+    retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const candidateIds = new Set(candidates.map((candidate) => candidate.userId));
+  const candidateKey = JSON.stringify([...candidateIds].sort());
+  const latestCandidateKey = useRef(candidateKey);
+  latestCandidateKey.current = candidateKey;
+  const selectionChanged = [...chosen].some((id) => !candidateIds.has(id));
 
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -52,7 +77,8 @@ export function InvitePanel({
         );
   }, [candidates, query]);
 
-  if (candidates.length === 0) {
+  if (retired.current) return null;
+  if (candidates.length === 0 && chosen.size === 0 && !unconfirmed && !pending && !receipt) {
     return (
       <p className="text-sm text-text-muted">
         {t('events.invite.noFriends', { brand: brand.name })}
@@ -61,7 +87,14 @@ export function InvitePanel({
   }
 
   const toggle = (userId: string) => {
-    if (sendLocked.current) return;
+    if (
+      sendLocked.current ||
+      retired.current ||
+      !candidateIds.has(userId) ||
+      latestCandidateKey.current !== candidateKey
+    )
+      return;
+    revision.current++;
     setChosen((current) => {
       const next = new Set(current);
       if (next.has(userId)) {
@@ -74,32 +107,48 @@ export function InvitePanel({
   };
 
   const send = () => {
-    if (sendLocked.current || chosen.size === 0) return;
+    if (
+      sendLocked.current ||
+      retired.current ||
+      chosen.size === 0 ||
+      selectionChanged ||
+      revision.current !== renderRevision ||
+      latestCandidateKey.current !== candidateKey
+    )
+      return;
+    const selected = [...chosen];
     sendLocked.current = true;
+    setPending(true);
     setError(null);
     setReceipt(null);
-    startTransition(async () => {
-      const result = await settleEventInvite((ids) => inviteToEvent(eventId, ids), [...chosen]);
-      if (result.kind === 'unconfirmed') {
-        setUnconfirmed(true);
-        return;
+    void (async () => {
+      try {
+        const result = await settleEventInvite(
+          (ids) => inviteToEvent({ eventId, expectedHostId, expectedViewerId: viewerId }, ids),
+          selected,
+        );
+        if (!mounted.current || retired.current) return;
+        if (result.kind === 'unconfirmed') {
+          setUnconfirmed(true);
+          return;
+        }
+        sendLocked.current = false;
+        if (result.kind === 'rejected') {
+          setError(result.error ?? t('events.invite.sendError'));
+          return;
+        }
+        const { sent, skipped } = result;
+        setReceipt(
+          `${sent === 0 ? t('events.invite.noneSent') : t('events.invite.sent', { count: sent })}${skipped > 0 ? t('events.invite.skippedSuffix', { count: skipped }) : t('events.invite.fullStop')}`,
+        );
+        revision.current++;
+        setChosen(new Set());
+      } catch {
+        if (mounted.current && !retired.current) setUnconfirmed(true);
+      } finally {
+        if (mounted.current && !retired.current) setPending(false);
       }
-      sendLocked.current = false;
-      if (result.kind === 'rejected') {
-        setError(result.error ?? t('events.invite.sendError'));
-        return;
-      }
-      const { sent, skipped } = result;
-      setReceipt(
-        `${sent === 0 ? t('events.invite.noneSent') : t('events.invite.sent', { count: sent })}${
-          skipped > 0
-            ? t('events.invite.skippedSuffix', { count: skipped })
-            : t('events.invite.fullStop')
-        }`,
-      );
-      setChosen(new Set());
-      router.refresh();
-    });
+    })();
   };
 
   return (
@@ -115,6 +164,7 @@ export function InvitePanel({
           onChange={(event) => setQuery(event.target.value)}
           className="nx-input"
           autoComplete="off"
+          disabled={pending || unconfirmed}
         />
       </div>
       <ul
@@ -156,6 +206,22 @@ export function InvitePanel({
               {t('events.invite.reload')}
             </button>
           </div>
+        ) : selectionChanged ? (
+          <div role="alert" className="space-y-8">
+            <p>{t('events.invite.selectionChanged')}</p>
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={pending}
+              onClick={() => {
+                if (sendLocked.current || retired.current) return;
+                revision.current++;
+                setChosen(new Set());
+              }}
+            >
+              {t('events.invite.clearSelection')}
+            </button>
+          </div>
         ) : error ? (
           <p role="alert" className="text-danger">
             {error}
@@ -169,7 +235,7 @@ export function InvitePanel({
       <button
         type="button"
         className="nx-btn-primary"
-        disabled={pending || unconfirmed || chosen.size === 0}
+        disabled={pending || unconfirmed || selectionChanged || chosen.size === 0}
         onClick={send}
       >
         <span aria-live="polite">

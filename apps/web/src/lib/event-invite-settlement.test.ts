@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   isConfirmedInviteRejection,
   isExactInviteReceipt,
+  isExactInviteCounts,
   settleEventInvite,
 } from './event-invite-settlement';
 
@@ -12,7 +13,8 @@ const both = [first, second];
 
 describe('event invite receipt settlement', () => {
   it('confirms exactly the returned recipients plus explicitly skipped items', async () => {
-    const receipt = { invited: [second], skipped: 1 };
+    expect(isExactInviteReceipt({ invited: [second], skipped: 1 }, both)).toBe(true);
+    const receipt = { sent: 1, skipped: 1 };
     const send = vi.fn().mockResolvedValue({ ok: true, receipt });
     expect(await settleEventInvite(send, both)).toEqual({ kind: 'confirmed', sent: 1, skipped: 1 });
     expect(send).toHaveBeenCalledExactlyOnceWith(both);
@@ -20,7 +22,8 @@ describe('event invite receipt settlement', () => {
   });
 
   it('accepts all skipped without claiming an invite was sent', async () => {
-    const receipt = { invited: [], skipped: 2 };
+    expect(isExactInviteReceipt({ invited: [], skipped: 2 }, both)).toBe(true);
+    const receipt = { sent: 0, skipped: 2 };
     const send = vi.fn().mockResolvedValue({ ok: true, receipt });
     expect(await settleEventInvite(send, both)).toEqual({ kind: 'confirmed', sent: 0, skipped: 2 });
   });
@@ -44,6 +47,26 @@ describe('event invite receipt settlement', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { sent: 1, skipped: 0 },
+    { sent: 2, skipped: 1 },
+    { sent: -1, skipped: 3 },
+    { sent: 1.5, skipped: 0.5 },
+    { sent: 1, skipped: '1' },
+    { sent: 1, skipped: 1, invited: [first] },
+    { invited: [first], skipped: 1 },
+    null,
+    undefined,
+  ])(
+    'client counts conserve exact requested size and never accepts raw native IDs: %j',
+    async (receipt) => {
+      expect(isExactInviteCounts(receipt, both.length)).toBe(false);
+      const send = vi.fn().mockResolvedValue({ ok: true, receipt });
+      expect(await settleEventInvite(send, both)).toEqual({ kind: 'unconfirmed' });
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('does not attempt a write for an empty or duplicate selection', async () => {
     const send = vi.fn();
     for (const ids of [[], [first, first]]) {
@@ -53,7 +76,7 @@ describe('event invite receipt settlement', () => {
   });
 
   it('keeps transport loss and explicit uncertainty unconfirmed', async () => {
-    const unknown = { ok: true, unconfirmed: true, receipt: { invited: both, skipped: 0 } };
+    const unknown = { ok: true, unconfirmed: true, receipt: { sent: 2, skipped: 0 } };
     const send = vi.fn();
     send.mockRejectedValueOnce(new Error('transport lost')).mockResolvedValueOnce(unknown);
     expect(await settleEventInvite(send, both)).toEqual({ kind: 'unconfirmed' });

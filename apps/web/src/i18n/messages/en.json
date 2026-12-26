@@ -3037,7 +3037,9 @@
       "listLabel": "Friends you can invite",
       "noMatch": "No friends match “{query}”.",
       "choose": "Choose people to invite",
-      "inviteCount": "Invite {count}"
+      "inviteCount": "Invite {count}",
+      "selectionChanged": "Some selected people are no longer available in this list. Clear the selection and choose again.",
+      "clearSelection": "Clear selection"
     },
     "rsvp": {
       "going": "Going",
