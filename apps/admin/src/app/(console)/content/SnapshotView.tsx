@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { humanise, severityPill, shortId, timestamp } from '@/lib/format';
 import type { ContentSnapshot, MediaView } from '@/lib/types';
+import { currentGifOriginal } from './gif-original';
 
 /** The body-like fields, shown first and with their line breaks kept. */
 const PROSE_FIELDS = new Set(['body', 'textBody', 'altText']);
@@ -83,6 +84,42 @@ function imageUrl(item: MediaView): string | undefined {
   return undefined;
 }
 
+/** The animated original is not fetched while blurred. Reveal is still the existing audited snapshot choice. */
+export function GifMedia({
+  item,
+  revealed,
+  description,
+}: {
+  item: MediaView;
+  revealed: boolean;
+  description: string;
+}) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (!revealed)
+    return <p className="text-text-muted">GIF animation hidden until you choose to show media.</p>;
+  const url = currentGifOriginal(item);
+  if (!url || failed === url)
+    return (
+      <p role="alert" className="text-text-muted">
+        The current GIF animation is unavailable. Read the content again for a fresh preview; a
+        still image is not an animation review.
+      </p>
+    );
+  return (
+    <div className="overflow-hidden rounded-sm bg-surface-sunken">
+      {/* eslint-disable-next-line @next/next/no-img-element, jsx-a11y/no-noninteractive-element-interactions -- native signed GIF; passive error event is not an interaction */}
+      <img
+        src={url}
+        alt={description}
+        className="max-h-80 w-full object-contain"
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(url)}
+      />
+      <p className="text-text-muted">Animated GIF original. Blur media again to stop showing it.</p>
+    </div>
+  );
+}
+
 /**
  * The target's media, blurred until the reviewer chooses to look.
  *
@@ -113,14 +150,19 @@ export function MediaGallery({ media }: { media: MediaView[] }) {
       </div>
       <ul className="grid gap-12 sm:grid-cols-2">
         {media.map((item, index) => {
-          const url = imageUrl(item);
-          const stream = item.renditions?.find((rendition) => rendition.variant === 'HLS');
+          const url = item.kind === 'GIF' ? undefined : imageUrl(item);
+          const stream =
+            item.kind === 'VIDEO'
+              ? item.renditions?.find((rendition) => rendition.variant === 'HLS')
+              : undefined;
           const description = item.altText?.length
             ? item.altText
             : `${humanise(item.kind)} ${index + 1}; the author gave no description`;
           return (
             <li key={item.id} className="space-y-4 rounded-md border border-border p-8 text-xs">
-              {item.status !== 'READY' || !url ? (
+              {item.kind === 'GIF' ? (
+                <GifMedia item={item} revealed={revealed} description={description} />
+              ) : item.status !== 'READY' || !url ? (
                 <p className="text-text-muted">
                   {humanise(item.kind)} {shortId(item.id)} is {humanise(item.status).toLowerCase()}
                   {item.failureCode ? ` (${item.failureCode})` : ''}; there is nothing to display.
