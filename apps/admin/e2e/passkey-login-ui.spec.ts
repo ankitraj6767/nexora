@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { API_URL, clearRateLimits, createAccount, grantRole } from './helpers/staff';
+import { API_URL, clearRateLimits, createAccount, grantRole, sql } from './helpers/staff';
 
 interface RegistrationOptions {
   challenge: string;
@@ -65,7 +65,7 @@ async function registerCredential(page: Page, options: RegistrationOptions): Pro
   }, options);
 }
 
-test('a hardware-required synthetic staff account signs in through the actual console passkey UI', async ({
+test('a hardware-required synthetic staff account signs in and refreshes authorization with actual console passkeys', async ({
   page,
   context,
   baseURL,
@@ -101,6 +101,7 @@ test('a hardware-required synthetic staff account signs in through the actual co
   ) =>
     fetch(`${API_URL}${path}`, {
       method,
+      redirect: 'error',
       headers: { ...headers, Authorization: `Bearer ${token}` },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
@@ -186,12 +187,15 @@ test('a hardware-required synthetic staff account signs in through the actual co
   if (!payload) throw Error('Staff session receipt missing claim payload');
   const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
     amr?: string[];
+    sid?: string;
+    sub?: string;
   };
   expect(claims.amr).toEqual(expect.arrayContaining(['pwd', 'webauthn']));
   // No fabricated claims/cookies: independently read only this synthetic account with the actual issued session.
   const browserDevice = cookies.find((cookie) => cookie.name === 'nx_did')?.value;
   if (!browserDevice) throw Error('Browser device binding missing');
   const authorized = await fetch(`${API_URL}/api/v1/admin/users/${account.userId}`, {
+    redirect: 'error',
     headers: {
       ...headers,
       'X-Nexora-Device-Id': browserDevice,
@@ -199,6 +203,84 @@ test('a hardware-required synthetic staff account signs in through the actual co
     },
   });
   expect(authorized.status).toBe(200);
+
+  // Age only this exact disposable session's freshness, not its credentials or permissions.
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const sid = claims.sid;
+  expect(claims.sub).toBe(account.userId);
+  if (!sid || !uuid.test(sid) || !uuid.test(account.userId) || claims.sub !== account.userId)
+    throw Error('Synthetic session scope missing');
+  sql(
+    `UPDATE auth_session SET last_step_up_at = now() - interval '16 minutes' WHERE id = '${sid}' AND user_id = '${account.userId}' AND revoked_at IS NULL`,
+  );
+  expect(
+    sql(
+      `SELECT last_step_up_at < now() - interval '15 minutes' FROM auth_session WHERE id = '${sid}' AND user_id = '${account.userId}' AND revoked_at IS NULL`,
+    ),
+  ).toBe('t');
+
+  const subject = (await createAccount('staffpkuisub')).account;
+  if (!uuid.test(subject.userId) || subject.userId === account.userId)
+    throw Error('Synthetic probe account missing');
+  const state = async () => {
+    const response = await fetch(`${API_URL}/api/v1/admin/users/${subject.userId}`, {
+      redirect: 'error',
+      headers: {
+        ...headers,
+        'X-Nexora-Device-Id': browserDevice,
+        Authorization: `Bearer ${access.value}`,
+      },
+    });
+    expect(response.status).toBe(200);
+    const detail = (await response.json()) as { account: { userId: string; state: string } };
+    expect(detail.account.userId).toBe(subject.userId);
+    return detail.account.state;
+  };
+  expect(await state()).toBe('ACTIVE');
+  await page.goto(`/users/${subject.userId}`);
+  await page.getByRole('radio', { name: /^Suspend\b/ }).check();
+  await page
+    .locator('#state-reason')
+    .fill('Disposable passkey step-up witness for this probe account.');
+  await page.getByRole('button', { name: 'Apply Suspended', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .filter({ visible: true })
+    .getByRole('button', { name: `Suspend @${subject.handle}`, exact: true })
+    .click();
+  const prompt = page.getByRole('group', { name: /Confirm it.s you/ });
+  await expect(
+    prompt.getByRole('button', { name: 'Use passkey and apply', exact: true }),
+  ).toBeVisible();
+  await expect(prompt.getByLabel('Authenticator or recovery code')).toHaveCount(0);
+  expect(await state()).toBe('ACTIVE'); // the first refusal did not perform the write
+  await prompt.getByRole('button', { name: 'Use passkey and apply', exact: true }).click();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Account moved to SUSPENDED.' }),
+  ).toBeVisible();
+  expect(await state()).toBe('SUSPENDED');
+  expect(
+    sql(
+      `SELECT last_step_up_at > now() - interval '1 minute' FROM auth_session WHERE id = '${sid}' AND user_id = '${account.userId}' AND revoked_at IS NULL`,
+    ),
+  ).toBe('t');
+
+  // Restore the probe account while the freshly confirmed passkey session is still valid.
+  await page.getByRole('radio', { name: /^Reinstate\b/ }).check();
+  await page
+    .locator('#state-reason')
+    .fill('Restore the disposable probe after the passkey step-up witness.');
+  await page.getByRole('button', { name: 'Apply Active', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .filter({ visible: true })
+    .getByRole('button', { name: `Reinstate @${subject.handle}`, exact: true })
+    .click();
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Account moved to ACTIVE.' }),
+  ).toBeVisible();
+  expect(await state()).toBe('ACTIVE');
+  await expect(prompt).toHaveCount(0);
   await page.getByRole('button', { name: /sign out/i }).click();
   await expect(page).toHaveURL(/\/login$/);
   expect((await call('/api/v1/users/me', access.value)).status).toBe(401);

@@ -2,18 +2,30 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import type { ActionResult } from '@/lib/action-result';
-import { stepUpWithCode } from './step-up-actions';
+import {
+  stepUpWithCode,
+  verifyStaffStepUpScope,
+  readStaffStepUpMethods,
+  beginStaffPasskeyStepUp,
+  finishStaffPasskeyStepUp,
+} from './step-up-actions';
+import { useStaffStepUpScope } from './StaffStepUpScopeProvider';
+import type { StaffStepUpScope } from '@/lib/staff-step-up-scope';
+import {
+  staffPasskeySupported,
+  getStaffAssertion,
+  describeStaffPasskeyError,
+} from '@/lib/staff-webauthn';
 
 /**
  * Runs a step-up-protected action, and asks for a factor only when the server says one is needed.
  *
  * `guard(action)` calls the action. If it comes back `needsStepUp`, the returned `prompt` renders an
- * inline "confirm it's you"; once the code is accepted the *same* action is retried automatically, so the
+ * inline "confirm it's you"; once an exact factor is accepted the *same* action is retried, so the
  * reviewer does not re-open a confirmation dialogue and re-type a justification for an action they have
  * already confirmed once.
  *
- * Mirrors `apps/web`'s hook of the same name, minus the passkey branch — see `step-up-actions.ts` for why
- * a console session never needs one here.
+ * A stale staff view cannot confirm a factor or retry an action on a changed session.
  *
  * <h2>Which actions it wraps</h2>
  * Only those the server declares `stepUpMinutes` on: an account state change and a role grant. Revoking a
@@ -21,6 +33,9 @@ import { stepUpWithCode } from './step-up-actions';
  * safe direction — and wrapping them anyway would add a prompt the server never asks for.
  */
 export function useStepUp() {
+  const scope = useStaffStepUpScope();
+  const [methods, setMethods] = useState({ code: false, passkey: false });
+  const pendingScope = useRef<StaffStepUpScope | null>(null);
   const [needed, setNeeded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState('');
@@ -38,59 +53,132 @@ export function useStepUp() {
     }
   }, [needed]);
 
-  const guard = useCallback(async (action: () => Promise<ActionResult>): Promise<ActionResult> => {
-    if (active.current)
-      return { error: 'Another confirmed action is already waiting for this check.' };
-    active.current = true;
-    let result: ActionResult;
-    try {
-      result = await action();
-    } catch {
-      active.current = false;
-      return {
-        actionUnconfirmed: true,
-        error: 'The action could not be confirmed. Review its current state before trying again.',
-      };
-    }
-    if (!result.needsStepUp || result.code !== 'STEP_UP_REQUIRED') {
-      active.current = false;
-      return result;
-    }
-    retry.current = action;
-    setError(null);
-    setCode('');
-    setNeeded(true);
-    /*
-     * The action is usually running inside a `ConfirmButton`, whose modal `<dialog>` stays open until the
-     * action settles — and a modal dialogue makes everything outside it inert, including this prompt. So
-     * the open dialogue is closed here (its trigger stays disabled and pending until the retry settles),
-     * or the code field could not be focused or typed into. `close()` does not fire `cancel`, so the
-     * dialogue's in-flight guard is not involved.
-     */
-    document.querySelector<HTMLDialogElement>('dialog[open]')?.close();
-    return new Promise<ActionResult>((resolve) => {
-      settle.current = resolve;
-    });
-  }, []);
+  const guard = useCallback(
+    async (action: () => Promise<ActionResult>): Promise<ActionResult> => {
+      if (active.current)
+        return { error: 'Another confirmed action is already waiting for this check.' };
+      active.current = true;
+      let result: ActionResult;
+      try {
+        const verified = await verifyStaffStepUpScope(scope);
+        if (!verified.success) {
+          active.current = false;
+          return verified;
+        }
+        result = await action();
+      } catch {
+        active.current = false;
+        return {
+          actionUnconfirmed: true,
+          error: 'The action could not be confirmed. Review its current state before trying again.',
+        };
+      }
+      if (!result.needsStepUp || result.code !== 'STEP_UP_REQUIRED') {
+        active.current = false;
+        return result;
+      }
+      let available: Awaited<ReturnType<typeof readStaffStepUpMethods>>;
+      try {
+        available = await readStaffStepUpMethods(scope);
+      } catch {
+        active.current = false;
+        return { error: 'The available factors could not be confirmed. No action was retried.' };
+      }
+      if (
+        !available.success ||
+        !available.methods ||
+        (!available.methods.code && !available.methods.passkey)
+      ) {
+        active.current = false;
+        return {
+          error: available.error ?? 'No enrolled factor is available for this staff session.',
+        };
+      }
+      retry.current = action;
+      pendingScope.current = scope;
+      setMethods(available.methods);
+      setError(null);
+      setCode('');
+      setNeeded(true);
+      /*
+       * The action is usually running inside a `ConfirmButton`, whose modal `<dialog>` stays open until the
+       * action settles — and a modal dialogue makes everything outside it inert, including this prompt. So
+       * the open dialogue is closed here (its trigger stays disabled and pending until the retry settles),
+       * or the code field could not be focused or typed into. `close()` does not fire `cancel`, so the
+       * dialogue's in-flight guard is not involved.
+       */
+      document.querySelector<HTMLDialogElement>('dialog[open]')?.close();
+      return new Promise<ActionResult>((resolve) => {
+        settle.current = resolve;
+      });
+    },
+    [scope],
+  );
 
   const finish = (result: ActionResult) => {
     const resolve = settle.current;
     settle.current = null;
     retry.current = null;
+    pendingScope.current = null;
     active.current = false;
     setNeeded(false);
     resolve?.(result);
   };
 
-  const submit = () => {
-    if (submitting.current || !retry.current || code.trim().length < 6) return;
+  const submit = (factor: 'code' | 'passkey') => {
+    if (
+      submitting.current ||
+      !retry.current ||
+      !pendingScope.current ||
+      (factor === 'code' && (!methods.code || code.trim().length < 6)) ||
+      (factor === 'passkey' && !methods.passkey)
+    )
+      return;
+    const factorScope = pendingScope.current;
     submitting.current = true;
     setError(null);
     startTransition(async () => {
       try {
         let result: ActionResult;
         try {
-          result = await stepUpWithCode(code);
+          if (factor === 'code') {
+            result = await stepUpWithCode(code, factorScope);
+          } else {
+            if (!staffPasskeySupported()) {
+              setError(
+                'Passkeys are unavailable on this browser or console address. Use a supported secure browser.',
+              );
+              return;
+            }
+            const started = await beginStaffPasskeyStepUp(factorScope);
+            if (started.actionUnconfirmed) {
+              finish(started);
+              return;
+            }
+            if (started.error) {
+              setError(started.error);
+              return;
+            }
+            if (!started.options || !started.success) {
+              finish({
+                actionUnconfirmed: true,
+                error: 'The passkey options could not be confirmed. No action was retried.',
+              });
+              return;
+            }
+            let response: string;
+            try {
+              response = await getStaffAssertion(started.options);
+            } catch (error) {
+              setError(describeStaffPasskeyError(error));
+              return;
+            }
+            result = await finishStaffPasskeyStepUp(
+              factorScope,
+              started.options.challenge,
+              response,
+            );
+          }
         } catch {
           finish({
             actionUnconfirmed: true,
@@ -113,10 +201,22 @@ export function useStepUp() {
           });
           return;
         }
+        // Recheck the same session before dispatching the already-confirmed action, even after valid UV.
+        let verified: ActionResult;
+        try {
+          verified = await verifyStaffStepUpScope(factorScope);
+        } catch {
+          verified = {
+            actionUnconfirmed: true,
+            error: 'The staff session could not be confirmed. No action was retried.',
+          };
+        }
+        if (!verified.success) {
+          finish(verified);
+          return;
+        }
         const action = retry.current;
-        // Consume the pending retry before invoking it. Enter/button duplicates or a rejected transport
-        // must not dispatch another potentially committed privileged action.
-        retry.current = null;
+        retry.current = null; // Consume before invoking; duplicate clicks must never dispatch a second write.
         if (!action) {
           finish({ error: 'The confirmed action is no longer pending.' });
           return;
@@ -151,38 +251,52 @@ export function useStepUp() {
       </p>
       <p className="text-xs text-text-muted">
         This change needs a fresh check of your second factor. It stays valid for 15 minutes, and
-        the change you confirmed is applied as soon as the code is accepted.
+        the change you confirmed is applied after the factor is accepted.
       </p>
-      <div className="flex flex-wrap items-end gap-8">
-        <div className="min-w-0 flex-1">
-          <label htmlFor="step-up-code" className="nx-label">
-            Authenticator or recovery code
-          </label>
-          <input
-            id="step-up-code"
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault();
-                submit();
-              }
-            }}
-            autoComplete="one-time-code"
-            inputMode="text"
-            ref={field}
-            maxLength={24}
-            className="nx-input"
-          />
-        </div>
+      {methods.passkey ? (
         <button
           type="button"
-          onClick={submit}
-          disabled={pending || code.trim().length < 6}
+          onClick={() => submit('passkey')}
+          disabled={pending}
           className="nx-btn-primary"
         >
-          {pending ? 'Checking…' : 'Confirm and apply'}
+          {pending ? 'Checking…' : 'Use passkey and apply'}
         </button>
+      ) : null}
+      <div className="flex flex-wrap items-end gap-8">
+        {methods.code ? (
+          <>
+            <div className="min-w-0 flex-1">
+              <label htmlFor="step-up-code" className="nx-label">
+                Authenticator or recovery code
+              </label>
+              <input
+                id="step-up-code"
+                value={code}
+                onChange={(event) => setCode(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    submit('code');
+                  }
+                }}
+                autoComplete="one-time-code"
+                inputMode="text"
+                ref={field}
+                maxLength={24}
+                className="nx-input"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => submit('code')}
+              disabled={pending || code.trim().length < 6}
+              className="nx-btn-primary"
+            >
+              {pending ? 'Checking…' : 'Confirm and apply'}
+            </button>
+          </>
+        ) : null}
         <button type="button" onClick={cancel} disabled={pending} className="nx-btn-ghost">
           Cancel
         </button>

@@ -1,7 +1,9 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
-import { hasSession } from '@/lib/session';
+import { hasSession, getAccessToken } from '@/lib/session';
+import { staffStepUpScope } from '@/lib/staff-step-up-scope';
+import { StaffStepUpScopeProvider } from './StaffStepUpScopeProvider';
 import {
   api,
   apiOrForbidden,
@@ -131,6 +133,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
     throw error;
   }
 
+  const scope = staffStepUpScope(await getAccessToken(), me.userId);
   return (
     <div className="min-h-screen bg-background">
       <header className="sticky top-0 z-header h-header border-b border-border bg-surface/95 backdrop-blur">
@@ -180,7 +183,7 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
         </aside>
 
         <main id="main" tabIndex={-1} className="min-w-0 flex-1 px-16 py-24">
-          {children}
+          <StaffStepUpScopeProvider scope={scope}>{children}</StaffStepUpScopeProvider>
         </main>
       </div>
 

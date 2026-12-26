@@ -18,7 +18,8 @@ import {
   sessionRefreshUnavailable,
   apiOrForbidden,
 } from '@/lib/api';
-import { hasSession } from '@/lib/session';
+import { hasSession, getAccessToken } from '@/lib/session';
+import { staffStepUpScope, type StaffStepUpScope } from '@/lib/staff-step-up-scope';
 
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -31,11 +32,13 @@ vi.mock('@/lib/api', async (importOriginal) => ({
 vi.mock('@/lib/session', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/session')>()),
   hasSession: vi.fn(),
+  getAccessToken: vi.fn(),
 }));
 vi.mock('./(auth)/actions', () => ({ signOut: vi.fn() }));
 
 // Next compiles JSX in production; Vitest preserves JSX in this workspace. Use the same
 // explicit transpilation harness used by the existing TSX component tests.
+let receivedScope: StaffStepUpScope | null | undefined;
 const dependencies: Record<string, unknown> = {
   'react/jsx-runtime': { Fragment, jsx, jsxs },
   react: React,
@@ -44,6 +47,19 @@ const dependencies: Record<string, unknown> = {
   '@nexora/design-tokens': { brand },
   '@/lib/api': apiModule,
   '@/lib/session': sessionModule,
+  '@/lib/staff-step-up-scope': { staffStepUpScope },
+  './StaffStepUpScopeProvider': {
+    StaffStepUpScopeProvider: ({
+      scope,
+      children,
+    }: {
+      scope: StaffStepUpScope | null;
+      children: React.ReactNode;
+    }) => {
+      receivedScope = scope;
+      return createElement(React.Fragment, null, children);
+    },
+  },
   '../(auth)/actions': { signOut },
 };
 function loadDefault<T>(path: string): T {
@@ -68,6 +84,7 @@ const ErrorBoundary = loadDefault<typeof import('./error').default>('./error.tsx
 
 beforeEach(() => {
   vi.resetAllMocks();
+  receivedScope = undefined;
   vi.mocked(hasSession).mockResolvedValue(true);
   vi.mocked(sessionRefreshUnavailable).mockResolvedValue(false);
   vi.mocked(redirectUnauthenticated).mockRejectedValue(new Error('EXPIRED_ROUTE'));
@@ -77,6 +94,19 @@ beforeEach(() => {
 });
 
 describe('protected workspace recovery', () => {
+  it('binds guarded controls to the verified current staff view without rendering a token', async () => {
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const sid = '00000000-0000-4000-8000-000000000002';
+    const token = `synthetic.${Buffer.from(JSON.stringify({ sub: userId, sid })).toString('base64url')}.fixture`;
+    vi.mocked(api).mockResolvedValueOnce({ userId, handle: 'synthetic' });
+    vi.mocked(getAccessToken).mockResolvedValueOnce(token);
+    const html = renderToStaticMarkup(await ProtectedLayout({ children: 'Protected fixture' }));
+    expect(html).toContain('Protected fixture');
+    expect(receivedScope).toEqual(staffStepUpScope(token, userId));
+    expect(JSON.stringify(receivedScope)).not.toContain(token);
+    expect(html).not.toContain(token);
+  });
+
   it('throws transient failure to the retry boundary instead of redirecting to login', async () => {
     const outage = new ApiError(503, undefined, 'Synthetic dependency outage');
     vi.mocked(api).mockRejectedValueOnce(outage);

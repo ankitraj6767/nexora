@@ -14,7 +14,14 @@ type Props = {
   onKeyDown?: (event: { key: string; preventDefault: () => void }) => void;
 };
 const factor = vi.fn(),
-  close = vi.fn();
+  close = vi.fn(),
+  verify = vi.fn(),
+  methods = vi.fn(),
+  begin = vi.fn(),
+  finish = vi.fn(),
+  assertion = vi.fn(),
+  supported = vi.fn();
+const scope = { userId: '00000000-0000-4000-8000-000000000001', binding: 'a'.repeat(64) };
 const source = ts.transpileModule(readFileSync(new URL('./StepUp.tsx', import.meta.url), 'utf8'), {
   fileName: 'StepUp.tsx',
   compilerOptions: {
@@ -39,7 +46,19 @@ function fixture() {
   const work: Promise<void>[] = [];
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
-    './step-up-actions': { stepUpWithCode: factor },
+    './step-up-actions': {
+      stepUpWithCode: factor,
+      verifyStaffStepUpScope: verify,
+      readStaffStepUpMethods: methods,
+      beginStaffPasskeyStepUp: begin,
+      finishStaffPasskeyStepUp: finish,
+    },
+    './StaffStepUpScopeProvider': { useStaffStepUpScope: () => scope },
+    '@/lib/staff-webauthn': {
+      staffPasskeySupported: supported,
+      getStaffAssertion: assertion,
+      describeStaffPasskeyError: () => 'Synthetic cancellation',
+    },
     react: {
       useCallback: (callback: unknown) => callback,
       useEffect: () => undefined,
@@ -85,7 +104,15 @@ function fixture() {
   return { render, settle: () => Promise.all(work) };
 }
 const needs = { needsStepUp: true, code: 'STEP_UP_REQUIRED' };
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  verify.mockResolvedValue({ success: 'Current session confirmed' });
+  methods.mockResolvedValue({
+    success: 'Available factors',
+    methods: { code: true, passkey: true },
+  });
+  supported.mockReturnValue(true);
+});
 async function open(f: ReturnType<typeof fixture>, action: () => Promise<ActionResult>) {
   const pending = f.render().guard(action);
   await vi.waitFor(() => expect(f.render().prompt).not.toBeNull());
@@ -170,4 +197,72 @@ it('concurrent guard cannot replace the already-confirmed pending action', async
   expect(other).not.toHaveBeenCalled();
   f.render().button('Cancel')?.onClick?.();
   await pending;
+});
+
+it('passkey-only current session uses native passkey factor and exact confirmed action once', async () => {
+  methods.mockResolvedValue({
+    success: 'Available factors',
+    methods: { code: false, passkey: true },
+  });
+  const f = fixture(),
+    action = vi
+      .fn()
+      .mockResolvedValueOnce(needs)
+      .mockResolvedValueOnce({ success: 'Synthetic receipt' });
+  const { pending } = await open(f, action);
+  expect(f.render().input).toBeUndefined();
+  const options = { challenge: 'Synthetic public challenge' };
+  begin.mockResolvedValue({ success: 'Options confirmed', options });
+  assertion.mockResolvedValue('Synthetic signed response');
+  finish.mockResolvedValue({ success: 'Confirmed.' });
+  const click = f.render().button('Use passkey and apply')?.onClick;
+  click?.();
+  click?.();
+  await f.settle();
+  expect(await pending).toEqual({ success: 'Synthetic receipt' });
+  expect(begin).toHaveBeenCalledExactlyOnceWith(scope);
+  expect(finish).toHaveBeenCalledExactlyOnceWith(
+    scope,
+    options.challenge,
+    'Synthetic signed response',
+  );
+  expect(factor).not.toHaveBeenCalled();
+  expect(action).toHaveBeenCalledTimes(2);
+});
+it('browser cancelled passkey does not submit proof or replay confirmed action', async () => {
+  const f = fixture(),
+    action = vi.fn().mockResolvedValueOnce(needs);
+  const { pending } = await open(f, action);
+  begin.mockResolvedValue({
+    success: 'Options confirmed',
+    options: { challenge: 'Synthetic challenge' },
+  });
+  assertion.mockRejectedValue(new Error('cancelled'));
+  f.render().button('Use passkey and apply')?.onClick?.();
+  await f.settle();
+  expect(finish).not.toHaveBeenCalled();
+  expect(action).toHaveBeenCalledOnce();
+  f.render().button('Cancel')?.onClick?.();
+  expect(await pending).toEqual({ error: 'Cancelled. Nothing was changed.' });
+});
+it('current session changed after a valid factor never retries the protected action', async () => {
+  const f = fixture(),
+    action = vi.fn().mockResolvedValueOnce(needs);
+  const { pending } = await open(f, action);
+  factor.mockResolvedValue({ success: 'Confirmed.' });
+  verify.mockResolvedValueOnce({ actionUnconfirmed: true, error: 'The staff session changed.' });
+  f.render().button('Confirm and apply')?.onClick?.();
+  await f.settle();
+  expect(await pending).toEqual({ actionUnconfirmed: true, error: 'The staff session changed.' });
+  expect(action).toHaveBeenCalledOnce();
+});
+it('stale staff view is refused before the initial privileged action is sent', async () => {
+  verify.mockResolvedValueOnce({ actionUnconfirmed: true, error: 'The staff session changed.' });
+  const f = fixture(),
+    action = vi.fn();
+  expect(await f.render().guard(action)).toEqual({
+    actionUnconfirmed: true,
+    error: 'The staff session changed.',
+  });
+  expect(action).not.toHaveBeenCalled();
 });
