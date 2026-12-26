@@ -221,7 +221,9 @@ test.describe('sections', () => {
 
     await page.goto('/profile');
     await expect(page.getByRole('heading', { name: 'Profile', level: 1 })).toBeVisible();
-    await expect(page.getByText('Creator or business')).toBeVisible();
+    const accountSummary = page.getByRole('region', { name: 'Account', exact: true });
+    await expect(accountSummary.getByText('Post scheduling', { exact: true })).toBeVisible();
+    await expect(accountSummary.getByText('Available', { exact: true })).toBeVisible();
     await page.getByLabel('Bio').fill('Making things in public.');
     await page.getByRole('button', { name: 'Save profile' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Profile saved.' })).toBeVisible();
@@ -230,6 +232,7 @@ test.describe('sections', () => {
     expect(savedProfile.json).toMatchObject({
       userId: creator.userId,
       isSelf: true,
+      canSchedulePosts: true,
       bio: 'Making things in public.',
       links,
     });
