@@ -4,8 +4,9 @@ import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { checkedGrant, checkedRevocation } from '@/lib/role-receipt';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
-import { GRANT_MAX_DAYS, JUSTIFICATION_MIN } from '@/lib/limits';
-import type { AccountState, ContactDetails, Role } from '@/lib/types';
+import { GRANT_MAX_DAYS, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
+import type { AccountState, AdminSession, ContactDetails, Role } from '@/lib/types';
+import { endedCount, liveSessions } from './session-receipt';
 
 /**
  * The account screen's writes.
@@ -98,54 +99,89 @@ export async function changeAccountState(
   };
 }
 
-/** Ends every session on the account. The account-takeover response; deliberately not step-up gated. */
-export async function endAllSessions(userId: string, reason: string): Promise<ActionResult> {
-  const invalid = badId(userId) ?? tooShort(reason);
-  if (invalid) {
-    return invalid;
-  }
-  let result: { sessionsEnded?: number } | undefined;
-  try {
-    result = await api<{ sessionsEnded?: number }>(
-      `/api/v1/admin/users/${encodeURIComponent(userId)}/sessions`,
-      { method: 'DELETE', justification: reason.trim() },
-    );
-  } catch (error) {
-    return describeFailure(error, 'security:session:revoke:any');
-  }
-  revalidatePath(`/users/${userId}`);
-  const ended = result?.sessionsEnded ?? 0;
+/** Exact owner-scoped session receipts. The emergency revocation paths retain their existing authorization. */
+export type SessionActionResult = ActionResult & {
+  sessionsEnded?: number;
+  sessions?: AdminSession[];
+  check?: true;
+};
+const SESSION_PERMISSION = 'security:session:revoke:any';
+function unconfirmedSession(): SessionActionResult {
   return {
-    // Zero is worth saying rather than hiding. "There were none" and "it did not work" look identical
-    // otherwise, and during a takeover report that difference matters.
-    success:
-      ended === 0
-        ? 'There were no live sessions to end.'
-        : `${ended} session(s) ended. The account has to sign in again.`,
+    check: true,
+    error:
+      'The session change could not be confirmed. Read the current sessions before another decision.',
   };
 }
-
-/**
- * Ends one session.
- *
- * No justification header: the route does not require one, and the `reason` it takes is a revocation
- * *code* recorded on the session row (`ADMIN_REVOKE`), not prose. The audit row is still written.
- */
-export async function endSession(userId: string, sessionId: string): Promise<ActionResult> {
-  const invalid = badId(userId, sessionId);
-  if (invalid) {
-    return invalid;
-  }
+function sessionFailure(error: unknown): SessionActionResult {
+  if (
+    error instanceof ApiError &&
+    ((error.status === 400 && error.code === 'VALIDATION_FAILED' && error.fieldErrors.length > 0) ||
+      (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+      (error.status === 403 && ['FORBIDDEN', 'MFA_REQUIRED'].includes(error.code)))
+  )
+    return describeFailure(error, SESSION_PERMISSION);
+  return unconfirmedSession();
+}
+export async function reloadSessions(userId: string): Promise<SessionActionResult> {
+  const invalid = badId(userId);
+  if (invalid) return invalid;
   try {
-    await api<unknown>(
-      `/api/v1/admin/users/${encodeURIComponent(userId)}/sessions/${encodeURIComponent(sessionId)}?reason=ADMIN_REVOKE`,
-      { method: 'DELETE' },
+    const sessions = liveSessions(
+      await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'GET',
+        cache: 'no-store',
+        expectedStatus: 200,
+      }),
+      userId,
     );
+    return sessions ? { sessions } : { error: 'The current sessions could not be confirmed.' };
   } catch (error) {
-    return describeFailure(error, 'security:session:revoke:any');
+    return describeFailure(error, 'admin:user:read');
   }
-  revalidatePath(`/users/${userId}`);
-  return { success: 'Session ended. That device has to sign in again.' };
+}
+export async function endAllSessions(userId: string, reason: string): Promise<SessionActionResult> {
+  if (typeof reason !== 'string') return { error: 'Write a valid justification.' };
+  const invalid = badId(userId) ?? tooShort(reason);
+  if (invalid) return invalid;
+  if (reason.trim().length > REASON_MAX)
+    return { error: `Write at most ${REASON_MAX} characters.` };
+  try {
+    const ended = endedCount(
+      await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}/sessions`, {
+        method: 'DELETE',
+        expectedStatus: 200,
+        justification: reason.trim(),
+      }),
+    );
+    if (ended === null) return unconfirmedSession();
+    return {
+      sessionsEnded: ended,
+      success:
+        ended === 0
+          ? 'There were no live sessions to end.'
+          : `${ended} session(s) ended. Those devices have to sign in again.`,
+    };
+  } catch (error) {
+    return sessionFailure(error);
+  }
+}
+/** No justification or step-up required by the existing single-session endpoint. */
+export async function endSession(userId: string, sessionId: string): Promise<SessionActionResult> {
+  const invalid = badId(userId, sessionId);
+  if (invalid) return invalid;
+  try {
+    const ended = endedCount(
+      await api<unknown>(
+        `/api/v1/admin/users/${encodeURIComponent(userId)}/sessions/${encodeURIComponent(sessionId)}?reason=ADMIN_REVOKE`,
+        { method: 'DELETE', expectedStatus: 200 },
+      ),
+    );
+    if (ended !== 1) return unconfirmedSession();
+    return { sessionsEnded: 1, success: 'Session ended. That device has to sign in again.' };
+  } catch (error) {
+    return sessionFailure(error);
+  }
 }
 
 /**

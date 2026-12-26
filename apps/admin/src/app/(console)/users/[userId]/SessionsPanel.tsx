@@ -1,13 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { shortId, timestamp } from '@/lib/format';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ActionResult } from '@/lib/action-result';
 import type { AdminSession } from '@/lib/types';
 import { Empty } from '../../Panel';
 import { ConfirmButton, Feedback } from '../../Confirm';
-import { endAllSessions, endSession } from './actions';
+import { endAllSessions, endSession, reloadSessions, type SessionActionResult } from './actions';
 
 /**
  * The account's live sessions, with revoke-one and revoke-all.
@@ -34,6 +34,97 @@ export function SessionsPanel({
 }) {
   const [result, setResult] = useState<ActionResult | null>(null);
   const [reason, setReason] = useState('');
+  const [reviewed, setReviewed] = useState<{
+    source: AdminSession[];
+    value: AdminSession[];
+  } | null>(null);
+  // A new server render (for example after a confirmed account-state change) carries a fresh list.
+  // Keep the explicit direct read only while the original server snapshot is still mounted.
+  const current = reviewed?.source === sessions ? reviewed.value : sessions;
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<ActionResult | null>(null);
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const expectedAbsent = useRef<string | null>(null);
+  const refresh = async (): Promise<boolean> => {
+    try {
+      const fresh = await reloadSessions(userId);
+      if (!fresh.sessions) {
+        setReview({ error: fresh.error ?? 'The current sessions could not be read.' });
+        return false;
+      }
+      setReviewed({ source: sessions, value: fresh.sessions });
+      if (
+        expectedAbsent.current &&
+        fresh.sessions.some((session) => session.sessionId === expectedAbsent.current)
+      ) {
+        setReview({
+          error:
+            'The current list still contains the already-ended session. Read the list again before acting.',
+        });
+        return false;
+      }
+      expectedAbsent.current = null;
+      setReview({
+        success:
+          'Current live sessions read. This read does not attribute an earlier uncertain action.',
+      });
+      locked.current = false;
+      setBlocked(false);
+      return true;
+    } catch {
+      setReview({ error: 'The current sessions could not be read. Try the read again.' });
+      return false;
+    }
+  };
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    try {
+      await refresh();
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+  const run = async (
+    action: () => Promise<SessionActionResult>,
+    clearReason = false,
+    endedSessionId?: string,
+  ) => {
+    if (inFlight.current || locked.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    setResult(null);
+    try {
+      const outcome = await action();
+      setResult(outcome);
+      if (outcome.check || outcome.success) {
+        locked.current = true;
+        setBlocked(true);
+      }
+      if (outcome.success && typeof outcome.sessionsEnded === 'number') {
+        if (clearReason) setReason('');
+        expectedAbsent.current = endedSessionId ?? null;
+        // The exact write receipt is independent of this read: newly signed-in sessions may already exist.
+        await refresh();
+      }
+    } catch {
+      locked.current = true;
+      setBlocked(true);
+      setResult({
+        error:
+          'The session change could not be confirmed. Read the current sessions before another decision.',
+      });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   return (
     <div>
@@ -42,7 +133,22 @@ export function SessionsPanel({
           <Feedback result={result} />
         </div>
       ) : null}
-      {sessions.length === 0 ? (
+      {review ? (
+        <div className="px-16 pt-12">
+          <Feedback result={review} />
+        </div>
+      ) : null}
+      {blocked ? (
+        <button
+          type="button"
+          className="nx-btn-secondary mx-16 mt-12"
+          disabled={busy}
+          onClick={() => void readCurrent()}
+        >
+          Read current sessions
+        </button>
+      ) : null}
+      {current.length === 0 ? (
         <Empty>No live sessions.</Empty>
       ) : (
         <table className="nx-table">
@@ -59,7 +165,7 @@ export function SessionsPanel({
             </tr>
           </thead>
           <tbody>
-            {sessions.map((session) => (
+            {current.map((session) => (
               <tr key={session.sessionId}>
                 <td title={session.sessionId} className="nx-num">
                   {shortId(session.sessionId)}
@@ -100,10 +206,10 @@ export function SessionsPanel({
                     title="End this session?"
                     confirmLabel="End session"
                     pendingLabel="Ending…"
-                    onConfirm={async () => {
-                      setResult(null);
-                      setResult(await endSession(userId, session.sessionId));
-                    }}
+                    disabled={blocked || busy}
+                    onConfirm={() =>
+                      run(() => endSession(userId, session.sessionId), false, session.sessionId)
+                    }
                   >
                     <p>
                       Session <code title={session.sessionId}>{shortId(session.sessionId)}</code> on{' '}
@@ -125,9 +231,9 @@ export function SessionsPanel({
         <div>
           <h3 className="text-sm font-semibold text-text">End every session</h3>
           <p className="mt-2 text-xs text-text-muted">
-            {sessions.length === 0
+            {current.length === 0
               ? 'No live sessions right now.'
-              : `${sessions.length} live session(s). Use this when the account may be compromised — it ends all of them, including the owner's.`}
+              : `${current.length} live session(s). Use this when the account may be compromised — it ends all of them, including the owner's.`}
           </p>
         </div>
         <div>
@@ -150,15 +256,8 @@ export function SessionsPanel({
           confirmLabel="End all sessions"
           pendingLabel="Ending…"
           tone="danger"
-          disabled={reason.trim().length < JUSTIFICATION_MIN}
-          onConfirm={async () => {
-            setResult(null);
-            const outcome = await endAllSessions(userId, reason);
-            setResult(outcome);
-            if (outcome.success) {
-              setReason('');
-            }
-          }}
+          disabled={blocked || busy || reason.trim().length < JUSTIFICATION_MIN}
+          onConfirm={() => run(() => endAllSessions(userId, reason), true)}
         >
           <p>
             Every device signed in as @{handle} is signed out, including the owner&rsquo;s. They can
