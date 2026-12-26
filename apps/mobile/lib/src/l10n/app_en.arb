@@ -1273,6 +1273,12 @@
   "searchDegraded": "Search is running in a reduced mode, so these results may be incomplete.",
   "searchNoResultsBody": "Try a different spelling, or search for something else.",
   "searchRecent": "Recent",
+  "searchRecentCleared": "Recent search history cleared.",
+  "searchRecentClearedLocalOnly": "Recent searches were cleared on this device. The server did not confirm clearing its history.",
+  "searchRecentClearedServerOnly": "The server cleared recent searches, but clearing the device copy could not be confirmed.",
+  "searchRecentClearUnconfirmed": "Clearing recent search history could not be confirmed.",
+  "searchRecentReviewServer": "Review server history",
+  "searchRecentReviewUnavailable": "Server history is unavailable. No additional clearing was attempted.",
   "searchPeoplePosting": "{count, plural, =1{{formatted} person posting} other{{formatted} people posting}}",
   "@searchPeoplePosting": {
     "placeholders": {

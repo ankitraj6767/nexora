@@ -9,6 +9,7 @@ import '../../models/event.dart';
 import '../../models/page_profile.dart';
 import '../../models/search.dart';
 import '../../services/services.dart';
+import '../../services/discovery_service.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -68,6 +69,9 @@ class _SearchScreenState extends State<SearchScreen> {
   late final TextEditingController _query = TextEditingController(text: widget.initialQuery ?? '');
 
   List<String> _recent = const [];
+  RecentSearchClearOutcome? _recentNotice;
+  bool _recentClearing = false, _recentReviewing = false;
+  late int _recentEpoch;
   List<TrendingTerm> _trending = const [];
 
   /// The query the results belong to; null before the first search.
@@ -104,9 +108,25 @@ class _SearchScreenState extends State<SearchScreen> {
   void _syncScope() {
     final session = _services.api.sessionGeneration;
     final owner = _services.session.profileCacheOwner;
-    if (!mounted || (_scopeSession == session && _scopeOwner == owner)) return;
+    final epoch = _services.api.credentialEpoch;
+    if (!mounted) return;
+    if (_scopeSession == session && _scopeOwner == owner) {
+      if (epoch == _recentEpoch) return;
+      _recentEpoch = epoch;
+      _discoverySequence++;
+      setState(() {
+        _recent = const [];
+        _recentNotice = _recentClearing ? RecentSearchClearOutcome.unconfirmed :
+            _services.discovery.recentClearReview;
+        _recentClearing = false;
+        _recentReviewing = false;
+      });
+      if (owner != null && _recentNotice == null) _loadSuggestions();
+      return;
+    }
     _scopeSession = session;
     _scopeOwner = owner;
+    _recentEpoch = epoch;
     _debounce?.cancel();
     _sequence++;
     _suggestSequence++;
@@ -114,6 +134,9 @@ class _SearchScreenState extends State<SearchScreen> {
     _query.clear();
     setState(() {
       _recent = const [];
+      _recentNotice = _services.discovery.recentClearReview;
+      _recentClearing = false;
+      _recentReviewing = false;
       _trending = const [];
       _suggestions = const [];
       _submitted = null;
@@ -138,6 +161,8 @@ class _SearchScreenState extends State<SearchScreen> {
     _services = NexoraScope.of(context);
     _scopeSession = _services.api.sessionGeneration;
     _scopeOwner = _services.session.profileCacheOwner;
+    _recentEpoch = _services.api.credentialEpoch;
+    _recentNotice = _services.discovery.recentClearReview;
     _services.session.addListener(_syncScope);
     _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _loadSuggestions();
@@ -164,17 +189,58 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _loadSuggestions() async {
-    if (!_ownsScope) return;
-    final sequence = ++_discoverySequence;
-    bool current() => mounted && _ownsScope && sequence == _discoverySequence;
-    final recent = await _services.discovery.recentSearches().catchError((_) => <String>[]);
+    if (!_ownsScope || _recentClearing || _recentReviewing) return;
+    final sequence = ++_discoverySequence, epoch = _recentEpoch;
+    bool current() => mounted && _ownsScope && sequence == _discoverySequence &&
+        epoch == _services.api.credentialEpoch;
+    final recent = _recentNotice != null ? <String>[] :
+        await _services.discovery.recentSearches().catchError((_) => <String>[]);
     if (!current()) return;
     final trending = await _services.discovery.trending(limit: 10).catchError((_) => <TrendingTerm>[]);
     if (!current()) return;
     setState(() {
       _recent = recent;
+      _recentNotice = _services.discovery.recentClearReview ?? _recentNotice;
       _trending = trending;
     });
+  }
+
+  Future<void> _clearRecent() async {
+    if (!_ownsScope || _recentClearing || _recentReviewing) return;
+    final sequence = ++_discoverySequence, epoch = _recentEpoch;
+    bool current() => mounted && _ownsScope && sequence == _discoverySequence &&
+        epoch == _services.api.credentialEpoch;
+    setState(() { _recentClearing = true; _recent = const []; });
+    final outcome = await _services.discovery.clearRecentSearches();
+    if (!mounted || !current()) return;
+    setState(() {
+      _recentClearing = false;
+      _recentNotice = outcome == RecentSearchClearOutcome.confirmed ? null :
+          outcome == RecentSearchClearOutcome.retired ? RecentSearchClearOutcome.unconfirmed : outcome;
+    });
+    if (outcome == RecentSearchClearOutcome.confirmed) {
+      showMessage(context,L10n.of(context).searchRecentCleared);
+    }
+  }
+
+  Future<void> _reviewRecent() async {
+    if (!_ownsScope || _recentClearing || _recentReviewing) return;
+    final sequence = ++_discoverySequence, epoch = _recentEpoch;
+    bool current() => mounted && _ownsScope && sequence == _discoverySequence &&
+        epoch == _services.api.credentialEpoch;
+    setState(() => _recentReviewing = true);
+    try {
+      final reviewed = await _services.discovery.recentSearches(requireServer:true);
+      if (!current()) return;
+      setState(() {
+        _recent = reviewed;
+        _recentNotice = _services.discovery.recentClearReview;
+      });
+    } catch (_) {
+      if (mounted && current()) showMessage(context,L10n.of(context).searchRecentReviewUnavailable,isError:true);
+    } finally {
+      if (current()) setState(() => _recentReviewing = false);
+    }
   }
 
   /// Whether the field holds something other than what the shown results are for — i.e. the person is typing.
@@ -710,7 +776,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Widget _discovery(BuildContext context, L10n l10n) {
     final colors = context.colors;
-    if (_recent.isEmpty && _trending.isEmpty) {
+    if (_recent.isEmpty && _trending.isEmpty && _recentNotice == null && !_recentClearing) {
       return EmptyStateView(
         title: l10n.emptySearchTitle(Brand.name),
         message: l10n.emptySearchBody,
@@ -720,6 +786,19 @@ class _SearchScreenState extends State<SearchScreen> {
 
     return ListView(
       children: [
+        if (_recentClearing) const Center(child:CircularProgressIndicator()),
+        if (_recentNotice != null)
+          NoticeBanner(
+            message: switch (_recentNotice!) {
+              RecentSearchClearOutcome.localOnly => l10n.searchRecentClearedLocalOnly,
+              RecentSearchClearOutcome.serverOnly => l10n.searchRecentClearedServerOnly,
+              _ => l10n.searchRecentClearUnconfirmed,
+            },
+            icon: Icons.info_outline,
+            tone: NoticeTone.warning,
+            actionLabel: _recentReviewing || _recentClearing ? null : l10n.searchRecentReviewServer,
+            onAction: _reviewRecent,
+          ),
         if (_recent.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x8, Space.x4),
@@ -737,14 +816,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   ),
                 ),
                 TextButton(
-                  onPressed: () async {
-                    if (!_ownsScope) return;
-                    final sequence = ++_discoverySequence;
-                    await _services.discovery.clearRecentSearches();
-                    if (mounted && _ownsScope && sequence == _discoverySequence) {
-                      setState(() => _recent = const []);
-                    }
-                  },
+                  onPressed: _recentClearing || _recentReviewing ? null : _clearRecent,
                   child: Text(l10n.eventCreateClear),
                 ),
               ],

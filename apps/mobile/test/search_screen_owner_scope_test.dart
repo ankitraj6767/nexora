@@ -13,7 +13,7 @@ void main() {
     final held = Completer<Object?>();
     h.backend
       ..on('GET','/api/v1/search/recent',(request) => [
-        {'query':request.headers['Authorization']=='Bearer access' ? 'first owner private query':'new owner query'}
+        {'query':request.headers['Authorization']=='Bearer access' ? 'first owner private query':'new owner query','searchedAt':'2026-12-12T09:00:00Z'}
       ])
       ..on('GET','/api/v1/search/trending',(request) => request.headers['Authorization']=='Bearer access'
           ? held.future : {'terms':<Object>[]});

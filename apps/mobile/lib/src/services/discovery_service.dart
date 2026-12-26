@@ -7,6 +7,9 @@ import '../models/event.dart';
 import '../models/post.dart';
 import '../models/search.dart';
 
+/// A clear only confirms the copies for which an actual operation succeeded.
+enum RecentSearchClearOutcome { confirmed, localOnly, serverOnly, unconfirmed, retired }
+
 /// Search, trending and recommendations — everything on the Discover surface.
 class DiscoveryService {
   DiscoveryService(this._api, this._store, this._viewerId);
@@ -105,52 +108,119 @@ class DiscoveryService {
 
   // ---------------------------------------------------------- recent searches
 
-  /// The account's own recent searches, from the server.
-  ///
-  /// Mirrored into [LocalStore] so the search screen has something to show instantly and offline. The
-  /// server copy stays authoritative — clearing it clears both.
-  Future<List<String>> recentSearches() async {
+  int _recentRevision = 0;
+  (String,int,int,Object)? _pendingRecentClear;
+  final Map<String,RecentSearchClearOutcome> _recentReviews = {};
+  final Set<String> _recentNoFallback = {};
+
+  RecentSearchClearOutcome? get recentClearReview =>
+      _api.hasSession ? _recentReviews[_viewerId()] : null;
+
+  /// Own exact current server history, with owner-tagged offline fallback only
+  /// when no clear is awaiting review. An explicit review never uses a cache.
+  Future<List<String>> recentSearches({bool requireServer = false}) async {
     final viewer = _viewerId();
-    if (viewer == null) return const [];
-    final session = _api.sessionGeneration;
-    final generation = _store.privatePageGeneration;
-    bool current() => _viewerId() == viewer && _api.sessionGeneration == session &&
-        _store.privatePageGeneration == generation;
+    if (viewer == null || !_api.hasSession) return const [];
+    final session = _api.sessionGeneration, epoch = _api.credentialEpoch,
+        generation = _store.privatePageGeneration, revision = _recentRevision;
+    bool current() => _api.hasSession && _viewerId() == viewer &&
+        _api.sessionGeneration == session && _api.credentialEpoch == epoch &&
+        _store.privatePageGeneration == generation && _recentRevision == revision;
+    final clear = _pendingRecentClear;
+    if (clear != null && clear.$1 == viewer && clear.$2 == session && clear.$3 == epoch) {
+      if (requireServer) throw StateError('History is being cleared');
+      return const [];
+    }
+    if (!requireServer && _recentReviews.containsKey(viewer)) return const [];
     try {
-      final json = await _api.get('/api/v1/search/recent');
+      var whole = false;
+      final json = await _api.readExactSession('/api/v1/search/recent',
+          fresh:requireServer,onHeaders:(headers) {
+        final h = {for (final entry in headers.entries) entry.key.toLowerCase():entry.value};
+        whole = h['content-type']?.split(';').first.trim().toLowerCase()=='application/json' &&
+            !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
+      });
       if (!current()) return const [];
-      final items = json is List
-          ? json
-          : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-      final terms = items
-          .map((entry) =>
-              // `query` is the API's field (SearchService.Recent); `term` is kept for an older payload.
-              entry is Map<String, dynamic> ? ((entry['query'] ?? entry['term']) as String? ?? '') : '$entry')
-          .where((term) => term.isNotEmpty)
-          .toList(growable: false);
-      await _store.writeRecentSearches(terms, viewerId: viewer, generation: generation);
+      if (!whole || json is! List || json.length>20) {
+        throw const FormatException('Unconfirmed search history');
+      }
+      final terms = <String>[];
+      for (final row in json) {
+        if (row is! Map<String,dynamic> || row['query'] is! String ||
+            (row['query'] as String).isEmpty || row['searchedAt'] is! String ||
+            DateTime.tryParse(row['searchedAt'] as String)==null) {
+          throw const FormatException('Invalid search history');
+        }
+        terms.add(row['query'] as String);
+      }
+      // Reviewing a still nonempty server history does not restore the erased
+      // local mirror. A confirmed empty read may safely reconcile both copies.
+      if (!_recentReviews.containsKey(viewer) || terms.isEmpty) {
+        try {
+          await _store.writeRecentSearches(terms, viewerId: viewer, generation: generation);
+          if (current()) {
+            _recentNoFallback.remove(viewer);
+            if (terms.isEmpty) _recentReviews.remove(viewer);
+          }
+        } catch (_) {
+          if (current()) _recentNoFallback.add(viewer);
+        }
+      }
       return current() ? terms : const [];
     } catch (_) {
       if (!current()) return const [];
+      if (requireServer) rethrow;
+      if (_recentReviews.containsKey(viewer) || _recentNoFallback.contains(viewer)) return const [];
       final terms = await _store.readRecentSearches(viewerId: viewer);
       return current() ? terms : const [];
     }
   }
 
-  Future<void> clearRecentSearches() async {
+  Future<RecentSearchClearOutcome> clearRecentSearches() async {
     final viewer = _viewerId();
-    if (viewer == null) return;
-    final session = _api.sessionGeneration;
-    final generation = _store.privatePageGeneration;
-    await _store.writeRecentSearches(const [], viewerId: viewer, generation: generation);
-    if (_viewerId() != viewer || _api.sessionGeneration != session ||
-        _store.privatePageGeneration != generation) {
-      return;
+    if (viewer == null || !_api.hasSession) return RecentSearchClearOutcome.retired;
+    final session = _api.sessionGeneration, epoch = _api.credentialEpoch,
+        generation = _store.privatePageGeneration;
+    final existing = _pendingRecentClear;
+    if (existing != null && existing.$1 == viewer && existing.$2 == session && existing.$3 == epoch) {
+      return RecentSearchClearOutcome.retired;
     }
+    final revision = ++_recentRevision, token = Object();
+    _pendingRecentClear = (viewer,session,epoch,token);
+    bool current() => _api.hasSession && _viewerId() == viewer &&
+        _api.sessionGeneration == session && _api.credentialEpoch == epoch &&
+        _store.privatePageGeneration == generation && _recentRevision == revision;
+    var local = false, remote = false;
+    _recentNoFallback.add(viewer);
     try {
-      await _api.delete('/api/v1/search/recent');
-    } catch (_) {
-      // The local copy is already gone, which is what the user asked for and can see.
+      try {
+        await _store.writeRecentSearches(const [], viewerId:viewer,generation:generation);
+        local = _store.privatePageGeneration == generation;
+      } catch (_) {
+        // Still attempt the independently requested server clear, if current.
+      }
+      if (current()) {
+        try {
+          remote = await _api.deleteExactSessionNoContent('/api/v1/search/recent',requireEmptyBody:true);
+        } catch (_) {
+          // An ambiguous or rejected outcome is not a confirmed server clear.
+        }
+      }
+      final outcome = local && remote ? RecentSearchClearOutcome.confirmed :
+          local ? RecentSearchClearOutcome.localOnly :
+          remote ? RecentSearchClearOutcome.serverOnly : RecentSearchClearOutcome.unconfirmed;
+      if (_recentRevision == revision) {
+        if (current() && outcome == RecentSearchClearOutcome.confirmed) {
+          _recentReviews.remove(viewer);
+          _recentNoFallback.remove(viewer);
+        } else {
+          _recentReviews[viewer] = current() ? outcome :
+              local ? RecentSearchClearOutcome.localOnly : RecentSearchClearOutcome.unconfirmed;
+        }
+      }
+      return current() ? outcome : RecentSearchClearOutcome.retired;
+    } finally {
+      if (identical(_pendingRecentClear?.$4,token)) _pendingRecentClear = null;
     }
   }
 
