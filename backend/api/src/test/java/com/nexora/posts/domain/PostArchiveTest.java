@@ -253,7 +253,7 @@ class PostArchiveTest {
         }
 
         private PostEntity stored(PostEntity post) {
-            when(posts.findLive(post.getId())).thenReturn(Optional.of(post));
+            when(posts.findOwnedLiveForUpdate(post.getId(), AUTHOR)).thenReturn(Optional.of(post));
             return post;
         }
 

@@ -288,7 +288,7 @@ class PostKeywordLimitAndEventsTest {
         private PostEntity post(Audience audience) {
             PostEntity post = PostEntity.publish(Uuid7.generate(), AUTHOR, PostEntity.Kind.TEXT, "hello", audience,
                     PostEntity.ReplySettings.EVERYONE, true, "en", null, NOW);
-            when(posts.findLive(post.getId())).thenReturn(Optional.of(post));
+            when(posts.findOwnedLiveForUpdate(post.getId(), AUTHOR)).thenReturn(Optional.of(post));
             return post;
         }
 

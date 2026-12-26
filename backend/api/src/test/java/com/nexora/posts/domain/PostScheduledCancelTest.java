@@ -136,7 +136,7 @@ class PostScheduledCancelTest {
     void ordinaryPublishedDeleteStillWorksForItsAuthor() {
         PostEntity published = ordinaryPost();
         UUID id = published.getId();
-        when(posts.findLive(id)).thenReturn(Optional.of(published));
+        when(posts.findOwnedLiveForUpdate(id, AUTHOR)).thenReturn(Optional.of(published));
 
         service.delete(principal(AUTHOR), id);
         assertThat(published.getDeletedAt()).isEqualTo(NOW);
@@ -153,7 +153,8 @@ class PostScheduledCancelTest {
                 PostEntity.Kind.TEXT, "Synthetic page post", Audience.PUBLIC,
                 PostEntity.ReplySettings.EVERYONE, true, "en", null, NOW);
         UUID id = published.getId();
-        when(posts.findLive(id)).thenReturn(Optional.of(published));
+        when(posts.findLivePageId(id)).thenReturn(Optional.of(page));
+        when(posts.findPageLiveForUpdate(id, page)).thenReturn(Optional.of(published));
         when(pages.rolesOf(admin)).thenReturn(Map.of(page, PageRole.ADMIN));
 
         service.delete(principal(admin), id);

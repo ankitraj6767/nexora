@@ -1706,10 +1706,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      */
     @Transactional
     public PostView edit(NexoraPrincipal author, UUID postId, EditPostCommand command) {
-        PostEntity post = posts.findLive(postId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        PostEntity post = lockedOwnedLive(author, postId);
 
-        requireAuthor(author, post);
         return editResolved(author, post, command);
     }
 
@@ -1854,9 +1852,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     @Transactional
     public PostView changeAudience(NexoraPrincipal author, UUID postId, Audience audience,
                                   List<UUID> customUserIds) {
-        PostEntity post = posts.findLive(postId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
-        requireAuthor(author, post);
+        PostEntity post = lockedOwnedLive(author, postId);
 
         PrivacyLevel ceiling = privacy.settingsOf(author.userId())
                 .level(PrivacySetting.POST_VISIBILITY_CEILING);
@@ -1890,12 +1886,16 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      */
     @Transactional
     public void delete(NexoraPrincipal author, UUID postId) {
-        // A held community post can be withdrawn by this author using the normal delete route.
-        // Acquire the review row lock before loading it; the query cannot lock somebody else's or a
-        // non-community post. This preserves the existing delete authorization and side effects.
-        posts.lockOwnedCommunityPostForDelete(author.userId(), postId);
-        PostEntity post = posts.findLive(postId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        PostEntity post = posts.findOwnedLiveForUpdate(postId, author.userId())
+                .orElseGet(() -> {
+                    UUID pageId = posts.findLivePageId(postId)
+                            .filter(page -> pages.rolesOf(author.userId()).get(page)
+                                    == com.nexora.pages.api.PageRole.ADMIN)
+                            .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+                    // Only load/lock the authorized page row. Recheck membership after waiting for the lock.
+                    return posts.findPageLiveForUpdate(postId, pageId)
+                            .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+                });
         requireAuthorOrPageAdmin(author, post);
         deleteAuthorized(author, post);
     }
@@ -1938,9 +1938,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      */
     @Transactional
     public PostView archive(NexoraPrincipal author, UUID postId) {
-        PostEntity post = posts.findLive(postId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
-        requireAuthor(author, post);
+        PostEntity post = lockedOwnedLive(author, postId);
         if (!post.isPublished()) {
             throw new NexoraException(ErrorCode.CONFLICT, "Only a published post can be archived.");
         }
@@ -1957,9 +1955,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
     /** Restores an archived post to its audience. Idempotent in the same way as {@link #archive}. */
     @Transactional
     public PostView unarchive(NexoraPrincipal author, UUID postId) {
-        PostEntity post = posts.findLive(postId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
-        requireAuthor(author, post);
+        PostEntity post = lockedOwnedLive(author, postId);
         if (post.isRemovedByCommunity()) {
             // Its community's moderators took it out (V1078); that is not the author's archive to undo. A 409 with the
             // reason rather than a silent no-op, so a client that offered the button learns why nothing happened.
@@ -2703,6 +2699,14 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         }
         return new Totals(row.postsOrZero(), row.reactionsOrZero(), row.commentsOrZero(),
                 row.sharesOrZero(), row.impressionsOrZero());
+    }
+
+    /** Every ordinary author write loads the current row inside this transaction's write lock. */
+    private PostEntity lockedOwnedLive(NexoraPrincipal author, UUID postId) {
+        PostEntity post = posts.findOwnedLiveForUpdate(postId, author.userId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        requireAuthor(author, post);
+        return post;
     }
 
     private void requireAuthor(NexoraPrincipal actor, PostEntity post) {

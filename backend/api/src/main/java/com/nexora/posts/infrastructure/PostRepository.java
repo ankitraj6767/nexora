@@ -1,8 +1,10 @@
 package com.nexora.posts.infrastructure;
 
 import com.nexora.posts.domain.PostEntity;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -39,15 +41,19 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             """, nativeQuery = true)
     List<UUID> lockCommunityPost(@Param("communityId") UUID communityId, @Param("id") UUID id);
 
-    /** The original author's normal delete can also withdraw a held community post. Take the same row lock
-     * before loading the entity, scoped to the caller's community post; other posts and authors are untouched.
-     */
-    @Query(value = """
-            SELECT id FROM posts_post
-             WHERE id = :id AND author_id = :authorId AND community_id IS NOT NULL AND deleted_at IS NULL
-               FOR UPDATE
-            """, nativeQuery = true)
-    List<UUID> lockOwnedCommunityPostForDelete(@Param("authorId") UUID authorId, @Param("id") UUID id);
+    /** Load the author's current live post under the same row lock as scheduler and community decisions. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.authorId = :authorId AND p.deletedAt IS NULL")
+    Optional<PostEntity> findOwnedLiveForUpdate(@Param("id") UUID id, @Param("authorId") UUID authorId);
+
+    /** Only the page id, before the service confirms the caller is a page administrator. */
+    @Query("SELECT p.authorPageId FROM PostEntity p WHERE p.id = :id AND p.deletedAt IS NULL AND p.authorPageId IS NOT NULL")
+    Optional<UUID> findLivePageId(@Param("id") UUID id);
+
+    /** A verified page administrator can remove a page's post, using the same lock as its author. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.authorPageId = :pageId AND p.deletedAt IS NULL")
+    Optional<PostEntity> findPageLiveForUpdate(@Param("id") UUID id, @Param("pageId") UUID pageId);
 
 
     /**
