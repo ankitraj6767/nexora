@@ -1,13 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { api, ApiError } from '@/lib/api';
-import { PageHeader, EmptyState, ErrorNote } from '@/components/ui';
-import type { Page, PostView } from '@/lib/types';
+import { readScheduledList } from './scheduled-list';
+import { PageHeader, EmptyState, ErrorNote, AccessNotice } from '@/components/ui';
 import { ScheduledPostCard } from './ScheduledPostCard';
 
 export const metadata: Metadata = { title: 'Scheduled posts' };
-
-const PAGE_SIZE = 20;
 
 /**
  * The creator's scheduled posts, soonest first.
@@ -25,21 +22,8 @@ export default async function ScheduledPostsPage({
   searchParams: Promise<{ cursor?: string }>;
 }) {
   const { cursor } = await searchParams;
-  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
-  if (cursor) {
-    query.set('cursor', cursor);
-  }
-
-  let page: Page<PostView> | null = null;
-  let failure: string | null = null;
-  try {
-    page = await api<Page<PostView>>(`/api/v1/posts/scheduled?${query.toString()}`);
-  } catch (error) {
-    failure =
-      error instanceof ApiError
-        ? `${error.readable}${error.requestId ? ` (request ${error.requestId})` : ''}`
-        : 'We could not reach the API. Try again.';
-  }
+  const result = await readScheduledList(cursor);
+  const page = result.status === 'ready' ? result.page : null;
 
   return (
     <>
@@ -53,21 +37,42 @@ export default async function ScheduledPostsPage({
         }
       />
 
-      {failure ? (
+      {result.status !== 'ready' ? (
         <div className="space-y-8">
-          <ErrorNote message={failure} />
+          {result.status === 'denied' ? (
+            <AccessNotice what="your scheduled posts" />
+          ) : (
+            <ErrorNote message={result.error} />
+          )}
           <form action="/content/scheduled" method="get">
             <button type="submit" className="nx-btn-secondary">
               {cursor ? 'Back to the first page' : 'Try again'}
             </button>
           </form>
         </div>
-      ) : !page || page.items.length === 0 ? (
+      ) : page?.items.length === 0 ? (
         <EmptyState
-          title={cursor ? 'No more scheduled posts' : 'Nothing scheduled'}
-          body="Choose “Schedule for later” in the composer to queue a post. Scheduled posts appear here until they publish."
+          title={
+            page.nextCursor
+              ? 'No scheduled posts on this page'
+              : cursor
+                ? 'No more scheduled posts'
+                : 'Nothing scheduled'
+          }
+          body={
+            page.nextCursor
+              ? 'There may be later scheduled posts. Continue to the next page.'
+              : 'Choose “Schedule for later” in the composer to queue a post. Scheduled posts appear here until they publish.'
+          }
           action={
-            cursor ? (
+            page.nextCursor ? (
+              <Link
+                href={`/content/scheduled?cursor=${encodeURIComponent(page.nextCursor)}`}
+                className="nx-btn-secondary"
+              >
+                Later posts
+              </Link>
+            ) : cursor ? (
               <Link href="/content/scheduled" className="nx-btn-secondary">
                 Back to the first page
               </Link>
@@ -77,10 +82,10 @@ export default async function ScheduledPostsPage({
       ) : (
         <>
           <ul className="space-y-12" aria-label="Scheduled posts">
-            {page.items.map((post) => (
+            {page?.items.map((post) => (
               <ScheduledPostCard
-                key={post.id}
-                postId={post.id}
+                key={post.postId}
+                postId={post.postId}
                 audience={post.audience}
                 body={post.body}
                 scheduledFor={post.scheduledFor}
@@ -93,7 +98,7 @@ export default async function ScheduledPostsPage({
                 Back to the first page
               </Link>
             ) : null}
-            {page.nextCursor ? (
+            {page?.nextCursor ? (
               <Link
                 href={`/content/scheduled?cursor=${encodeURIComponent(page.nextCursor)}`}
                 className="nx-btn-secondary ml-auto"

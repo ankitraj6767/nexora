@@ -16,7 +16,7 @@ function record(raw: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function instantKey(value: unknown): string | null {
+export function instantKey(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value);
   if (!match || !Number.isFinite(Date.parse(value))) return null;
