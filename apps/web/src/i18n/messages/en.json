@@ -2735,6 +2735,9 @@
       "sendForReview": "Send for review"
     },
     "page": {
+      "pinConfirmed": "Pin change confirmed. Review the current pins.",
+      "pinUnconfirmed": "We couldn’t confirm this pin change. Review the current pins before taking another action.",
+      "pinReview": "Review current pins (opens in a new tab)",
       "quarantineReason": "Reason for the review: {reason}",
       "quarantineEnd": "Scheduled review end: {when}",
       "quarantineOwnerReview": "Review the decision and available appeal options in account standing",

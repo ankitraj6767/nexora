@@ -1,60 +1,73 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { PostView } from '@/lib/types';
+import type { CommunityView, ProfileView, PostView } from '@/lib/types';
 import type { ActionResult } from '@/app/(app)/actions';
+import { exactModerationAuthority, validModerationScope } from '@/lib/community-moderation-receipt';
+import { exactLiveCommunityPost, visiblePinIds, type PinScope } from '@/lib/community-pin-receipt';
 
-/**
- * Pinning a community post to the top of its page: `PUT/DELETE /api/v1/communities/{id}/pins/{postId}`.
- * Owners and moderators only — the server answers 403 to anybody else.
- *
- * At the cap the server refuses with `VALIDATION_FAILED` and the field code `TOO_MANY_PINS`. That code is
- * returned as `code` so the button can say "unpin one first" in the reader's language; the cap itself is
- * server configuration and is not repeated here.
- */
-
+type Result = ActionResult & { unconfirmed?: boolean; pinIds?: string[] };
+const unknown = { ok: false, unconfirmed: true } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function failure(error: unknown): ActionResult {
-  if (error instanceof ApiError) {
+const read = { expectedStatus: 200, rejectRedirect: true } as const;
+async function currentPins(scope: PinScope): Promise<string[] | null> {
+  if (
+    !validModerationScope(scope) ||
+    typeof scope.postId !== 'string' ||
+    !UUID.test(scope.postId) ||
+    typeof scope.pinned !== 'boolean'
+  )
+    return null;
+  try {
+    const actor = await api<ProfileView>('/api/v1/users/me', read);
+    if (actor?.userId !== scope.viewerId) return null;
+    const community = await api<CommunityView>(`/api/v1/communities/${scope.communityId}`, read);
+    if (!exactModerationAuthority(scope, community)) return null;
+    const post = await api<PostView>(`/api/v1/posts/${scope.postId}`, read);
+    if (!exactLiveCommunityPost(post, scope.communityId, scope.postId)) return null;
+    const ids = visiblePinIds(
+      await api<PostView[]>(`/api/v1/communities/${scope.communityId}/pins`, read),
+      scope.communityId,
+    );
+    return ids?.includes(scope.postId) === scope.pinned ? ids : null;
+  } catch {
+    return null;
+  }
+}
+function failure(error: unknown): Result {
+  if (error instanceof ApiError && [400, 422].includes(error.status))
     return {
       ok: false,
       error: error.fieldMessage('postId') ?? error.message,
       code: error.fieldCode('postId') ?? error.code,
     };
-  }
-  return { ok: false };
+  return unknown;
 }
-
-export async function pinCommunityPost(
-  communityId: string,
-  slug: string,
-  postId: string,
-): Promise<ActionResult> {
-  if (!UUID.test(communityId) || !UUID.test(postId)) {
-    return { ok: false, code: 'INVALID' };
-  }
+export async function pinCommunityPost(scope: PinScope): Promise<Result> {
+  if (scope?.pinned !== false || !(await currentPins(scope))) return unknown;
   try {
-    await api<PostView[]>(`/api/v1/communities/${communityId}/pins/${postId}`, { method: 'PUT' });
-    revalidatePath(`/c/${slug}`);
-    return { ok: true };
+    const ids = visiblePinIds(
+      await api<unknown>(`/api/v1/communities/${scope.communityId}/pins/${scope.postId}`, {
+        method: 'PUT',
+        ...read,
+        noRetry: true,
+      }),
+      scope.communityId,
+    );
+    return ids?.includes(scope.postId) ? { ok: true, pinIds: ids } : unknown;
   } catch (error) {
     return failure(error);
   }
 }
-
-export async function unpinCommunityPost(
-  communityId: string,
-  slug: string,
-  postId: string,
-): Promise<ActionResult> {
-  if (!UUID.test(communityId) || !UUID.test(postId)) {
-    return { ok: false, code: 'INVALID' };
-  }
+export async function unpinCommunityPost(scope: PinScope): Promise<Result> {
+  if (scope?.pinned !== true || !(await currentPins(scope))) return unknown;
   try {
-    await api<void>(`/api/v1/communities/${communityId}/pins/${postId}`, { method: 'DELETE' });
-    revalidatePath(`/c/${slug}`);
+    await api<void>(`/api/v1/communities/${scope.communityId}/pins/${scope.postId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
     return { ok: true };
   } catch (error) {
     return failure(error);

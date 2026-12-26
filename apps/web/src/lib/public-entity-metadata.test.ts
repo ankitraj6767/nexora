@@ -124,6 +124,8 @@ const renderOnly = new Set([
   './AnnouncementActions',
   '@/app/(app)/events/EventCard',
   './PinButton',
+  './CommunityPinScope',
+  '@/lib/community-pin-receipt',
   './RemovePostButton',
   '@/lib/event-calendar',
   './RsvpControls',

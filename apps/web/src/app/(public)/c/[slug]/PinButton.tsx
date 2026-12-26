@@ -1,50 +1,62 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { pinCommunityPost, unpinCommunityPost } from './pin-actions';
+import type { PinScope } from '@/lib/community-pin-receipt';
+import { useCommunityPinScope } from './CommunityPinScope';
 
-/**
- * Pin or unpin one community post. Rendered for owners and moderators only; the server refuses anybody else.
- *
- * Not optimistic. The pinned list is re-read from the server after the change (`router.refresh()`), because
- * the cap is server configuration — a post shown as pinned before the server agreed could be one it refused.
- */
-export function PinButton({
-  communityId,
-  slug,
-  postId,
-  pinned,
-}: {
-  communityId: string;
-  slug: string;
-  postId: string;
-  pinned: boolean;
-}) {
-  const t = useT();
-  const router = useRouter();
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
-
-  const run = () => {
+export function PinButton({ scope }: { scope: PinScope }) {
+  const t = useT(),
+    actor = useReactionViewer(),
+    context = useCommunityPinScope();
+  const { pinned, postId } = scope;
+  const [error, setError] = useState<string | null>(null),
+    [pending, setPending] = useState(false);
+  const first = useRef(JSON.stringify(scope)),
+    retired = useRef(false),
+    lock = useRef(false),
+    mounted = useRef(false);
+  if (actor !== scope.viewerId || first.current !== JSON.stringify(scope)) retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  if (retired.current || !context) return null;
+  function run() {
+    if (!context || retired.current || lock.current || !context.begin(postId, pinned)) return;
+    lock.current = true;
+    setPending(true);
     setError(null);
-    startTransition(async () => {
-      const result = pinned
-        ? await unpinCommunityPost(communityId, slug, postId)
-        : await pinCommunityPost(communityId, slug, postId);
-      if (!result.ok) {
-        setError(
-          result.code === 'TOO_MANY_PINS'
-            ? t('communities.page.tooManyPins')
-            : (result.error ?? t('communities.page.pinFailed')),
-        );
-        return;
+    void (async () => {
+      try {
+        const result = pinned ? await unpinCommunityPost(scope) : await pinCommunityPost(scope);
+        if (!mounted.current || retired.current) return;
+        if (result.ok) {
+          if (pinned) context.settle({ kind: 'unpin', postId });
+          else if (result.pinIds?.includes(postId))
+            context.settle({ kind: 'pin', postId, ids: result.pinIds });
+          else context.settle(null);
+        } else if (result.unconfirmed) context.settle(null);
+        else {
+          lock.current = false;
+          context.release();
+          setError(
+            result.code === 'TOO_MANY_PINS'
+              ? t('communities.page.tooManyPins')
+              : (result.error ?? t('communities.page.pinFailed')),
+          );
+        }
+      } catch {
+        if (mounted.current && !retired.current) context.settle(null);
+      } finally {
+        if (mounted.current && !retired.current) setPending(false);
       }
-      router.refresh();
-    });
-  };
-
+    })();
+  }
   return (
     <div className="flex flex-col items-end gap-2">
       <button

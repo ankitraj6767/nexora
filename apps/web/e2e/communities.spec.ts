@@ -531,6 +531,99 @@ test.describe('communities', () => {
     }
   });
 
+  test('community native pin receipt reconciles the exact visible list without losing a draft; a lost unpin remains review-only', async ({
+    page,
+    context,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic pin receipt only',
+    );
+    const owner = await createVerifiedAccount('cmpinowner'),
+      token = await tokenFor(owner),
+      slug = uniqueSlug('pin-receipt');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Synthetic community pin',
+      visibility: 'PUBLIC',
+    });
+    const body = 'Synthetic exact community pin target',
+      postId = await postToCommunity(owner, community.id, body);
+    const apiPath = `/api/v1/communities/${community.id}/pins`,
+      path = `/c/${slug}`;
+    await signIn(page, owner);
+    await page.goto(path);
+    const main = page.locator('main#main'),
+      draft = main.getByLabel('Post to this community', { exact: true });
+    const retained = 'Unsubmitted synthetic community draft';
+    await draft.fill(retained);
+    const target = main.getByRole('listitem').filter({ hasText: body });
+    await target
+      .getByRole('button', { name: 'Pin this post to the top of the community', exact: true })
+      .click();
+    await expect(
+      main
+        .getByRole('status')
+        .getByText('Pin change confirmed. Review the current pins.', { exact: true }),
+    ).toBeVisible();
+    const pins = await apiAs<{ id: string }[]>(token, 'GET', apiPath);
+    expect(pins.map((p) => p.id)).toEqual([postId]);
+    const pinnedList = main.getByRole('list', { name: 'Pinned', exact: true }),
+      pinnedRow = pinnedList.getByRole('listitem').filter({ hasText: body });
+    await expect(pinnedRow.getByText(body, { exact: true })).toBeVisible();
+    await expect(main.getByText(body, { exact: true })).toHaveCount(1);
+    await expect(draft).toHaveValue(retained);
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(postId)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await pinnedRow.getByRole('button', { name: 'Unpin this post', exact: true }).click();
+    await expect(
+      main
+        .getByRole('alert')
+        .getByText(
+          'We couldn’t confirm this pin change. Review the current pins before taking another action.',
+          { exact: true },
+        ),
+    ).toBeVisible();
+    await expect(pinnedRow.getByText(body, { exact: true })).toBeVisible();
+    await expect(
+      pinnedRow.getByRole('button', { name: 'Unpin this post', exact: true }),
+    ).toBeDisabled();
+    expect(await apiAs<unknown[]>(token, 'GET', apiPath)).toEqual([]);
+    await expect(draft).toHaveValue(retained);
+    expect(writes).toBe(1);
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review current pins (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    try {
+      const reviewMain = review.locator('main#main');
+      await expect(reviewMain.getByRole('list', { name: 'Pinned', exact: true })).toHaveCount(0);
+      await expect(reviewMain.getByText(body, { exact: true })).toBeVisible();
+      await expect(
+        reviewMain
+          .getByRole('listitem')
+          .filter({ hasText: body })
+          .getByRole('button', { name: 'Pin this post to the top of the community', exact: true }),
+      ).toBeVisible();
+      await expect(draft).toHaveValue(retained);
+      expect(writes).toBe(1);
+    } finally {
+      await review.close();
+    }
+  });
+
   test('a RESTRICTED community publishes its shell and withholds its roster', async ({
     browser,
   }) => {

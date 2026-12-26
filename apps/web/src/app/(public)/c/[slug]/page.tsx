@@ -46,6 +46,8 @@ import { announcementSelection } from '@/lib/community-announcement-receipt';
 import type { ModerationScope } from '@/lib/community-moderation-receipt';
 import { EventCard } from '@/app/(app)/events/EventCard';
 import { PinButton } from './PinButton';
+import { CommunityPinScope } from './CommunityPinScope';
+import { exactLiveCommunityPost, visiblePinIds } from '@/lib/community-pin-receipt';
 import { RemovePostButton } from './RemovePostButton';
 
 export async function generateMetadata({
@@ -191,6 +193,7 @@ export default async function CommunityPage({
    * post never appears twice. The "older" cursor still comes from the unfiltered page, so paging is unaffected.
    */
   const pinnedIds = new Set((pins ?? []).map((post) => post.id));
+  const exactPinIds = visiblePinIds(pins, community.id);
   const timeline = posts ? posts.filter((post) => !pinnedIds.has(post.id)) : null;
   const showPins = !before && pins !== null && pins.length > 0;
   const composerAuthor =
@@ -420,99 +423,109 @@ export default async function CommunityPage({
               </p>
             )}
 
-            {!before && pins === null ? (
-              <p role="alert" className="nx-card p-16 text-xs text-danger">
-                {t('communities.page.pinsError')}
-              </p>
-            ) : null}
-            {showPins ? (
-              <div className="space-y-8">
-                <h3 id="pinned-heading" className="text-sm font-semibold text-text">
-                  {t('communities.page.pinnedHeading')}
-                </h3>
-                <ul aria-labelledby="pinned-heading" className="space-y-16">
-                  {(pins ?? []).map((post) => (
+            <CommunityPinScope
+              scope={announcementScope}
+              pinIds={exactPinIds}
+              key={`${community.id}:${announcementScope?.viewerId ?? 'reader'}:${announcementScope?.viewerRole ?? 'reader'}`}
+            >
+              {!before && pins === null ? (
+                <p role="alert" className="nx-card p-16 text-xs text-danger">
+                  {t('communities.page.pinsError')}
+                </p>
+              ) : null}
+              {showPins ? (
+                <div className="space-y-8">
+                  <h3 id="pinned-heading" className="text-sm font-semibold text-text">
+                    {t('communities.page.pinnedHeading')}
+                  </h3>
+                  <ul aria-labelledby="pinned-heading" className="space-y-16">
+                    {(pins ?? []).map((post) => (
+                      <li key={post.id} className="space-y-4">
+                        <div className="flex items-center justify-between gap-8">
+                          <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
+                            <span aria-hidden="true">📌 </span>
+                            {t('communities.page.pinnedBadge')}
+                          </span>
+                          {moderator && !anonymous ? (
+                            <div className="flex items-start gap-4">
+                              {announcementScope &&
+                              exactPinIds &&
+                              exactLiveCommunityPost(post, community.id) ? (
+                                <PinButton
+                                  key={`${announcementScope.viewerId}:${post.id}:pinned`}
+                                  scope={{ ...announcementScope, postId: post.id, pinned: true }}
+                                />
+                              ) : null}
+                              {!post.isOwn ? (
+                                <RemovePostButton
+                                  communityId={community.id}
+                                  slug={community.slug}
+                                  postId={post.id}
+                                />
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                        <PostCard post={post} interactive={!anonymous} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+              {posts === null || timeline === null ? (
+                <div role="alert" className="nx-card p-16">
+                  <p className="text-xs text-danger">{t('communities.page.postsError')}</p>
+                  <RetryFeedButton label={t('common.retry')} />
+                </div>
+              ) : timeline.length === 0 ? (
+                composerAuthor ? null : (
+                  emptyPosts
+                )
+              ) : (
+                <ul className="space-y-16">
+                  {timeline.map((post) => (
                     <li key={post.id} className="space-y-4">
-                      <div className="flex items-center justify-between gap-8">
-                        <span className="rounded-full bg-accent-subtle px-8 py-2 text-2xs font-semibold text-accent-text">
-                          <span aria-hidden="true">📌 </span>
-                          {t('communities.page.pinnedBadge')}
-                        </span>
-                        {moderator && !anonymous ? (
-                          <div className="flex items-start gap-4">
-                            <PinButton
-                              communityId={community.id}
-                              slug={community.slug}
-                              postId={post.id}
-                              pinned
-                            />
-                            {!post.isOwn ? (
-                              <RemovePostButton
-                                communityId={community.id}
-                                slug={community.slug}
-                                postId={post.id}
-                              />
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </div>
-                      <PostCard post={post} interactive={!anonymous} />
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            {posts === null || timeline === null ? (
-              <div role="alert" className="nx-card p-16">
-                <p className="text-xs text-danger">{t('communities.page.postsError')}</p>
-                <RetryFeedButton label={t('common.retry')} />
-              </div>
-            ) : timeline.length === 0 ? (
-              composerAuthor ? null : (
-                emptyPosts
-              )
-            ) : (
-              <ul className="space-y-16">
-                {timeline.map((post) => (
-                  <li key={post.id} className="space-y-4">
-                    {/*
+                      {/*
                       Pin is offered to moderators on published posts only — the server refuses a held or
                       scheduled post with a 404, so the control would fail.
                     */}
-                    {moderator &&
-                    !anonymous &&
-                    !post.pendingApproval &&
-                    (post.state === undefined || post.state === 'PUBLISHED') ? (
-                      <div className="flex items-start justify-end gap-4">
-                        <PinButton
-                          communityId={community.id}
-                          slug={community.slug}
-                          postId={post.id}
-                          pinned={false}
-                        />
-                        {/*
+                      {moderator &&
+                      !anonymous &&
+                      !post.pendingApproval &&
+                      (post.state === undefined || post.state === 'PUBLISHED') ? (
+                        <div className="flex items-start justify-end gap-4">
+                          {announcementScope &&
+                          exactPinIds &&
+                          exactLiveCommunityPost(post, community.id) ? (
+                            <PinButton
+                              key={`${announcementScope.viewerId}:${post.id}:unpinned`}
+                              scope={{ ...announcementScope, postId: post.id, pinned: false }}
+                            />
+                          ) : null}
+                          {/*
                           Remove (V1078): a moderator's own post is deleted, not removed — the server requires the
                           moderator to outrank the author — so it is not offered on their own posts.
                         */}
-                        {!post.isOwn ? (
-                          <RemovePostButton
-                            communityId={community.id}
-                            slug={community.slug}
-                            postId={post.id}
-                          />
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {/*
+                          {!post.isOwn ? (
+                            <RemovePostButton
+                              communityId={community.id}
+                              slug={community.slug}
+                              postId={post.id}
+                            />
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {/*
                       The ordinary PostCard, reused rather than reimplemented. A community post *is* a post: it
                       reacts, it has comments, it can be reported — and a bespoke card would mean re-deriving
                       every one of those and getting one subtly wrong.
                     */}
-                    <PostCard post={post} interactive={!anonymous} />
-                  </li>
-                ))}
-              </ul>
-            )}
+                      <PostCard post={post} interactive={!anonymous} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CommunityPinScope>
 
             {/*
               The community timeline is a bare array paged by `before` (the oldest post's timestamp). A full page

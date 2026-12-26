@@ -12,6 +12,7 @@ import * as communityRules from '@/lib/communities';
 import { memberQuarantineNotice } from '@/lib/community-quarantine-notice';
 import { communityReportOwner } from '@/lib/community-report-scope';
 import { announcementSelection } from '@/lib/community-announcement-receipt';
+import { exactLiveCommunityPost, visiblePinIds } from '@/lib/community-pin-receipt';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { ApiError } from '@/lib/api';
 import { readViewerMetadata } from '@/lib/viewer-metadata';
@@ -176,6 +177,8 @@ function fixture({
     './AnnouncementActions': { AnnouncementActions: inert },
     '@/app/(app)/events/EventCard': { EventCard: inert },
     './PinButton': { PinButton: inert },
+    './CommunityPinScope': { CommunityPinScope: passThrough },
+    '@/lib/community-pin-receipt': { exactLiveCommunityPost, visiblePinIds },
     './RemovePostButton': { RemovePostButton: inert },
   };
   const page = {} as { default: Page };
