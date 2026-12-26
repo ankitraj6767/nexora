@@ -150,7 +150,7 @@ public class InviteService {
         if (!resolved.community().isMemberInviteEnabled() && !resolved.canModerate()) {
             throw new NexoraException(ErrorCode.FORBIDDEN);
         }
-        if (resolved.community().isQuarantined()) {
+        if (resolved.community().isQuarantinedAt(clock.instant())) {
             // Quarantine halts growth. Inviting is growth.
             throw new NexoraException(ErrorCode.FORBIDDEN);
         }
@@ -318,7 +318,7 @@ public class InviteService {
             // An old accepted receipt must never restore membership after leaving or removal.
             throw conflictingDecision();
         }
-        if (!alreadyMember && community.isQuarantined()) {
+        if (!alreadyMember && community.isQuarantinedAt(clock.instant())) {
             throw new NexoraException(ErrorCode.FORBIDDEN);
         }
         Instant now = clock.instant();

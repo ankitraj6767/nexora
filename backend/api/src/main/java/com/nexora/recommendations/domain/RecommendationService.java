@@ -426,6 +426,11 @@ public class RecommendationService {
         if (live.isEmpty()) {
             return List.of();
         }
+        if (domain == RecommendationDomain.COMMUNITIES) {
+            Set<UUID> permitted = communityGenerator.recommendableAmong(viewer.userId(),
+                    live.stream().map(CandidateEntity::getCandidateId).toList());
+            return live.stream().filter(candidate -> permitted.contains(candidate.getCandidateId())).toList();
+        }
         if (typeFor(domain) != CandidateEntity.CandidateType.USER) {
             return live;
         }

@@ -192,7 +192,7 @@ public interface MembershipRepository
             SELECT m FROM MembershipEntity m
              WHERE m.userId = :userId AND m.status = 'ACTIVE'
                AND EXISTS (SELECT 1 FROM CommunityEntity c
-                            WHERE c.id = m.communityId AND c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+                            WHERE c.id = m.communityId AND c.deletedAt IS NULL AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now)
                               AND (c.visibility = 'PUBLIC'
                                    OR (c.visibility = 'RESTRICTED'
                                        AND EXISTS (SELECT 1 FROM MembershipEntity v
@@ -202,6 +202,7 @@ public interface MembershipRepository
             """)
     List<MembershipEntity> findProfileCommunitiesFirstPage(@Param("userId") UUID userId,
                                                            @Param("viewerId") UUID viewerId,
+                                                           @Param("now") Instant now,
                                                            Limit limit);
 
     @Query("""
@@ -209,7 +210,7 @@ public interface MembershipRepository
              WHERE m.userId = :userId AND m.status = 'ACTIVE'
                AND (m.joinedAt < :before OR (m.joinedAt = :before AND m.communityId < :beforeId))
                AND EXISTS (SELECT 1 FROM CommunityEntity c
-                            WHERE c.id = m.communityId AND c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+                            WHERE c.id = m.communityId AND c.deletedAt IS NULL AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now)
                               AND (c.visibility = 'PUBLIC'
                                    OR (c.visibility = 'RESTRICTED'
                                        AND EXISTS (SELECT 1 FROM MembershipEntity v
@@ -221,6 +222,7 @@ public interface MembershipRepository
                                                        @Param("viewerId") UUID viewerId,
                                                        @Param("before") Instant before,
                                                        @Param("beforeId") UUID beforeId,
+                                                       @Param("now") Instant now,
                                                        Limit limit);
 
     /**
@@ -229,7 +231,7 @@ public interface MembershipRepository
      * @param viewerId the caller; equal to {@code userId} for the owner's own tab
      */
     default List<MembershipEntity> findProfileCommunities(UUID userId, UUID viewerId, Instant before,
-                                                          UUID beforeId, Limit limit) {
+                                                          UUID beforeId, Instant now, Limit limit) {
         boolean own = userId.equals(viewerId);
         boolean first = before == null || beforeId == null;
         if (own) {
@@ -238,8 +240,8 @@ public interface MembershipRepository
                     : findOwnProfileCommunitiesAfter(userId, before, beforeId, limit);
         }
         return first
-                ? findProfileCommunitiesFirstPage(userId, viewerId, limit)
-                : findProfileCommunitiesAfter(userId, viewerId, before, beforeId, limit);
+                ? findProfileCommunitiesFirstPage(userId, viewerId, now, limit)
+                : findProfileCommunitiesAfter(userId, viewerId, before, beforeId, now, limit);
     }
 
     /**

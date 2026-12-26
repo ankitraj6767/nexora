@@ -116,7 +116,7 @@ public class ProfileCommunitiesService {
         }
 
         List<MembershipEntity> rows = memberships.findProfileCommunities(
-                userId, viewerId, before, beforeId, Limit.of(size + 1));
+                userId, viewerId, before, beforeId, clock.instant(), Limit.of(size + 1));
         boolean hasMore = rows.size() > size;
         List<MembershipEntity> page = hasMore ? rows.subList(0, size) : rows;
         if (page.isEmpty()) {

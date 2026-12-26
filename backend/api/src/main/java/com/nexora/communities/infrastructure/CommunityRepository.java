@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -49,15 +50,15 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
 
     @Query("""
             SELECT c FROM CommunityEntity c
-             WHERE c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+             WHERE c.deletedAt IS NULL AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now)
                AND c.visibility IN ('PUBLIC', 'RESTRICTED')
              ORDER BY c.memberCount DESC, c.id DESC
             """)
-    List<CommunityEntity> findDiscoverableFirstPage(Limit limit);
+    List<CommunityEntity> findDiscoverableFirstPage(@Param("now") Instant now, Limit limit);
 
     @Query("""
             SELECT c FROM CommunityEntity c
-             WHERE c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+             WHERE c.deletedAt IS NULL AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now)
                AND c.visibility IN ('PUBLIC', 'RESTRICTED')
                AND (c.memberCount < :afterCount
                     OR (c.memberCount = :afterCount AND c.id < :afterId))
@@ -65,20 +66,21 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
             """)
     List<CommunityEntity> findDiscoverableAfter(@Param("afterCount") int afterCount,
                                                 @Param("afterId") UUID afterId,
+                                                @Param("now") Instant now,
                                                 Limit limit);
 
     @Query("""
             SELECT c FROM CommunityEntity c
-             WHERE c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+             WHERE c.deletedAt IS NULL AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now)
                AND c.visibility IN ('PUBLIC', 'RESTRICTED')
                AND c.category = :category
              ORDER BY c.memberCount DESC, c.id DESC
             """)
-    List<CommunityEntity> findByCategoryFirstPage(@Param("category") String category, Limit limit);
+    List<CommunityEntity> findByCategoryFirstPage(@Param("category") String category, @Param("now") Instant now, Limit limit);
 
     @Query("""
             SELECT c FROM CommunityEntity c
-             WHERE c.deletedAt IS NULL AND c.quarantinedAt IS NULL
+             WHERE c.deletedAt IS NULL AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now)
                AND c.visibility IN ('PUBLIC', 'RESTRICTED')
                AND c.category = :category
                AND (c.memberCount < :afterCount
@@ -88,6 +90,7 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
     List<CommunityEntity> findByCategoryAfter(@Param("category") String category,
                                               @Param("afterCount") int afterCount,
                                               @Param("afterId") UUID afterId,
+                                              @Param("now") Instant now,
                                               Limit limit);
 
     /**
@@ -98,16 +101,16 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
      * @param afterId     the last row's id, required whenever {@code afterCount} is given
      */
     default List<CommunityEntity> findDiscoverable(String category, Integer afterCount, UUID afterId,
-                                                   Limit limit) {
+                                                   Instant now, Limit limit) {
         boolean firstPage = afterCount == null || afterId == null;
         if (category == null) {
             return firstPage
-                    ? findDiscoverableFirstPage(limit)
-                    : findDiscoverableAfter(afterCount, afterId, limit);
+                    ? findDiscoverableFirstPage(now, limit)
+                    : findDiscoverableAfter(afterCount, afterId, now, limit);
         }
         return firstPage
-                ? findByCategoryFirstPage(category, limit)
-                : findByCategoryAfter(category, afterCount, afterId, limit);
+                ? findByCategoryFirstPage(category, now, limit)
+                : findByCategoryAfter(category, afterCount, afterId, now, limit);
     }
 
     /**
@@ -130,14 +133,14 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
     @Query(value = """
             SELECT c.* FROM communities_community c
              WHERE c.deleted_at IS NULL
-               AND c.quarantined_at IS NULL
+               AND (c.quarantined_at IS NULL OR c.quarantine_expires_at <= :now)
                AND c.visibility <> 'PRIVATE'
                AND c.search_vector @@ websearch_to_tsquery('simple', :query)
              ORDER BY ts_rank(c.search_vector, websearch_to_tsquery('simple', :query)) DESC,
                       c.member_count DESC, c.id DESC
              LIMIT :size
             """, nativeQuery = true)
-    List<CommunityEntity> search(@Param("query") String query, @Param("size") int size);
+    List<CommunityEntity> search(@Param("query") String query, @Param("now") Instant now, @Param("size") int size);
 
     /**
      * Prefix match on the slug, for a name that is nearly right.
@@ -149,13 +152,26 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
     @Query(value = """
             SELECT c.* FROM communities_community c
              WHERE c.deleted_at IS NULL
-               AND c.quarantined_at IS NULL
+               AND (c.quarantined_at IS NULL OR c.quarantine_expires_at <= :now)
                AND c.visibility <> 'PRIVATE'
                AND c.slug LIKE :prefix || '%'
              ORDER BY c.member_count DESC, c.id DESC
              LIMIT :size
             """, nativeQuery = true)
-    List<CommunityEntity> findBySlugPrefix(@Param("prefix") String prefix, @Param("size") int size);
+    List<CommunityEntity> findBySlugPrefix(@Param("prefix") String prefix, @Param("now") Instant now, @Param("size") int size);
+
+    /** Current public, unquarantined, joinable suggestions among the caller's bounded candidate page. */
+    @Query("""
+            SELECT c.id FROM CommunityEntity c
+             WHERE c.id IN :ids AND c.deletedAt IS NULL AND c.visibility = 'PUBLIC'
+               AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now)
+               AND NOT EXISTS (SELECT m.communityId FROM MembershipEntity m WHERE m.communityId = c.id
+                        AND m.userId = :viewerId AND m.status = 'ACTIVE')
+               AND NOT EXISTS (SELECT b.communityId FROM BanEntity b WHERE b.communityId = c.id
+                        AND b.userId = :viewerId AND (b.expiresAt IS NULL OR b.expiresAt > :now))
+            """)
+    List<UUID> recommendableAmong(@Param("viewerId") UUID viewerId, @Param("ids") Collection<UUID> ids,
+                                  @Param("now") Instant now);
 
     // ------------------------------------------------------------------ ownership
 

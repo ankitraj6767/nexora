@@ -6,7 +6,6 @@ import com.nexora.socialgraph.api.SocialGraph;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -34,8 +33,8 @@ import java.util.UUID;
  * </ul>
  *
  * <h2>Private communities are never suggested</h2>
- * Enforced by {@link CommunityAccess#canReadContent} with the viewer's own id, so the check is the same one the
- * community module applies everywhere else. A suggestion for a community whose existence is secret would be the
+ * Enforced by {@link CommunityAccess#recommendableAmong} with the viewer's own id, through the same live
+ * community ownership/read and distribution rules. A suggestion for a community whose existence is secret would be the
  * strongest possible disclosure: it would name it, unprompted, to somebody who was never told it exists.
  */
 @Component
@@ -98,29 +97,19 @@ public class CommunityCandidateGenerator {
             return List.of();
         }
 
-        List<PeopleCandidateGenerator.Scored> out = new ArrayList<>(Math.min(scores.size(), limit));
-        // Sorted before the readability check so the check is spent on the candidates most likely to be kept: a
-        // viewer connected to people in two hundred communities would otherwise pay for two hundred gate calls to
-        // fill a list of ten.
-        scores.entrySet().stream()
+        // Bound the ranked candidate window before the authoritative owning-module batch gate.
+        var ranked = scores.entrySet().stream()
                 .sorted((a, b) -> Double.compare(b.getValue().weight(), a.getValue().weight()))
-                .limit((long) limit * 3)
-                .forEach(entry -> {
-                    if (out.size() >= limit) {
-                        return;
-                    }
-                    if (!communities.canReadContent(entry.getKey(), viewerId)) {
-                        return;
-                    }
-                    if (communities.isBanned(entry.getKey(), viewerId)) {
-                        // A community that banned the viewer must never be suggested to them. Not a disclosure —
-                        // they already know — but suggesting it would be the product inviting somebody back into a
-                        // room they were removed from.
-                        return;
-                    }
-                    out.add(entry.getValue().toScored(entry.getKey()));
-                });
-        return List.copyOf(out);
+                .limit((long) limit * 3).toList();
+        Set<UUID> permitted = recommendableAmong(viewerId, ranked.stream().map(Map.Entry::getKey).toList());
+        return ranked.stream().filter(entry -> permitted.contains(entry.getKey()))
+                .limit(limit).map(entry -> entry.getValue().toScored(entry.getKey())).toList();
+    }
+
+    /** Current read gate for a bounded cached suggestion page, independent of generation time. */
+    @Transactional(readOnly = true)
+    public Set<UUID> recommendableAmong(UUID viewerId, Collection<UUID> candidateIds) {
+        return communities.recommendableAmong(viewerId, candidateIds);
     }
 
     private static final class Accumulator {

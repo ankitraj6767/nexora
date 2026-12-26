@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,7 +56,8 @@ public class CommunityAccessImpl implements CommunityAccess {
     @Override
     @Transactional(readOnly = true)
     public Optional<Summary> summary(UUID communityId) {
-        return communities.findActiveById(communityId).map(CommunityAccessImpl::toSummary);
+        Instant now = clock.instant();
+        return communities.findActiveById(communityId).map(community -> toSummary(community, now));
     }
 
     @Override
@@ -65,8 +67,9 @@ public class CommunityAccessImpl implements CommunityAccess {
             return Map.of();
         }
         Map<UUID, Summary> byId = new LinkedHashMap<>();
+        Instant now = clock.instant();
         for (CommunityEntity community : communities.findAllActiveByIdIn(communityIds)) {
-            byId.put(community.getId(), toSummary(community));
+            byId.put(community.getId(), toSummary(community, now));
         }
         return Map.copyOf(byId);
     }
@@ -108,7 +111,7 @@ public class CommunityAccessImpl implements CommunityAccess {
         if (isActiveMember(communityId, viewerId)) {
             return true;
         }
-        return !community.isQuarantined()
+        return !community.isQuarantinedAt(clock.instant())
                 && community.getVisibility().contentReadableWithoutMembership();
     }
 
@@ -126,6 +129,15 @@ public class CommunityAccessImpl implements CommunityAccess {
     public List<UUID> activeMemberIds(UUID communityId, UUID afterUserId, int limit) {
         return memberships.findActiveMemberIds(communityId, afterUserId,
                 Limit.of(Math.max(1, Math.min(limit, MAX_PAGE))));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Set<UUID> recommendableAmong(UUID viewerId, Collection<UUID> candidateIds) {
+        if (viewerId == null || candidateIds == null || candidateIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(communities.recommendableAmong(viewerId, Set.copyOf(candidateIds), clock.instant()));
     }
 
     @Override
@@ -207,7 +219,7 @@ public class CommunityAccessImpl implements CommunityAccess {
         communities.adjustPostCount(communityId, delta);
     }
 
-    private static Summary toSummary(CommunityEntity community) {
+    private static Summary toSummary(CommunityEntity community, Instant now) {
         return new Summary(
                 community.getId(),
                 community.getSlug(),
@@ -215,7 +227,7 @@ public class CommunityAccessImpl implements CommunityAccess {
                 community.getVisibility(),
                 community.getOwnerId(),
                 community.getMemberCount(),
-                community.isQuarantined(),
+                community.isQuarantinedAt(now),
                 community.isPostApprovalRequired());
     }
 }

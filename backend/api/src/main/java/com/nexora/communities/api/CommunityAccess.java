@@ -91,6 +91,12 @@ public interface CommunityAccess {
      */
     List<UUID> activeMemberIds(UUID communityId, UUID afterUserId, int limit);
 
+    /**
+     * The viewer's currently recommendable PUBLIC candidates from a bounded page. Excludes deleted,
+     * actively quarantined, private/restricted, already joined and banned communities. Distribution only.
+     */
+    Set<UUID> recommendableAmong(UUID viewerId, Collection<UUID> candidateIds);
+
     /** Communities this account is an active member of. Bounded. For the communities feed and discovery. */
     List<UUID> membershipsOf(UUID userId, int limit);
 

@@ -6,6 +6,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -19,9 +20,11 @@ import java.util.UUID;
 public class CommunityStaffListingStore implements CommunityStaffListing {
 
     private final JdbcTemplate jdbc;
+    private final Clock clock;
 
-    public CommunityStaffListingStore(JdbcTemplate jdbc) {
+    public CommunityStaffListingStore(JdbcTemplate jdbc, Clock clock) {
         this.jdbc = jdbc;
+        this.clock = clock;
     }
 
     @Override
@@ -30,18 +33,24 @@ public class CommunityStaffListingStore implements CommunityStaffListing {
         StringBuilder sql = new StringBuilder("""
                 SELECT id, slug, owner_id, visibility, member_count,
                        CASE WHEN deleted_at IS NOT NULL THEN 'DELETED'
-                            WHEN quarantined_at IS NOT NULL THEN 'QUARANTINED'
+                            WHEN quarantined_at IS NOT NULL AND (quarantine_expires_at IS NULL OR quarantine_expires_at > ?) THEN 'QUARANTINED'
                             ELSE 'ACTIVE' END AS shown_state, created_at
                   FROM communities_community WHERE TRUE
                 """);
         List<Object> args = new ArrayList<>();
+        Timestamp now = Timestamp.from(clock.instant());
+        args.add(now);
         if (q.state() != null) {
             sql.append(switch (q.state()) {
                 case "DELETED" -> " AND deleted_at IS NOT NULL";
-                case "QUARANTINED" -> " AND deleted_at IS NULL AND quarantined_at IS NOT NULL";
-                case "ACTIVE" -> " AND deleted_at IS NULL AND quarantined_at IS NULL";
+                case "QUARANTINED" -> " AND deleted_at IS NULL AND quarantined_at IS NOT NULL"
+                        + " AND (quarantine_expires_at IS NULL OR quarantine_expires_at > ?)";
+                case "ACTIVE" -> " AND deleted_at IS NULL AND (quarantined_at IS NULL OR quarantine_expires_at <= ?)";
                 default -> throw new IllegalArgumentException("Unknown community state " + q.state());
             });
+            if (!"DELETED".equals(q.state())) {
+                args.add(now);
+            }
         }
         if (q.authorId() != null) {
             sql.append(" AND owner_id = ?");

@@ -15,7 +15,7 @@ public interface CommunityStaffListing {
 
     /**
      * Derived states, in precedence order: {@code DELETED} ({@code deleted_at} set), {@code QUARANTINED}
-     * ({@code quarantined_at} set), otherwise {@code ACTIVE}.
+     * (legacy indefinite or not yet expired), otherwise {@code ACTIVE}.
      */
     List<String> STATES = List.of("ACTIVE", "QUARANTINED", "DELETED");
 

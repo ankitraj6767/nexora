@@ -187,7 +187,8 @@ class CommunityQuarantineProvenanceDbTest {
         Fixture() {
             var ds = ThrowawayPostgres.dataSource();
             jdbc = new JdbcTemplate(ds);
-            var cfg = new Configuration().addAnnotatedClass(CommunityEntity.class);
+            var cfg = new Configuration().addAnnotatedClass(CommunityEntity.class)
+                    .addAnnotatedClass(MembershipEntity.class).addAnnotatedClass(BanEntity.class);
             cfg.getProperties().put("hibernate.connection.datasource", ds);
             cfg.setProperty("hibernate.hbm2ddl.auto", "validate");
             emf = cfg.buildSessionFactory();

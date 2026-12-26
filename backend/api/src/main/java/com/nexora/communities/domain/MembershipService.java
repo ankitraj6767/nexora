@@ -124,7 +124,7 @@ public class MembershipService {
         }
         authority.refuseIfBanned(communityId, userId);
 
-        if (community.isQuarantined()) {
+        if (community.isQuarantinedAt(clock.instant())) {
             // A quarantined community stops taking new members. Quarantine exists to halt growth while it is
             // reviewed, and letting people continue to join would make it a label rather than a measure.
             throw new NexoraException(ErrorCode.FORBIDDEN);

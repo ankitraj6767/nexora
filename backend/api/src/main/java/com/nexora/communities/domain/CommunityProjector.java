@@ -82,7 +82,7 @@ public class CommunityProjector {
         boolean banned = viewerId != null
                 && bans.isBanned(community.getId(), viewerId, clock.instant());
 
-        return build(community, resolved.roleOrNull(), pendingRequest, banned, resolved.canReadContent());
+        return build(community, resolved.roleOrNull(), pendingRequest, banned, resolved.canReadContent(), resolved.quarantined());
     }
 
     /**
@@ -122,19 +122,21 @@ public class CommunityProjector {
         }
 
         List<CommunityView> views = new ArrayList<>(communities.size());
+        Instant now = clock.instant();
         for (CommunityEntity community : communities) {
             MembershipEntity membership = mine.get(community.getId());
             if (membership == null && community.getVisibility().existenceIsSecret()) {
                 continue;
             }
+            boolean quarantined = community.isQuarantinedAt(now);
             boolean canRead = membership != null
-                    || (!community.isQuarantined()
+                    || (!quarantined
                         && community.getVisibility().contentReadableWithoutMembership());
             views.add(build(community,
                     membership == null ? null : membership.getCommunityRole(),
                     membership == null && pending.contains(community.getId()),
                     banned.contains(community.getId()),
-                    canRead));
+                    canRead, quarantined));
         }
         return List.copyOf(views);
     }
@@ -143,7 +145,8 @@ public class CommunityProjector {
                                        com.nexora.communities.api.CommunityRole viewerRole,
                                        boolean pendingRequest,
                                        boolean banned,
-                                       boolean canRead) {
+                                       boolean canRead,
+                                       boolean quarantined) {
         return new CommunityView(
                 community.getId(),
                 community.getSlug(),
@@ -163,7 +166,7 @@ public class CommunityProjector {
                 pendingRequest,
                 banned,
                 canRead,
-                community.isQuarantined(),
+                quarantined,
                 community.getCreatedAt());
     }
 
@@ -264,7 +267,7 @@ public class CommunityProjector {
         List<CommunityInviteView> views = new ArrayList<>(rows.size());
         for (InviteEntity row : rows) {
             CommunityEntity community = communitiesById.get(row.getCommunityId());
-            if (community == null || community.isQuarantined()) {
+            if (community == null || community.isQuarantinedAt(clock.instant())) {
                 continue;
             }
             AccountDirectory.Account inviter = byId.get(row.getInviterId());

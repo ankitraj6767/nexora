@@ -71,7 +71,7 @@ class CommunityReaderPageDbTest {
     static void repositories() {
         var source = ThrowawayPostgres.dataSource();
         var config = new Configuration().addAnnotatedClass(CommunityEntity.class)
-                .addAnnotatedClass(MembershipEntity.class).addAnnotatedClass(JoinRequestEntity.class);
+                .addAnnotatedClass(MembershipEntity.class).addAnnotatedClass(JoinRequestEntity.class).addAnnotatedClass(BanEntity.class);
         config.getProperties().put("hibernate.connection.datasource", source);
         config.setProperty("hibernate.hbm2ddl.auto", "validate");
         emf = config.buildSessionFactory();

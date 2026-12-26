@@ -95,7 +95,7 @@ class ProfileCommunitiesServiceTest {
                     .isInstanceOf(NexoraException.class)
                     .extracting(e -> ((NexoraException) e).code())
                     .isEqualTo(ErrorCode.COMMUNITIES_LIST_PRIVATE);
-            verify(memberships, never()).findProfileCommunitiesFirstPage(any(), any(), any());
+            verify(memberships, never()).findProfileCommunitiesFirstPage(any(), any(), any(), any());
             verifyNoInteractions(rateLimiter);
         }
     }
@@ -113,7 +113,7 @@ class ProfileCommunitiesServiceTest {
             service.communitiesOf(viewer, OWNER, 10, null);
 
             verify(memberships).findOwnProfileCommunitiesFirstPage(OWNER, Limit.of(11));
-            verify(memberships).findProfileCommunitiesFirstPage(OWNER, VIEWER, Limit.of(11));
+            verify(memberships).findProfileCommunitiesFirstPage(OWNER, VIEWER, NOW, Limit.of(11));
         }
 
         @Test
@@ -123,7 +123,7 @@ class ProfileCommunitiesServiceTest {
 
             service.communitiesOf(viewer, OWNER, 10_000, null);
 
-            verify(memberships).findProfileCommunitiesFirstPage(eq(OWNER), eq(VIEWER),
+            verify(memberships).findProfileCommunitiesFirstPage(eq(OWNER), eq(VIEWER), eq(NOW),
                     eq(Limit.of(ProfileCommunitiesService.PAGE_MAX + 1)));
         }
 
@@ -137,7 +137,7 @@ class ProfileCommunitiesServiceTest {
             UUID c1 = Uuid7.generate();
             UUID c2 = Uuid7.generate();
             UUID c3 = Uuid7.generate();
-            when(memberships.findProfileCommunitiesFirstPage(OWNER, VIEWER, Limit.of(3))).thenReturn(List.of(
+            when(memberships.findProfileCommunitiesFirstPage(OWNER, VIEWER, NOW, Limit.of(3))).thenReturn(List.of(
                     MembershipEntity.member(c1, OWNER, t1),
                     MembershipEntity.member(c2, OWNER, t2),
                     MembershipEntity.member(c3, OWNER, t2.minusSeconds(60))));
@@ -147,7 +147,7 @@ class ProfileCommunitiesServiceTest {
 
             assertThat(first.nextCursor()).isNotNull();
             service.communitiesOf(viewer, OWNER, 2, first.nextCursor());
-            verify(memberships).findProfileCommunitiesAfter(OWNER, VIEWER, t2, c2, Limit.of(3));
+            verify(memberships).findProfileCommunitiesAfter(OWNER, VIEWER, t2, c2, NOW, Limit.of(3));
         }
 
         @Test
@@ -157,7 +157,7 @@ class ProfileCommunitiesServiceTest {
             allowAll();
             UUID c1 = Uuid7.generate();
             UUID c2 = Uuid7.generate();
-            when(memberships.findProfileCommunitiesFirstPage(eq(OWNER), eq(VIEWER), any())).thenReturn(List.of(
+            when(memberships.findProfileCommunitiesFirstPage(eq(OWNER), eq(VIEWER), eq(NOW), any())).thenReturn(List.of(
                     MembershipEntity.member(c1, OWNER, NOW.minusSeconds(10)),
                     MembershipEntity.member(c2, OWNER, NOW.minusSeconds(20))));
             when(communities.findAllActiveByIdIn(anyList())).thenReturn(List.of(community(c2), community(c1)));
@@ -175,7 +175,7 @@ class ProfileCommunitiesServiceTest {
         void cursorBoundToProfile() {
             allowAll();
             UUID other = Uuid7.generate();
-            when(memberships.findProfileCommunitiesFirstPage(eq(OWNER), eq(VIEWER), any())).thenReturn(List.of(
+            when(memberships.findProfileCommunitiesFirstPage(eq(OWNER), eq(VIEWER), eq(NOW), any())).thenReturn(List.of(
                     MembershipEntity.member(Uuid7.generate(), OWNER, NOW.minusSeconds(10)),
                     MembershipEntity.member(Uuid7.generate(), OWNER, NOW.minusSeconds(20))));
 

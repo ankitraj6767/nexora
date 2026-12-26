@@ -73,7 +73,7 @@ public interface InviteRepository extends JpaRepository<InviteEntity, UUID> {
             SELECT i.id FROM InviteEntity i
              WHERE i.inviteeId = :inviteeId AND i.state = 'PENDING' AND i.id IN :ids
                AND EXISTS (SELECT c.id FROM CommunityEntity c WHERE c.id = i.communityId
-                       AND c.deletedAt IS NULL AND c.quarantinedAt IS NULL)
+                       AND c.deletedAt IS NULL AND (c.quarantinedAt IS NULL OR c.quarantineExpiresAt <= :now))
                AND NOT EXISTS (SELECT b.communityId FROM BanEntity b WHERE b.communityId = i.communityId
                        AND b.userId = :inviteeId AND (b.expiresAt IS NULL OR b.expiresAt > :now))
             """)

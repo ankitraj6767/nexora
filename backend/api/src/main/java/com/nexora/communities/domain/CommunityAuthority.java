@@ -118,7 +118,7 @@ public class CommunityAuthority {
             // Private, and the caller is not in it. Identical to a slug that was never registered.
             throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
         }
-        return new Resolved(community, membership);
+        return new Resolved(community, membership, community.isQuarantinedAt(clock.instant()));
     }
 
     /** Non-throwing form, for callers that legitimately treat absence as a value. */
@@ -215,7 +215,12 @@ public class CommunityAuthority {
      *
      * @param membership the caller's active membership, or {@code null} for a non-member or a signed-out reader
      */
-    public record Resolved(CommunityEntity community, MembershipEntity membership) {
+    public record Resolved(CommunityEntity community, MembershipEntity membership, boolean quarantined) {
+
+        /** Newly created communities and legacy fixture snapshots. Existing reads use the clock-aware authority. */
+        public Resolved(CommunityEntity community, MembershipEntity membership) {
+            this(community, membership, community != null && community.isQuarantined());
+        }
 
         public boolean isMember() {
             return membership != null && membership.isActive();
@@ -239,7 +244,7 @@ public class CommunityAuthority {
             if (isMember()) {
                 return true;
             }
-            return !community.isQuarantined()
+            return !quarantined
                     && community.getVisibility().contentReadableWithoutMembership();
         }
 

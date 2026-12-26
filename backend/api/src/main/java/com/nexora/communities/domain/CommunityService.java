@@ -204,7 +204,7 @@ public class CommunityService {
         }
 
         List<CommunityEntity> rows = communities.findDiscoverable(
-                trimToNull(category), afterCount, afterId, Limit.of(size + 1));
+                trimToNull(category), afterCount, afterId, clock.instant(), Limit.of(size + 1));
 
         return pageOf(actor, rows, size, ENDPOINT_DISCOVERY, filterHash, viewerId);
     }
@@ -233,11 +233,12 @@ public class CommunityService {
 
         rateLimiter.consumeOrThrow(RateLimitPolicy.SEARCH, rateKey(actor));
 
-        List<CommunityEntity> merged = new ArrayList<>(communities.search(cleaned, size));
+        Instant now = clock.instant();
+        List<CommunityEntity> merged = new ArrayList<>(communities.search(cleaned, now, size));
         java.util.Set<UUID> seen = new java.util.HashSet<>();
         merged.forEach(row -> seen.add(row.getId()));
         for (CommunityEntity row : communities.findBySlugPrefix(
-                cleaned.toLowerCase(Locale.ROOT), size)) {
+                cleaned.toLowerCase(Locale.ROOT), now, size)) {
             if (merged.size() >= size) {
                 break;
             }
