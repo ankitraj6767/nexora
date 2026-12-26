@@ -2,6 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { createInvite } from './invite-actions';
 
+vi.mock('../security/step-up-actions', () => ({
+  verifyCurrentStepUpScope: () => Promise.resolve({ ok: true }),
+}));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/i18n/server', () => ({ getT: () => Promise.resolve((key: string) => key) }));
 vi.mock('@/lib/seo', () => ({ absoluteUrl: (path: string) => `https://fixture.invalid${path}` }));
@@ -22,7 +25,7 @@ const invite = {
   status: 'ACTIVE',
   createdAt: '2026-12-09T02:01:00Z',
 };
-const mint = () => createInvite({ maxUses: 5 });
+const mint = () => createInvite('owner', 'binding', { maxUses: 5 });
 const uncertain = { ok: false, error: 'invites.createUnconfirmed', code: 'UNCONFIRMED' };
 const created = (body = { token, invite }) => Response.json(body, { status: 201 });
 
@@ -88,15 +91,19 @@ it('binds the returned expiry to the one requested', async () => {
     const expected = { token, invite: { ...invite, expiresAt: body.expiresAt } };
     return Promise.resolve(created(expected));
   });
-  expect(await createInvite({ maxUses: 5, expiresInDays: 1 })).toMatchObject({ ok: true });
+  expect(await createInvite('owner', 'binding', { maxUses: 5, expiresInDays: 1 })).toMatchObject({
+    ok: true,
+  });
   http.mockResolvedValueOnce(created());
-  expect(await createInvite({ maxUses: 5, expiresInDays: 1 })).toEqual(uncertain);
+  expect(await createInvite('owner', 'binding', { maxUses: 5, expiresInDays: 1 })).toEqual(
+    uncertain,
+  );
   expect(http).toHaveBeenCalledTimes(2);
 });
 
 it('does not refresh or repeat the one-time mint after a 401, and keeps the native 429 response', async () => {
   http.mockResolvedValueOnce(new Response(null, { status: 401 }));
-  expect(await mint()).toMatchObject({ ok: false });
+  expect(await mint()).toMatchObject({ ok: false, code: 'UNCONFIRMED' });
   expect(http).toHaveBeenCalledTimes(1);
   http.mockResolvedValueOnce(new Response(null, { status: 429 }));
   expect(await mint()).toMatchObject({ ok: false, code: 'RATE_LIMITED' });

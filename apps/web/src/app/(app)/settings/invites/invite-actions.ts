@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { absoluteUrl } from '@/lib/seo';
@@ -8,6 +7,8 @@ import { INVITE_EXPIRY_DAYS, INVITE_MAX_USES, joinPath } from '@/lib/invites';
 import type { InviteView } from '@/lib/types';
 import { getT } from '@/i18n/server';
 import type { ActionResult } from '../../actions';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
+import { readRevokedInvite } from './invite-readback';
 
 /**
  * The caller's own invite links — `socialgraph/web/InviteController`.
@@ -95,10 +96,14 @@ function exactMint(
  * @param expiresInDays one of `INVITE_EXPIRY_DAYS`, or undefined for no expiry. Turned into an instant here,
  *                      on the server's clock, so a skewed browser clock cannot land outside the API's bounds.
  */
-export async function createInvite(input: {
-  maxUses?: number;
-  expiresInDays?: number;
-}): Promise<CreateInviteResult> {
+export async function createInvite(
+  userId: string,
+  binding: string,
+  input: {
+    maxUses?: number;
+    expiresInDays?: number;
+  },
+): Promise<CreateInviteResult> {
   const t = await getT();
   const { maxUses, expiresInDays } = input;
   if (
@@ -124,6 +129,7 @@ export async function createInvite(input: {
 
   const unconfirmed = { ok: false, error: t('invites.createUnconfirmed'), code: 'UNCONFIRMED' };
   try {
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return unconfirmed;
     let completeJson = false;
     const receipt = await api<unknown>('/api/v1/invites', {
       method: 'POST',
@@ -134,6 +140,7 @@ export async function createInvite(input: {
       expectedStatus: 201,
       noRetry: true,
       rejectRedirect: true,
+      boundedJsonBytes: 65536,
       onHeaders: (headers) => {
         completeJson =
           !headers.has('content-range') &&
@@ -142,7 +149,7 @@ export async function createInvite(input: {
       },
     });
     const created = completeJson ? exactMint(receipt, maxUses, expiresAt) : null;
-    return created
+    return created && (await verifyCurrentStepUpScope(userId, binding)).ok
       ? { ok: true, url: absoluteUrl(joinPath(created.token)), invite: created.invite }
       : unconfirmed;
   } catch (error) {
@@ -150,7 +157,7 @@ export async function createInvite(input: {
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
-      error.status !== 408
+      ![401, 403, 408, 409].includes(error.status)
     ) {
       return failure(error);
     }
@@ -159,19 +166,41 @@ export async function createInvite(input: {
 }
 
 /** Revokes one of the caller's links. Idempotent on the server; somebody else's link is a 404. */
-export async function revokeInvite(inviteId: string): Promise<ActionResult> {
+export async function revokeInvite(
+  userId: string,
+  binding: string,
+  inviteId: string,
+  cursor?: string,
+): Promise<ActionResult> {
   const t = await getT();
-  if (!/^[0-9a-f-]{36}$/i.test(inviteId)) {
-    return { ok: false, error: t('invites.revokeFailed') };
-  }
+  const uncertain = { ok: false, code: 'UNCONFIRMED', error: t('invites.revokeUnconfirmed') };
+  if (
+    typeof inviteId !== 'string' ||
+    !UUID.test(inviteId) ||
+    (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 4096))
+  )
+    return uncertain;
   try {
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return uncertain;
     await api<void>(`/api/v1/invites/${encodeURIComponent(inviteId)}`, {
       method: 'DELETE',
       expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return uncertain;
+    return (await readRevokedInvite(inviteId, cursor).catch(() => false))
+      ? { ok: true }
+      : uncertain;
   } catch (error) {
-    return failure(error);
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![401, 403, 408, 409].includes(error.status) &&
+      error.code !== 'UNKNOWN'
+    )
+      return failure(error);
+    return uncertain;
   }
-  revalidatePath('/settings/invites');
-  return { ok: true };
 }

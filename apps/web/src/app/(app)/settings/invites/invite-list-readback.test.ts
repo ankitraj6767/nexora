@@ -28,6 +28,7 @@ const canonical: InviteListRead = {
     ],
   },
 };
+const owner = { userId: 'owner', binding: 'binding' };
 const t = createTranslator('en', en);
 const boundary = () => ({ pathname: '/settings/invites', search: '' });
 
@@ -154,17 +155,20 @@ it('shows the one-time URL after exactly one confirmed mint and passes only ID w
       react: fixture.react,
       '@/lib/invites': limits,
       './invite-actions': { createInvite },
+      '../security/step-up-actions': {
+        verifyCurrentStepUpScope: () => Promise.resolve({ ok: true }),
+      },
     },
     location,
   );
   const onCreated = vi.fn();
   fixture.start();
-  findForm(form({ onCreated }))?.props.onSubmit?.({ preventDefault: vi.fn() });
+  findForm(form({ owner, onCreated }))?.props.onSubmit?.({ preventDefault: vi.fn() });
   await fixture.work();
   expect(createInvite).toHaveBeenCalledTimes(1);
   expect(onCreated).toHaveBeenCalledExactlyOnceWith(inviteId);
   fixture.start();
-  expect(renderToStaticMarkup(form({ onCreated }))).toContain(URL_ONLY_IN_FORM);
+  expect(renderToStaticMarkup(form({ owner, onCreated }))).toContain(URL_ONLY_IN_FORM);
 });
 
 function panelFixture(first = true) {
@@ -207,7 +211,7 @@ function panelFixture(first = true) {
   );
   const render = (initial = empty, action = first ? recover : undefined) => {
     fixture.start();
-    const html = renderToStaticMarkup(panel({ initial, recover: action, locale: 'en-US' }));
+    const html = renderToStaticMarkup(panel({ initial, owner, recover: action, locale: 'en-US' }));
     fixture.finish();
     return html;
   };

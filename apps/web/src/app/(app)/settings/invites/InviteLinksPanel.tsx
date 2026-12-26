@@ -73,10 +73,14 @@ function scope() {
 
 export function InviteLinksPanel({
   initial,
+  owner,
+  cursor,
   recover,
   locale,
 }: {
   initial: InviteListRead;
+  owner: { userId: string; binding: string } | null;
+  cursor?: string;
   recover?: InviteListRecovery;
   locale: string;
 }) {
@@ -113,13 +117,16 @@ export function InviteLinksPanel({
 
   return (
     <>
-      <CreateInviteForm
-        onCreated={
-          recover
-            ? (inviteId) => setTicket({ inviteId, basis: initial, recover, path: scope() })
-            : undefined
-        }
-      />
+      {owner ? (
+        <CreateInviteForm
+          owner={owner}
+          onCreated={
+            recover
+              ? (inviteId) => setTicket({ inviteId, basis: initial, recover, path: scope() })
+              : undefined
+          }
+        />
+      ) : null}
       <section aria-labelledby="invites-list-title" className="space-y-12">
         <h2 id="invites-list-title" className="text-base font-semibold">
           {t('invites.listTitle')}
@@ -185,9 +192,11 @@ export function InviteLinksPanel({
                         </>
                       ) : null}
                     </p>
-                    {status === 'ACTIVE' ? (
+                    {status === 'ACTIVE' && owner ? (
                       <RevokeInviteButton
                         inviteId={invite.id}
+                        owner={owner}
+                        cursor={cursor}
                         onRevoked={() => setRevokedIds((prior) => new Set(prior).add(invite.id))}
                       />
                     ) : null}

@@ -33,6 +33,8 @@ const dependencies: Record<string, unknown> = {
     getT: () => Promise.resolve((key: string) => key),
     getFormatLocale: () => Promise.resolve('en-US'),
   },
+  '../security/passkey-session': { currentPasskeyBinding: () => Promise.resolve('binding') },
+  '../security/step-up-actions': { verifyCurrentStepUpScope: () => Promise.resolve({ ok: true }) },
   './InviteLinksPanel': { InviteLinksPanel: () => null },
   './invite-readback': readback,
 };
@@ -56,6 +58,7 @@ async function panel(cursor?: string) {
   return (
     screen.props.children[1] as ReactElement<{
       initial: InviteListRead;
+      owner?: { userId: string; binding: string };
       recover?: InviteListRecovery;
     }>
   ).props;
@@ -67,10 +70,10 @@ it('ties the actual first-page action to the rendered viewer rather than to a la
   vi.mocked(api).mockResolvedValueOnce({ items: [] });
   vi.mocked(getViewer).mockResolvedValueOnce({
     kind: 'signed-in',
-    me: { userId: owner },
+    me: { userId: owner, isSelf: true },
   });
   const props = await panel();
-  expect(Object.keys(props).sort()).toEqual(['initial', 'locale', 'recover']);
+  expect(Object.keys(props).sort()).toEqual(['cursor', 'initial', 'locale', 'owner', 'recover']);
   expect(props.recover).toBeTypeOf('function');
   vi.mocked(api).mockResolvedValueOnce({ userId: changed });
   expect(await props.recover?.(invite)).toBeNull();
@@ -81,13 +84,20 @@ it('ties the actual first-page action to the rendered viewer rather than to a la
 });
 
 it('leaves later-cursor and anonymous initial rendering alone, including existing endpoint errors', async () => {
+  vi.mocked(getViewer).mockResolvedValueOnce({
+    kind: 'signed-in',
+    me: { userId: owner, isSelf: true },
+  });
   vi.mocked(api).mockRejectedValueOnce(new ApiError(400, undefined, 'Invalid previous cursor.'));
   expect(await panel('opaque+cursor=')).toMatchObject({
     initial: { page: null, error: 'Invalid previous cursor.' },
     recover: undefined,
   });
-  expect(api).toHaveBeenCalledExactlyOnceWith('/api/v1/invites?limit=20&cursor=opaque%2Bcursor%3D');
-  expect(getViewer).not.toHaveBeenCalled();
+  expect(api).toHaveBeenCalledExactlyOnceWith(
+    '/api/v1/invites?limit=20&cursor=opaque%2Bcursor%3D',
+    expect.objectContaining({ expectedStatus: 200, noRetry: true, rejectRedirect: true }),
+  );
+  expect(getViewer).toHaveBeenCalledTimes(1);
   vi.mocked(api).mockResolvedValueOnce({ items: [] });
   vi.mocked(getViewer).mockResolvedValueOnce({ kind: 'expired' });
   expect((await panel()).recover).toBeUndefined();

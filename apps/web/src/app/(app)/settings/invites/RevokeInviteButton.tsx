@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { revokeInvite } from './invite-actions';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 
 /**
  * Revokes one link, after asking.
@@ -12,9 +13,13 @@ import { revokeInvite } from './invite-actions';
  */
 export function RevokeInviteButton({
   inviteId,
+  owner,
+  cursor,
   onRevoked,
 }: {
   inviteId: string;
+  owner: { userId: string; binding: string };
+  cursor?: string;
   onRevoked: () => void;
 }) {
   const t = useT();
@@ -22,17 +27,53 @@ export function RevokeInviteButton({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
+  const [retired, setRetired] = useState(false);
+  const locked = useRef(false);
+  const retiredRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [owner.userId, owner.binding, inviteId]);
+  function retire() {
+    retiredRef.current = true;
+    if (!mounted.current) return;
+    setRetired(true);
+    setError(t('invites.revokeUnconfirmed'));
+  }
   const revoke = () => {
+    if (locked.current || retiredRef.current) return;
+    locked.current = true;
     setError(null);
     const path = window.location.pathname + window.location.search;
+    const current = () =>
+      mounted.current && window.location.pathname + window.location.search === path;
     startTransition(async () => {
-      const result = await revokeInvite(inviteId);
-      if (result.ok) {
-        setConfirming(false);
-        if (window.location.pathname + window.location.search === path) onRevoked();
-        return;
+      try {
+        const result = await revokeInvite(owner.userId, owner.binding, inviteId, cursor);
+        if (!current()) return;
+        if (result.ok) {
+          if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) {
+            retire();
+            return;
+          }
+          if (!current()) return;
+          setConfirming(false);
+          onRevoked();
+          return;
+        }
+        if (result.code === 'UNCONFIRMED') {
+          retire();
+          return;
+        }
+        setError(result.error ?? t('invites.revokeFailed'));
+      } catch {
+        retire();
+      } finally {
+        locked.current = false;
       }
-      setError(result.error ?? t('invites.revokeFailed'));
     });
   };
 
@@ -44,7 +85,7 @@ export function RevokeInviteButton({
           <button
             type="button"
             onClick={revoke}
-            disabled={pending}
+            disabled={pending || retired}
             className="nx-btn-danger px-12 text-xs"
           >
             <span aria-live="polite">{pending ? t('invites.revoking') : t('invites.revoke')}</span>
@@ -52,7 +93,7 @@ export function RevokeInviteButton({
           <button
             type="button"
             onClick={() => setConfirming(false)}
-            disabled={pending}
+            disabled={pending || retired}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('common.cancel')}
@@ -61,12 +102,18 @@ export function RevokeInviteButton({
       ) : (
         <button
           type="button"
+          disabled={retired}
           onClick={() => setConfirming(true)}
           className="nx-btn-ghost px-12 text-xs text-danger hover:text-danger"
         >
           {t('invites.revoke')}
         </button>
       )}
+      {retired ? (
+        <a href="/settings/invites" className="nx-btn-secondary">
+          {t('invites.reviewLinks')}
+        </a>
+      ) : null}
       {error ? (
         <p role="alert" className="text-xs text-danger">
           {error}

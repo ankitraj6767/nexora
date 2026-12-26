@@ -4,6 +4,8 @@ import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import type { InviteView, Page } from '@/lib/types';
 import { getViewer } from '@/lib/viewer';
+import { currentPasskeyBinding } from '../security/passkey-session';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 import { getFormatLocale, getT } from '@/i18n/server';
 import { InviteLinksPanel } from './InviteLinksPanel';
 import { projectInvitePage, recoverOwnedInviteList, type InviteListRead } from './invite-readback';
@@ -26,27 +28,37 @@ export default async function InvitesPage({
   const { cursor } = await searchParams;
   const [t, locale] = await Promise.all([getT(), getFormatLocale()]);
 
+  const viewer = await getViewer().catch(() => null);
+  const originalOwner =
+    viewer?.kind === 'signed-in' && viewer.me.isSelf === true ? viewer.me.userId : null;
+  const binding = originalOwner ? await currentPasskeyBinding(originalOwner) : null;
+  const scope =
+    originalOwner && binding && (await verifyCurrentStepUpScope(originalOwner, binding)).ok
+      ? { userId: originalOwner, binding }
+      : null;
   const query = new URLSearchParams({ limit: '20' });
   if (cursor) query.set('cursor', cursor);
-  let initial: InviteListRead;
-  try {
-    const page = await api<Page<InviteView>>(`/api/v1/invites?${query.toString()}`);
-    initial = { page: projectInvitePage(page) };
-  } catch (error) {
-    initial = {
-      page: null,
-      error: error instanceof ApiError ? error.message : t('invites.loadError'),
-    };
+  let initial: InviteListRead = { page: null, error: t('invites.loadError') };
+  if (scope) {
+    try {
+      const page = await api<Page<InviteView>>(`/api/v1/invites?${query.toString()}`, {
+        noRetry: true,
+        rejectRedirect: true,
+        expectedStatus: 200,
+        boundedJsonBytes: 65536,
+      });
+      initial = { page: projectInvitePage(page) };
+    } catch (error) {
+      initial = {
+        page: null,
+        error: error instanceof ApiError ? error.message : t('invites.loadError'),
+      };
+    }
   }
-
-  // The layout resolves this same authenticated viewer through a request-scoped cache. Later cursor pages
-  // stay exactly as rendered: the newly minted row belongs on the first page, not inside an older page.
-  const viewer = cursor ? null : await getViewer();
-  const originalOwner = viewer?.kind === 'signed-in' ? (viewer.me.userId ?? null) : null;
   async function recover(inviteId: string) {
     'use server';
-    // Next seals this server-captured owner; the client supplies only the confirmed mint ID.
-    return recoverOwnedInviteList(originalOwner, inviteId);
+    if (!scope || !(await verifyCurrentStepUpScope(scope.userId, scope.binding)).ok) return null;
+    return recoverOwnedInviteList(scope.userId, inviteId);
   }
 
   return (
@@ -64,10 +76,12 @@ export default async function InvitesPage({
       </div>
 
       <InviteLinksPanel
-        key={cursor ?? ''}
+        key={(scope ? scope.userId + ':' + scope.binding : 'unavailable') + ':' + (cursor ?? '')}
+        owner={scope}
+        cursor={cursor}
         initial={initial}
         locale={locale}
-        recover={originalOwner ? recover : undefined}
+        recover={scope && !cursor ? recover : undefined}
       />
     </div>
   );

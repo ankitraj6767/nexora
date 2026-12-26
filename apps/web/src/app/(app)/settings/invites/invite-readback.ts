@@ -44,3 +44,35 @@ export async function recoverOwnedInviteList(
     return null;
   }
 }
+
+/** A complete native own row confirms that a bodyless DELETE really revoked the exact rendered link. */
+export async function readRevokedInvite(inviteId: string, cursor?: string): Promise<boolean> {
+  if (
+    !UUID.test(inviteId) ||
+    (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 4096))
+  )
+    return false;
+  let complete = false;
+  const query = new URLSearchParams({ limit: '20' });
+  if (cursor) query.set('cursor', cursor);
+  const page = await api<Page<InviteView>>(`/api/v1/invites?${query.toString()}`, {
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    boundedJsonBytes: 65536,
+    signal: AbortSignal.timeout(5000),
+    onHeaders(headers) {
+      complete =
+        !headers.has('content-range') &&
+        headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+    },
+  });
+  if (!complete || !page || !Array.isArray(page.items)) return false;
+  const exact = page.items.filter((row) => row?.id === inviteId);
+  return (
+    exact.length === 1 &&
+    exact[0]?.status === 'REVOKED' &&
+    typeof exact[0].revokedAt === 'string' &&
+    Number.isFinite(Date.parse(exact[0].revokedAt))
+  );
+}

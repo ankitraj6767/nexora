@@ -1976,6 +1976,8 @@
     "revoking": "Revoking…",
     "confirmRevoke": "Revoke this link? Nobody new will be able to join through it. People who already joined keep their accounts.",
     "revokeFailed": "We couldn’t revoke that link.",
+    "revokeUnconfirmed": "We couldn’t confirm that the link was revoked. Review your links before trying again.",
+    "reviewLinks": "Review invite links",
     "revoked": "Link revoked."
   },
   "join": {

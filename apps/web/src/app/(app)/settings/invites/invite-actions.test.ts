@@ -2,8 +2,10 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { createInvite, revokeInvite } from './invite-actions';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 import { recoverOwnedInviteList } from './invite-readback';
 
+vi.mock('../security/step-up-actions', () => ({ verifyCurrentStepUpScope: vi.fn() }));
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
@@ -21,14 +23,17 @@ const invite = {
   createdAt: '2026-12-01T00:00:00Z',
 };
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(verifyCurrentStepUpScope).mockResolvedValue({ ok: true });
+});
 
 it('returns the one-time mint result without waiting on listing or triggering route revalidation', async () => {
   vi.mocked(api).mockImplementationOnce((_path, options) => {
     options?.onHeaders?.(new Headers({ 'Content-Type': 'application/json' }));
     return Promise.resolve({ token: 'SyntheticInviteToken00', invite });
   });
-  const result = await createInvite({ maxUses: 5 });
+  const result = await createInvite(ownerId, 'binding', { maxUses: 5 });
   expect(result).toMatchObject({ ok: true, invite });
   expect(result.url).toBe('https://fixture.invalid/join/SyntheticInviteToken00');
   expect(api).toHaveBeenCalledExactlyOnceWith(
@@ -92,14 +97,58 @@ it('returns no list on an unavailable read or a canonical list omitting the exac
   expect(revalidatePath).not.toHaveBeenCalled();
 });
 
-it('keeps existing revoke authorization, mutation and revalidation', async () => {
-  vi.mocked(api).mockResolvedValueOnce(undefined);
-  expect(await revokeInvite(invite.id)).toEqual({ ok: true });
-  expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/invites/${invite.id}`, {
+it('requires exact owner, 204 revocation, and complete own cursor readback; never revalidates', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce((_path, opts) => {
+      opts?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
+      return Promise.resolve({
+        items: [{ ...invite, status: 'REVOKED', revokedAt: '2026-12-02T00:00:00Z' }],
+      });
+    });
+  expect(await revokeInvite(ownerId, 'binding', invite.id, 'opaque+cursor=')).toEqual({ ok: true });
+  expect(api).toHaveBeenNthCalledWith(1, `/api/v1/invites/${invite.id}`, {
     method: 'DELETE',
     expectedStatus: 204,
+    noRetry: true,
+    rejectRedirect: true,
   });
-  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/settings/invites');
+  expect(api).toHaveBeenNthCalledWith(
+    2,
+    '/api/v1/invites?limit=20&cursor=opaque%2Bcursor%3D',
+    expect.objectContaining({ expectedStatus: 200, noRetry: true, rejectRedirect: true }),
+  );
+  expect(verifyCurrentStepUpScope).toHaveBeenCalledTimes(2);
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+it('does not mint or revoke on a stale owner', async () => {
+  vi.mocked(verifyCurrentStepUpScope).mockResolvedValue({ ok: false });
+  expect(await createInvite(ownerId, 'binding', { maxUses: 5 })).toMatchObject({
+    ok: false,
+    code: 'UNCONFIRMED',
+  });
+  expect(await revokeInvite(ownerId, 'binding', invite.id)).toMatchObject({
+    ok: false,
+    code: 'UNCONFIRMED',
+  });
+  expect(api).not.toHaveBeenCalled();
+});
+
+it('withholds an exact minted link when the post-receipt owner is no longer current', async () => {
+  vi.mocked(verifyCurrentStepUpScope)
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValueOnce({ ok: false });
+  vi.mocked(api).mockImplementationOnce((_path, options) => {
+    options?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
+    return Promise.resolve({ token: 'SyntheticInviteToken00', invite });
+  });
+  expect(await createInvite(ownerId, 'binding', { maxUses: 5 })).toEqual({
+    ok: false,
+    error: 'invites.createUnconfirmed',
+    code: 'UNCONFIRMED',
+  });
+  expect(api).toHaveBeenCalledTimes(1);
 });
 
 it('never acknowledges an unconfirmed revocation from another 2xx or a denied request', async () => {
@@ -107,11 +156,57 @@ it('never acknowledges an unconfirmed revocation from another 2xx or a denied re
     vi.mocked(api)
       .mockClear()
       .mockRejectedValueOnce(new ApiError(status, undefined, 'unconfirmed'));
-    expect(await revokeInvite(invite.id)).toMatchObject({ ok: false });
+    expect(await revokeInvite(ownerId, 'binding', invite.id)).toMatchObject({ ok: false });
     expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/invites/${invite.id}`, {
       method: 'DELETE',
       expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
     expect(revalidatePath).not.toHaveBeenCalled();
   }
+});
+
+it.each([
+  [],
+  [invite],
+  [{ ...invite, status: 'REVOKED' }],
+  [
+    {
+      ...invite,
+      id: '22222222-2222-4222-8222-222222222222',
+      status: 'REVOKED',
+      revokedAt: '2026-12-02T00:00:00Z',
+    },
+  ],
+])('does not confirm absent or mismatched owner readback', async (...items) => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(undefined)
+    .mockImplementationOnce((_path, options) => {
+      options?.onHeaders?.(new Headers({ 'content-type': 'application/json' }));
+      return Promise.resolve({ items });
+    });
+  expect(await revokeInvite(ownerId, 'binding', invite.id)).toMatchObject({
+    ok: false,
+    code: 'UNCONFIRMED',
+  });
+  expect(api).toHaveBeenCalledTimes(2);
+});
+
+it('treats failed readback after the confirmed DELETE as uncertainty, never as a repeatable denial', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new ApiError(404, undefined, 'Not found'));
+  expect(await revokeInvite(ownerId, 'binding', invite.id)).toMatchObject({
+    ok: false,
+    code: 'UNCONFIRMED',
+  });
+  expect(api).toHaveBeenCalledTimes(2);
+});
+it('does not dispatch a revoke from an invalid cursor shape', async () => {
+  expect(await revokeInvite(ownerId, 'binding', invite.id, 'x'.repeat(4097))).toMatchObject({
+    ok: false,
+    code: 'UNCONFIRMED',
+  });
+  expect(api).not.toHaveBeenCalled();
 });
