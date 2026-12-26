@@ -122,6 +122,41 @@ unless specifically identified as the current revision.
   remain separate external gates. Do not treat the earlier green baseline or individual
   job successes as authorization to release.
 
+## Interim evidence checkpoint — 26 December 2026, 23:08 IST
+
+This is a dated observation, not a freeze, launch approval or completeness percentage.
+Individual successful gates and their exact source revisions must not be conflated.
+
+- Observed main: [42e1065](https://github.com/ankitraj6767/nexora/commit/42e10658fbc3f76b8670e81db6f98ef95bdc383f).
+  [CI 550](https://github.com/ankitraj6767/nexora/actions/runs/51983734041) was pending;
+  [direct API contract](https://github.com/ankitraj6767/nexora/actions/runs/51983734010) succeeded
+  and [Deploy](https://github.com/ankitraj6767/nexora/actions/runs/51983734015) skipped. No
+  staging or production deployment was performed.
+- Completed hosted [CI 548 at 303d35f](https://github.com/ankitraj6767/nexora/actions/runs/51860652013)
+  remained red solely because Chromium's account lifecycle cancellation witness failed in both
+  attempts. Chromium recorded 198 passes, four skipped video tests and one hard failure;
+  mobile web passed 199 with four video skips. Staff browser passed 60 with one known empty
+  dead-letter skip (completed 05:14 IST), Creator Studio passed 20/20, backend verification
+  passed 29 suites / 2,555 assertions, and the PostgreSQL lane passed 67 classes / 158 tests.
+  Web 1,944, staff 484 and Creator Studio 386 unit tests passed; Flutter 1,002 passed with one
+  skip, six synthetic host checks and the unsigned iOS build passed. All six container lanes
+  passed. These are exact-revision job results, not all-product or installed-device readiness.
+- The earlier notification confirmed-only checkbox witness was corrected without weakening
+  durable readback. The CI 548 cancellation failure was a transient recovery link detaching
+  as the exact own deletion status settled. A correction in main after CI 548 now requires
+  one cancellation, bounded authoritative `NONE` readback and a fresh read-only status
+  document; no duplicate cancellation. CI 549 on that corrected revision was still active
+  at this checkpoint: static passed without compiler warnings (platform 556 and API 2,385
+  total, including 147 skipped); PostgreSQL 68 classes / 160 tests, Creator Studio and all
+  six container lanes were green; backend, browser, staff and native jobs remained active.
+  Neither CI 549 nor CI 550 had an aggregate final success at this observed time.
+- Continue to verify the corrected browser flow on exact hosted source, previously
+  skipped video playback fixtures, synthetic mail/push, installed Android/iOS runtime,
+  broader P0 cross-client journeys and all remaining master scope. Real provider
+  delivery, staging/production deployment and backup restore, measured production
+  capacity, legal review, signed store releases and operator approval remain distinct
+  external gates.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |
