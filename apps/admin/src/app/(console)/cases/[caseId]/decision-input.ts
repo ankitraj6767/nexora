@@ -28,6 +28,25 @@ function isDecisionAction(value: string): value is DecisionAction {
   return (DECISION_ACTIONS as readonly string[]).includes(value);
 }
 
+/** Availability follows actual enforcement support, not an optimistic policy label.
+ * The backend still checks the authoritative case target before any mutation. */
+export function decisionActionsForTarget(targetType: string): readonly DecisionAction[] {
+  if (targetType !== 'PAGE' && targetType !== 'COMMUNITY') return DECISION_ACTIONS;
+  return DECISION_ACTIONS.filter(
+    (action) =>
+      action !== 'CONTENT_LABEL_SENSITIVE' &&
+      action !== 'CONTENT_LABEL_AGE_RESTRICTED' &&
+      action !== 'CONTENT_REMOVAL' &&
+      !(targetType === 'PAGE' && action === 'CONTENT_REACH_LIMIT'),
+  );
+}
+
+export function decisionActionLabel(action: string, targetType: string): string | undefined {
+  if (targetType === 'COMMUNITY' && action === 'CONTENT_REACH_LIMIT')
+    return 'Content reach limit (recommendations only)';
+  return undefined;
+}
+
 /**
  * The same normalized command is previewed in the confirmation and parsed again by the Server Action.
  * None of this authorizes a decision: the backend rechecks the case, permission, token and policy.

@@ -10,6 +10,8 @@ import {
   POLICY_RULE_MAX,
   RATIONALE_MAX,
   readDecisionInput,
+  decisionActionsForTarget,
+  decisionActionLabel,
   type DecisionCommand,
 } from './decision-input';
 
@@ -37,6 +39,7 @@ export function DecisionForm({
   lockExpiresAt,
   subjectHandle,
   targetLabel,
+  targetType,
   assignedToYou,
 }: {
   caseId: string;
@@ -44,6 +47,7 @@ export function DecisionForm({
   lockExpiresAt?: string;
   subjectHandle?: string;
   targetLabel: string;
+  targetType: string;
   assignedToYou: boolean;
 }) {
   const [state, setState] = useState<DecisionState>({});
@@ -57,13 +61,15 @@ export function DecisionForm({
   const dialog = useRef<HTMLDialogElement>(null);
   const confirmTitle = useId();
   const confirmDescription = useId();
+  const availableActions = decisionActionsForTarget(targetType);
+  const actionLabel = (value: string) => decisionActionLabel(value, targetType) ?? humanise(value);
 
   if (state.outcome) {
     const outcome = state.outcome;
     return (
       <div className="px-16 py-24">
         <p role="status" className="font-medium text-success">
-          Decision recorded: {humanise(outcome.action)}
+          Decision recorded: {actionLabel(outcome.action)}
         </p>
         <dl className="mt-12 space-y-4 text-sm text-text-muted">
           <div>
@@ -151,6 +157,12 @@ export function DecisionForm({
           setReviewError(input.error);
           return;
         }
+        if (!availableActions.includes(input.command.action)) {
+          setReviewError(
+            'That action is not supported for this case target. No decision was sent.',
+          );
+          return;
+        }
         setReviewError(null);
         setCandidate({ data, command: input.command });
         dialog.current?.showModal();
@@ -208,9 +220,9 @@ export function DecisionForm({
         >
           {/* An empty first option rather than a preselected action. See the component comment. */}
           <option value="">Choose an action…</option>
-          {DECISION_ACTIONS.map((candidate) => (
+          {availableActions.map((candidate) => (
             <option key={candidate} value={candidate}>
-              {humanise(candidate)}
+              {actionLabel(candidate)}
             </option>
           ))}
         </select>
@@ -218,6 +230,15 @@ export function DecisionForm({
           Ordered least to most severe. Suspension and ban need senior permissions; the server
           refuses them otherwise.
         </p>
+        {availableActions.length < DECISION_ACTIONS.length ? (
+          <p className="mt-4 text-xs text-warning">
+            Sensitive and age-restricted labels and content removal are not supported for this
+            target.
+            {targetType === 'COMMUNITY'
+              ? ' Reach limit affects recommendations only; it does not quarantine the community or change access.'
+              : ' Page reach limits are also unavailable.'}
+          </p>
+        ) : null}
       </div>
 
       <div>
@@ -282,7 +303,11 @@ export function DecisionForm({
         </p>
       </div>
 
-      <button type="submit" className="nx-btn-primary" disabled={unavailable || action === ''}>
+      <button
+        type="submit"
+        className="nx-btn-primary"
+        disabled={unavailable || action === '' || !availableActions.includes(action)}
+      >
         {pending ? 'Recording…' : 'Review decision'}
       </button>
       <dialog
@@ -313,7 +338,7 @@ export function DecisionForm({
               </div>
               <div>
                 <dt className="font-medium text-text">Action</dt>
-                <dd className="text-text-muted">{humanise(candidate.command.action)}</dd>
+                <dd className="text-text-muted">{actionLabel(candidate.command.action)}</dd>
               </div>
               <div>
                 <dt className="font-medium text-text">Policy rule</dt>
@@ -346,9 +371,16 @@ export function DecisionForm({
               className={
                 candidate?.command.action === 'NO_ACTION' ? 'nx-btn-primary' : 'nx-btn-danger'
               }
-              disabled={!candidate || unavailable}
+              disabled={
+                !candidate || unavailable || !availableActions.includes(candidate.command.action)
+              }
               onClick={() => {
-                if (!candidate || unavailable || writing.current) {
+                if (
+                  !candidate ||
+                  unavailable ||
+                  writing.current ||
+                  !availableActions.includes(candidate.command.action)
+                ) {
                   return;
                 }
                 writing.current = true;

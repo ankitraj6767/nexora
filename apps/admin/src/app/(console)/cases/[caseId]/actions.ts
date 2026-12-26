@@ -54,6 +54,13 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
     return { outcome };
   } catch (error) {
     if (error instanceof ApiError) {
+      if (error.status === 501 && error.code === 'NOT_IMPLEMENTED') {
+        return {
+          error:
+            'This enforcement is not implemented for the target. Reload the case before choosing a different decision.',
+          unconfirmed: true,
+        };
+      }
       if (
         error.code === 'CASE_LOCKED' ||
         error.code === 'CASE_NOT_ASSIGNED' ||

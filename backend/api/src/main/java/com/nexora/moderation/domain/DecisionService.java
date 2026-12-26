@@ -135,6 +135,7 @@ public class DecisionService {
         DecisionEntity.Action action = parseAction(command.action());
         String policyRule = requirePolicyRule(command.policyRule());
         requirePermissionFor(reviewer, action);
+        EnforcementService.requireSupportedTargetAction(action, moderationCase.getTargetType());
         Integer durationSeconds = requireDurationIfNeeded(action, command.durationSeconds());
 
         int strikeDelta = command.strikeDelta() == null
@@ -301,6 +302,9 @@ public class DecisionService {
         if (decision.isReversed()) {
             throw new NexoraException(ErrorCode.CONFLICT, "This decision was reversed on appeal.");
         }
+        // Community-specific actions previously had no concrete enforcement, even if a stale
+        // browser or old decision record attempts to confirm one.
+        EnforcementService.requireSupportedTargetAction(decision.getAction(), null);
         if (!decision.getAction().requiresSeniorApproval()) {
             throw new NexoraException(ErrorCode.CONFLICT, "This decision does not require confirmation.");
         }
@@ -310,14 +314,14 @@ public class DecisionService {
             return;
         }
 
-        decision.confirm(confirmer.userId(), clock.instant());
-        decisions.save(decision);
-
-        // The case is needed for the reason and the severity, which enforcement reads. Loaded here rather than
-        // carried on the decision because moderation_case is the authority for both and a copy could drift.
+        // The case is needed for the reason and severity. Check target support before changing the
+        // decision's confirmation receipt, so an unsupported action cannot be confirmed or audited.
         CaseEntity moderationCase = cases.findById(decision.getCaseId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+        EnforcementService.requireSupportedTargetAction(decision.getAction(), moderationCase.getTargetType());
 
+        decision.confirm(confirmer.userId(), clock.instant());
+        decisions.save(decision);
         EnforcementService.Applied applied =
                 enforcement.apply(decision, moderationCase.getReason(), moderationCase);
 

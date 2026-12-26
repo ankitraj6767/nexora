@@ -40,7 +40,7 @@ function elements(node: ReactNode): ReactElement<Props>[] {
   if (!isValidElement<Props>(node)) return [];
   return [node, ...Children.toArray(node.props.children).flatMap(elements)];
 }
-function fixture(kind: 'DecisionForm' | 'ConfirmDecision' | 'EscalateButton') {
+function fixture(kind: 'DecisionForm' | 'ConfirmDecision' | 'EscalateButton', targetType = 'POST') {
   let at = 0;
   const hooks: unknown[] = [];
   const data = new FormData();
@@ -91,6 +91,7 @@ function fixture(kind: 'DecisionForm' | 'ConfirmDecision' | 'EscalateButton') {
     action: string;
     policyRule: string;
     targetLabel: string;
+    targetType: string;
     assignedToYou: boolean;
   }) => ReactNode;
   const exports = {} as Record<string, Component>;
@@ -125,6 +126,7 @@ function fixture(kind: 'DecisionForm' | 'ConfirmDecision' | 'EscalateButton') {
           action: 'NO_ACTION',
           policyRule: command.policyRule,
           targetLabel: 'Synthetic',
+          targetType,
           assignedToYou: true,
         }),
       );
@@ -146,6 +148,7 @@ function fixture(kind: 'DecisionForm' | 'ConfirmDecision' | 'EscalateButton') {
         status: nodes.find((n) => n.props.role === 'status'),
         alert: nodes.find((n) => n.props.role === 'alert'),
         text: nodes.filter((n) => n.type === 'p').map((n) => n.props.children),
+        options: nodes.filter((n) => n.type === 'option').map((n) => n.props),
       };
     },
   };
@@ -209,4 +212,24 @@ it('escalation transport loss keeps the note and requires claim reload without r
   expect(f.render().feedback?.result?.error).toContain('could not confirm');
   f.render().reload?.onClick?.();
   expect(reload).toHaveBeenCalledOnce();
+});
+
+it('page review omits unsupported content enforcement, refuses a stale selected action before any write', () => {
+  const f = fixture('DecisionForm', 'PAGE');
+  const values = f.render().options.map((option) => option.value);
+  expect(values).not.toContain('CONTENT_REMOVAL');
+  expect(values).not.toContain('CONTENT_REACH_LIMIT');
+  expect(values).not.toContain('CONTENT_LABEL_SENSITIVE');
+  expect(values).toContain('WARNING');
+  f.data.set('action', 'CONTENT_REMOVAL');
+  f.render().submit?.onSubmit?.({ preventDefault: vi.fn(), currentTarget: {} });
+  expect(f.render().alert).toBeDefined();
+  expect(f.render().record?.disabled).toBe(true);
+  expect(decide).not.toHaveBeenCalled();
+});
+it('community reach limit is explicitly recommendation-only, not a quarantine or removal', () => {
+  const f = fixture('DecisionForm', 'COMMUNITY');
+  const reach = f.render().options.find((option) => option.value === 'CONTENT_REACH_LIMIT');
+  expect(reach?.children).toBe('Content reach limit (recommendations only)');
+  expect(f.render().options.map((option) => option.value)).not.toContain('CONTENT_REMOVAL');
 });

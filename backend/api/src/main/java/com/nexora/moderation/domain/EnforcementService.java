@@ -119,6 +119,31 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
         this.clock = clock;
     }
 
+    /**
+     * Refuse an action that the current product cannot enforce. It is worse to record an applied decision
+     * and notify its subject while leaving the actual community/page unchanged than to leave the case open
+     * for a supported, truthful outcome. A community reach limit already has a recommendation consumer;
+     * a page reach limit, and labels/removals on either container itself, do not.
+     */
+    static void requireSupportedTargetAction(DecisionEntity.Action action, String targetType) {
+        if (action == DecisionEntity.Action.COMMUNITY_QUARANTINE
+                || action == DecisionEntity.Action.COMMUNITY_REMOVAL) {
+            throw NexoraException.notImplemented("community enforcement");
+        }
+        boolean page = "PAGE".equals(targetType);
+        boolean community = "COMMUNITY".equals(targetType);
+        if (page || community) {
+            boolean unsupported = switch (action) {
+                case CONTENT_LABEL_SENSITIVE, CONTENT_LABEL_AGE_RESTRICTED, CONTENT_REMOVAL, GEO_RESTRICTION -> true;
+                case CONTENT_REACH_LIMIT -> page;
+                default -> false;
+            };
+            if (unsupported) {
+                throw NexoraException.notImplemented("container content enforcement");
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ applying
 
     /**
@@ -134,6 +159,8 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
     public Applied apply(DecisionEntity decision, ReportReason reason, CaseEntity moderationCase) {
         Instant now = clock.instant();
         DecisionEntity.Action action = decision.getAction();
+        // Backstop for every caller, including a stale decision reaching enforcement.
+        requireSupportedTargetAction(action, moderationCase.getTargetType());
 
         List<String> appliedLabels = new ArrayList<>();
         List<String> appliedRestrictions = new ArrayList<>();

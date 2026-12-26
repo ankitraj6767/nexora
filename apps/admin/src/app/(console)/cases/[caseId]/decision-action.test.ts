@@ -2,7 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { revalidatePath } from 'next/cache';
 import { ApiError, api } from '@/lib/api';
 import { decide } from './actions';
-import { DURATION_MAX_SECONDS, readDecisionInput } from './decision-input';
+import {
+  DURATION_MAX_SECONDS,
+  readDecisionInput,
+  decisionActionsForTarget,
+  decisionActionLabel,
+} from './decision-input';
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -46,6 +51,30 @@ beforeEach(() => {
 });
 
 describe('decision preview and command', () => {
+  it('offers only actively supported page/community content actions and preserves ordinary decisions', () => {
+    const page = decisionActionsForTarget('PAGE');
+    const community = decisionActionsForTarget('COMMUNITY');
+    for (const action of [
+      'CONTENT_LABEL_SENSITIVE',
+      'CONTENT_LABEL_AGE_RESTRICTED',
+      'CONTENT_REMOVAL',
+    ] as const) {
+      expect(page).not.toContain(action);
+      expect(community).not.toContain(action);
+      expect(decisionActionsForTarget('POST')).toContain(action);
+    }
+    expect(page).not.toContain('CONTENT_REACH_LIMIT');
+    expect(community).toContain('CONTENT_REACH_LIMIT');
+    expect(decisionActionLabel('CONTENT_REACH_LIMIT', 'COMMUNITY')).toBe(
+      'Content reach limit (recommendations only)',
+    );
+    for (const target of ['PAGE', 'COMMUNITY', 'POST', 'PROFILE']) {
+      expect(decisionActionsForTarget(target)).toContain('NO_ACTION');
+      expect(decisionActionsForTarget(target)).toContain('WARNING');
+      expect(decisionActionsForTarget(target)).toContain('PERMANENT_BAN');
+    }
+  });
+
   it('normalizes the same exact fields the confirmation previews and server action sends', async () => {
     const input = readDecisionInput(form());
     expect(input).toEqual({
@@ -120,6 +149,21 @@ describe('decision preview and command', () => {
 });
 
 describe('decision receipt and stale claim', () => {
+  it('native unsupported enforcement refuses success and requires current case review', async () => {
+    vi.mocked(api).mockRejectedValueOnce(
+      new ApiError(
+        501,
+        { error: { code: 'NOT_IMPLEMENTED', message: 'Not implemented' } },
+        'Not implemented',
+      ),
+    );
+    const result = await decide({}, form({ action: 'CONTENT_REMOVAL' }));
+    expect(result.unconfirmed).toBe(true);
+    expect(result.error).toContain('not implemented for the target');
+    expect(result.outcome).toBeUndefined();
+    expect(api).toHaveBeenCalledOnce();
+  });
+
   it('shows the specific correction constraint so the independent reviewer can choose a lower penalty', async () => {
     const message = 'The replacement restriction must end no later than the original restriction.';
     vi.mocked(api).mockRejectedValueOnce(

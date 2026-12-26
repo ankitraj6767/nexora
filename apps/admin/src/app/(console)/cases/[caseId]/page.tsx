@@ -200,6 +200,7 @@ export default async function CasePage({
               assignedToYou={detail.assignedToYou}
               lockToken={lock}
               subjectHandle={detail.subject?.handle}
+              targetType={summary.targetType}
               targetLabel={`${humanise(summary.targetType)} · ${summary.targetId}`}
             />
           </Panel>
