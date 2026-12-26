@@ -1553,7 +1553,7 @@ list every highlight once. Highlights and poll votes are in the account export a
 | POST   | `/appeals` · GET `/appeals/{id}` · GET `/appeals/me` | `appeals:appeal:create/read:own` |
 
 Report creation accepts `POST`, `PROFILE` (`USER` alias), `COMMENT`, `MESSAGE`, `STORY` and
-`SHORT_VIDEO`. For a reel, submit `targetType: SHORT_VIDEO` with the **reel item id**, not the
+`SHORT_VIDEO` and `COMMUNITY`. For a reel, submit `targetType: SHORT_VIDEO` with the **reel item id**, not the
 companion post id. The server requires the current readable reel and its matching live companion
 post with the same owner; it records the canonical `POST` target for the report, moderation case,
 journal and outbox. This shares the direct-post deduplication boundary (`ALREADY_REPORTED`).
@@ -1561,6 +1561,13 @@ Own report history therefore presents the canonical `POST` target type, not a se
 it does not expose the target id, case id or moderation outcome. The existing `201` receipt remains
 `{ reportId, caseId, severity, escalated, contentLimited }`. Unsupported target types and missing or
 withheld targets are not found; the alias does not broaden visibility or waive self-report policy.
+
+For `COMMUNITY`, submit the community id. The report targets only a currently readable community
+shell (public or restricted, including a quarantined shell; private requires active membership);
+the current active owner must be resolved. The same self-report and duplicate checks apply. If
+ownership changes while an existing report's subject is stale, the server refuses to retarget the
+case (`409 CONFLICT`). An urgent community report may be escalated, but its receipt has
+`contentLimited: false`: this report does not itself activate enforcement.
 
 ### 2.13 `/api/v1/moderation` (staff)
 

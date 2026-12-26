@@ -423,6 +423,32 @@ The dated follow-ups below record V1085 and V1086 separately.
   qualify writes before removing the freeze. Review migration lock and storage impact;
   do not rewrite historical rule IDs or activate unrelated capabilities.
 
+### V1093 account erasure preserves replies other people wrote
+
+- **27 December 2026 (IST).** `V1093__comment_erasure_preserve_replies.sql` (exact blob
+  `348881f74136a055d610ffda078c2fa302a157a4`) replaces cascading deletion of child
+  comments with a foreign key that clears the direct parent reference when that parent
+  is physically erased. Other authors' comment rows and their own archive remain.
+  Depth is retained, and a missing parent or root is withheld by ordinary reader
+  ancestry checks; no orphan becomes a top-level comment. The export omits an
+  absent root reference rather than reconstructing its identity.
+- Disposable PostgreSQL 16.16: fresh 86 migrations and one additive upgrade from
+  V1092 both passed. The focused strict 7/7 suite includes two real database
+  regressions for erasing a root or middle comment, withholding its descendants
+  from ordinary thread/direct readers, preserving other authors' own export,
+  and rejecting a new invalid parent. No real account erasure was performed.
+- Before the authorized migration, check the existing root invariant with a
+  read-only aggregate:
+  `SELECT count(*) FROM comments_comment WHERE depth=0 AND root_comment_id IS NOT NULL;`
+  A nonzero result requires operator investigation; do not automatically rewrite
+  records. Review the table/foreign-key constraint validation and lock duration in
+  staging, and coordinate the migration before enabling compatible erasure/export
+  processes on all backend replicas. Keep destructive erasure work paused
+  during an incompatible rollout. Restoring the former cascading FK would not
+  recover old deleted rows and would reintroduce data loss; do not blindly roll
+  back to it. Historical replies already removed are not reconstructed, and
+  aggregate comment counters are a separate verification concern.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,
