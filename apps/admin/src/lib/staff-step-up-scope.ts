@@ -7,11 +7,10 @@ export interface StaffStepUpScope {
   userId: string;
   binding: string;
 }
-export function staffStepUpScope(
-  token: string | undefined,
-  expectedUserId: string | undefined,
-): StaffStepUpScope | null {
-  if (!token || !isUuid(expectedUserId)) return null;
+/** A marker can be derived in the hardware-gated layout before /users/me is available.
+ * It does not attest identity or role; only the authenticated carve-out endpoints can do that. */
+export function tokenStaffStepUpScope(token: string | undefined): StaffStepUpScope | null {
+  if (!token) return null;
   try {
     const parts = token.split('.');
     const payload = parts[1];
@@ -20,18 +19,31 @@ export function staffStepUpScope(
       sub?: unknown;
       sid?: unknown;
     };
-    if (claims.sub !== expectedUserId || typeof claims.sid !== 'string' || !isUuid(claims.sid))
+    if (
+      typeof claims.sub !== 'string' ||
+      !isUuid(claims.sub) ||
+      typeof claims.sid !== 'string' ||
+      !isUuid(claims.sid)
+    )
       return null;
     const binding = createHash('sha256')
       .update('nexora.staff.step-up.session.v1\0')
-      .update(expectedUserId)
+      .update(claims.sub)
       .update('\0')
       .update(claims.sid)
       .digest('hex');
-    return { userId: expectedUserId, binding };
+    return { userId: claims.sub, binding };
   } catch {
     return null;
   }
+}
+export function staffStepUpScope(
+  token: string | undefined,
+  expectedUserId: string | undefined,
+): StaffStepUpScope | null {
+  if (!isUuid(expectedUserId)) return null;
+  const scope = tokenStaffStepUpScope(token);
+  return scope?.userId === expectedUserId ? scope : null;
 }
 export async function sameStaffStepUpScope(
   scope: StaffStepUpScope | null | undefined,

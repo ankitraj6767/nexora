@@ -19,7 +19,11 @@ import {
   apiOrForbidden,
 } from '@/lib/api';
 import { hasSession, getAccessToken } from '@/lib/session';
-import { staffStepUpScope, type StaffStepUpScope } from '@/lib/staff-step-up-scope';
+import {
+  staffStepUpScope,
+  tokenStaffStepUpScope,
+  type StaffStepUpScope,
+} from '@/lib/staff-step-up-scope';
 
 vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -47,7 +51,10 @@ const dependencies: Record<string, unknown> = {
   '@nexora/design-tokens': { brand },
   '@/lib/api': apiModule,
   '@/lib/session': sessionModule,
-  '@/lib/staff-step-up-scope': { staffStepUpScope },
+  '@/lib/staff-step-up-scope': { staffStepUpScope, tokenStaffStepUpScope },
+  './HardwareFactorUpgrade': {
+    HardwareFactorUpgrade: () => createElement('button', null, 'Use registered passkey'),
+  },
   './StaffStepUpScopeProvider': {
     StaffStepUpScopeProvider: ({
       scope,
@@ -154,6 +161,29 @@ describe('protected workspace recovery', () => {
     expect(html).toContain('Try again');
     expect(html).toContain('fixture-reference');
     expect(html).not.toContain('internal synthetic detail');
+  });
+  it('hardware-gated session offers existing enrolled passkey without showing protected content', async () => {
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const sid = '00000000-0000-4000-8000-000000000002';
+    vi.mocked(getAccessToken).mockResolvedValueOnce(
+      `synthetic.${Buffer.from(JSON.stringify({ sub: userId, sid })).toString('base64url')}.fixture`,
+    );
+    vi.mocked(api).mockRejectedValueOnce(
+      new ApiError(
+        403,
+        { error: { code: 'MFA_REQUIRED', message: 'Two-factor required' } },
+        'MFA required',
+      ),
+    );
+    vi.mocked(apiOrForbidden).mockResolvedValueOnce({
+      totpEnrolled: true,
+      webauthnAvailable: true,
+      webauthnCredentials: 1,
+    });
+    const html = renderToStaticMarkup(await ProtectedLayout({ children: 'Protected fixture' }));
+    expect(html).toContain('Use registered passkey');
+    expect(html).toContain('Sign out');
+    expect(html).not.toContain('Protected fixture');
   });
   it('preserves the existing staff hardware-factor explanation', async () => {
     vi.mocked(api).mockRejectedValueOnce(

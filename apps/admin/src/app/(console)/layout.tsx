@@ -2,7 +2,12 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
 import { hasSession, getAccessToken } from '@/lib/session';
-import { staffStepUpScope } from '@/lib/staff-step-up-scope';
+import {
+  staffStepUpScope,
+  tokenStaffStepUpScope,
+  type StaffStepUpScope,
+} from '@/lib/staff-step-up-scope';
+import { HardwareFactorUpgrade } from './HardwareFactorUpgrade';
 import { StaffStepUpScopeProvider } from './StaffStepUpScopeProvider';
 import {
   api,
@@ -120,7 +125,13 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
       if (error.needsStrongerFactor) {
         // Preserve the distinction between an absent second factor and a hardware-only staff role.
         const status = await apiOrForbidden<MfaStatus>('/api/v1/auth/mfa');
-        return <FactorRequired message={error.message} status={status} />;
+        return (
+          <FactorRequired
+            message={error.message}
+            status={status}
+            scope={tokenStaffStepUpScope(await getAccessToken())}
+          />
+        );
       }
       if (error.isUnauthenticated) {
         await redirectUnauthenticated();
@@ -219,11 +230,24 @@ export default async function ConsoleLayout({ children }: { children: React.Reac
  * hardware has to enrol a passkey specifically. Those have different remedies, and a single "two-factor
  * authentication is required" message sends the second group to re-enter a code that will never work.
  */
-function FactorRequired({ message, status }: { message: string; status: MfaStatus | null }) {
+function FactorRequired({
+  message,
+  status,
+  scope,
+}: {
+  message: string;
+  status: MfaStatus | null;
+  scope: StaffStepUpScope | null;
+}) {
   // No factor at all. `status` being null means even the carve-out route was refused, which should not
   // happen — treated as the same case, since "enrol a factor" is the useful advice either way.
   const hasAnyFactor = Boolean(status?.totpEnrolled) || (status?.webauthnCredentials ?? 0) > 0;
-  const passkeysSupported = status?.webauthnAvailable ?? false;
+  const passkeysSupported = status?.webauthnAvailable === true;
+  const canUpgrade =
+    scope !== null &&
+    passkeysSupported &&
+    Number.isSafeInteger(status?.webauthnCredentials) &&
+    (status?.webauthnCredentials ?? 0) > 0;
 
   return (
     <div className="flex min-h-screen items-center justify-center px-16">
@@ -239,7 +263,9 @@ function FactorRequired({ message, status }: { message: string; status: MfaStatu
             not enough.{' '}
             {passkeysSupported
               ? (status?.webauthnCredentials ?? 0) > 0
-                ? 'Sign out, then sign in to the console using your registered passkey.'
+                ? canUpgrade
+                  ? 'Use your registered passkey to confirm this session, or sign out and sign in with it.'
+                  : 'Sign out, then sign in to the console using your registered passkey.'
                 : 'Enrol a passkey in your Nexora account security settings, then sign in to the console with it.'
               : 'Passkeys are not configured in this deployment, so this role cannot currently be used here — ask an administrator.'}{' '}
             Alternatively, ask for a role that does not require one.
@@ -269,6 +295,7 @@ function FactorRequired({ message, status }: { message: string; status: MfaStatu
           </dl>
         ) : null}
 
+        {canUpgrade && scope ? <HardwareFactorUpgrade scope={scope} /> : null}
         <form action={signOut} className="mt-24">
           <button type="submit" className="nx-btn-secondary">
             Sign out

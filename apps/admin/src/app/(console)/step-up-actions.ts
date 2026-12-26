@@ -5,6 +5,7 @@ import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { sameStaffStepUpScope, type StaffStepUpScope } from '@/lib/staff-step-up-scope';
 import { checkedStaffAssertionOptions, type StaffAssertionOptions } from '@/lib/staff-webauthn';
 import type { MfaStatus, ProfileView } from '@/lib/types';
+import { staffStepUpProof, matchesStaffStepUpChallenge } from '@/lib/staff-step-up-receipt';
 
 const EXACT = { expectedStatus: 200, noRetry: true } as const;
 const UNCERTAIN: ActionResult = {
@@ -64,14 +65,6 @@ export async function readStaffStepUpMethods(
   }
 }
 
-function proof(value: unknown, start: number, end: number): boolean {
-  if (!value || typeof value !== 'object') return false;
-  const receipt = value as { steppedUpAt?: unknown; validForSeconds?: unknown };
-  if (typeof receipt.steppedUpAt !== 'string' || receipt.validForSeconds !== 900) return false;
-  const time = Date.parse(receipt.steppedUpAt);
-  return Number.isFinite(time) && time >= start - 60_000 && time <= end + 60_000;
-}
-
 function failure(error: unknown): ActionResult {
   if (
     error instanceof ApiError &&
@@ -100,7 +93,7 @@ async function confirm(
   try {
     const receipt = await api<unknown>(path, { ...EXACT, method: 'POST', body });
     // No replay based on a generic success, an old receipt or a changed staff session.
-    if (!proof(receipt, start, Date.now()) || !(await sameStaffStepUpScope(scope)))
+    if (!staffStepUpProof(receipt, start, Date.now()) || !(await sameStaffStepUpScope(scope)))
       return UNCERTAIN;
     return { success: 'Confirmed.' };
   } catch (error) {
@@ -139,38 +132,12 @@ export async function beginStaffPasskeyStepUp(
   }
 }
 
-/** The browser's standard JSON is never logged or reconstructed; check the pending public challenge
- * for stale UI before the backend performs its full cryptographic verification. */
-function matchesChallenge(assertion: unknown, expectedChallenge: unknown): assertion is string {
-  if (
-    typeof assertion !== 'string' ||
-    !assertion.trim() ||
-    assertion.length > 20_000 ||
-    typeof expectedChallenge !== 'string' ||
-    !/^[A-Za-z0-9_-]{43}$/.test(expectedChallenge)
-  )
-    return false;
-  try {
-    const value = JSON.parse(assertion) as { response?: { clientDataJSON?: unknown } };
-    const encoded = value?.response?.clientDataJSON;
-    if (typeof encoded !== 'string' || encoded.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(encoded))
-      return false;
-    const data = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
-      type?: unknown;
-      challenge?: unknown;
-    };
-    return data.type === 'webauthn.get' && data.challenge === expectedChallenge;
-  } catch {
-    return false;
-  }
-}
-
 export async function finishStaffPasskeyStepUp(
   scope: StaffStepUpScope | null,
   challenge: string,
   assertion: string,
 ): Promise<ActionResult> {
-  if (!matchesChallenge(assertion, challenge))
+  if (!matchesStaffStepUpChallenge(assertion, challenge))
     return { error: 'The passkey response did not match the pending check. Try the factor again.' };
   return confirm(scope, '/api/v1/auth/webauthn/step-up', { response: assertion });
 }

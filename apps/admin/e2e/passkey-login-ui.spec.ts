@@ -1,5 +1,13 @@
 import { expect, test, type Page } from '@playwright/test';
-import { API_URL, clearRateLimits, createAccount, grantRole, sql } from './helpers/staff';
+import {
+  API_URL,
+  clearRateLimits,
+  createAccount,
+  grantRole,
+  sql,
+  enrolTotp,
+  signIn,
+} from './helpers/staff';
 
 interface RegistrationOptions {
   challenge: string;
@@ -284,4 +292,130 @@ test('a hardware-required synthetic staff account signs in and refreshes authori
   await page.getByRole('button', { name: /sign out/i }).click();
   await expect(page).toHaveURL(/\/login$/);
   expect((await call('/api/v1/users/me', access.value)).status).toBe(401);
+});
+
+test('a TOTP-backed synthetic hardware-required staff session can upgrade in place with its enrolled passkey', async ({
+  page,
+  context,
+  baseURL,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== 'chromium' ||
+      process.env.GITHUB_ACTIONS !== 'true' ||
+      API_URL !== 'http://localhost:8080' ||
+      process.env.NEXORA_PG_HOST !== 'localhost' ||
+      process.env.NEXORA_PG_DB !== 'nexora' ||
+      process.env.NEXORA_PG_PORT !== '5432' ||
+      baseURL !== 'http://localhost:3201',
+    'Synthetic virtual authenticator requires the exact disposable hosted browser services.',
+  );
+  test.setTimeout(180_000);
+  const origin = 'http://localhost:3201';
+  const created = await createAccount('staffupgrade');
+  const account = created.account;
+  await enrolTotp(account, created.accessToken);
+  grantRole(account, 'ADMIN');
+  const deviceId = `e2e-staff-upgrade-${Date.now()}`;
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Nexora-Platform': 'admin',
+    'X-Nexora-App-Version': '0.1.0',
+    'X-Nexora-Device-Id': deviceId,
+  };
+  const call = async (
+    path: string,
+    token: string,
+    body?: unknown,
+    method = body === undefined ? 'GET' : 'POST',
+  ) =>
+    fetch(`${API_URL}${path}`, {
+      method,
+      redirect: 'error',
+      headers: { ...headers, Authorization: `Bearer ${token}` },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+
+  const registrationHost = `${origin}/__staff_passkey_upgrade_registration_fixture__`;
+  await page.route(registrationHost, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<!doctype html><html><title>Disposable WebAuthn registration</title></html>',
+    }),
+  );
+  await page.goto(registrationHost);
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: {
+      protocol: 'ctap2',
+      ctap2Version: 'ctap2_1',
+      transport: 'internal',
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  const registration = await call(
+    '/api/v1/auth/webauthn/registration/options',
+    created.accessToken,
+    undefined,
+    'POST',
+  );
+  expect(registration.status).toBe(200);
+  const enrolled = await call('/api/v1/auth/webauthn/registration', created.accessToken, {
+    label: 'Disposable same-session upgrade passkey',
+    response: await registerCredential(page, (await registration.json()) as RegistrationOptions),
+  });
+  expect(enrolled.status).toBe(201);
+  expect((await call('/api/v1/auth/logout', created.accessToken, undefined, 'POST')).status).toBe(
+    204,
+  );
+  await page.unroute(registrationHost);
+  await signIn(page, account); // existing TOTP UI, not injected credentials
+  await expect(page.getByRole('heading', { name: 'A security key is required' })).toBeVisible();
+
+  const before = (await context.cookies(origin)).find((cookie) => cookie.name === 'nxs_at')?.value;
+  if (!before) throw Error('Synthetic TOTP session missing');
+  const decode = (token: string) => {
+    const payload = token.split('.')[1];
+    if (!payload) throw Error('Synthetic session scope missing');
+    return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      sub?: string;
+      sid?: string;
+      amr?: string[];
+    };
+  };
+  const original = decode(before);
+  const sid = original.sid;
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if (!sid || !uuid.test(sid) || !uuid.test(account.userId) || original.sub !== account.userId)
+    throw Error('Synthetic session scope mismatch');
+  expect(original.amr).toEqual(expect.arrayContaining(['pwd', 'otp']));
+  expect(original.amr).not.toContain('webauthn');
+  expect(
+    sql(
+      `SELECT 'webauthn' = ANY(auth_methods) FROM auth_session WHERE id = '${sid}' AND user_id = '${account.userId}' AND revoked_at IS NULL`,
+    ),
+  ).toBe('f');
+  await page.getByRole('button', { name: 'Use registered passkey', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'A security key is required' })).toHaveCount(0);
+  const after = (await context.cookies(origin)).find((cookie) => cookie.name === 'nxs_at')?.value;
+  if (!after) throw Error('Synthetic upgraded session missing');
+  expect(decode(after).sid).toBe(sid);
+  expect(decode(after).sub).toBe(account.userId);
+  // JWT claims may remain old; the authoritative existing session row now carries WebAuthn.
+  expect(
+    sql(
+      `SELECT 'webauthn' = ANY(auth_methods) FROM auth_session WHERE id = '${sid}' AND user_id = '${account.userId}' AND revoked_at IS NULL`,
+    ),
+  ).toBe('t');
+  await page.goto('/users');
+  await expect(page.getByRole('heading', { name: 'Accounts', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: /sign out/i }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect((await call('/api/v1/users/me', after)).status).toBe(401);
 });
