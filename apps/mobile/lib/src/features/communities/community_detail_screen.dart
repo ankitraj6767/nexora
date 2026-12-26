@@ -40,6 +40,14 @@ class CommunityDetailScreen extends StatefulWidget {
   State<CommunityDetailScreen> createState() => _CommunityDetailScreenState();
 }
 
+enum _MembershipReview {
+  preflight,
+  unconfirmed,
+  alreadyMember,
+  alreadyRequested,
+  privateLeft,
+}
+
 class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   Community? _community;
   List<Post> _posts = const [];
@@ -69,6 +77,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   StreamSubscription<void>? _credentials;
   Timer? _noticeExpiry;
   bool _noticeExpired = false;
+  _MembershipReview? _membershipReview;
   ValueNotifier<bool> _retired = ValueNotifier(false);
   final List<ValueNotifier<bool>> _oldSignals = [];
 
@@ -91,12 +100,6 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
       _current(generation, community.id) &&
       identical(_community, community) &&
       !_loading;
-  bool _sameAccount(String? owner, int epoch, int session, String target) =>
-      _ownsScope &&
-      _owner == owner &&
-      _epoch == epoch &&
-      _session == session &&
-      _target == target;
   bool _canReport(Community community) =>
       _owner != null &&
       community.ownerId.isNotEmpty &&
@@ -157,6 +160,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     _noticeExpiry = null;
     _noticeExpired = false;
     _community = null;
+    _membershipReview = null;
     _posts = const [];
     _pins = const [];
     _rules = const [];
@@ -395,42 +399,129 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     }
   }
 
-  Future<void> _join(Community community, int generation) async {
+  bool _canJoin(Community community) =>
+      !community.isMember &&
+      !community.viewerBanned &&
+      !community.viewerRequestPending &&
+      !community.quarantined &&
+      community.visibility != 'PRIVATE';
+  bool _canLeave(Community community) =>
+      community.isMember && !community.isOwner && !community.viewerBanned;
+  bool _sameMembershipSelection(Community before, Community fresh) =>
+      before.id == fresh.id &&
+      before.name == fresh.name &&
+      before.ownerId == fresh.ownerId &&
+      before.visibility == fresh.visibility &&
+      before.viewerRole == fresh.viewerRole &&
+      before.viewerBanned == fresh.viewerBanned &&
+      before.viewerRequestPending == fresh.viewerRequestPending &&
+      before.canRead == fresh.canRead &&
+      before.quarantined == fresh.quarantined &&
+      before.approvalRequired == fresh.approvalRequired;
+
+  void _membershipUnavailable(
+    int generation,
+    String target,
+    _MembershipReview review,
+  ) {
+    if (!_current(generation, target)) return;
+    _retireProjection();
+    setState(() {
+      _clearProjection();
+      _loading = false;
+      _membershipReview = review;
+    });
+  }
+
+  Future<Community?> _membershipPreflight(
+    Community community,
+    int generation, {
+    required bool joining,
+  }) async {
     if (!_selected(community, generation) ||
         _busy ||
         _reportBusy ||
-        community.viewerBanned ||
-        community.isMember) {
-      return;
+        !(joining ? _canJoin(community) : _canLeave(community))) {
+      return null;
     }
-    final l10n = L10n.of(context),
-        owner = _owner,
-        epoch = _epoch,
-        session = _session,
-        target = _target;
     setState(() => _busy = true);
     try {
-      await _services.communities.join(community.id);
-      if (!_selected(community, generation)) return;
+      final fresh = await _services.communities.byIdExact(community.id);
+      if (!_selected(community, generation)) return null;
+      if (!_sameMembershipSelection(community, fresh) ||
+          !(joining ? _canJoin(fresh) : _canLeave(fresh))) {
+        _membershipUnavailable(
+          generation,
+          community.id,
+          _MembershipReview.preflight,
+        );
+        return null;
+      }
+      return fresh;
+    } catch (_) {
+      if (_selected(community, generation)) {
+        _membershipUnavailable(
+          generation,
+          community.id,
+          _MembershipReview.preflight,
+        );
+      }
+      return null;
+    }
+  }
+
+  int _beginMembershipChange() {
+    // Access may change at the server even before the response returns. Do not keep private
+    // content or old membership controls available during an attempted admission/leave.
+    _retireProjection();
+    setState(() {
+      _clearProjection();
+      _loading = true;
+      _busy = true;
+    });
+    return _generation;
+  }
+
+  Future<void> _join(Community community, int generation) async {
+    final fresh = await _membershipPreflight(
+      community,
+      generation,
+      joining: true,
+    );
+    if (fresh == null || !mounted || !_selected(community, generation)) return;
+    final l10n = L10n.of(context),
+        attempt = _beginMembershipChange(),
+        target = fresh.id;
+    try {
+      final receipt = await _services.communities.joinExact(target);
+      if (!mounted || !_current(attempt, target)) return;
+      showMessage(
+        context,
+        receipt.state == CommunityJoinState.joined
+            ? l10n.communityInvitesJoined
+            : l10n.communityDetailRequestSent,
+      );
+      // Receipt is confirmed; a subsequent shell read may still be unavailable or changed.
       await _load();
-      if (!mounted || !_sameAccount(owner, epoch, session, target)) return;
-      final fresh = _community;
-      if (fresh?.viewerRequestPending == true) {
-        showMessage(context, l10n.communityDetailRequestSent);
-      } else if (fresh?.isMember == true) {
-        showMessage(context, l10n.communityInvitesJoined);
-      }
     } catch (error) {
-      if (mounted && _selected(community, generation)) {
-        showMessage(context, describeError(error), isError: true);
-      }
-    } finally {
-      if (_selected(community, generation)) setState(() => _busy = false);
+      if (!_current(attempt, target)) return;
+      final review =
+          error is ApiException &&
+              error.status == 409 &&
+              error.code == 'ALREADY_MEMBER'
+          ? _MembershipReview.alreadyMember
+          : error is ApiException &&
+                error.status == 409 &&
+                error.code == 'REQUEST_ALREADY_PENDING'
+          ? _MembershipReview.alreadyRequested
+          : _MembershipReview.unconfirmed;
+      _membershipUnavailable(attempt, target, review);
     }
   }
 
   bool _postCurrent(Community community, int generation, Post post) =>
       _selected(community, generation) &&
+      !_busy &&
       community.canRead &&
       (_posts.any((row) => identical(row, post)) ||
           _pins.any((row) => identical(row, post)));
@@ -545,30 +636,91 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     if (!_selected(community, generation) ||
         _busy ||
         _reportBusy ||
-        !community.isMember ||
-        community.isOwner) {
+        !_canLeave(community)) {
       return;
     }
-    final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.communityDetailLeaveTitle,
-      message: l10n.communityDetailLeaveBody,
-      confirmLabel: l10n.actionLeave,
-      cancelLabel: l10n.actionCancel,
+    final l10n = L10n.of(context), signal = _retired;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: signal,
+        builder: (context, retired, _) =>
+            retired || !_selected(community, generation)
+            ? AlertDialog(
+                title: Text(l10n.communityDetailUnavailableTitle),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(l10n.actionCancel),
+                  ),
+                ],
+              )
+            : AlertDialog(
+                title: Text(l10n.communityDetailLeaveTitle),
+                content: Text(l10n.communityDetailLeaveBody),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(l10n.actionCancel),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).pop(_selected(community, generation)),
+                    child: Text(l10n.actionLeave),
+                  ),
+                ],
+              ),
+      ),
     );
-    if (!ok || !_selected(community, generation)) return;
-    setState(() => _busy = true);
+    if (ok != true || !_selected(community, generation)) return;
+    final fresh = await _membershipPreflight(
+      community,
+      generation,
+      joining: false,
+    );
+    if (fresh == null || !mounted || !_selected(community, generation)) return;
+    final attempt = _beginMembershipChange(), target = fresh.id;
     try {
-      await _services.communities.leave(community.id);
-      if (_selected(community, generation)) await _load();
-    } catch (error) {
-      if (mounted && _selected(community, generation)) {
-        showMessage(context, describeError(error), isError: true);
+      await _services.communities.leaveExact(target);
+      if (!mounted || !_current(attempt, target)) return;
+      showMessage(context, l10n.communityDetailLeft);
+      if (fresh.visibility == 'PRIVATE') {
+        // Exact leave removed the member's access; never probe the private shell automatically.
+        _membershipUnavailable(attempt, target, _MembershipReview.privateLeft);
+        return;
       }
-    } finally {
-      if (_selected(community, generation)) setState(() => _busy = false);
+      await _load();
+    } catch (_) {
+      _membershipUnavailable(attempt, target, _MembershipReview.unconfirmed);
     }
+  }
+
+  Widget _membershipReviewView(_MembershipReview review) {
+    final l10n = L10n.of(context);
+    final title = switch (review) {
+      _MembershipReview.preflight => l10n.communityMembershipBeforeUnavailable,
+      _MembershipReview.unconfirmed => l10n.communityMembershipUnconfirmed,
+      _MembershipReview.alreadyMember => l10n.communityMembershipAlreadyMember,
+      _MembershipReview.alreadyRequested =>
+        l10n.communityMembershipAlreadyRequested,
+      _MembershipReview.privateLeft => l10n.communityDetailLeft,
+    };
+    final message = switch (review) {
+      _MembershipReview.preflight => l10n.communityMembershipNoAction,
+      _MembershipReview.privateLeft => l10n.communityMembershipPrivateLeft,
+      _ => l10n.communityMembershipReviewBody,
+    };
+    return EmptyStateView(
+      title: title,
+      message: message,
+      icon: review == _MembershipReview.privateLeft
+          ? Icons.lock_outline
+          : Icons.info_outline,
+      action: review == _MembershipReview.privateLeft
+          ? null
+          : TextButton(onPressed: _load, child: Text(l10n.actionRetry)),
+    );
   }
 
   @override
@@ -635,6 +787,8 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
           : null,
       body: _loading
           ? const SkeletonFeed(rows: 3)
+          : _membershipReview != null && _ownsScope
+          ? _membershipReviewView(_membershipReview!)
           : _error != null
           ? ErrorStateView(error: _error!, onRetry: _load)
           : community == null
@@ -969,7 +1123,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                         )
                       : FilledButton(
                           onPressed:
-                              _busy || _reportBusy || community.quarantined
+                              _busy || _reportBusy || !_canJoin(community)
                               ? null
                               : () => _join(community, generation),
                           child: Text(

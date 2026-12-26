@@ -4387,5 +4387,13 @@
   "standingQuarantineOwnerHeading": "Community owner notice",
   "standingQuarantineExplanation": "Explanation",
   "standingQuarantineRemediation": "Recommended remediation",
-  "@communityQuarantinePublicNotice": {"placeholders": {"reason": {"type": "String"}, "expiry": {"type": "String"}}}
+  "@communityQuarantinePublicNotice": {"placeholders": {"reason": {"type": "String"}, "expiry": {"type": "String"}}},
+  "communityDetailLeft": "Left the community.",
+  "communityMembershipBeforeUnavailable": "Current community standing unavailable",
+  "communityMembershipNoAction": "No membership change was sent. Refresh the current community before trying again.",
+  "communityMembershipUnconfirmed": "Membership change unconfirmed",
+  "communityMembershipAlreadyMember": "Already a member",
+  "communityMembershipAlreadyRequested": "A join request is already pending",
+  "communityMembershipReviewBody": "Refresh the current community to review your standing. No membership change will be resent automatically.",
+  "communityMembershipPrivateLeft": "You left this private community. Its content is no longer shown."
 }

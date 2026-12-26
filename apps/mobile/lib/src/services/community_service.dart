@@ -86,8 +86,14 @@ class CommunityService {
       fresh: true,
       onHeaders: (headers) => complete = _wholeCommunityJson(headers),
     );
-    if (!complete ||
-        raw is! Map<String, dynamic> ||
+    if (!complete) {
+      throw const FormatException('Unconfirmed community response');
+    }
+    return _communityReceipt(raw, communityId);
+  }
+
+  static Community _communityReceipt(Object? raw, String communityId) {
+    if (raw is! Map<String, dynamic> ||
         raw['id'] != communityId ||
         raw['name'] is! String ||
         (raw['name'] as String).trim().isEmpty ||
@@ -264,6 +270,63 @@ class CommunityService {
     '/api/v1/communities/${Uri.encodeComponent(communityId)}/join',
     body: message == null ? null : {'message': message},
   );
+
+  /// One deliberate exact admission attempt. A REQUESTED receipt is never a member.
+  Future<CommunityJoinOutcome> joinExact(
+    String communityId, {
+    String? message,
+  }) async {
+    if (communityId.isEmpty || (message != null && message.length > 500)) {
+      throw const FormatException('Invalid community admission');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/join',
+      expectedStatus: 200,
+      body: message == null ? null : {'message': message},
+      onHeaders: (headers) => complete = _wholeCommunityJson(headers),
+    );
+    if (!complete || raw is! Map<String, dynamic>) {
+      throw const FormatException('Unconfirmed community admission');
+    }
+    if (raw['state'] == 'JOINED' && raw['requestId'] == null) {
+      final community = _communityReceipt(raw['community'], communityId);
+      if (community.viewerRole != 'MEMBER' ||
+          community.viewerBanned ||
+          !community.canRead ||
+          community.viewerRequestPending) {
+        throw const FormatException('Unconfirmed community membership');
+      }
+      return CommunityJoinOutcome(
+        state: CommunityJoinState.joined,
+        community: community,
+      );
+    }
+    final request = raw['requestId'];
+    if (raw['state'] == 'REQUESTED' &&
+        raw['community'] == null &&
+        request is String &&
+        request.length == 36 &&
+        RegExp(
+          r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+        ).hasMatch(request)) {
+      return CommunityJoinOutcome(
+        state: CommunityJoinState.requested,
+        requestId: request,
+      );
+    }
+    throw const FormatException('Unconfirmed community admission outcome');
+  }
+
+  /// Exact empty current-session removal receipt. A private shell need not be readable afterward.
+  Future<void> leaveExact(String communityId) async {
+    if (communityId.isEmpty ||
+        !await _api.postExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/leave',
+        )) {
+      throw const FormatException('Unconfirmed community leave');
+    }
+  }
 
   /// Leaves. The owner cannot — ownership must be transferred first, which the server enforces.
   Future<void> leave(String communityId) => _api.post(

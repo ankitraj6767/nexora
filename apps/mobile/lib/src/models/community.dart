@@ -125,6 +125,20 @@ class Community {
   }
 }
 
+enum CommunityJoinState { joined, requested }
+
+/// Exact server admission outcome. A pending request is not membership.
+class CommunityJoinOutcome {
+  const CommunityJoinOutcome({
+    required this.state,
+    this.community,
+    this.requestId,
+  });
+  final CommunityJoinState state;
+  final Community? community;
+  final String? requestId;
+}
+
 /// Member-readable public quarantine notice, not internal moderation rationale.
 class CommunityQuarantineNotice {
   const CommunityQuarantineNotice({

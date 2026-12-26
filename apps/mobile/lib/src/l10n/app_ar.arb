@@ -2297,5 +2297,13 @@
   "communityQuarantineNoticeUnavailable": "تفاصيل الإشعار الحالي غير متاحة. حدّث الصفحة لمراجعة المجتمع.",
   "standingQuarantineOwnerHeading": "إشعار لمالك المجتمع",
   "standingQuarantineExplanation": "التوضيح",
-  "standingQuarantineRemediation": "الإجراء التصحيحي الموصى به"
+  "standingQuarantineRemediation": "الإجراء التصحيحي الموصى به",
+  "communityDetailLeft": "غادرت المجتمع.",
+  "communityMembershipBeforeUnavailable": "الوضع الحالي للمجتمع غير متاح",
+  "communityMembershipNoAction": "لم يُرسل أي تغيير في العضوية. حدّث المجتمع الحالي قبل إعادة المحاولة.",
+  "communityMembershipUnconfirmed": "تغيير العضوية غير مؤكد",
+  "communityMembershipAlreadyMember": "أنت عضو بالفعل",
+  "communityMembershipAlreadyRequested": "يوجد طلب انضمام معلق بالفعل",
+  "communityMembershipReviewBody": "حدّث المجتمع الحالي لمراجعة وضعك. لن يُعاد إرسال أي تغيير في العضوية تلقائيًا.",
+  "communityMembershipPrivateLeft": "غادرت هذا المجتمع الخاص. لم يعد محتواه ظاهرًا."
 }

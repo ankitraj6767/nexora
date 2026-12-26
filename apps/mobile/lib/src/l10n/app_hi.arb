@@ -2298,5 +2298,13 @@
   "communityQuarantineNoticeUnavailable": "वर्तमान नोटिस की जानकारी उपलब्ध नहीं है। समुदाय की समीक्षा के लिए रीफ़्रेश करें।",
   "standingQuarantineOwnerHeading": "समुदाय मालिक का नोटिस",
   "standingQuarantineExplanation": "स्पष्टीकरण",
-  "standingQuarantineRemediation": "सुझाए गए सुधार"
+  "standingQuarantineRemediation": "सुझाए गए सुधार",
+  "communityDetailLeft": "समुदाय छोड़ दिया।",
+  "communityMembershipBeforeUnavailable": "समुदाय की वर्तमान स्थिति उपलब्ध नहीं है",
+  "communityMembershipNoAction": "सदस्यता में कोई बदलाव नहीं भेजा गया। फिर कोशिश से पहले वर्तमान समुदाय रीफ़्रेश करें।",
+  "communityMembershipUnconfirmed": "सदस्यता में बदलाव की पुष्टि नहीं हुई",
+  "communityMembershipAlreadyMember": "आप पहले से सदस्य हैं",
+  "communityMembershipAlreadyRequested": "जुड़ने का अनुरोध पहले से लंबित है",
+  "communityMembershipReviewBody": "अपनी वर्तमान स्थिति देखने के लिए समुदाय रीफ़्रेश करें। सदस्यता का बदलाव अपने आप फिर नहीं भेजा जाएगा।",
+  "communityMembershipPrivateLeft": "आपने यह निजी समुदाय छोड़ दिया। इसकी सामग्री अब नहीं दिखाई जाती।"
 }
