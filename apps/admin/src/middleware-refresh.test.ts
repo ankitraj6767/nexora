@@ -87,3 +87,54 @@ describe('session refresh middleware', () => {
     expect(response.headers.get(marker)).toBeNull();
   });
 });
+
+describe('new browser device binding', () => {
+  const login = 'http://localhost:3201/login';
+  it('issues an opaque host-local HttpOnly Lax device id to both browser and same render', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await middleware(request(login, ''));
+    const device = response.cookies.get('nx_did');
+    expect(device?.value).toMatch(/^staff-[0-9a-f-]{36}$/);
+    expect(device?.httpOnly).toBe(true);
+    expect(device?.sameSite).toBe('lax');
+    expect(device?.path).toBe('/');
+    expect(device?.maxAge).toBe(34560000);
+    expect(device?.domain).toBeUndefined();
+    expect(response.headers.get('x-middleware-request-cookie')).toContain(
+      `nx_did=${device?.value ?? ''}`,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    const second = await middleware(request(login, `nx_did=${device?.value ?? ''}`));
+    expect(second.cookies.get('nx_did')).toBeUndefined();
+    expect(second.headers.get('x-middleware-request-cookie')).toContain(
+      `nx_did=${device?.value ?? ''}`,
+    );
+  });
+  it('invalid device on new browser is replaced, and separate browsers receive different ids', async () => {
+    const first = await middleware(request(login, 'nx_did=x'));
+    const second = await middleware(request(login, ''));
+    expect(first.cookies.get('nx_did')?.value).toMatch(/^staff-/);
+    expect(first.cookies.get('nx_did')?.value).not.toBe(second.cookies.get('nx_did')?.value);
+  });
+  it('legacy access/refresh cookies are not retroactively assigned a new binding', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response('offline', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await middleware(request());
+    expect(response.cookies.get('nx_did')).toBeUndefined();
+    expect(response.headers.get('x-middleware-request-cookie')).not.toContain('nx_did');
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+  it('existing valid binding is forwarded unchanged on refresh', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response('offline', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const response = await middleware(
+      request(url, `${access}=expired; ${refresh}=old-refresh; nx_did=synthetic-device`),
+    );
+    expect(response.cookies.get('nx_did')).toBeUndefined();
+    expect(fetchMock.mock.calls[0]?.[1]).toHaveProperty(
+      'headers.X-Nexora-Device-Id',
+      'synthetic-device',
+    );
+  });
+});

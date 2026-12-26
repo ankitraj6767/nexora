@@ -1,5 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { DEVICE_COOKIE, edgeHeadersFrom } from '@/lib/edge-core';
+import {
+  DEVICE_COOKIE,
+  DEVICE_MAX_AGE_SECONDS,
+  edgeHeadersFrom,
+  validDeviceId,
+} from '@/lib/edge-core';
 import {
   readRefreshOutcome,
   REFRESH_UNAVAILABLE_HEADER,
@@ -178,6 +183,23 @@ function passThrough(request: NextRequest, unavailable = false) {
   return NextResponse.next({ request: { headers } });
 }
 
+/** New browser sessions use the same stable random, non-fingerprinting binding as the web app.
+ * Never mint a replacement during refresh of an existing session: legacy bindings stay untouched.
+ */
+function bootstrapDevice(request: NextRequest) {
+  if (validDeviceId(request.cookies.get(DEVICE_COOKIE)?.value)) return passThrough(request);
+  const deviceId = `staff-${crypto.randomUUID()}`;
+  // The render/server action must see exactly the cookie persisted in its browser response.
+  request.cookies.set(DEVICE_COOKIE, deviceId);
+  const response = passThrough(request);
+  response.cookies.set(DEVICE_COOKIE, deviceId, {
+    ...cookieOptions(),
+    sameSite: 'lax',
+    maxAge: DEVICE_MAX_AGE_SECONDS,
+  });
+  return response;
+}
+
 export async function middleware(request: NextRequest) {
   if (request.nextUrl.pathname === INVITATION_PATH && request.nextUrl.searchParams.has('token')) {
     return stashInvitationToken(request);
@@ -190,6 +212,8 @@ export async function middleware(request: NextRequest) {
 
   const accessToken = request.cookies.get(ACCESS_COOKIE)?.value;
   const refreshToken = request.cookies.get(REFRESH_COOKIE)?.value;
+
+  if (!accessToken && !refreshToken) return bootstrapDevice(request);
 
   if (!refreshToken || !needsRefresh(accessToken)) {
     return passThrough(request);
