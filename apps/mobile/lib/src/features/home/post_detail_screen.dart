@@ -655,6 +655,11 @@ class _CommentTileState extends State<CommentTile> {
   late final String? _reactionOwner;
   late final int _reactionSession;
   StreamSubscription<ReactionQueueReceipt>? _reactionReceipts;
+  StreamSubscription<void>? _moderationCredentials;
+  ValueNotifier<bool>? _activeMenuRetired;
+  int _revealGeneration = 0;
+  bool _moderationBusy = false;
+  bool _moderationReview = false;
 
   bool get _reactionScope =>
       mounted &&
@@ -670,6 +675,9 @@ class _CommentTileState extends State<CommentTile> {
     _reactionServices = NexoraScope.of(context);
     _reactionOwner = _reactionServices.session.profileCacheOwner;
     _reactionSession = _reactionServices.api.sessionGeneration;
+    _reactionServices.session.addListener(_viewerChanged);
+    _moderationCredentials = _reactionServices.api.credentialEpochChanges
+        .listen((_) => _viewerChanged(force: true));
     _reactionReceipts = _reactionServices.outbox.reactionReceipts.listen((
       receipt,
     ) {
@@ -688,9 +696,46 @@ class _CommentTileState extends State<CommentTile> {
     });
   }
 
+  void _retireModerationMenu() {
+    final signal = _activeMenuRetired;
+    if (signal == null || signal.value) return;
+    // A replacement comment may arrive during the parent build; the exact
+    // action scope already rejects it. Retire the overlay after that frame.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (identical(_activeMenuRetired, signal) && !signal.value) {
+        signal.value = true;
+      }
+    });
+  }
+
+  void _viewerChanged({bool force = false}) {
+    if (!mounted || (!force && _reactionScope)) return;
+    _revealGeneration++;
+    _retireModerationMenu();
+    setState(() {
+      _revealed = null;
+      _revealing = false;
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant CommentTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.comment, widget.comment)) {
+      _revealGeneration++;
+      _retireModerationMenu();
+      _revealed = null;
+      _revealing = false;
+      _moderationReview = false;
+    }
+  }
+
   @override
   void dispose() {
     _reactionReceipts?.cancel();
+    _moderationCredentials?.cancel();
+    _reactionServices.session.removeListener(_viewerChanged);
+    _retireModerationMenu();
     super.dispose();
   }
 
@@ -706,12 +751,26 @@ class _CommentTileState extends State<CommentTile> {
 
   Future<void> _reveal() async {
     final reveal = widget.onRevealMuted;
-    if (reveal == null || _revealing) return;
+    if (!_reactionScope ||
+        !_reactionServices.session.isValidated ||
+        reveal == null ||
+        _revealing) {
+      return;
+    }
+    final selected = _comment;
+    final epoch = _reactionServices.api.credentialEpoch;
+    final generation = ++_revealGeneration;
+    bool current() =>
+        _reactionScope &&
+        _reactionServices.session.isValidated &&
+        identical(_comment, selected) &&
+        _reactionServices.api.credentialEpoch == epoch &&
+        generation == _revealGeneration;
     final l10n = L10n.of(context);
     setState(() => _revealing = true);
     try {
-      final body = await reveal(_comment);
-      if (!mounted) return;
+      final body = await reveal(selected);
+      if (!mounted || !current()) return;
       setState(() {
         _revealing = false;
         _revealed = body;
@@ -720,7 +779,7 @@ class _CommentTileState extends State<CommentTile> {
         showMessage(context, l10n.commentMutedRevealFailed, isError: true);
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !current()) return;
       setState(() => _revealing = false);
       showMessage(context, describeError(error), isError: true);
     }
@@ -865,102 +924,198 @@ class _CommentTileState extends State<CommentTile> {
     }
   }
 
-  Future<void> _openOverflow() async {
-    final services = NexoraScope.of(context);
-    final l10n = L10n.of(context);
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_comment.isOwn)
-              ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: Text(l10n.actionDelete),
-                onTap: () => Navigator.of(context).pop('delete'),
-              ),
-            // `canModerate` is the server's "you wrote the post" — the only person who may pin. Only a published
-            // comment can be pinned (a held or hidden one is refused), but an unpin is always allowed.
-            if (_comment.canModerate &&
-                (_comment.pinned ||
-                    (_comment.state == 'PUBLISHED' && !_comment.pendingReview)))
-              ListTile(
-                leading: Icon(
-                  _comment.pinned ? Icons.push_pin_outlined : Icons.push_pin,
-                ),
-                title: Text(
-                  _comment.pinned ? l10n.commentUnpin : l10n.commentPin,
-                ),
-                subtitle: _comment.pinned ? null : Text(l10n.commentPinBody),
-                onTap: () => Navigator.of(
-                  context,
-                ).pop(_comment.pinned ? 'unpin' : 'pin'),
-              ),
-            if (_comment.canModerate && !_comment.isOwn) ...[
-              ListTile(
-                leading: const Icon(Icons.visibility_off_outlined),
-                title: Text(l10n.commentHide),
-                subtitle: Text(l10n.commentHideBody),
-                onTap: () => Navigator.of(context).pop('hide'),
-              ),
-              if (_comment.pendingReview)
-                ListTile(
-                  leading: const Icon(Icons.check_circle_outline),
-                  title: Text(l10n.commentApprove),
-                  onTap: () => Navigator.of(context).pop('approve'),
-                ),
-            ],
-            if (!_comment.isOwn)
-              ListTile(
-                leading: const Icon(Icons.flag_outlined),
-                title: Text(l10n.actionReport),
-                onTap: () => Navigator.of(context).pop('report'),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (action == null || !mounted) return;
+  bool _mayModerate(String action, Comment row) => switch (action) {
+    'delete' => row.isOwn,
+    'hide' =>
+      row.canModerate &&
+          !row.isOwn &&
+          row.state == 'PUBLISHED' &&
+          !row.pendingReview,
+    'approve' =>
+      row.canModerate && !row.isOwn && row.state == 'HELD' && row.pendingReview,
+    'pin' =>
+      row.canModerate &&
+          !row.pinned &&
+          row.state == 'PUBLISHED' &&
+          !row.pendingReview,
+    'unpin' => row.canModerate && row.pinned,
+    'report' => !row.isOwn && row.id.isNotEmpty,
+    'refresh' => true,
+    _ => false,
+  };
 
+  Future<void> _openOverflow() async {
+    if (!_reactionScope ||
+        !_reactionServices.session.isValidated ||
+        _moderationBusy) {
+      return;
+    }
+    final services = _reactionServices;
+    final selected = _comment;
+    final epoch = services.api.credentialEpoch;
+    final l10n = L10n.of(context);
+    final retired = ValueNotifier(false);
+    _activeMenuRetired = retired;
+    bool current() =>
+        _reactionScope &&
+        _reactionServices.session.isValidated &&
+        !retired.value &&
+        identical(_comment, selected) &&
+        services.api.credentialEpoch == epoch;
+    setState(() => _moderationBusy = true);
     try {
+      final action = await showModalBottomSheet<String>(
+        context: context,
+        builder: (context) => ValueListenableBuilder<bool>(
+          valueListenable: retired,
+          builder: (context, isRetired, _) {
+            if (isRetired || !current()) {
+              return SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(Space.x16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(l10n.deleteAccountScreenSessionChanged),
+                      TextButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: Text(l10n.actionClose),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            return SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_moderationReview)
+                    ListTile(
+                      leading: const Icon(Icons.refresh),
+                      title: Text(l10n.commentModerationRefresh),
+                      subtitle: Text(l10n.commentModerationUnconfirmed),
+                      onTap: () => Navigator.of(context).pop('refresh'),
+                    ),
+                  if (!_moderationReview && _mayModerate('delete', selected))
+                    ListTile(
+                      leading: const Icon(Icons.delete_outline),
+                      title: Text(l10n.actionDelete),
+                      onTap: () => Navigator.of(context).pop('delete'),
+                    ),
+                  if (!_moderationReview &&
+                      (_mayModerate('pin', selected) ||
+                          _mayModerate('unpin', selected)))
+                    ListTile(
+                      leading: Icon(
+                        selected.pinned
+                            ? Icons.push_pin_outlined
+                            : Icons.push_pin,
+                      ),
+                      title: Text(
+                        selected.pinned ? l10n.commentUnpin : l10n.commentPin,
+                      ),
+                      subtitle: selected.pinned
+                          ? null
+                          : Text(l10n.commentPinBody),
+                      onTap: () => Navigator.of(
+                        context,
+                      ).pop(selected.pinned ? 'unpin' : 'pin'),
+                    ),
+                  if (!_moderationReview && _mayModerate('hide', selected))
+                    ListTile(
+                      leading: const Icon(Icons.visibility_off_outlined),
+                      title: Text(l10n.commentHide),
+                      subtitle: Text(l10n.commentHideBody),
+                      onTap: () => Navigator.of(context).pop('hide'),
+                    ),
+                  if (!_moderationReview && _mayModerate('approve', selected))
+                    ListTile(
+                      leading: const Icon(Icons.check_circle_outline),
+                      title: Text(l10n.commentApprove),
+                      onTap: () => Navigator.of(context).pop('approve'),
+                    ),
+                  if (_mayModerate('report', selected))
+                    ListTile(
+                      leading: const Icon(Icons.flag_outlined),
+                      title: Text(l10n.actionReport),
+                      onTap: () => Navigator.of(context).pop('report'),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      );
+      if (action == null ||
+          !mounted ||
+          !current() ||
+          !_mayModerate(action, _comment)) {
+        return;
+      }
+      if (action == 'refresh') {
+        await widget.onChanged();
+        return;
+      }
+      if (action == 'report') {
+        await showReportSheet(
+          context,
+          targetType: 'COMMENT',
+          targetId: selected.id,
+          sourceSurface: 'POST_DETAIL',
+          targetScopeCurrent: current,
+        );
+        return;
+      }
+      if (_moderationReview) return;
       switch (action) {
         case 'delete':
-          final ok = await confirmDestructive(
+          final confirmed = await confirmDestructive(
             context,
             title: l10n.commentDeleteTitle,
             message: l10n.postDeleteBody,
             confirmLabel: l10n.actionDelete,
           );
-          if (!ok) return;
-          await services.comments.delete(_comment.id);
+          if (!confirmed || !current() || !_mayModerate(action, _comment)) {
+            return;
+          }
+          await services.comments.delete(selected.id);
         case 'hide':
-          await services.comments.hide(_comment.id);
+          await services.comments.hide(selected.id);
         case 'approve':
-          await services.comments.approve(_comment.id);
+          await services.comments.approve(selected);
         case 'pin':
-          await services.comments.pin(_comment.id, pinned: true);
-          if (mounted) showMessage(context, l10n.commentPinned);
         case 'unpin':
-          await services.comments.pin(_comment.id, pinned: false);
-          if (mounted) showMessage(context, l10n.commentUnpinned);
-        case 'report':
-          await showReportSheet(
-            context,
-            targetType: 'COMMENT',
-            targetId: _comment.id,
-            sourceSurface: 'POST_DETAIL',
-          );
+          await services.comments.pin(selected, pinned: action == 'pin');
+        default:
           return;
+      }
+      if (!mounted || !current()) return;
+      if (action == 'pin' || action == 'unpin') {
+        showMessage(
+          context,
+          action == 'pin' ? l10n.commentPinned : l10n.commentUnpinned,
+        );
       }
       await widget.onChanged();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (!mounted || !current()) return;
+      if (reactionDefiniteRefusal(error)) {
+        showMessage(context, describeError(error), isError: true);
+      } else {
+        setState(() => _moderationReview = true);
+        showMessage(context, l10n.commentModerationUnconfirmed, isError: true);
+      }
+    } finally {
+      if (identical(_activeMenuRetired, retired)) _activeMenuRetired = null;
+      retired.dispose();
+      if (mounted) setState(() => _moderationBusy = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!_reactionScope) return const SizedBox.shrink();
     final colors = context.colors;
     final l10n = L10n.of(context);
     final replies = _comment.replies;
@@ -1123,7 +1278,7 @@ class _CommentTileState extends State<CommentTile> {
                   ),
                 ),
                 IconButton(
-                  onPressed: _openOverflow,
+                  onPressed: _moderationBusy ? null : _openOverflow,
                   icon: Icon(
                     Icons.more_horiz,
                     size: 16,
@@ -1257,32 +1412,94 @@ class HeldCommentsSection extends StatefulWidget {
 
 class _HeldCommentsSectionState extends State<HeldCommentsSection> {
   final _busy = <String>{};
+  final _review = <String>{};
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  StreamSubscription<void>? _credentials;
+  bool _retired = false;
 
-  Future<void> _act(Comment comment, {required bool approve}) async {
-    final services = NexoraScope.of(context);
+  bool get _current =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _services.api.hasSession &&
+      _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn &&
+      _services.session.profileCacheOwner == _owner &&
+      _services.api.sessionGeneration == _session;
+
+  List<Comment> get _held => widget.comments
+      .where(
+        (row) => row.canModerate && row.state == 'HELD' && row.pendingReview,
+      )
+      .toList(growable: false);
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
+  }
+
+  void _scopeChanged() {
+    if (!mounted || _retired || _current) return;
+    setState(() => _retired = true);
+  }
+
+  @override
+  void didUpdateWidget(covariant HeldCommentsSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _review.removeWhere((id) => !_held.any((row) => row.id == id));
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _approve(Comment selected) async {
+    if (!_current ||
+        _busy.contains(selected.id) ||
+        _review.contains(selected.id) ||
+        !_held.any((row) => identical(row, selected))) {
+      return;
+    }
+    final epoch = _services.api.credentialEpoch;
     final l10n = L10n.of(context);
-    setState(() => _busy.add(comment.id));
+    bool current() =>
+        _current &&
+        _services.api.credentialEpoch == epoch &&
+        _held.any((row) => identical(row, selected));
+    setState(() => _busy.add(selected.id));
     try {
-      if (approve) {
-        await services.comments.approve(comment.id);
-      } else {
-        await services.comments.hide(comment.id);
-      }
-      if (!mounted) return;
-      showMessage(
-        context,
-        approve ? l10n.commentHeldApproved : l10n.commentHeldKeptHidden,
-      );
+      await _services.comments.approve(selected);
+      if (!mounted || !current()) return;
+      showMessage(context, l10n.commentHeldApproved);
       await widget.onChanged();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (!mounted || !current()) return;
+      if (reactionDefiniteRefusal(error)) {
+        showMessage(context, describeError(error), isError: true);
+      } else {
+        setState(() => _review.add(selected.id));
+        showMessage(context, l10n.commentModerationUnconfirmed, isError: true);
+      }
     } finally {
-      if (mounted) setState(() => _busy.remove(comment.id));
+      if (mounted) setState(() => _busy.remove(selected.id));
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!_current || _held.isEmpty) return const SizedBox.shrink();
     final l10n = L10n.of(context);
     final colors = context.colors;
     return Container(
@@ -1298,7 +1515,7 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            l10n.commentHeldTitle(widget.comments.length),
+            l10n.commentHeldTitle(_held.length),
             style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
           ),
           const SizedBox(height: Space.x4),
@@ -1310,7 +1527,7 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
               height: 1.4,
             ),
           ),
-          for (final comment in widget.comments)
+          for (final comment in _held)
             Padding(
               padding: const EdgeInsets.only(top: Space.x12),
               child: Row(
@@ -1350,20 +1567,20 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
                           Wrap(
                             spacing: Space.x8,
                             children: [
-                              OutlinedButton(
-                                onPressed: () => _act(comment, approve: true),
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(0, 36),
+                              if (_review.contains(comment.id))
+                                TextButton(
+                                  onPressed: () =>
+                                      _current ? widget.onChanged() : null,
+                                  child: Text(l10n.commentModerationRefresh),
+                                )
+                              else
+                                OutlinedButton(
+                                  onPressed: () => _approve(comment),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 36),
+                                  ),
+                                  child: Text(l10n.commentApprove),
                                 ),
-                                child: Text(l10n.commentApprove),
-                              ),
-                              TextButton(
-                                onPressed: () => _act(comment, approve: false),
-                                style: TextButton.styleFrom(
-                                  minimumSize: const Size(0, 36),
-                                ),
-                                child: Text(l10n.commentHeldKeepHidden),
-                              ),
                             ],
                           ),
                       ],

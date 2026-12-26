@@ -325,7 +325,10 @@ void main() {
 
     testWidgets('the post author’s held list approves a held comment', (tester) async {
       final harness = TestHarness();
-      harness.backend.on('POST', '/api/v1/comments/c-9/approve', (_) => commentJson('c-9'));
+      const heldId='11111111-1111-4111-8111-111111111111';
+      harness.backend.on('POST', '/api/v1/comments/$heldId/approve', (_) => {
+        ...commentJson(heldId,body:'held for restrict'),'canModerate':true,
+      });
       await harness.boot();
       final l10n = await english();
       var reloaded = 0;
@@ -334,7 +337,7 @@ void main() {
         harness,
         Scaffold(
           body: HeldCommentsSection(
-            comments: [Comment.fromJson({...commentJson('c-9', body: 'held for restrict'), 'state': 'HELD'})],
+            comments: [Comment.fromJson({...commentJson(heldId,body:'held for restrict'),'state':'HELD','pendingReview':true,'canModerate':true})],
             onChanged: () async => reloaded++,
           ),
         ),
@@ -345,7 +348,8 @@ void main() {
       expect(find.text('held for restrict'), findsOneWidget);
       await tester.tap(find.text(l10n.commentApprove));
       await tester.pumpAndSettle();
-      expect(harness.backend.calls('POST', '/api/v1/comments/c-9/approve'), hasLength(1));
+      expect(harness.backend.calls('POST','/api/v1/comments/$heldId/approve'),hasLength(1));
+      expect(find.text(l10n.commentHeldKeepHidden),findsNothing);
       expect(reloaded, 1);
     });
   });

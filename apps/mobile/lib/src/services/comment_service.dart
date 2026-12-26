@@ -130,27 +130,63 @@ class CommentService {
     message:'The comment could not be confirmed. Review the thread before trying again.',
   );
 
-  Future<void> delete(String commentId) =>
-      _api.delete('/api/v1/comments/${Uri.encodeComponent(commentId)}');
-
-  /// Hides a comment from everybody but its author. The author still sees their own text, which is what
-  /// makes this different from deletion and why it does not need to be announced.
-  Future<void> hide(String commentId) =>
-      _api.post('/api/v1/comments/${Uri.encodeComponent(commentId)}/hide');
-
-  /// Publishes a comment that was held for review.
-  Future<void> approve(String commentId) =>
-      _api.post('/api/v1/comments/${Uri.encodeComponent(commentId)}/approve');
-
-  /// Pins or unpins a comment: `PUT /comments/{id}/pin {pinned}`. Post author only — anyone else gets a 404.
-  ///
-  /// At most one comment is pinned per post, so pinning this one unpins any other; the thread is reloaded
-  /// afterwards rather than patched locally. Pinning a held or hidden comment is `409 CONFLICT`.
-  Future<Comment> pin(String commentId, {required bool pinned}) async {
-    final json = await _api.put('/api/v1/comments/${Uri.encodeComponent(commentId)}/pin',
-        body: {'pinned': pinned});
-    return Comment.fromJson(json as Map<String, dynamic>);
+  Future<void> delete(String commentId) async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/comments/${Uri.encodeComponent(commentId)}',requireEmptyBody:true,
+    )) {
+      throw _moderationUnconfirmed();
+    }
   }
+
+  /// The currently published moderation row can be hidden. A no-content
+  /// receipt is not a claim that a held row changed terminal state.
+  Future<void> hide(String commentId) async {
+    if (!await _api.postExactSessionNoContent('/api/v1/comments/${Uri.encodeComponent(commentId)}/hide')) {
+      throw _moderationUnconfirmed();
+    }
+  }
+
+  /// Held approval is an exact published current post-author projection.
+  Future<Comment> approve(Comment selected) async {
+    var complete=false;
+    final raw=await _api.postExactSession('/api/v1/comments/${Uri.encodeComponent(selected.id)}/approve',
+        expectedStatus:200,onHeaders:(headers)=>complete=_wholeModerationJson(headers));
+    if (!_sameModerationComment(raw,selected,complete) || raw is! Map<String,dynamic> ||
+        raw['body']!=selected.body || raw['state']!='PUBLISHED' || raw['pendingReview']!=false) {
+      throw _moderationUnconfirmed();
+    }
+    return _parseModeration(raw);
+  }
+
+  /// The exact desired pinned state is returned, not an inferred toggle.
+  Future<Comment> pin(Comment selected,{required bool pinned}) async {
+    var complete=false;
+    final raw=await _api.putExactSession('/api/v1/comments/${Uri.encodeComponent(selected.id)}/pin',
+        body:{'pinned':pinned},onHeaders:(headers)=>complete=_wholeModerationJson(headers));
+    if (!_sameModerationComment(raw,selected,complete) || raw is! Map<String,dynamic> ||
+        raw['pinned']!=pinned ||
+        (pinned && (raw['state']!='PUBLISHED' || raw['pendingReview']!=false))) {
+      throw _moderationUnconfirmed();
+    }
+    return _parseModeration(raw);
+  }
+
+  static bool _sameModerationComment(Object? raw,Comment selected,bool complete) =>
+      complete && raw is Map<String,dynamic> && raw['id']==selected.id &&
+      raw['postId']==selected.postId && raw['authorId']==selected.authorId && raw['canModerate']==true;
+
+  static bool _wholeModerationJson(Map<String,String> headers) {
+    final type=headers['content-type'];
+    return !headers.containsKey('content-range') && type!=null &&
+        !type.contains(',') && type.split(';').first.trim().toLowerCase()=='application/json';
+  }
+
+  static Comment _parseModeration(Map<String,dynamic> raw) {
+    try {return Comment.fromJson(raw);} catch (_) {throw _moderationUnconfirmed();}
+  }
+
+  static ApiException _moderationUnconfirmed()=>ApiException(status:409,
+      code:'COMMENT_MODERATION_UNCONFIRMED',message:'Could not confirm the comment moderation action.');
 
   /// The caller's own comment controls, e.g. which words are filtered.
   Future<Map<String, dynamic>> controls() async {

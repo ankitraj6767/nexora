@@ -3978,7 +3978,7 @@
       }
     }
   },
-  "commentHeldLead": "Held by your comment controls, because you restricted the commenter, or because of your interaction limits. Nobody else sees these until you approve them, and the commenters aren’t told.",
+  "commentHeldLead": "These comments are held by your controls, restrictions, or interaction limits. They are not public until you approve them. Some commenters may see a review label; silent holds are not announced. Leave them here to keep them under review.",
   "commentHeldKeepHidden": "Keep hidden",
   "commentHeldApproved": "Approved. It’s now visible on your post.",
   "commentHeldKeptHidden": "Kept hidden. The commenter still sees their own comment.",
@@ -4263,5 +4263,7 @@
   "commentDiscardReviewTitle": "Discard the local comment copy?",
   "commentDiscardReviewBody": "This only removes the saved local text. It does not delete any comment that may have reached the thread.",
   "postBookmarkUnconfirmed": "Couldn’t confirm the bookmark change. Review your saved items before trying again.",
-  "postBookmarkReviewSaved": "Review saved items"
+  "postBookmarkReviewSaved": "Review saved items",
+  "commentModerationUnconfirmed": "Couldn’t confirm the comment action. Refresh the thread before trying again.",
+  "commentModerationRefresh": "Refresh comments"
 }
