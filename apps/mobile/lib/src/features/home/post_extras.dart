@@ -76,11 +76,25 @@ class FeelingChoice {
 /// A sheet of the server's feelings (`GET /meta/feelings`), grouped as the server groups them.
 ///
 /// Returns null when dismissed, so "dismissed" and "removed" stay different answers.
-Future<FeelingChoice?> showFeelingPicker(BuildContext context, {String? current}) {
+Future<FeelingChoice?> showFeelingPicker(BuildContext context, {String? current, ValueListenable<bool>? retired}) {
   return showModalBottomSheet<FeelingChoice>(
     context: context,
     isScrollControlled: true,
-    builder: (context) => _FeelingSheet(current: current),
+    builder: (context) {
+      if (retired == null) return _FeelingSheet(current: current);
+      return ValueListenableBuilder<bool>(
+        valueListenable: retired,
+        builder: (context, changed, _) {
+          if (!changed) return _FeelingSheet(current: current);
+          final l10n = L10n.of(context);
+          return SafeArea(child: Padding(padding: const EdgeInsets.all(Space.x16),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(l10n.deleteAccountScreenSessionChanged),
+              TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionClose)),
+            ])));
+        },
+      );
+    },
   );
 }
 
@@ -209,16 +223,56 @@ class _FeelingSheetState extends State<_FeelingSheet> {
 ///
 /// A name only, no coordinates: the server accepts either, and a place somebody typed says exactly what
 /// they chose to share, where a GPS fix would say more than they meant to.
-Future<String?> showPlaceDialog(BuildContext context, {String? current}) async {
-  final controller = TextEditingController(text: current ?? '');
-  final l10n = L10n.of(context);
+Future<String?> showPlaceDialog(BuildContext context, {String? current, ValueListenable<bool>? retired}) async {
   final result = await showDialog<String>(
     context: context,
-    builder: (context) => AlertDialog(
+    builder: (context) => _PlaceDialog(current: current, retired: retired),
+  );
+  return retired?.value == true ? null : result;
+}
+
+class _PlaceDialog extends StatefulWidget {
+  const _PlaceDialog({this.current, this.retired});
+  final String? current;
+  final ValueListenable<bool>? retired;
+  @override
+  State<_PlaceDialog> createState() => _PlaceDialogState();
+}
+
+class _PlaceDialogState extends State<_PlaceDialog> {
+  late final _controller = TextEditingController(text: widget.current ?? '');
+  @override
+  void initState() {
+    super.initState();
+    widget.retired?.addListener(_retire);
+    if (widget.retired?.value == true) _retire();
+  }
+  void _retire() {
+    if (!mounted || widget.retired?.value != true) return;
+    _controller.clear();
+    setState(() {});
+  }
+  @override
+  void dispose() {
+    widget.retired?.removeListener(_retire);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    if (widget.retired?.value == true) {
+      return AlertDialog(
+        content: Text(l10n.deleteAccountScreenSessionChanged),
+        actions: [TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionClose))],
+      );
+    }
+    return AlertDialog(
       title: Text(l10n.composerLocationTitle),
       content: TextField(
         key: const Key('place-name'),
-        controller: controller,
+        controller: _controller,
         autofocus: true,
         maxLength: kPlaceNameMaxChars,
         textCapitalization: TextCapitalization.words,
@@ -228,24 +282,13 @@ Future<String?> showPlaceDialog(BuildContext context, {String? current}) async {
         ),
       ),
       actions: [
-        if (current != null && current.isNotEmpty)
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(''),
-            child: Text(l10n.actionRemove),
-          ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(l10n.actionCancel),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(controller.text.trim()),
-          child: Text(l10n.actionDone),
-        ),
+        if (widget.current != null && widget.current!.isNotEmpty)
+          TextButton(onPressed: () => Navigator.of(context).pop(''), child: Text(l10n.actionRemove)),
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionCancel)),
+        TextButton(onPressed: () => Navigator.of(context).pop(_controller.text.trim()), child: Text(l10n.actionDone)),
       ],
-    ),
-  );
-  controller.dispose();
-  return result;
+    );
+  }
 }
 
 /// The server's scheduling bounds: at least five minutes and at most 90 days ahead.

@@ -418,29 +418,56 @@ class PostService {
     return Post.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<void> delete(String postId) =>
-      _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}');
+  Future<void> delete(String postId) async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}', requireEmptyBody: true,
+    )) {
+      throw ApiException(status: 0, code: 'POST_DELETE_UNCONFIRMED', message: 'Post deletion could not be confirmed.');
+    }
+  }
 
   // ---------------------------------------------------------- archive
 
-  /// Archives one of the caller's own posts (`PUT /posts/{id}/archive`): hidden from everybody else, not
-  /// deleted, and dropped from feeds and search. Idempotent. Anybody else's post answers 404, and a scheduled or
-  /// held post is `409` — it is already visible to nobody but its author.
-  Future<Post> archive(String postId) async {
-    final json = await _api.put(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}/archive',
-    );
-    return Post.fromJson(json as Map<String, dynamic>);
+  Future<Post> _archiveMutation(String postId, String expectedAuthor, bool archived, {String? expectedAuthorPage}) async {
+    var complete = false;
+    try {
+      final path = '/api/v1/posts/${Uri.encodeComponent(postId)}/archive';
+      void headers(Map<String, String> h) => complete = _wholeScheduledJson(h);
+      final raw = archived ? await _api.putExactSession(path, onHeaders: headers) :
+          await _api.deleteExactSessionJson(path, onHeaders: headers);
+      if (!complete || raw is! Map<String,dynamic> ||
+          raw['id'] != postId || raw['isOwn'] != true ||
+          raw['state'] != 'PUBLISHED' || raw['pendingApproval'] != false || raw['scheduledFor'] != null) {
+        throw const FormatException();
+      }
+      final authorPage = raw['authorPage'];
+      if (expectedAuthorPage == null) {
+        if (expectedAuthor.isEmpty || raw['authorId'] != expectedAuthor || authorPage != null) {
+          throw const FormatException();
+        }
+      } else if (expectedAuthorPage.isEmpty || raw['authorId'] != null ||
+          authorPage is! Map<String,dynamic> || authorPage['pageId'] != expectedAuthorPage) {
+        throw const FormatException();
+      }
+      final time = raw['archivedAt'];
+      if (archived ? (time is! String || !_scheduledInstant.hasMatch(time) || DateTime.tryParse(time) == null) : time != null) {
+        throw const FormatException();
+      }
+      return Post.fromJson(raw);
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(status: 0, code: 'POST_ARCHIVE_UNCONFIRMED', message: 'Archived post change could not be confirmed.');
+    }
   }
 
-  /// Restores an archived post to its audience (`DELETE /posts/{id}/archive`). Idempotent. Followers' feeds are
-  /// not re-filled, so it is back on the profile, hashtag and search surfaces without arriving as new.
-  Future<Post> unarchive(String postId) async {
-    final json = await _api.delete(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}/archive',
-    );
-    return Post.fromJson(json as Map<String, dynamic>);
-  }
+  /// Archives one of the caller's own published posts after exact 200 receipt.
+  Future<Post> archive(String postId, {required String expectedAuthor, String? expectedAuthorPage}) =>
+      _archiveMutation(postId, expectedAuthor, true, expectedAuthorPage: expectedAuthorPage);
+
+  /// Restores the caller's archived post, never treating another 2xx as success.
+  Future<Post> unarchive(String postId, {required String expectedAuthor, String? expectedAuthorPage}) =>
+      _archiveMutation(postId, expectedAuthor, false, expectedAuthorPage: expectedAuthorPage);
 
   /// The caller's own archive, most recently archived first: `GET /posts/archived`, a cursor `Page`.
   Future<CursorPage<Post>> archived({String? cursor, int limit = 20}) =>

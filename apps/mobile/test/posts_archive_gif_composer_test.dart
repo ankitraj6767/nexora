@@ -148,16 +148,16 @@ void main() {
     test('archive is PUT, restore is DELETE, and the archive list is a cursor page', () async {
       final harness = TestHarness();
       harness.backend
-        ..on('PUT', '/api/v1/posts/p1/archive', (_) => post('p1', archivedAt: '2025-02-01T10:00:00Z'))
-        ..on('DELETE', '/api/v1/posts/p1/archive', (_) => post('p1'))
+        ..on('PUT', '/api/v1/posts/p1/archive', (_) => {...post('p1', archivedAt: '2025-02-01T10:00:00Z'), 'state':'PUBLISHED','pendingApproval':false})
+        ..on('DELETE', '/api/v1/posts/p1/archive', (_) => {...post('p1'),'state':'PUBLISHED','pendingApproval':false})
         ..on('GET', '/api/v1/posts/archived', (_) => {
               'items': [post('p1', archivedAt: '2025-02-01T10:00:00Z')],
               'nextCursor': 'c2',
             });
       await harness.boot();
       final posts = harness.services.posts;
-      expect((await posts.archive('p1')).isArchived, isTrue);
-      expect((await posts.unarchive('p1')).isArchived, isFalse);
+      expect((await posts.archive('p1',expectedAuthor:'me')).isArchived, isTrue);
+      expect((await posts.unarchive('p1',expectedAuthor:'me')).isArchived, isFalse);
       final page = await posts.archived(cursor: 'c1');
       expect(page.items.single.id, 'p1');
       expect(page.nextCursor, 'c2');

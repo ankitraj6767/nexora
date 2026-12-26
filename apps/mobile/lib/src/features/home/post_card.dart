@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +10,7 @@ import '../../core/system_share.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -54,9 +58,16 @@ class PostCard extends StatefulWidget {
     this.isDetail = false,
     this.showThreadLine = false,
     this.extraActions = const [],
+    this.privateScopeCurrent,
+    this.privateScopeRetired,
   });
 
   final Post post;
+
+  /// Optional lifetime of an own-private surface such as the archive.
+  /// A card opened there must not outlive the session that owned its list.
+  final bool Function()? privateScopeCurrent;
+  final ValueListenable<bool>? privateScopeRetired;
 
   /// Surface-specific entries for the overflow menu, listed after the sharing entries — for example a
   /// community's Pin / Unpin, which the community screen passes only to its moderators. Empty by default, so
@@ -115,6 +126,8 @@ const String _extraPrefix = 'extra:';
 
 class _PostCardState extends State<PostCard> {
   bool _busy = false;
+  bool _ownerMutationBusy = false;
+  bool _ownerMutationUnconfirmed = false;
 
   /// The server's answer to an edit, until the parent hands down a newer post.
   Post? _edited;
@@ -123,13 +136,53 @@ class _PostCardState extends State<PostCard> {
 
   Services get _services => NexoraScope.of(context);
 
+  bool get _privateCurrent => mounted && (widget.privateScopeCurrent?.call() ?? true);
+
+  String? _currentOwner() {
+    final services = _services;
+    if (!services.api.hasSession || !services.session.isValidated ||
+        services.session.status != AuthStatus.signedIn) {
+      return null;
+    }
+    return services.session.profileCacheOwner;
+  }
+
+  bool _ownedBy(Post post, String owner) => post.isOwn &&
+      (post.authorPage == null ? post.authorId == owner :
+      post.authorId.isEmpty && post.authorPage!.pageId.isNotEmpty);
+
+  bool _ownActionCurrent(Post post, String? owner, int epoch) =>
+      _privateCurrent && owner != null && owner == _currentOwner() &&
+      _services.api.credentialEpoch == epoch && _ownedBy(post, owner) &&
+      _post.id == post.id && _post.authorId == post.authorId && _post.authorPage?.pageId == post.authorPage?.pageId;
+
+  Widget _privateModal(BuildContext context, Widget child) {
+    final signal = widget.privateScopeRetired;
+    if (signal == null) return child;
+    return ValueListenableBuilder<bool>(
+      valueListenable: signal,
+      builder: (context, retired, _) {
+        if (!retired) return child;
+        final l10n = L10n.of(context);
+        return SafeArea(child: Padding(padding: const EdgeInsets.all(Space.x16),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(l10n.deleteAccountScreenSessionChanged),
+          TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionClose)),
+        ])));
+      },
+    );
+  }
+
   /// Unique per card *instance*, so the same post alive in two tabs cannot produce two heroes with one tag.
   late final String _heroPrefix = 'post-${widget.post.id}-${identityHashCode(this)}';
 
   @override
   void didUpdateWidget(covariant PostCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.post, widget.post)) _edited = null;
+    if (!identical(oldWidget.post, widget.post)) {
+      _edited = null;
+      _ownerMutationUnconfirmed = false;
+    }
   }
 
   void _adopt(Post updated) {
@@ -336,7 +389,7 @@ class _PostCardState extends State<PostCard> {
         ),
       ),
     );
-    if (action == null || !mounted) return;
+    if (action == null || !mounted || !_privateCurrent) return;
 
     switch (action) {
       case 'copy':
@@ -402,48 +455,69 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _edit() async {
+    final post = _post;
+    final owner = _currentOwner();
+    final epoch = _services.api.credentialEpoch;
+    if (!_ownActionCurrent(post, owner, epoch)) return;
     final l10n = L10n.of(context);
     final updated = await showModalBottomSheet<Post>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => EditPostSheet(post: _post),
+      builder: (context) => EditPostSheet(post: post),
     );
-    if (updated == null || !mounted) return;
+    if (updated == null || !mounted || !_ownActionCurrent(post, owner, epoch)) return;
     _adopt(updated);
     showMessage(context, l10n.postEditSaved);
   }
 
+  bool _ambiguousOwnMutation(Object error) => error is! ApiException ||
+      error.isNetwork || error.isNotFound || error.status == 409 ||
+      error.status == 408 || error.status >= 500 ||
+      (error.status >= 200 && error.status < 300);
+
   Future<void> _delete() async {
+    final post = _post;
+    final owner = _currentOwner();
+    final epoch = _services.api.credentialEpoch;
+    if (_ownerMutationBusy || _ownerMutationUnconfirmed || !_ownActionCurrent(post, owner, epoch)) return;
     final l10n = L10n.of(context);
-    final confirmed = await confirmDestructive(
-      context,
-      title: l10n.postDeleteTitle,
-      message: l10n.postDeleteBody,
-      confirmLabel: l10n.actionDelete,
-    );
-    if (!confirmed || !mounted) return;
+    setState(() => _ownerMutationBusy = true);
     try {
-      await _services.posts.delete(_post.id);
-      if (!mounted) return;
+      final confirmed = await confirmDestructive(
+        context,
+        title: l10n.postDeleteTitle,
+        message: l10n.postDeleteBody,
+        confirmLabel: l10n.actionDelete,
+      );
+      if (!confirmed || !mounted || !_ownActionCurrent(post, owner, epoch)) return;
+      await _services.posts.delete(post.id);
+      if (!mounted || !_ownActionCurrent(post, owner, epoch)) return;
       showMessage(context, l10n.postDeleted);
       widget.onRemoved?.call();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownActionCurrent(post, owner, epoch)) {
+        if (_ambiguousOwnMutation(error)) setState(() => _ownerMutationUnconfirmed = true);
+        showMessage(context, describeError(error), isError: true);
+      }
+    } finally {
+      if (mounted && _ownActionCurrent(post, owner, epoch)) setState(() => _ownerMutationBusy = false);
     }
   }
 
-  /// Archives or restores the viewer's own post. Not optimistic: the card changes once the server agreed.
-  ///
-  /// An archived post leaves a list it was in (a feed, the profile timeline) — nobody else can see it there
-  /// any more, and the author finds it in the archive. On the post's own screen it stays, relabelled. A restore
-  /// from the archive list leaves that list the same way.
+  /// Archives/restores the selected own post only after the exact response.
+  /// An unconfirmed visibility mutation requires a freshly loaded card.
   Future<void> _setArchived(bool archived) async {
+    final post = _post;
+    final owner = _currentOwner();
+    final epoch = _services.api.credentialEpoch;
+    if (_ownerMutationBusy || _ownerMutationUnconfirmed || !_ownActionCurrent(post, owner, epoch)) return;
     final l10n = L10n.of(context);
+    setState(() => _ownerMutationBusy = true);
     try {
       final updated = archived
-          ? await _services.posts.archive(_post.id)
-          : await _services.posts.unarchive(_post.id);
-      if (!mounted) return;
+          ? await _services.posts.archive(post.id, expectedAuthor: post.authorId, expectedAuthorPage: post.authorPage?.pageId)
+          : await _services.posts.unarchive(post.id, expectedAuthor: post.authorId, expectedAuthorPage: post.authorPage?.pageId);
+      if (!mounted || !_ownActionCurrent(post, owner, epoch)) return;
       showMessage(context, archived ? l10n.postArchivedDone : l10n.postUnarchivedDone);
       if (widget.isDetail || widget.onRemoved == null) {
         _adopt(updated);
@@ -451,11 +525,20 @@ class _PostCardState extends State<PostCard> {
         widget.onRemoved?.call();
       }
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownActionCurrent(post, owner, epoch)) {
+        if (_ambiguousOwnMutation(error)) setState(() => _ownerMutationUnconfirmed = true);
+        showMessage(context, describeError(error), isError: true);
+      }
+    } finally {
+      if (mounted && _ownActionCurrent(post, owner, epoch)) setState(() => _ownerMutationBusy = false);
     }
   }
 
   Future<void> _changeAudience() async {
+    final post = _post;
+    final owner = _currentOwner();
+    final epoch = _services.api.credentialEpoch;
+    if (!_ownActionCurrent(post, owner, epoch)) return;
     final l10n = L10n.of(context);
     final chosen = await showModalBottomSheet<String>(
       context: context,
@@ -479,12 +562,12 @@ class _PostCardState extends State<PostCard> {
         ),
       ),
     );
-    if (chosen == null || chosen == _post.audience || !mounted) return;
+    if (chosen == null || chosen == post.audience || !mounted || !_ownActionCurrent(post, owner, epoch)) return;
     try {
       // The server's answer is adopted rather than the requested value: an account-level ceiling may
       // narrow it further than asked.
-      final updated = await _services.posts.changeAudience(_post.id, chosen);
-      if (!mounted) return;
+      final updated = await _services.posts.changeAudience(post.id, chosen);
+      if (!mounted || !_ownActionCurrent(post, owner, epoch)) return;
       _adopt(updated);
       showMessage(
         context,
@@ -493,7 +576,7 @@ class _PostCardState extends State<PostCard> {
             : l10n.postAudienceNarrowed(audienceLabelOf(l10n, updated.audience)),
       );
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownActionCurrent(post, owner, epoch)) showMessage(context, describeError(error), isError: true);
     }
   }
 
@@ -562,6 +645,7 @@ class _PostCardState extends State<PostCard> {
   }
 
   Future<void> _openOverflow(BuildContext anchor) async {
+    if (!_privateCurrent) return;
     final l10n = L10n.of(context);
     final isOwn = _post.isOwn;
     final canEdit = _canEdit;
@@ -569,7 +653,7 @@ class _PostCardState extends State<PostCard> {
     final hasVideo = isOwn && _post.media.any((asset) => asset.isVideo);
     final action = await showModalBottomSheet<String>(
       context: context,
-      builder: (context) => SafeArea(
+      builder: (context) => _privateModal(context, SafeArea(
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -641,12 +725,14 @@ class _PostCardState extends State<PostCard> {
                     leading: Icon(_post.isArchived ? Icons.unarchive_outlined : Icons.archive_outlined),
                     title: Text(_post.isArchived ? l10n.postMenuUnarchive : l10n.postMenuArchive),
                     subtitle: Text(_post.isArchived ? l10n.postMenuUnarchiveBody : l10n.postMenuArchiveBody),
-                    onTap: () => Navigator.of(context).pop(_post.isArchived ? 'unarchive' : 'archive'),
+                    enabled: !_ownerMutationBusy && !_ownerMutationUnconfirmed,
+                    onTap: _ownerMutationBusy || _ownerMutationUnconfirmed ? null : () => Navigator.of(context).pop(_post.isArchived ? 'unarchive' : 'archive'),
                   ),
                 ListTile(
                   leading: const Icon(Icons.delete_outline),
                   title: Text(l10n.actionDelete),
-                  onTap: () => Navigator.of(context).pop('delete'),
+                  enabled: !_ownerMutationBusy && !_ownerMutationUnconfirmed,
+                  onTap: _ownerMutationBusy || _ownerMutationUnconfirmed ? null : () => Navigator.of(context).pop('delete'),
                 ),
               ] else ...[
                 ListTile(
@@ -679,7 +765,7 @@ class _PostCardState extends State<PostCard> {
             ],
           ),
         ),
-      ),
+      )),
     );
     if (action == null || !mounted) return;
 
@@ -1043,24 +1129,66 @@ class _EditPostSheetState extends State<EditPostSheet> {
   late String? _place = widget.post.placeName;
   bool _saving = false;
   String? _error;
+  late final Services _services;
+  late final String? _owner;
+  late final int _epoch;
+  final _retired = ValueNotifier(false);
+  StreamSubscription<void>? _credentials;
+
+  bool get _current => mounted && !_retired.value && _owner != null &&
+      _services.api.hasSession && _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn &&
+      _services.session.profileCacheOwner == _owner &&
+      _services.api.credentialEpoch == _epoch && widget.post.isOwn &&
+      (widget.post.authorPage == null ? widget.post.authorId == _owner :
+      widget.post.authorId.isEmpty && widget.post.authorPage!.pageId.isNotEmpty);
+
+  void _scopeChanged() {
+    if (!mounted || _retired.value || _current) return;
+    _retired.value = true;
+    _body.clear();
+    setState(() {
+      _feeling = null;
+      _place = null;
+      _saving = false;
+      _error = null;
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _services.session.profileCacheOwner;
+    _epoch = _services.api.credentialEpoch;
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _scopeChanged());
+    if (!_current) _scopeChanged();
+  }
 
   @override
   void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
+    _retired.dispose();
     _body.dispose();
     super.dispose();
   }
 
   Future<void> _chooseFeeling() async {
-    final choice = await showFeelingPicker(context, current: _feeling);
-    if (choice != null && mounted) setState(() => _feeling = choice.key);
+    if (!_current) return;
+    final choice = await showFeelingPicker(context, current: _feeling, retired: _retired);
+    if (choice != null && _current) setState(() => _feeling = choice.key);
   }
 
   Future<void> _choosePlace() async {
-    final name = await showPlaceDialog(context, current: _place);
-    if (name != null && mounted) setState(() => _place = name.isEmpty ? null : name);
+    if (!_current) return;
+    final name = await showPlaceDialog(context, current: _place, retired: _retired);
+    if (name != null && _current) setState(() => _place = name.isEmpty ? null : name);
   }
 
   Future<void> _save() async {
+    if (!_current || _saving) return;
     final l10n = L10n.of(context);
     final post = widget.post;
     final text = _body.text.trim();
@@ -1089,9 +1217,14 @@ class _EditPostSheetState extends State<EditPostSheet> {
             location: placeChanged && _place != null ? PostLocation(name: _place) : null,
             clearLocation: placeChanged && _place == null,
           );
-      if (mounted) Navigator.of(context).pop(updated);
+      if (!mounted || !_current) return;
+      if (updated.id != post.id || updated.authorId != post.authorId || !updated.isOwn ||
+          updated.authorPage?.pageId != post.authorPage?.pageId) {
+        throw StateError("Unconfirmed edit");
+      }
+      Navigator.of(context).pop(updated);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       setState(() {
         _saving = false;
         _error = describeError(error);
@@ -1102,6 +1235,10 @@ class _EditPostSheetState extends State<EditPostSheet> {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
+    if (!_current) {
+      return SafeArea(child: Padding(padding: const EdgeInsets.all(Space.x16),
+        child: Text(l10n.deleteAccountScreenSessionChanged)));
+    }
     final colors = context.colors;
     final max = NexoraScope.of(context).config.config.postBodyMaxChars;
     final feeling = _feeling;
