@@ -6,6 +6,7 @@ import { api, ApiError } from '@/lib/api';
 import { applyLoginOutcome } from '@/lib/login-outcome';
 import { queueAnalyticsEvent } from '@/lib/analytics/pending';
 import { completeLoginJson, confirmedLoginReceipt } from '@/lib/login-receipts';
+import { confirmedPasskeyLoginOptions } from '@/lib/passkey-login-receipts';
 import type { AssertionOptionsJSON } from '@/lib/webauthn-client';
 import type { FormState } from './actions';
 
@@ -28,10 +29,24 @@ export async function beginPasskeyLogin(): Promise<
   { ok: true; options: AssertionOptionsJSON } | { ok: false; error: string; code?: string }
 > {
   try {
-    const options = await api<AssertionOptionsJSON>('/api/v1/auth/webauthn/login/options', {
+    let whole = false;
+    const raw = await api<unknown>('/api/v1/auth/webauthn/login/options', {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeLoginJson(headers);
+      },
     });
+    const options = whole ? confirmedPasskeyLoginOptions(raw, 'passwordless') : null;
+    if (!options)
+      return {
+        ok: false,
+        error: 'We could not confirm passkey options. Try again.',
+        code: 'UNEXPECTED_LOGIN_STATUS',
+      };
     return { ok: true, options };
   } catch (error) {
     if (error instanceof ApiError) {

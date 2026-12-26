@@ -39,6 +39,7 @@ import {
 import { confirmedPhoneSignInRequest } from './phone-signin-receipts';
 import { confirmedLoginReceipt } from '@/lib/login-receipts';
 import { localLogoutVerified, logoutPath } from '@/lib/logout-status';
+import { confirmedPasskeyLoginOptions } from '@/lib/passkey-login-receipts';
 
 /** Shown when the API could not be reached at all: a network failure, not a refusal. */
 const UNREACHABLE = `We could not reach ${brand.name}. Check your connection and try again.`;
@@ -579,12 +580,33 @@ export async function beginPasskeySignIn(): Promise<
     const gone = await ticketGone();
     return { ok: false, error: gone.error ?? '', code: gone.code };
   }
+  if (!challenge.methods.includes('webauthn')) {
+    return {
+      ok: false,
+      error: 'A passkey was not offered for this sign-in. Use another available factor.',
+      code: 'MFA_FACTOR_UNAVAILABLE',
+    };
+  }
   try {
-    const options = await api<PasskeyAssertionOptions>('/api/v1/auth/webauthn/assertion/options', {
+    let whole = false;
+    const raw = await api<unknown>('/api/v1/auth/webauthn/assertion/options', {
       method: 'POST',
       anonymous: true,
       body: { mfaTicket: challenge.ticket },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
+    const options = whole ? confirmedPasskeyLoginOptions(raw, 'mfa') : null;
+    if (!options)
+      return {
+        ok: false,
+        error: 'We could not confirm passkey options. Try again.',
+        code: 'UNEXPECTED_LOGIN_STATUS',
+      };
     return { ok: true, options };
   } catch (error) {
     if (error instanceof ApiError) {
