@@ -48,14 +48,22 @@ export function LanguageForm({
   const [pending, startTransition] = useTransition();
   const locked = useRef(false);
   const retiredRef = useRef(false);
-  const mounted = useRef(true);
+  const mounted = useRef(false);
+  // SSR renders a useful preview, but the controlled fields must not accept edits
+  // until the current owner's client state is actually interactive. An input event
+  // before hydration can otherwise be replaced by the initial server value.
+  const scope = userId + ':' + binding;
+  const [interactiveScope, setInteractiveScope] = useState<string | null>(null);
+  const ready = interactiveScope === scope;
   useEffect(() => {
     mounted.current = true;
+    setInteractiveScope(scope);
     return () => {
       mounted.current = false;
     };
-  }, [userId, binding]);
+  }, [scope]);
   const [retired, setRetired] = useState(false);
+  const disabled = !ready || pending || retired;
   const retire = () => {
     if (!mounted.current) return;
     retiredRef.current = true;
@@ -91,7 +99,7 @@ export function LanguageForm({
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
-    if (locked.current || retiredRef.current || !dirty) return;
+    if (!ready || !mounted.current || locked.current || retiredRef.current || !dirty) return;
     locked.current = true;
     const origin = window.location.href;
     const current = () => mounted.current && window.location.href === origin;
@@ -152,7 +160,7 @@ export function LanguageForm({
         <select
           id="locale"
           className="nx-input"
-          disabled={pending || retired}
+          disabled={disabled}
           value={locale}
           onChange={(event) => setLocale(event.target.value)}
           aria-describedby="locale-help"
@@ -175,7 +183,7 @@ export function LanguageForm({
         <select
           id="timezone"
           className="nx-input"
-          disabled={pending || retired}
+          disabled={disabled}
           value={timezone}
           onChange={(event) => setTimezone(event.target.value)}
           aria-describedby="timezone-help"
@@ -195,7 +203,7 @@ export function LanguageForm({
               <button
                 type="button"
                 className="nx-focusable rounded-sm text-accent-text hover:underline"
-                disabled={pending || retired}
+                disabled={disabled}
                 onClick={() => setTimezone(browserZone)}
               >
                 {t('settings.languagePage.useThat')}
@@ -209,7 +217,7 @@ export function LanguageForm({
         value={reading}
         onChange={setReading}
         options={contentOptions}
-        disabled={pending || retired}
+        disabled={disabled}
         displayLocale={displayLocale}
       />
 
@@ -220,7 +228,7 @@ export function LanguageForm({
           className="nx-focusable mt-2 size-20 shrink-0"
           checked={translate}
           onChange={(event) => setTranslate(event.target.checked)}
-          disabled={pending || retired}
+          disabled={disabled}
           aria-describedby="translate-automatically-help"
         />
         <div>
@@ -252,7 +260,7 @@ export function LanguageForm({
           {t('common.retry')}
         </button>
       ) : null}
-      <button type="submit" className="nx-btn-primary" disabled={pending || retired || !dirty}>
+      <button type="submit" className="nx-btn-primary" disabled={disabled || !dirty}>
         <span aria-live="polite">{pending ? t('common.saving') : t('common.save')}</span>
       </button>
     </form>

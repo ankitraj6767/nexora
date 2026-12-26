@@ -63,17 +63,34 @@ test.describe('preferences', () => {
     await signIn(page, account);
 
     await page.goto('/settings/language');
-    await page.getByLabel('Language', { exact: true }).selectOption('hi-IN');
-    await page.getByLabel('Time zone', { exact: true }).selectOption('Europe/Berlin');
-    await page.getByRole('button', { name: /^save$/i }).click();
+    const main = page.locator('main#main');
+    const locale = main.getByLabel('Language', { exact: true });
+    const timezone = main.getByLabel('Time zone', { exact: true });
+    await expect(locale).toHaveCount(1);
+    await expect(timezone).toHaveCount(1);
+    await expect(
+      page.getByLabel('Language', { exact: true }).filter({ visible: true }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByLabel('Time zone', { exact: true }).filter({ visible: true }),
+    ).toHaveCount(1);
+    await expect(locale).toBeEnabled();
+    await expect(timezone).toBeEnabled();
+    await locale.selectOption('hi-IN');
+    await timezone.selectOption('Europe/Berlin');
+    await expect(locale).toHaveValue('hi-IN');
+    await expect(timezone).toHaveValue('Europe/Berlin');
+    const save = main.getByRole('button', { name: /^save$/i });
+    await expect(save).toBeEnabled();
+    await save.click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'hi');
-    await expect(page.getByLabel('भाषा', { exact: true })).toHaveValue('hi-IN');
-    await expect(page.getByLabel('समय क्षेत्र', { exact: true })).toHaveValue('Europe/Berlin');
+    await expect(main.getByLabel('भाषा', { exact: true })).toHaveValue('hi-IN');
+    await expect(main.getByLabel('समय क्षेत्र', { exact: true })).toHaveValue('Europe/Berlin');
 
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('lang', 'hi');
-    await expect(page.getByLabel('भाषा', { exact: true })).toHaveValue('hi-IN');
-    await expect(page.getByLabel('समय क्षेत्र', { exact: true })).toHaveValue('Europe/Berlin');
+    await expect(main.getByLabel('भाषा', { exact: true })).toHaveValue('hi-IN');
+    await expect(main.getByLabel('समय क्षेत्र', { exact: true })).toHaveValue('Europe/Berlin');
     // Shown, not editable.
     const region = page.getByRole('region', { name: 'देश और निजता क्षेत्र', exact: true });
     await expect(region.getByRole('heading', { name: 'देश और निजता क्षेत्र' })).toBeVisible();

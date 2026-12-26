@@ -182,8 +182,18 @@ test.describe('messaging', () => {
       // and its exact hover timestamp should follow the saved preference.
       const conversationPath = new URL(alicePage.url()).pathname;
       await alicePage.goto('/settings/language');
-      await alicePage.getByLabel('Language', { exact: true }).selectOption('hi-IN');
-      await alicePage.getByRole('button', { name: /^save$/i }).click();
+      const languageMain = alicePage.locator('main#main');
+      const locale = languageMain.getByLabel('Language', { exact: true });
+      await expect(locale).toHaveCount(1);
+      await expect(
+        alicePage.getByLabel('Language', { exact: true }).filter({ visible: true }),
+      ).toHaveCount(1);
+      await expect(locale).toBeEnabled();
+      await locale.selectOption('hi-IN');
+      await expect(locale).toHaveValue('hi-IN');
+      const saveLocale = languageMain.getByRole('button', { name: /^save$/i });
+      await expect(saveLocale).toBeEnabled();
+      await saveLocale.click();
       await expect(alicePage.locator('html')).toHaveAttribute('lang', 'hi', { timeout: 15_000 });
 
       const localizedText = /\p{Script=Devanagari}/u;
