@@ -58,3 +58,27 @@ export async function sameStaffStepUpScope(
   const current = staffStepUpScope(await getAccessToken(), scope.userId);
   return current?.binding === scope.binding;
 }
+
+/** The rotated token is only correlated to the current scope and factor. Authenticated API readback remains authority. */
+export function matchesHardwareTokenScope(
+  token: string | undefined,
+  expected: StaffStepUpScope,
+): boolean {
+  if (!token) return false;
+  const scope = staffStepUpScope(token, expected.userId);
+  if (scope?.binding !== expected.binding) return false;
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return false;
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      amr?: unknown;
+    };
+    return (
+      Array.isArray(claims.amr) &&
+      claims.amr.every((value: unknown) => typeof value === 'string') &&
+      claims.amr.includes('webauthn')
+    );
+  } catch {
+    return false;
+  }
+}

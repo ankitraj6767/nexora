@@ -1,10 +1,11 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, refreshHardwareSession } from '@/lib/api';
 import { sameStaffStepUpScope } from '@/lib/staff-step-up-scope';
 import { beginHardwareUpgrade, finishHardwareUpgrade } from './hardware-upgrade-actions';
 vi.mock('@/lib/api', async (original) => ({
   ...(await original<typeof import('@/lib/api')>()),
   api: vi.fn(),
+  refreshHardwareSession: vi.fn(),
 }));
 vi.mock('@/lib/staff-step-up-scope', () => ({ sameStaffStepUpScope: vi.fn() }));
 const scope = { userId: '00000000-0000-4000-8000-000000000001', binding: 'a'.repeat(64) };
@@ -29,6 +30,7 @@ const assertion = (challenge = options.challenge) =>
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(sameStaffStepUpScope).mockResolvedValue(true);
+  vi.mocked(refreshHardwareSession).mockResolvedValue(true);
 });
 it('uses only authenticated carve-out MFA status before native options, not bypassing ordinary profile gate', async () => {
   vi.mocked(api).mockResolvedValueOnce(enrolled).mockResolvedValueOnce(options);
@@ -72,7 +74,11 @@ it('upgrade succeeds only after native current proof AND ordinary profile gate a
     method: 'POST',
     body: { response: assertion() },
   });
+  expect(refreshHardwareSession).toHaveBeenCalledExactlyOnceWith(scope);
   expect(api).toHaveBeenNthCalledWith(3, '/api/v1/users/me', exact);
+  expect(vi.mocked(refreshHardwareSession).mock.invocationCallOrder[0]).toBeGreaterThan(
+    vi.mocked(api).mock.invocationCallOrder[1] ?? Infinity,
+  );
 });
 it('accepted assertion with still-refused profile gate never falsely claims access', async () => {
   vi.mocked(api)
@@ -123,5 +129,16 @@ it('session changed after exact proof never reuses it to gain console access', a
   expect(
     (await finishHardwareUpgrade(scope, options.challenge, assertion())).actionUnconfirmed,
   ).toBe(true);
+  expect(api).toHaveBeenCalledTimes(2);
+});
+
+it('confirmed hardware proof with unconfirmed rotation never reads or claims privileged access or repeats proof', async () => {
+  vi.mocked(api).mockResolvedValueOnce(enrolled).mockResolvedValueOnce(proof());
+  vi.mocked(refreshHardwareSession).mockResolvedValue(false);
+  const result = await finishHardwareUpgrade(scope, options.challenge, assertion());
+  expect(result.actionUnconfirmed).toBe(true);
+  expect(result.error).toContain('refresh could not be confirmed');
+  expect(result.success).toBeUndefined();
+  expect(refreshHardwareSession).toHaveBeenCalledExactlyOnceWith(scope);
   expect(api).toHaveBeenCalledTimes(2);
 });

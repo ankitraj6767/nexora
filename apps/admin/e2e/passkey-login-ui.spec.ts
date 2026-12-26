@@ -377,8 +377,10 @@ test('a TOTP-backed synthetic hardware-required staff session can upgrade in pla
   await signIn(page, account); // existing TOTP UI, not injected credentials
   await expect(page.getByRole('heading', { name: 'A security key is required' })).toBeVisible();
 
-  const before = (await context.cookies(origin)).find((cookie) => cookie.name === 'nxs_at')?.value;
-  if (!before) throw Error('Synthetic TOTP session missing');
+  const beforeCookies = await context.cookies(origin);
+  const before = beforeCookies.find((cookie) => cookie.name === 'nxs_at')?.value;
+  const beforeRefresh = beforeCookies.find((cookie) => cookie.name === 'nxs_rt')?.value;
+  if (!before || !beforeRefresh) throw Error('Synthetic TOTP session pair missing');
   const decode = (token: string) => {
     const payload = token.split('.')[1];
     if (!payload) throw Error('Synthetic session scope missing');
@@ -403,11 +405,25 @@ test('a TOTP-backed synthetic hardware-required staff session can upgrade in pla
   await page.getByRole('button', { name: 'Use registered passkey', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'A security key is required' })).toHaveCount(0);
-  const after = (await context.cookies(origin)).find((cookie) => cookie.name === 'nxs_at')?.value;
-  if (!after) throw Error('Synthetic upgraded session missing');
+  const afterCookies = await context.cookies(origin);
+  const access = afterCookies.find((cookie) => cookie.name === 'nxs_at');
+  const refresh = afterCookies.find((cookie) => cookie.name === 'nxs_rt');
+  const after = access?.value;
+  if (!after || !refresh?.value) throw Error('Synthetic upgraded session pair missing');
+  expect(after === before).toBe(false);
+  expect(refresh.value === beforeRefresh).toBe(false);
+  expect(
+    Boolean(
+      access?.httpOnly &&
+        refresh.httpOnly &&
+        access.sameSite === 'Strict' &&
+        refresh.sameSite === 'Strict',
+    ),
+  ).toBe(true);
   expect(decode(after).sid).toBe(sid);
   expect(decode(after).sub).toBe(account.userId);
-  // JWT claims may remain old; the authoritative existing session row now carries WebAuthn.
+  expect(decode(after).amr).toEqual(expect.arrayContaining(['pwd', 'otp', 'webauthn']));
+  // The actual backend-issued successor and the authoritative existing session row both carry WebAuthn.
   expect(
     sql(
       `SELECT 'webauthn' = ANY(auth_methods) FROM auth_session WHERE id = '${sid}' AND user_id = '${account.userId}' AND revoked_at IS NULL`,

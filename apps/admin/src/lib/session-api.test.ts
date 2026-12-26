@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { api, redirectUnauthenticated } from './api';
+import { api, redirectUnauthenticated, refreshHardwareSession } from './api';
+import { tokenStaffStepUpScope } from './staff-step-up-scope';
 import { REFRESH_UNAVAILABLE_HEADER } from './refresh-outcome';
 import { clearSession, getAccessToken, getRefreshToken, setSession } from './session';
 
@@ -213,5 +214,160 @@ describe('session recovery in the authenticated BFF', () => {
     await expect(api('/synthetic/case', options)).rejects.toMatchObject({ status: 201 });
     expect(response).toHaveBeenCalledTimes(5);
     expect(response.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
+  });
+});
+
+describe('exact same-session rotation after confirmed hardware factor', () => {
+  const owner = '00000000-0000-4000-8000-000000000001',
+    sid = '00000000-0000-4000-8000-000000000002',
+    other = '00000000-0000-4000-8000-000000000003';
+  function syntheticToken(userId: string, sessionId: string, amr: string[]) {
+    return `e30.${Buffer.from(JSON.stringify({ sub: userId, sid: sessionId, amr })).toString('base64url')}.synthetic`;
+  }
+  function fixture() {
+    let access = syntheticToken(owner, sid, ['pwd', 'otp']),
+      refresh = 'synthetic-old-refresh';
+    const scope = tokenStaffStepUpScope(access);
+    if (!scope) throw Error('Synthetic scope missing');
+    vi.mocked(getAccessToken).mockImplementation(() => Promise.resolve(access));
+    vi.mocked(getRefreshToken).mockImplementation(() => Promise.resolve(refresh));
+    vi.mocked(setSession).mockImplementation((tokens) => {
+      access = tokens.accessToken;
+      refresh = tokens.refreshToken;
+      return Promise.resolve(true);
+    });
+    return {
+      scope,
+      replace: (a: string, r: string) => {
+        access = a;
+        refresh = r;
+      },
+      oldAccess: access,
+      oldRefresh: refresh,
+    };
+  }
+  it('current exact session and genuine changed pair with hardware claim persists both, no proof replay', async () => {
+    const f = fixture();
+    const tokens = {
+      accessToken: syntheticToken(owner, sid, ['pwd', 'otp', 'webauthn']),
+      refreshToken: 'synthetic-new-refresh',
+    };
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(tokens));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await refreshHardwareSession(f.scope)).toBe(true);
+    expect(setSession).toHaveBeenCalledExactlyOnceWith(tokens);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0]?.[0]).toContain('/api/v1/auth/refresh');
+    expect(fetchMock.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
+    expect(fetchMock.mock.calls[0]?.[1]).toHaveProperty(
+      'body',
+      JSON.stringify({ refreshToken: f.oldRefresh }),
+    );
+  });
+  it.each([
+    syntheticToken(other, sid, ['webauthn']),
+    syntheticToken(owner, other, ['webauthn']),
+    syntheticToken(owner, sid, ['pwd', 'otp']),
+    'not-jwt',
+  ])(
+    'different scope or absent hardware claim never persists replacement %j',
+    async (accessToken) => {
+      const f = fixture();
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            Response.json({ accessToken, refreshToken: 'synthetic-new-refresh' }),
+          ),
+      );
+      expect(await refreshHardwareSession(f.scope)).toBe(false);
+      expect(setSession).not.toHaveBeenCalled();
+    },
+  );
+  it('same spent refresh token is not a confirmed rotation', async () => {
+    const f = fixture();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        Response.json({
+          accessToken: syntheticToken(owner, sid, ['webauthn']),
+          refreshToken: f.oldRefresh,
+        }),
+      ),
+    );
+    expect(await refreshHardwareSession(f.scope)).toBe(false);
+    expect(setSession).not.toHaveBeenCalled();
+  });
+  it('current account changed during refresh never overwrites its cookies', async () => {
+    const f = fixture();
+    const fetchMock = vi.fn().mockImplementationOnce(() => {
+      f.replace(syntheticToken(other, other, ['pwd']), 'other-refresh');
+      return Promise.resolve(
+        Response.json({
+          accessToken: syntheticToken(owner, sid, ['webauthn']),
+          refreshToken: 'new-refresh',
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await refreshHardwareSession(f.scope)).toBe(false);
+    expect(setSession).not.toHaveBeenCalled();
+    expect(clearSession).not.toHaveBeenCalled();
+  });
+  it('cookie persistence or exact readback failure blocks success; no second attempt', async () => {
+    const f = fixture();
+    vi.mocked(setSession).mockResolvedValue(true);
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      Response.json({
+        accessToken: syntheticToken(owner, sid, ['webauthn']),
+        refreshToken: 'new-refresh',
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await refreshHardwareSession(f.scope)).toBe(false);
+    expect(setSession).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+  it('unknown transport does not clear session or replay factor/rotation', async () => {
+    const f = fixture();
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await refreshHardwareSession(f.scope)).toBe(false);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(clearSession).not.toHaveBeenCalled();
+    expect(setSession).not.toHaveBeenCalled();
+  });
+  it('two same proof-scoped callers share one in-flight refresh, never replay a rotating token', async () => {
+    const f = fixture();
+    let deliver: (response: Response) => void = () => undefined;
+    const fetchMock = vi.fn().mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        deliver = resolve;
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const first = refreshHardwareSession(f.scope);
+    const second = refreshHardwareSession(f.scope);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    deliver(
+      Response.json({
+        accessToken: syntheticToken(owner, sid, ['webauthn']),
+        refreshToken: 'synthetic-successor',
+      }),
+    );
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(setSession).toHaveBeenCalledOnce();
+  });
+  it('native revoked receipt for an old scope must not clear a newly switched session', async () => {
+    const f = fixture();
+    const fetchMock = vi.fn().mockImplementationOnce(() => {
+      f.replace(syntheticToken(other, other, ['pwd']), 'other-refresh');
+      return Promise.resolve(revoked());
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await refreshHardwareSession(f.scope)).toBe(false);
+    expect(clearSession).not.toHaveBeenCalled();
   });
 });

@@ -4,6 +4,11 @@ import type { FieldError } from './types';
 import { cookies, headers as requestHeaders } from 'next/headers';
 import { DEVICE_COOKIE, edgeHeadersFrom } from './edge-core';
 import { readRefreshOutcome, REFRESH_UNAVAILABLE_HEADER } from './refresh-outcome';
+import {
+  matchesHardwareTokenScope,
+  sameStaffStepUpScope,
+  type StaffStepUpScope,
+} from './staff-step-up-scope';
 
 /** The end user's address, user agent and device id, for the API. See `edge-core.ts`. */
 async function edgeHeaders(): Promise<Record<string, string>> {
@@ -183,7 +188,8 @@ export async function redirectUnauthenticated(): Promise<never> {
   redirect(access || refresh ? '/session/expired' : '/login');
 }
 
-async function refreshSession(): Promise<SessionRefreshResult> {
+async function refreshSession(expectedScope?: StaffStepUpScope): Promise<SessionRefreshResult> {
+  if (expectedScope && !(await sameStaffStepUpScope(expectedScope))) return 'unavailable';
   if (await sessionRefreshUnavailable()) {
     return 'unavailable';
   }
@@ -192,6 +198,7 @@ async function refreshSession(): Promise<SessionRefreshResult> {
     return 'missing';
   }
 
+  const previousAccess = expectedScope ? await getAccessToken() : undefined;
   const existing = refreshInFlight.get(refreshToken);
   if (existing) {
     return existing;
@@ -211,6 +218,11 @@ async function refreshSession(): Promise<SessionRefreshResult> {
         redirect: 'error',
       });
       const outcome = await readRefreshOutcome(response);
+      if (
+        expectedScope &&
+        (!(await sameStaffStepUpScope(expectedScope)) || (await getRefreshToken()) !== refreshToken)
+      )
+        return 'unavailable';
       if (outcome.kind === 'revoked') {
         await clearSession();
         return 'revoked';
@@ -221,7 +233,20 @@ async function refreshSession(): Promise<SessionRefreshResult> {
 
       // A rotation is only usable after it can be persisted. A failed cookie write is not
       // permission to retry the protected request or assume a confirmed sign-out.
-      return (await setSession(outcome.tokens)) ? 'refreshed' : 'unavailable';
+      if (
+        expectedScope &&
+        (outcome.tokens.refreshToken === refreshToken ||
+          outcome.tokens.accessToken === previousAccess ||
+          !matchesHardwareTokenScope(outcome.tokens.accessToken, expectedScope))
+      )
+        return 'unavailable';
+      if (!(await setSession(outcome.tokens))) return 'unavailable';
+      if (expectedScope) {
+        const [access, refresh] = await Promise.all([getAccessToken(), getRefreshToken()]);
+        if (access !== outcome.tokens.accessToken || refresh !== outcome.tokens.refreshToken)
+          return 'unavailable';
+      }
+      return 'refreshed';
     } catch {
       return 'unavailable';
     } finally {
@@ -231,6 +256,24 @@ async function refreshSession(): Promise<SessionRefreshResult> {
 
   refreshInFlight.set(refreshToken, attempt);
   return attempt;
+}
+
+/** Called only after the native hardware assertion was confirmed. The backend issues a new
+ * signed access claim for the same live session. Neither a client claim nor an unconfirmed
+ * rotation authorizes console access; the caller must independently check /users/me. */
+export async function refreshHardwareSession(scope: StaffStepUpScope): Promise<boolean> {
+  if (!(await sameStaffStepUpScope(scope))) return false;
+  const [beforeAccess, beforeRefresh] = await Promise.all([getAccessToken(), getRefreshToken()]);
+  if (!beforeAccess || !beforeRefresh) return false;
+  if ((await refreshSession(scope)) !== 'refreshed') return false;
+  const [afterAccess, afterRefresh] = await Promise.all([getAccessToken(), getRefreshToken()]);
+  return Boolean(
+    afterAccess &&
+      afterRefresh &&
+      afterAccess !== beforeAccess &&
+      afterRefresh !== beforeRefresh &&
+      matchesHardwareTokenScope(afterAccess, scope),
+  );
 }
 
 /**

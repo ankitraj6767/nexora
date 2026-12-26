@@ -1,6 +1,6 @@
 'use server';
 
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, refreshHardwareSession } from '@/lib/api';
 import { sameStaffStepUpScope, type StaffStepUpScope } from '@/lib/staff-step-up-scope';
 import { checkedStaffAssertionOptions, type StaffAssertionOptions } from '@/lib/staff-webauthn';
 import { staffStepUpProof, matchesStaffStepUpChallenge } from '@/lib/staff-step-up-receipt';
@@ -90,9 +90,15 @@ export async function finishHardwareUpgrade(
   } catch (error) {
     return refusal(error);
   }
-  // A successful assertion alone is not a promise of console access. Prove the ordinary gate
-  // now accepts the same current staff account, with no session replacement or permission change.
+  // The existing signed JWT carries the old AMR even after the session row records WebAuthn.
+  // Rotate that same session once; no factor is repeated, and only the ordinary gate decides access.
   try {
+    if (!scope || !(await refreshHardwareSession(scope)))
+      return {
+        actionUnconfirmed: true,
+        error:
+          'The factor was confirmed, but the current session refresh could not be confirmed. Reload the console or sign out.',
+      };
     const me = await api<ProfileView>('/api/v1/users/me', EXACT);
     if (me?.userId !== scope?.userId || !(await sameStaffStepUpScope(scope))) return STALE;
     return { success: 'Hardware factor confirmed for this staff session.' };
