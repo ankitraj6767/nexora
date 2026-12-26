@@ -79,19 +79,25 @@ test.describe('accessibility', () => {
     const before = '2025-01-01T00:00:00Z';
     const query = '/feed?' + new URLSearchParams({ tab: 'following', before }).toString();
     await page.goto(query);
+    // Next streams this route through a hidden Suspense buffer. Start the keyboard witness only
+    // after the committed main contains its real navigation and skip link, rather than skipping
+    // over a still-loading composer by accident.
+    const main = page.locator('main#main');
+    const skipFeed = main.getByRole('link', { name: 'Skip to feed tabs', exact: true });
+    const feedTabs = main.getByRole('navigation', { name: 'Feed', exact: true });
+    await expect(skipFeed).toHaveCount(1);
+    await expect(feedTabs).toBeVisible();
 
     await page.keyboard.press('Tab');
     await expect(page.getByRole('link', { name: /skip to content/i })).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('main')).toBeFocused();
+    await expect(main).toBeFocused();
 
     await page.keyboard.press('Tab');
-    const skipFeed = page.getByRole('link', { name: 'Skip to feed tabs', exact: true });
     await expect(skipFeed).toBeFocused();
     expect((await skipFeed.boundingBox())?.x).toBeGreaterThanOrEqual(0);
     await page.keyboard.press('Enter');
 
-    const feedTabs = page.getByRole('navigation', { name: 'Feed', exact: true });
     await expect(feedTabs).toBeFocused();
     const url = new URL(page.url());
     expect(url.pathname).toBe('/feed');
