@@ -23,6 +23,6 @@ public class CommentCaseSnapshotService implements CommentCaseSnapshots {
     public Optional<Snapshot> commentSnapshot(UUID commentId) {
         return comments.findById(commentId).map(c -> new Snapshot(c.getId(), c.getPostId(), c.getAuthorId(),
                 c.getParentCommentId(), c.getBody(), c.getState() == null ? null : c.getState().name(),
-                c.getCreatedAt(), c.getEditedAt(), c.getDeletedAt()));
+                c.getCreatedAt(), c.getEditedAt(), c.getDeletedAt(), c.getGifMediaId()));
     }
 }

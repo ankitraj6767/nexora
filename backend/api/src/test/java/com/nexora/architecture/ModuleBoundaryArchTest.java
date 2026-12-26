@@ -141,8 +141,10 @@ class ModuleBoundaryArchTest {
             // effect on anybody's view of it. Adding the edge is what makes comment removal real.
             // `notifications` for the same port as posts: a comment's body, for muted-keyword suppression of
             // COMMENT/REPLY/MENTION notifications. One-way.
+            // Media access is the exact owned READY GIF claim and the authorized comment projection;
+            // comments cannot depend on media entities, storage or worker internals.
             Map.entry("comments", Set.of("posts", "privacy", "socialgraph", "identity", "reactions",
-                    "moderation", "notifications")),
+                    "moderation", "notifications", "media")),
             // A reaction actor list must authorize each account before returning its identity.
             Map.entry("reactions", Set.of("privacy")),
             // `pages` for the same reason `communities` is here: fan-out has to know whose followers receive a

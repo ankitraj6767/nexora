@@ -500,6 +500,14 @@ public class MediaService implements MediaAccess {
 
     @Override
     @Transactional
+    public void releaseCommentGif(UUID ownerId, UUID commentId, UUID assetId) {
+        if (ownerId != null && commentId != null && assetId != null) {
+            assets.releaseCommentGif(ownerId, commentId, assetId);
+        }
+    }
+
+    @Override
+    @Transactional
     public void detachAll(AttachmentTarget target, UUID targetId) {
         List<MediaAssetEntity> attached = assets.findByAttachment(target.name(), targetId);
         for (MediaAssetEntity asset : attached) {

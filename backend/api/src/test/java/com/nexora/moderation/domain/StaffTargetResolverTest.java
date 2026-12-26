@@ -138,6 +138,30 @@ class StaffTargetResolverTest {
         assertThat(shown.fieldsAccessed()).contains("media");
     }
 
+    @Test
+    void commentGifIsInternalAndRenderedOnlyForExactCasePermissionAndAttachment() throws Exception {
+        UUID comment = Uuid7.generate(), owner = Uuid7.generate(), asset = Uuid7.generate();
+        var snapshot = new CommentCaseSnapshots.Snapshot(comment, Uuid7.generate(), owner, null,
+                "", "PUBLISHED", NOW, null, null, asset);
+        var resolved = new StaffTargetResolver.Resolved("COMMENT", comment, owner, snapshot, List.of("body"));
+        var json = new com.nexora.platform.PlatformConfiguration().nexoraObjectMapper().writeValueAsString(snapshot);
+        assertThat(json).doesNotContain(asset.toString(), "gifMediaId");
+        assertThat(resolver.describe(principal(Set.of()), resolved).mediaWithheld()).isTrue();
+        verify(media, never()).renderReadyCommentGifs(any());
+        verify(media, never()).renderAll(any());
+
+        var expected = new MediaAccess.CommentGifRef(comment,owner,asset);
+        var view = new MediaView(asset,"GIF","READY","image/gif",10,10,null,null,null,List.of(),null);
+        when(media.renderReadyCommentGifs(List.of(expected))).thenReturn(Map.of(comment,view));
+        var shown = resolver.describe(principal(Set.of(Permission.MEDIA_ASSET_READ_CASE)),resolved);
+        assertThat(shown.media()).containsExactly(view);
+        assertThat(shown.fieldsAccessed()).contains("media");
+        verify(media, never()).renderAll(any());
+
+        when(media.renderReadyCommentGifs(List.of(expected))).thenReturn(Map.of());
+        assertThat(resolver.describe(principal(Set.of(Permission.MEDIA_ASSET_READ_CASE)),resolved).media()).isEmpty();
+    }
+
     private static PostCaseSnapshots.Snapshot post(UUID id, UUID author, UUID original, List<UUID> media) {
         return new PostCaseSnapshots.Snapshot(id, author, "TEXT", "post body", "PUBLIC", "PUBLISHED", NOW, null,
                 null, original, media);

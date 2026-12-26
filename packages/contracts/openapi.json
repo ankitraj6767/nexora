@@ -723,6 +723,9 @@
           "endToEndEncryptedMessaging": {
             "type": "boolean"
           },
+          "gifComments": {
+            "type": "boolean"
+          },
           "gifSearch": {
             "type": "boolean"
           },
@@ -1485,6 +1488,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "gif": {
+            "$ref": "#/components/schemas/MediaView"
+          },
+          "gifUnavailable": {
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -2120,14 +2129,15 @@
             "minLength": 0,
             "type": "string"
           },
+          "gifMediaId": {
+            "format": "uuid",
+            "type": "string"
+          },
           "parentCommentId": {
             "format": "uuid",
             "type": "string"
           }
         },
-        "required": [
-          "body"
-        ],
         "type": "object"
       },
       "CreateCommunityRequest": {

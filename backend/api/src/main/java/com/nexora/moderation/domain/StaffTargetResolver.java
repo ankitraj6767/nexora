@@ -233,6 +233,17 @@ public class StaffTargetResolver {
         if (!viewer.hasPermission(Permission.MEDIA_ASSET_READ_CASE)) {
             return new Details(context, List.of(), true, List.copyOf(fields));
         }
+        if (resolved.content() instanceof CommentCaseSnapshots.Snapshot comment) {
+            // An internal GIF reference is not a generic media authorization. Verify the exact current
+            // owner/target attachment even for staff; JsonIgnore prevents leaking its raw asset id in content.
+            MediaView gif = media.renderReadyCommentGifs(List.of(new MediaAccess.CommentGifRef(
+                    comment.commentId(), comment.authorId(), comment.gifMediaId()))).get(comment.commentId());
+            if (gif == null) {
+                return new Details(context, List.of(), false, List.copyOf(fields));
+            }
+            fields.add("media");
+            return new Details(context, List.of(gif), false, List.copyOf(fields));
+        }
         Map<UUID, MediaView> views = media.renderAll(mediaIds);
         List<MediaView> ordered = new ArrayList<>(mediaIds.size());
         for (UUID mediaId : mediaIds) {
@@ -285,6 +296,8 @@ public class StaffTargetResolver {
         return switch (content) {
             case PostCaseSnapshots.Snapshot post ->
                     post.mediaAssetIds() == null ? List.of() : List.copyOf(post.mediaAssetIds());
+            case CommentCaseSnapshots.Snapshot comment ->
+                    comment.gifMediaId() == null ? List.of() : List.of(comment.gifMediaId());
             case StoryCaseSnapshots.Snapshot story ->
                     story.mediaAssetId() == null ? List.of() : List.of(story.mediaAssetId());
             case ShortVideoFacts video -> video.companionPost() == null || video.companionPost().mediaAssetIds() == null

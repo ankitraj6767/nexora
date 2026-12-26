@@ -1182,6 +1182,33 @@ them, is a _silent_ hold: to its author it reads `state: "PUBLISHED"`, `pendingR
 as `HELD` in `GET /posts/{postId}/comments/held` and approves (`POST /comments/{id}/approve`) or deletes
 (`DELETE /comments/{id}`) it as usual. Holds from the post author's own controls stay labelled (`pendingReview: true`).
 
+**GIF comments (additive, creation disabled by default).** The existing
+`POST /posts/{postId}/comments` accepts optional `gifMediaId: UUID` with `parentCommentId`
+and `body`. Text-only comments still require a nonblank body. With a GIF, the body may
+be empty; the asset must be the current author's own, unattached, READY GIF with a real
+sanitized `ORIGINAL` rendition of type `image/gif`. Foreign, missing, already claimed,
+non-ready or flattened legacy GIF assets all fail as unavailable, not as text-only posts.
+No provider URL or arbitrary media kind is accepted. The new attachment is claimed in the
+comment transaction; the normal `201 CommentView` confirms the exact GIF view rather than
+silently omitting it. Editing remains text-only and cannot replace the immutable GIF.
+
+The additive `CommentView.gif` is a `MediaView` containing the authorized current GIF
+renditions, not a raw attachment pointer or external provider embed. Readers must choose
+the actual GIF original for animation and respect reduced-motion preference with the still
+thumbnail. The normal post/comment, ancestor, block, held and safety gates run before
+URLs are minted. A collapsed keyword-muted comment omits its GIF until explicitly revealed
+with `showMuted=true`; this does not bypass a sensitive safety interstitial. An otherwise
+authorized GIF comment with no immediately usable media can return `gifUnavailable: true`
+without a raw ID, URL or inferred reason. Deleted comment attachments are released only for
+the exact owner and target; staff case media requires its existing media permission.
+
+New GIF writes require `/meta/config` capability `gifComments: true`; otherwise a GIF
+create request receives `503 DEPENDENCY_UNAVAILABLE`. The write switch defaults to false
+and requires verified V1095 schema. Existing eligible media reads are not disabled by
+turning off creation. Do not enable until compatible clients and backend replicas, including
+GIF-only rendering and moderation, have been independently qualified. Optional GIF provider
+search is a separate capability; file upload may supply a valid GIF.
+
 ### 2.5 `/api/v1/feed`
 
 | Method | Path                                      | Notes                                                                                               |

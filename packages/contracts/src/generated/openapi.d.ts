@@ -6922,6 +6922,7 @@ export interface components {
             readonly automatedContentClassification?: boolean;
             readonly communityQuarantine?: boolean;
             readonly endToEndEncryptedMessaging?: boolean;
+            readonly gifComments?: boolean;
             readonly gifSearch?: boolean;
             readonly googleSignIn?: boolean;
             readonly keyedMessageReplay?: boolean;
@@ -7206,6 +7207,8 @@ export interface components {
             readonly depth?: number;
             /** Format: date-time */
             readonly editedAt?: string;
+            readonly gif?: components["schemas"]["MediaView"];
+            readonly gifUnavailable?: boolean;
             /** Format: uuid */
             readonly id?: string;
             readonly isOwn?: boolean;
@@ -7440,7 +7443,9 @@ export interface components {
             readonly storyId?: string;
         };
         readonly CreateCommentRequest: {
-            readonly body: string;
+            readonly body?: string;
+            /** Format: uuid */
+            readonly gifMediaId?: string;
             /** Format: uuid */
             readonly parentCommentId?: string;
         };

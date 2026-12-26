@@ -76,6 +76,16 @@ public interface MediaAssetRepository extends JpaRepository<MediaAssetEntity, UU
             """)
     List<Object[]> readyCommentGifClaims(@Param("ids") Collection<UUID> assetIds);
 
+    /** Release only the exact owner/target GIF; the comment's immutable reference remains in its archive. */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE MediaAssetEntity a SET a.attachedToType = NULL, a.attachedToId = NULL
+             WHERE a.id = :assetId AND a.ownerId = :ownerId AND a.kind = 'GIF'
+               AND a.attachedToType = 'COMMENT' AND a.attachedToId = :commentId
+            """)
+    int releaseCommentGif(@Param("ownerId") UUID ownerId, @Param("commentId") UUID commentId,
+                          @Param("assetId") UUID assetId);
+
     /**
      * The processing queue.
      *

@@ -82,16 +82,56 @@ class KeyedMessageReplayCapabilityTest {
         assertThat(on.path("capabilities").path("keyedMessageReplay").booleanValue()).isFalse();
     }
 
+    @Test void gifCommentCapabilityIsAnIndependentDefaultFalseEnvironmentSwitch() {
+        var jdbc = mock(JdbcTemplate.class);
+        var media = mock(com.nexora.media.api.MediaAccess.class);
+        when(jdbc.queryForObject(anyString(),eq(Boolean.class))).thenReturn(true);
+        var mapper = new PlatformConfiguration().nexoraObjectMapper();
+        var message = new KeyedMessageReplayCapability(false,mock(JdbcTemplate.class));
+        for (boolean optIn : new boolean[]{false,true}) {
+            try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+                var sources=context.getEnvironment().getPropertySources();
+                sources.remove(org.springframework.core.env.StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+                sources.remove(org.springframework.core.env.StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
+                if (optIn) sources.addFirst(new org.springframework.core.env.MapPropertySource(
+                        "gif-fixture", java.util.Map.of("NEXORA_GIF_COMMENTS_ENABLED","true")));
+                context.registerBean(JdbcTemplate.class,() -> jdbc);
+                context.registerBean(com.nexora.media.api.MediaAccess.class,() -> media);
+                context.register(com.nexora.comments.domain.CommentGifSupport.class);
+                context.refresh();
+                var capability = context.getBean(com.nexora.comments.domain.CommentGifSupport.class);
+                assertThat(capability.available()).isEqualTo(optIn);
+                var response = mapper.valueToTree(controller(message,() -> false,capability).config().getBody());
+                assertThat(response.path("capabilities").path("gifComments").isBoolean()).isTrue();
+                assertThat(response.path("capabilities").path("gifComments").booleanValue()).isEqualTo(optIn);
+                assertThat(response.path("capabilities").path("keyedMessageReplay").booleanValue()).isFalse();
+                verify(jdbc,times(optIn ? 1 : 0)).queryForObject(anyString(),eq(Boolean.class));
+                verifyNoInteractions(media);
+            }
+        }
+        when(jdbc.queryForObject(anyString(),eq(Boolean.class))).thenReturn(false);
+        assertThat(new com.nexora.comments.domain.CommentGifSupport(media,jdbc,true).available()).isFalse();
+        when(jdbc.queryForObject(anyString(),eq(Boolean.class)))
+                .thenThrow(new DataAccessResourceFailureException("fixture"));
+        assertThat(new com.nexora.comments.domain.CommentGifSupport(media,jdbc,true).available()).isFalse();
+    }
+
     private static MetaController controller(KeyedMessageReplayCapability capability) {
         return controller(capability, () -> false);
     }
 
     private static MetaController controller(KeyedMessageReplayCapability capability,
             com.nexora.posts.api.KeyedTextPostCreateCapability textCapability) {
+        return controller(capability,textCapability,() -> false);
+    }
+
+    private static MetaController controller(KeyedMessageReplayCapability capability,
+            com.nexora.posts.api.KeyedTextPostCreateCapability textCapability,
+            com.nexora.comments.api.CommentGifCapability gifCapability) {
         var props=PropertiesFixture.defaults();
         var effective=mock(EffectiveLimits.class);
         when(effective.current()).thenReturn(props.limits());
         return new MetaController(effective,props,mock(JdbcTemplate.class),mock(StringRedisTemplate.class),
-                Clock.systemUTC(),mock(),mock(),mock(),mock(),mock(),mock(),mock(),capability, textCapability, () -> false);
+                Clock.systemUTC(),mock(),mock(),mock(),mock(),mock(),mock(),mock(),capability, textCapability, () -> false, gifCapability);
     }
 }

@@ -67,6 +67,9 @@ public interface MediaAccess {
      */
     Map<UUID, MediaView> renderReadyCommentGifs(Collection<CommentGifRef> references);
 
+    /** Releases the exact prior comment GIF on comment deletion, never another attachment. */
+    void releaseCommentGif(UUID ownerId, UUID commentId, UUID assetId);
+
     /** Releases assets from a target, so a deleted post's media becomes reapable. */
     void detachAll(AttachmentTarget target, UUID targetId);
 

@@ -117,7 +117,7 @@ public class CommentController {
     public CommentView create(@PathVariable UUID postId,
                               @Valid @RequestBody CreateCommentRequest request) {
         return comments.create(CurrentPrincipal.require(), postId,
-                request.parentCommentId(), request.body());
+                request.parentCommentId(), request.body(), request.gifMediaId());
     }
 
     /**
@@ -221,7 +221,8 @@ public class CommentController {
     /** @param parentCommentId null for a top-level comment */
     public record CreateCommentRequest(
             UUID parentCommentId,
-            @NotBlank @Size(max = 2000) String body
+            @Size(max = 2000) String body,
+            UUID gifMediaId
     ) {
         /** Never prints the body. */
         @Override

@@ -23,7 +23,7 @@ import java.util.UUID;
 public class CommentAccountExport implements AccountExport {
 
     private static final List<String> COMMENT_COLUMNS = List.of(
-            "id", "post_id", "author_id", "parent_comment_id", "root_comment_id", "depth", "body",
+            "id", "post_id", "author_id", "parent_comment_id", "root_comment_id", "depth", "body", "gif_media_id",
             "reaction_count", "reply_count", "state", "hidden_at", "pinned_at",
             "created_at", "updated_at", "edited_at", "deleted_at");
 
@@ -32,7 +32,7 @@ public class CommentAccountExport implements AccountExport {
     private static final String COMMENT_SQL = """
             SELECT c.id, c.post_id, c.author_id, c.parent_comment_id,
                    CASE WHEN r.id IS NOT NULL THEN c.root_comment_id ELSE NULL END AS root_comment_id,
-                   c.depth, c.body, c.reaction_count, c.reply_count, c.state, c.hidden_at, c.pinned_at,
+                   c.depth, c.body, c.gif_media_id, c.reaction_count, c.reply_count, c.state, c.hidden_at, c.pinned_at,
                    c.created_at, c.updated_at, c.edited_at, c.deleted_at
               FROM comments_comment c
               LEFT JOIN comments_comment r ON r.id = c.root_comment_id AND r.post_id = c.post_id
@@ -68,7 +68,8 @@ public class CommentAccountExport implements AccountExport {
                 "Every comment and reply you wrote, oldest first. post_id says which post it was on "
                         + "and parent_comment_id which comment it replied to, if still present. A missing parent or "
                         + "root may mean an ancestor was erased; your reply is retained but withheld from ordinary "
-                        + "thread readers. An absent ancestor is not reconstructed. A hidden_at date means the "
+                        + "thread readers. An absent ancestor is not reconstructed. gif_media_id identifies an own "
+                        + "GIF originally attached to your comment, if present. A hidden_at date means the "
                         + "post's author hid it; a deleted_at date means it was deleted.");
         exporter.exportQuery(COMMENT_SQL, COMMENT_COLUMNS, new Object[]{userId}, comments::row);
 

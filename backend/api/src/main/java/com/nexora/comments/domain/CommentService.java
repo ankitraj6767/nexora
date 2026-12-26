@@ -97,7 +97,9 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     /** The viewer's muted keywords, which collapse matching comments in the threads they read. */
     private final com.nexora.socialgraph.api.MutedKeywords mutedKeywords;
 
-    public CommentService(CommentRepository comments,
+    private final CommentGifSupport gifSupport;
+
+    CommentService(CommentRepository comments,
                           CommentControlRepository controls,
                           PostAccess postAccess,
                           PrivacyDecisionService privacy,
@@ -113,6 +115,30 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                           com.nexora.platform.security.LinkGuard linkGuard,
                           com.nexora.socialgraph.api.InteractionLimits interactionLimits,
                           com.nexora.socialgraph.api.MutedKeywords mutedKeywords) {
+        this(comments, controls, postAccess, privacy, readerGate, accounts, reactions, rateLimiter, events,
+                clock, properties, effectiveLimits, cursors, linkGuard, interactionLimits, mutedKeywords,
+                CommentGifSupport.textOnlyFixture());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CommentService(CommentRepository comments,
+                          CommentControlRepository controls,
+                          PostAccess postAccess,
+                          PrivacyDecisionService privacy,
+                          CommentReaderGate readerGate,
+                          AccountDirectory accounts,
+                          ViewerReactions reactions,
+                          RateLimiter rateLimiter,
+                          DomainEventPublisher events,
+                          Clock clock,
+                          NexoraProperties properties,
+                          com.nexora.platform.config.EffectiveLimits effectiveLimits,
+                          com.nexora.platform.pagination.SignedCursor cursors,
+                          com.nexora.platform.security.LinkGuard linkGuard,
+                          com.nexora.socialgraph.api.InteractionLimits interactionLimits,
+                          com.nexora.socialgraph.api.MutedKeywords mutedKeywords,
+                          CommentGifSupport gifSupport) {
+        this.gifSupport = gifSupport;
         this.interactionLimits = interactionLimits;
         this.mutedKeywords = mutedKeywords;
         this.linkGuard = linkGuard;
@@ -141,12 +167,19 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     @Transactional
     public CommentView create(NexoraPrincipal actor, UUID postId, UUID parentCommentId, String body) {
+        return create(actor, postId, parentCommentId, body, null);
+    }
+
+    @Transactional
+    public CommentView create(NexoraPrincipal actor, UUID postId, UUID parentCommentId, String body, UUID gifMediaId) {
+        gifSupport.requireEnabled(gifMediaId);
         rateLimiter.consumeOrThrow(RateLimitPolicy.COMMENT_CREATE, RateLimiter.userKey(actor.userId()));
 
         String text = normalise(body);
-        if (text == null || text.isBlank()) {
+        if ((text == null || text.isBlank()) && gifMediaId == null) {
             throw NexoraException.validation("body", "REQUIRED", "Write something first.");
         }
+        if (text == null) text = "";
         if (LinearScanner.codePointLength(text) > limits().commentBodyMaxChars()) {
             throw NexoraException.validation("body", "TOO_LONG",
                     "Comments can be up to %d characters.".formatted(limits().commentBodyMaxChars()));
@@ -206,6 +239,10 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 ? CommentEntity.topLevel(Uuid7.generate(), postId, actor.userId(), text, held, now)
                 : CommentEntity.reply(Uuid7.generate(), parent, actor.userId(), text, held, now);
 
+        if (gifMediaId != null) {
+            gifSupport.claim(actor.userId(), comment.getId(), gifMediaId);
+            comment.attachClaimedGif(gifMediaId);
+        }
         comments.save(comment);
         if (held == CommentEntity.HeldReason.CONTROLS) {
             events.publish(new com.nexora.comments.api.CommentEvents.CommentHeldForReview(
@@ -240,7 +277,12 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
         log.info("Comment {} on post {} by {} ({})",
                 comment.getId(), postId, actor.userId(), state);
-        return viewOf(actor, comment, post.authorId(), null, List.of());
+        CommentView receipt = viewOf(actor, comment, post.authorId(), null, List.of());
+        if (gifMediaId != null && receipt.gif() == null) {
+            // An exact unusable attachment must not leave an empty or silently stripped comment committed.
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE, "GIF comment could not be confirmed.");
+        }
+        return receipt;
     }
 
     // ------------------------------------------------------------------ read
@@ -531,7 +573,12 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         com.nexora.socialgraph.api.MutedKeywordMatcher muted = viewerId == null
                 ? com.nexora.socialgraph.api.MutedKeywordMatcher.NONE
                 : mutedKeywords.matcherFor(viewerId, com.nexora.socialgraph.api.MutedKeywords.Surface.CONTENT);
-        Projection projection = new Projection(ownReactions, muted, showMuted);
+        List<CommentEntity> gifCandidates = candidates.stream()
+                .filter(c -> visible.contains(c.getId()))
+                .filter(c -> showMuted || java.util.Objects.equals(viewerId, c.getAuthorId())
+                        || !muted.matches(c.getBody()))
+                .toList();
+        Projection projection = new Projection(ownReactions, muted, showMuted, gifsFor(viewer, gifCandidates));
 
         List<CommentView> views = new ArrayList<>(roots.size());
         for (CommentEntity root : roots) {
@@ -557,8 +604,9 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         requirePostAuthor(actor, post);
 
-        return comments.findHeld(postId, Limit.of(THREAD_PAGE)).stream()
-                .map(comment -> viewOf(actor, comment, post.authorId(), null, List.of()))
+        List<CommentEntity> held = comments.findHeld(postId, Limit.of(THREAD_PAGE));
+        Projection projection = plainWithGifs(actor, held);
+        return held.stream().map(comment -> viewOf(actor, comment, post.authorId(), null, List.of(), projection))
                 .toList();
     }
 
@@ -792,6 +840,9 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         boolean wasPublished = comment.isPublished();
         Instant deletedAt = clock.instant();
         comment.softDelete(deletedAt);
+        if (comment.getGifMediaId() != null) {
+            gifSupport.release(comment.getAuthorId(), comment.getId(), comment.getGifMediaId());
+        }
         comments.save(comment);
         events.publish(new com.nexora.comments.api.CommentEvents.CommentDeleted(
                 Uuid7.generate(), comment.getId(), comment.getPostId(), comment.getAuthorId(), actor.userId(),
@@ -909,7 +960,21 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
     private CommentView viewOf(NexoraPrincipal viewer, CommentEntity comment, UUID postAuthorId,
                                AccountDirectory.Account cachedAuthor, List<CommentView> replies) {
-        return viewOf(viewer, comment, postAuthorId, cachedAuthor, replies, Projection.PLAIN);
+        return viewOf(viewer, comment, postAuthorId, cachedAuthor, replies, plainWithGifs(viewer, List.of(comment)));
+    }
+
+    private Map<UUID, com.nexora.media.api.MediaView> gifsFor(NexoraPrincipal viewer, List<CommentEntity> allowed) {
+        Set<UUID> immediate = readerGate.immediateGifAmong(viewer, allowed);
+        return gifSupport.render(allowed.stream()
+                .filter(c -> immediate.contains(c.getId()) && c.getDeletedAt() == null)
+                .map(c -> new com.nexora.media.api.MediaAccess.CommentGifRef(
+                        c.getId(), c.getAuthorId(), c.getGifMediaId()))
+                .toList());
+    }
+
+    private Projection plainWithGifs(NexoraPrincipal viewer, List<CommentEntity> allowed) {
+        return new Projection(Map.of(), com.nexora.socialgraph.api.MutedKeywordMatcher.NONE, false,
+                gifsFor(viewer, allowed));
     }
 
     /**
@@ -919,10 +984,8 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      * @param showMuted whether collapsed comments keep their body
      */
     private record Projection(Map<UUID, String> ownReactions,
-                              com.nexora.socialgraph.api.MutedKeywordMatcher muted, boolean showMuted) {
-        static final Projection PLAIN =
-                new Projection(Map.of(), com.nexora.socialgraph.api.MutedKeywordMatcher.NONE, false);
-    }
+                              com.nexora.socialgraph.api.MutedKeywordMatcher muted, boolean showMuted,
+                              Map<UUID, com.nexora.media.api.MediaView> gifs) { }
 
     private CommentView viewOf(NexoraPrincipal viewer, CommentEntity comment, UUID postAuthorId,
                                AccountDirectory.Account cachedAuthor, List<CommentView> replies,
@@ -941,6 +1004,9 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 : accounts.findById(comment.getAuthorId()).orElse(null);
 
         int maxDepth = Math.min(CommentEntity.MAX_DEPTH, limits().commentMaxDepth());
+        boolean revealGif = comment.getGifMediaId() != null && (!collapsed || projection.showMuted());
+        com.nexora.media.api.MediaView gif = revealGif ? projection.gifs().get(comment.getId()) : null;
+        Boolean gifUnavailable = revealGif && gif == null ? Boolean.TRUE : null;
 
         return new CommentView(
                 comment.getId(),
@@ -963,7 +1029,9 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
                 comment.getEditedAt(),
                 comment.getCreatedAt(),
                 replies,
-                collapsed);
+                collapsed,
+                gif,
+                gifUnavailable);
     }
 
     /**

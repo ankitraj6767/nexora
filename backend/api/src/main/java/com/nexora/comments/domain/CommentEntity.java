@@ -79,6 +79,10 @@ public class CommentEntity {
     @Column(name = "depth", nullable = false, updatable = false)
     private short depth;
 
+    /** The exact own GIF claimed on creation; this reference is not editable. */
+    @Column(name = "gif_media_id", updatable = false)
+    private UUID gifMediaId;
+
     @Column(name = "body", nullable = false, length = 2000)
     private String body;
 
@@ -169,6 +173,15 @@ public class CommentEntity {
         UUID root = parent.rootCommentId != null ? parent.rootCommentId : parent.id;
         return new CommentEntity(id, parent.postId, authorId, parent.id, root,
                 (short) (parent.depth + 1), body, state, now);
+    }
+
+    void attachClaimedGif(UUID assetId) {
+        if (gifMediaId != null) throw new IllegalStateException("A comment's GIF is immutable");
+        gifMediaId = java.util.Objects.requireNonNull(assetId);
+    }
+
+    public UUID getGifMediaId() {
+        return gifMediaId;
     }
 
     // ------------------------------------------------------------------ transitions

@@ -22,6 +22,8 @@ import java.util.UUID;
  * @param collapsed  true when the body matches one of the viewer's muted keywords. {@code body} is then null unless
  *                   the thread was read with {@code showMuted=true}, so a client that predates this field shows an
  *                   empty comment rather than the words the viewer muted. Never true for the viewer's own comment
+ * @param gif        exact owned GIF projection only for an authorized, uncollapsed/revealed comment
+ * @param gifUnavailable true only when an otherwise authorized, revealed GIF reference lacks a current usable rendition
  */
 public record CommentView(
         UUID id,
@@ -44,6 +46,10 @@ public record CommentView(
         Instant editedAt,
         Instant createdAt,
         List<CommentView> replies,
-        boolean collapsed
+        boolean collapsed,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        com.nexora.media.api.MediaView gif,
+        @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+        Boolean gifUnavailable
 ) {
 }

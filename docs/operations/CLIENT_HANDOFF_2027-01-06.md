@@ -467,6 +467,41 @@ The dated follow-ups below record V1085 and V1086 separately.
   the retained legacy index as a shortcut. Verify every API replica and the new
   client route before the manual release. No live migration or deployment occurred.
 
+### V1095 GIF comments — backend support only, write capability held off
+
+- **27 December 2026 (IST).** Additive `V1095__comment_gif_attachment.sql`
+  (exact blob `8b73de706b604f929189c964510b01fea8d0ff08`) adds a nullable immutable
+  comment GIF reference and partial unique index. Existing text comments have no
+  GIF reference; no historical backfill or data rewrite is performed. Fresh
+  disposable PostgreSQL 16.16 validated all 88 migrations. Sequential V1094→V1095
+  applied exactly one migration and retained the exact synthetic legacy text row.
+  The upgraded focused strict suite passed 49/49, including three real GIF comment
+  tests and prior account erasure/reader/media/permission regressions; independent
+  fresh-database GIF and erasure tests passed 5/5.
+- [5ba100](https://github.com/ankitraj6767/nexora/commit/5ba100bd1e6f1914ea992fa7d1893db0e840a30b)
+  also implements bounded sanitized GIF animation re-encoding: generated synthetic
+  multi-frame pixels, timing, disposal, loop and transparency verified, arbitrary
+  metadata stripped. Static thumbnails remain available. Previously flattened
+  GIF assets have no valid animated original and are not accepted for GIF comments;
+  their missing historic frames cannot be reconstructed.
+- **Keep `NEXORA_GIF_COMMENTS_ENABLED=false`.** The switch is independent of
+  optional provider search and defaults off; explicit opt-in also requires verified
+  real V1095 column/index at startup. Apply migrations in order, assess ordinary
+  column/index build lock/storage during the authorized staging window, and ensure
+  every writing API replica and supported client understands optional GIF receipts
+  and GIF-only comments before enabling. Prove real configured media scanning,
+  storage, upload and optional provider round trips, reduced-motion rendering,
+  web/native comment/reply, moderation and own archive/erasure before release.
+  No deployment, credential use, real GIF import or capability activation was performed.
+- The write switch can remain off without disabling eligible existing GIF reads.
+  Comment media uses exact own attachment and current visibility; a GIF withheld
+  from this viewer, an unrevealed collapsed comment, missing ancestry or a sensitive
+  interstitial receives no signed URL.
+  A deleted comment releases its exact attachment, and own archive retains the
+  original own reference. The ordinary reader gate and other authors' surviving
+  rows from V1093 remain unchanged. Staff case media requires its existing
+  permission and exact available attachment, not an unverified external image.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

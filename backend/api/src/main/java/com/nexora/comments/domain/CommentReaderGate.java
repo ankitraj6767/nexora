@@ -40,6 +40,24 @@ public class CommentReaderGate {
     public record Resolved(CommentEntity comment, PostAccess.PostFacts post, CommentEntity parent) {
     }
 
+    /**
+     * Visual GIFs have no comment-specific safety interstitial/reveal protocol yet. Only issue visual media
+     * for already authorized comment candidates with current labels that permit immediate display.
+     * Existing text visibility and ordinary ancestry/block gates remain unchanged.
+     */
+    Set<UUID> immediateGifAmong(NexoraPrincipal viewer, Collection<CommentEntity> alreadyAuthorized) {
+        Set<UUID> ids = alreadyAuthorized.stream().filter(c -> c.getGifMediaId() != null)
+                .map(CommentEntity::getId).collect(java.util.stream.Collectors.toSet());
+        if (ids.isEmpty()) return Set.of();
+        Map<UUID, ContentLabel> labels = safety.labelsFor(ids, viewer == null ? null : viewer.countryCode());
+        boolean adult = viewer != null && !viewer.isAnonymous()
+                && viewer.ageBand() == NexoraPrincipal.AgeBand.ADULT_18_PLUS;
+        return ids.stream().filter(id -> {
+            ContentLabel label = labels.getOrDefault(id, ContentLabel.NONE);
+            return !label.hidesContent() && !label.interstitial() && (!label.requiresAdult() || adult);
+        }).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     /** Direct reads share the post gate and the same comment rules as thread projections. */
     public Optional<Resolved> resolve(NexoraPrincipal reader, UUID commentId) {
         if (commentId == null) {
