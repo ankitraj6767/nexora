@@ -344,6 +344,32 @@ The dated follow-ups below record V1085 and V1086 separately.
   exact hosted and operator acceptance before any manual activation. No
   production migration, flag activation or actual staff action was performed.
 
+### Community quarantine stage 3 — implemented, capability held off
+
+- **27 December 2026 (IST).** [Stage 3 at 42dd6f8](https://github.com/ankitraj6767/nexora/commit/42dd6f8)
+  passed 149/149 targeted synthetic tests, including four actual PostgreSQL quarantine
+  decision tests; [primary-role protection at 1b6a3ab](https://github.com/ankitraj6767/nexora/commit/1b6a3ab)
+  passed 134/134 including six actual PostgreSQL authority-ordering tests. These are isolated
+  test results, not deployed behavior or release approval.
+- The checked-in support class reads `NEXORA_COMMUNITY_QUARANTINE_ENABLED` with default
+  `false`. It verifies the required V1089 provenance/receipt constraints and indexes and
+  the V1090 discovery index at startup; a configured
+  `nexora.datasource.replica.url` also prevents capability availability. An absent or
+  failed schema check leaves it unavailable. Keep the flag **false** for release until
+  all primary-only compatible API replicas, current authority, moderation, notices,
+  redress and owner lifecycle prerequisites are independently qualified.
+- The feature uses existing moderation endpoints; the new independent approval requires
+  current distinct authorized staff, `TRUST_SAFETY_ADMIN`, and the allowed temporary
+  durations of 86,400 or 604,800 seconds without a strike. The owner notice, appeal and
+  read-time expiry remain subject to their existing authority rules; flag-off does not
+  erase retained decisions or disable existing appeal/expiry behavior.
+- **DO NOT ENABLE:** member-specific quarantine notice, owner remediation/transfer,
+  public community reporting, erasure-successor redress and marker browse acceptance
+  remain incomplete or unqualified. Rollout and enablement require a separate authorized
+  decision, exact hosted evidence, staging with synthetic identities, and deliberate
+  configuration review and restart. No production migration, flag activation, actual
+  staff decision or deployment was performed here.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

@@ -227,6 +227,51 @@ remains an exact earlier aggregate-green reference, not a guarantee of subsequen
   staging/restore/capacity and legal/operator approval remain separate. No broader
   production readiness or master-completion percentage is inferred.
 
+## Interim evidence checkpoint — 27 December 2026, 01:57 IST
+
+This is an exact-revision development observation, not a freeze or launch approval. CI 549 remains
+a historical aggregate green baseline, not a result for later changes.
+
+- Observed newer main [35a73c7](https://github.com/ankitraj6767/nexora/commit/35a73c7ba11f292b942f0e636b7c89f284e7297):
+  [CI 614](https://github.com/ankitraj6767/nexora/actions/runs/52003499580) pending,
+  [direct API contract 360](https://github.com/ankitraj6767/nexora/actions/runs/52003499521)
+  succeeded and [Deploy 473](https://github.com/ankitraj6767/nexora/actions/runs/52003499576)
+  skipped at the QA observation. [CI 612 at 684b305](https://github.com/ankitraj6767/nexora/actions/runs/52003108543)
+  was active. These are dated observations, not the eventual freeze SHA or a current deployment.
+- [CI 596 at 8a455da](https://github.com/ankitraj6767/nexora/actions/runs/51998737923)
+  finished red; staff completed at 01:50:01 IST. On that exact revision the platform passed 556,
+  API 2,431 total with 184 expected opt-in skips and no compiler warnings, strict PostgreSQL
+  80 classes / 197 actual tests, backend 29 suites / 2,555 assertions, all six container
+  build/scan jobs and native Flutter 1,091 with one skip plus six synthetic host tests
+  (APK artifact 17932720684). These are individual successful lanes only.
+- CI 596 Chromium: 217 pass, six explicit optional video skips, one hard event witness and
+  two flakes (comment receipt and locale prehydration); mobile web: 218 pass, six optional
+  skips and two hard event witnesses. The prior profile-preservation witness passed.
+  Later corrections are integrated, including the mounted locale gate and exact ordinary
+  navigation; hosted execution on the corrected revision is still required. Package branding
+  failed on six exact source/test strings, subsequently corrected without changing the gate.
+- Creator Studio had 20 passes and a new virtual passkey test reached the signed-in shell
+  but lacked the expected device cookie. Staff: 59 passes, one exact empty fixture skip,
+  one flaky hidden permission duplicate and three hard failures (TOTP fixture double-start,
+  signed-in passkey device cookie and hardware upgrade-to-console transition). Corrections
+  are newer than CI 596; do not mark the lanes green until their exact hosted runs complete.
+- Native iOS at CI 596 actually built the host (22s), booted the simulator (264.78s),
+  installed the exact artifact (19.37s) and verified its fingerprint (artifact 17930784740),
+  but XCTest timed out at 145s. No first-screen or installed-app UI qualification followed
+  merely from installation; Android and iOS release/runtime, physical-device and provider
+  evidence remain distinct.
+- Separate local evidence includes exact web registration, recovery, passkey, OAuth, logout,
+  owner-checked onboarding and device-local preference changes. The device-preference candidate
+  passed 32 isolated synthetic tests, strict TypeScript/lint/format and browser discovery;
+  discovery is not actual browser execution. Community quarantine stage 3 and primary-role
+  protection passed disposable synthetic suites, but the capability remains default false
+  with outstanding owner/member notice, remediation, public reporting and erasure/redress
+  policy. No production data, flag activation or staff action was performed.
+- Remaining acceptance: exact integrated hosted browser, staff, Creator Studio, native
+  installed UI, skipped video/provider fixtures, broader §43/44 and §52/72 cross-client
+  evidence. Real providers, protected staging/restore, measured scale, signed stores, legal
+  and operator approval remain separate. Leave the freeze and final go/no-go table pending.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |
