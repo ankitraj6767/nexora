@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { CommunityMemberView, CommunityView, Page } from '@/lib/types';
+import type { CommunityMemberView, CommunityView, Page, ProfileView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { canAdminister, canModerate, roleLabel } from '@/lib/communities';
 import { getT } from '@/i18n/server';
@@ -77,13 +77,37 @@ export default async function MembersPage({
 
   const moderator = canModerate(community);
   const owner = canAdminister(community);
+  const currentViewer = moderator
+    ? await api<ProfileView>('/api/v1/users/me', {
+        expectedStatus: 200,
+        rejectRedirect: true,
+      }).catch(() => null)
+    : null;
+  const currentModeratorId =
+    currentViewer?.userId &&
+    (owner
+      ? currentViewer.userId === community.ownerId
+      : currentViewer.userId !== community.ownerId)
+      ? currentViewer.userId
+      : undefined;
+
+  if (moderator && !currentModeratorId)
+    return (
+      <section role="alert" className="nx-card p-12 space-y-4">
+        <p>{t('communityModeration.members.memberUnconfirmed')}</p>
+        <a href={`/c/${community.slug}/members`} className="nx-btn-secondary">
+          {t('communityModeration.members.reviewMembers')}
+        </a>
+      </section>
+    );
 
   return (
     <CommunityOwnershipScope
-      key={`${community.id}:${owner ? community.ownerId : 'not-owner'}`}
+      key={`${community.id}:${currentModeratorId ?? 'not-moderator'}:${community.viewerRole ?? 'none'}`}
       communityId={community.id}
       slug={community.slug}
-      ownerViewerId={owner ? community.ownerId : undefined}
+      ownerViewerId={owner ? currentModeratorId : undefined}
+      moderatorViewerId={moderator && !owner ? currentModeratorId : undefined}
     >
       <section aria-labelledby="roster-heading" className="space-y-16">
         <div className="flex items-center gap-12">
@@ -193,15 +217,24 @@ export default async function MembersPage({
                   produce a 403 on a row plainly visible on screen, and offering it on the viewer's own row would
                   produce a 422 (leaving is a different endpoint with different consequences).
                 */}
-                  {moderator && member.role !== 'OWNER' && (owner || member.role === 'MEMBER') ? (
+                  {moderator &&
+                  currentModeratorId &&
+                  member.userId !== currentModeratorId &&
+                  (member.role === 'MEMBER' || (owner && member.role === 'MODERATOR')) ? (
                     <div className="w-full sm:w-auto flex flex-col items-start sm:items-end gap-6">
                       <MemberActions
-                        communityId={community.id}
-                        slug={community.slug}
-                        memberId={member.userId}
                         memberName={name}
-                        role={member.role}
-                        canAssignRoles={owner}
+                        scope={{
+                          communityId: community.id,
+                          slug: community.slug,
+                          viewerId: currentModeratorId,
+                          viewerRole: owner ? 'OWNER' : 'MODERATOR',
+                          memberId: member.userId,
+                          memberRole: member.role,
+                          memberHandle: member.handle ?? null,
+                          joinedAt: member.joinedAt,
+                          cursor,
+                        }}
                       />
                       {owner &&
                       !community.quarantined &&

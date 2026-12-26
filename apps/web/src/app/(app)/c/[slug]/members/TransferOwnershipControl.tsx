@@ -11,9 +11,12 @@ import {
 type OwnershipContext = {
   begin: () => boolean;
   release: () => void;
-  retire: (confirmed: boolean) => void;
+  retire: (confirmed: boolean, kind?: 'transfer' | 'member') => void;
 };
 const OwnershipContext = createContext<OwnershipContext | null>(null);
+export function useCommunityRosterScope() {
+  return useContext(OwnershipContext);
+}
 
 /** The old owner no longer has authoritative owner controls after a confirmed or uncertain transfer.
  * Remove the stale owner view, including roster, rather than leaving privileged controls mounted. */
@@ -21,27 +24,33 @@ export function CommunityOwnershipScope({
   communityId,
   slug,
   ownerViewerId,
+  moderatorViewerId,
   children,
 }: {
   communityId: string;
   slug: string;
   ownerViewerId?: string;
+  moderatorViewerId?: string;
   children: ReactNode;
 }) {
   const t = useT();
   const activeViewer = useReactionViewer();
   const [pending, setPending] = useState(false);
-  const [retirement, setRetirement] = useState<'confirmed' | 'unknown' | null>(null);
+  const protectedViewerId = ownerViewerId ?? moderatorViewerId;
+  const [retirement, setRetirement] = useState<{
+    confirmed: boolean;
+    kind: 'transfer' | 'member';
+  } | null>(null);
   const lock = useRef(false),
     retired = useRef(false);
-  const initial = useRef(JSON.stringify([communityId, slug, ownerViewerId]));
+  const initial = useRef(JSON.stringify([communityId, slug, ownerViewerId, moderatorViewerId]));
   if (
-    (ownerViewerId && activeViewer !== ownerViewerId) ||
-    initial.current !== JSON.stringify([communityId, slug, ownerViewerId])
+    (protectedViewerId && activeViewer !== protectedViewerId) ||
+    initial.current !== JSON.stringify([communityId, slug, ownerViewerId, moderatorViewerId])
   )
     retired.current = true;
   const begin = () => {
-    if (!ownerViewerId || activeViewer !== ownerViewerId || lock.current || retired.current)
+    if (!protectedViewerId || activeViewer !== protectedViewerId || lock.current || retired.current)
       return false;
     lock.current = true;
     setPending(true);
@@ -53,24 +62,25 @@ export function CommunityOwnershipScope({
       setPending(false);
     }
   };
-  const retire = (confirmed: boolean) => {
+  const retire = (confirmed: boolean, kind: 'transfer' | 'member' = 'transfer') => {
     if (retired.current) return;
     retired.current = true;
     setPending(false);
-    setRetirement(confirmed ? 'confirmed' : 'unknown');
+    setRetirement({ confirmed, kind });
   };
   if (retired.current)
     return (
-      <section
-        className="nx-card p-16 space-y-8"
-        role={retirement === 'confirmed' ? 'status' : 'alert'}
-      >
+      <section className="nx-card p-16 space-y-8" role={retirement?.confirmed ? 'status' : 'alert'}>
         <p>
           {t(
-            retirement === 'confirmed'
-              ? 'communityModeration.members.transferConfirmed'
-              : retirement === 'unknown'
-                ? 'communityModeration.members.transferUnconfirmed'
+            retirement?.kind === 'member'
+              ? retirement.confirmed
+                ? 'communityModeration.members.memberConfirmed'
+                : 'communityModeration.members.memberUnconfirmed'
+              : retirement
+                ? retirement.confirmed
+                  ? 'communityModeration.members.transferConfirmed'
+                  : 'communityModeration.members.transferUnconfirmed'
                 : 'common.genericError',
           )}
         </p>
@@ -79,7 +89,7 @@ export function CommunityOwnershipScope({
         </a>
       </section>
     );
-  if (!ownerViewerId) return <>{children}</>;
+  if (!protectedViewerId) return <>{children}</>;
   return (
     <OwnershipContext.Provider value={{ begin, release, retire }}>
       <fieldset disabled={pending} aria-busy={pending} className="min-w-0 w-full border-0 p-0">

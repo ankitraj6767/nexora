@@ -1,113 +1,122 @@
 'use client';
 
-import { useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
-import type { CommunityRole } from '@/lib/types';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
-import { assignRole, banMember, removeMember } from '../../../communities/community-actions';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { mutateCommunityMember } from '../../../communities/community-member-actions';
+import { type MemberScope, type MemberCommand } from '@/lib/community-member-receipt';
+import { useCommunityRosterScope } from './TransferOwnershipControl';
 
-/**
- * Per-member moderation: promote, demote, remove, ban.
- *
- * <h2>Remove and ban are different actions and are presented as such</h2>
- * Removal clears somebody out without permanently excluding them; a ban stops them coming back. The server keeps
- * them separate specifically so a community can correct a mistake without every removal being maximal, and
- * collapsing them into one "kick" control here would throw that away.
- *
- * Both are confirmed, and the ban confirmation says what it does that removal does not — including that lifting a
- * ban later will not put the person back, because rejoining is their decision.
- *
- * <h2>There is no demote-to-owner and no promote-to-owner</h2>
- * The role endpoint refuses `OWNER` outright: assigning it would leave two rows claiming ownership while the
- * `owner_id` column named one of them, which the owner gate then refuses for *both*. Ownership moves through its
- * separate confirmed transfer control on this members page, and this component only ever sends `MEMBER` or `MODERATOR`.
- */
-export function MemberActions({
-  communityId,
-  slug,
-  memberId,
-  memberName,
-  role,
-  canAssignRoles,
-}: {
-  communityId: string;
-  slug: string;
-  memberId: string;
-  memberName: string;
-  role: CommunityRole;
-  /** Owner only. Promote and demote are owner actions; remove and ban are moderator actions. */
-  canAssignRoles: boolean;
-}) {
-  const t = useT();
-  const [mode, setMode] = useState<'idle' | 'remove' | 'ban'>('idle');
-  const [reason, setReason] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
-  const router = useRouter();
-
-  function run(action: () => Promise<{ ok: boolean; error?: string }>) {
+/** Current roster selection only. Native role, removal, and ban receipts are separate decisions.
+ * No old rank/cross-actor authority survives a confirmed or unknown mutation. */
+export function MemberActions({ scope, memberName }: { scope: MemberScope; memberName: string }) {
+  const t = useT(),
+    active = useReactionViewer(),
+    context = useCommunityRosterScope();
+  const [mode, setMode] = useState<'idle' | 'remove' | 'ban' | 'role'>('idle'),
+    [reason, setReason] = useState(''),
+    [error, setError] = useState<string | null>(null),
+    [pending, setPending] = useState(false);
+  const initial = useRef(JSON.stringify(scope)),
+    retired = useRef(false),
+    lock = useRef(false),
+    mounted = useRef(false);
+  if (active !== scope.viewerId || initial.current !== JSON.stringify(scope))
+    retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  if (retired.current || !context) return null;
+  const nextRole = scope.memberRole === 'MODERATOR' ? 'MEMBER' : 'MODERATOR';
+  function submit() {
+    if (!context || mode === 'idle' || lock.current || retired.current || !context.begin()) return;
+    const command: MemberCommand =
+      mode === 'role' ? { kind: 'role', role: nextRole } : { kind: mode, reason };
+    lock.current = true;
+    setPending(true);
     setError(null);
-    startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        setMode('idle');
-        setReason('');
-        router.refresh();
-      } else {
-        setError(result.error ?? t('communities.actionFailed'));
+    void (async () => {
+      try {
+        const result = await mutateCommunityMember(scope, command);
+        if (!mounted.current || retired.current) return;
+        if (result.ok) {
+          context.retire(true, 'member');
+          try {
+            window.location.assign(`/c/${scope.slug}/members`);
+          } catch {
+            /* Exact receipt remains represented. */
+          }
+        } else if (result.unconfirmed) {
+          context.retire(false, 'member');
+        } else {
+          lock.current = false;
+          context.release();
+          setError(result.error ?? t('communities.actionFailed'));
+        }
+      } catch {
+        if (mounted.current && !retired.current) context.retire(false, 'member');
+      } finally {
+        if (mounted.current && !retired.current) setPending(false);
       }
-    });
+    })();
   }
-
-  if (mode !== 'idle') {
-    const banning = mode === 'ban';
+  const roleLabel =
+    nextRole === 'MEMBER'
+      ? t('communityModeration.members.makeMember')
+      : t('communityModeration.members.makeModerator');
+  if (mode !== 'idle')
     return (
-      <div className="w-full shrink-0 space-y-8 rounded-md border border-danger p-12 sm:w-auto sm:max-w-sm">
+      <div className="w-full shrink-0 space-y-8 rounded-md border border-border p-12 sm:w-auto sm:max-w-sm">
         <p className="text-2xs text-text">
-          {banning
-            ? t('communityModeration.members.banConfirm', { name: memberName })
-            : t('communityModeration.members.removeConfirm', { name: memberName })}
+          {mode === 'role'
+            ? t(
+                nextRole === 'MEMBER'
+                  ? 'communityModeration.members.demoteConfirm'
+                  : 'communityModeration.members.promoteConfirm',
+                { name: memberName },
+              )
+            : mode === 'ban'
+              ? t('communityModeration.members.banConfirm', { name: memberName })
+              : t('communityModeration.members.removeConfirm', { name: memberName })}
         </p>
-
-        <div>
-          <label htmlFor={`reason-${memberId}`} className="nx-label text-2xs">
-            {t('communityModeration.members.reason')}
-          </label>
-          <input
-            id={`reason-${memberId}`}
-            value={reason}
-            onChange={(event) => setReason(event.target.value)}
-            maxLength={500}
-            aria-describedby={`reason-hint-${memberId}`}
-            className="nx-input text-xs"
-          />
-          {/*
-            Stated because it changes what somebody writes. The reason is a note between co-moderators and is
-            never shown to the subject, so it can be candid — and it must not be written as a message to them.
-          */}
-          <p id={`reason-hint-${memberId}`} className="mt-4 text-2xs text-text-subtle">
-            {t('communityModeration.members.reasonHint', { name: memberName })}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-4">
+        {mode !== 'role' ? (
+          <div>
+            <label htmlFor={`reason-${scope.memberId}`} className="nx-label text-2xs">
+              {t('communityModeration.members.reason')}
+            </label>
+            <input
+              id={`reason-${scope.memberId}`}
+              value={reason}
+              onChange={(event) => setReason(event.target.value)}
+              maxLength={500}
+              disabled={pending}
+              aria-describedby={`reason-hint-${scope.memberId}`}
+              className="nx-input text-xs"
+            />
+            <p id={`reason-hint-${scope.memberId}`} className="mt-4 text-2xs text-text-subtle">
+              {t('communityModeration.members.reasonHint', { name: memberName })}
+            </p>
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-4">
           <button
             type="button"
-            onClick={() =>
-              run(() =>
-                banning
-                  ? banMember(communityId, slug, memberId, reason)
-                  : removeMember(communityId, slug, memberId, reason),
-              )
+            onClick={submit}
+            disabled={pending}
+            className={
+              mode === 'role' ? 'nx-btn-secondary px-12 text-xs' : 'nx-btn-danger px-12 text-xs'
             }
-            disabled={isPending}
-            className="nx-btn-danger px-12 text-xs"
           >
-            {isPending
+            {pending
               ? t('communityModeration.members.working')
-              : banning
-                ? t('communityModeration.members.ban')
-                : t('common.remove')}
+              : mode === 'role'
+                ? roleLabel
+                : mode === 'ban'
+                  ? t('communityModeration.members.ban')
+                  : t('common.remove')}
           </button>
           <button
             type="button"
@@ -116,13 +125,12 @@ export function MemberActions({
               setReason('');
               setError(null);
             }}
-            disabled={isPending}
+            disabled={pending}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('common.cancel')}
           </button>
         </div>
-
         {error ? (
           <p role="alert" className="text-2xs text-danger">
             {error}
@@ -130,56 +138,33 @@ export function MemberActions({
         ) : null}
       </div>
     );
-  }
-
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-end gap-4">
-      {canAssignRoles ? (
+      {scope.viewerRole === 'OWNER' ? (
         <button
           type="button"
-          onClick={() =>
-            run(() =>
-              assignRole(
-                communityId,
-                slug,
-                memberId,
-                role === 'MODERATOR' ? 'MEMBER' : 'MODERATOR',
-              ),
-            )
-          }
-          disabled={isPending}
+          onClick={() => setMode('role')}
           className="nx-btn-ghost px-8 text-2xs"
         >
-          {role === 'MODERATOR'
-            ? t('communityModeration.members.makeMember')
-            : t('communityModeration.members.makeModerator')}
+          {roleLabel}
         </button>
       ) : null}
-
       <button
         type="button"
         onClick={() => setMode('remove')}
-        disabled={isPending}
         aria-label={t('communityModeration.members.removeLabel', { name: memberName })}
-        className="nx-focusable rounded-sm px-8 text-2xs text-text-muted hover:text-text"
+        className="nx-focusable rounded-sm px-8 text-2xs text-text-muted"
       >
         {t('common.remove')}
       </button>
       <button
         type="button"
         onClick={() => setMode('ban')}
-        disabled={isPending}
         aria-label={t('communityModeration.members.banLabel', { name: memberName })}
-        className="nx-focusable rounded-sm px-8 text-2xs text-danger hover:underline"
+        className="nx-focusable rounded-sm px-8 text-2xs text-danger"
       >
         {t('communityModeration.members.ban')}
       </button>
-
-      {error ? (
-        <p role="alert" className="text-2xs text-danger">
-          {error}
-        </p>
-      ) : null}
     </div>
   );
 }

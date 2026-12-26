@@ -8,7 +8,11 @@ type Node = {
   type: unknown;
   props: {
     children?: unknown;
-    value?: { begin: () => boolean; release: () => void; retire: (confirmed: boolean) => void };
+    value?: {
+      begin: () => boolean;
+      release: () => void;
+      retire: (confirmed: boolean, kind?: 'transfer' | 'member') => void;
+    };
     role?: string;
     disabled?: boolean;
     onClick?: () => void;
@@ -103,12 +107,14 @@ function fixture(result: { ok: boolean; error?: string; unconfirmed?: boolean })
     swap: () => {
       active = 'different-owner';
     },
-    provider: () => {
+    provider: (moderator = false) => {
       index = 0;
       return exports.CommunityOwnershipScope({
         communityId: scope.communityId,
         slug: scope.slug,
-        ownerViewerId: scope.expectedViewerId,
+        ...(moderator
+          ? { moderatorViewerId: scope.expectedViewerId }
+          : { ownerViewerId: scope.expectedViewerId }),
         children: 'Old private owner roster and controls',
       }) as unknown as Node;
     },
@@ -192,4 +198,16 @@ it('retired owner or changed target cannot invoke old displayed transfer', async
   expect(g.control({ ...scope, targetHandle: 'changed' }).disabled).toBe(true);
   await earlier.submit();
   expect(g.transferOwnership).not.toHaveBeenCalled();
+});
+
+it('a current moderator shares the same synchronous roster lock and retires every stale protected row after unknown member change', () => {
+  const f = fixture({ ok: true });
+  const scope = f.provider(true);
+  expect(scope.props.value?.begin()).toBe(true);
+  expect(scope.props.value?.begin()).toBe(false);
+  scope.props.value?.retire(false, 'member');
+  const after = f.provider(true);
+  expect(after.props.role).toBe('alert');
+  expect(JSON.stringify(after)).toContain('communityModeration.members.memberUnconfirmed');
+  expect(JSON.stringify(after)).not.toContain('Old private owner roster and controls');
 });

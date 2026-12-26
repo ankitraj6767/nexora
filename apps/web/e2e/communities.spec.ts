@@ -739,6 +739,102 @@ test.describe('communities', () => {
     expect(writes).toBe(1);
   });
 
+  test('owner confirms precise member promotion and demotion, then a lost ban receipt retires the whole old roster', async ({
+    page,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic roster moderation only',
+    );
+    const owner = await createVerifiedAccount('cmroleowner'),
+      member = await createVerifiedAccount('cmroleperson');
+    const token = await tokenFor(owner),
+      memberToken = await tokenFor(member),
+      target = await apiAs<{ userId: string }>(memberToken, 'GET', '/api/v1/users/me');
+    const slug = uniqueSlug('member-role'),
+      community = await createCommunity(owner, {
+        slug,
+        name: 'Synthetic roster',
+        visibility: 'PUBLIC',
+      });
+    await joinCommunity(member, community.id);
+    await signIn(page, owner);
+    const path = `/c/${slug}/members`,
+      apiPath = `/api/v1/communities/${community.id}`;
+    await page.goto(path);
+    const main = page.locator('main#main'),
+      row = main.getByRole('listitem').filter({ hasText: `@${member.handle}` });
+    const roster = () =>
+      apiAs<{ items: { userId: string; role: string }[] }>(
+        token,
+        'GET',
+        `${apiPath}/members?limit=30`,
+      );
+    const promote = row.getByRole('button', { name: 'Make moderator', exact: true });
+    await promote.click();
+    await expect(row.getByText(/will be able to moderate other members/)).toBeVisible();
+    await promote.click();
+    await expect(row.getByText('Moderator', { exact: true })).toBeVisible();
+    expect((await roster()).items.find((r) => r.userId === target.userId)).toMatchObject({
+      role: 'MODERATOR',
+    });
+    const demote = row.getByRole('button', { name: 'Make member', exact: true });
+    await demote.click();
+    await expect(row.getByText(/will lose moderator controls/)).toBeVisible();
+    await demote.click();
+    await expect(row.getByRole('button', { name: 'Make moderator', exact: true })).toBeVisible();
+    expect((await roster()).items.find((r) => r.userId === target.userId)).toMatchObject({
+      role: 'MEMBER',
+    });
+    await row.getByRole('button', { name: /^Ban .* from this community$/ }).click();
+    await row.getByLabel('Reason (optional)', { exact: true }).fill('Synthetic reason');
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (
+        route.request().method() !== 'POST' ||
+        !route.request().postData()?.includes(target.userId) ||
+        !route.request().postData()?.includes('Synthetic reason')
+      ) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await row.getByRole('button', { name: 'Ban', exact: true }).click();
+    await expect(
+      main
+        .getByRole('alert')
+        .getByText(
+          'We couldn’t confirm the current member change or moderation authority. Review the current members before taking another action.',
+          { exact: true },
+        ),
+    ).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await expect(main.getByRole('button', { name: /^Transfer ownership to/ })).toHaveCount(0);
+    expect(writes).toBe(1);
+    expect((await roster()).items.some((r) => r.userId === target.userId)).toBe(false);
+    const bans = await apiAs<{ userId: string; reason: string; active: boolean }[]>(
+      token,
+      'GET',
+      `${apiPath}/bans`,
+    );
+    expect(bans.find((r) => r.userId === target.userId)).toMatchObject({
+      userId: target.userId,
+      reason: 'Synthetic reason',
+      active: true,
+    });
+    await main.getByRole('link', { name: 'Review members', exact: true }).click();
+    await expect(main.getByRole('heading', { name: 'Members', exact: true })).toBeVisible();
+    await expect(main.getByRole('listitem').filter({ hasText: `@${owner.handle}` })).toBeVisible();
+    await expect(row).toHaveCount(0);
+    expect(writes).toBe(1);
+  });
+
   for (const lost of [false, true]) {
     test(`owner can transfer a community to the exact member with typed confirmation (${lost ? 'lost receipt review' : 'confirmed receipt'})`, async ({
       page,

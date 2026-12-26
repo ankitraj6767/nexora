@@ -2886,7 +2886,11 @@
       "accountGone": "This account is no longer available",
       "joined": "joined",
       "pagination": "Pagination",
-      "more": "More members"
+      "more": "More members",
+      "memberConfirmed": "Member change confirmed. Review the current members.",
+      "memberUnconfirmed": "We couldn’t confirm the current member change or moderation authority. Review the current members before taking another action.",
+      "promoteConfirm": "Make {name} a moderator? They will be able to moderate other members and community content.",
+      "demoteConfirm": "Make {name} a member? They will lose moderator controls."
     },
     "title": "Moderation",
     "refusedTitle": "Moderation tools are for moderators",
