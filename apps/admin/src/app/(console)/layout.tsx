@@ -64,6 +64,7 @@ const NAVIGATION: NavItem[] = [
   },
   { href: '/duplicates', label: 'Duplicate clusters', permission: 'moderation:case:read' },
   { href: '/policy', label: 'Moderation policy', permission: 'moderation:case:read' },
+  { href: '/wellbeing', label: 'My wellbeing', permission: 'moderation:wellbeing:optout:own' },
   { href: '/users', label: 'Accounts', permission: 'admin:user:search' },
   {
     href: '/staff',

@@ -5999,6 +5999,25 @@
         },
         "type": "object"
       },
+      "OptOutRequest": {
+        "properties": {
+          "category": {
+            "enum": [
+              "CHILD_SAFETY",
+              "GRAPHIC_VIOLENCE",
+              "NON_CONSENSUAL_INTIMATE_IMAGERY",
+              "ANIMAL_ABUSE",
+              "SELF_HARM_OR_SUICIDE",
+              "TERRORISM_OR_VIOLENT_EXTREMISM"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "type": "object"
+      },
       "Option": {
         "properties": {
           "id": {
@@ -7522,6 +7541,31 @@
             "type": "boolean"
           },
           "viewerReaction": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PreferenceView": {
+        "properties": {
+          "category": {
+            "enum": [
+              "CHILD_SAFETY",
+              "GRAPHIC_VIOLENCE",
+              "NON_CONSENSUAL_INTIMATE_IMAGERY",
+              "ANIMAL_ABUSE",
+              "SELF_HARM_OR_SUICIDE",
+              "TERRORISM_OR_VIOLENT_EXTREMISM"
+            ],
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "preferenceId": {
+            "format": "uuid",
             "type": "string"
           }
         },
@@ -23603,6 +23647,97 @@
         },
         "tags": [
           "moderation-console-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/wellbeing/opt-outs": {
+      "get": {
+        "operationId": "ownOptOuts",
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PreferenceView"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "wellbeing-controller"
+        ]
+      },
+      "post": {
+        "operationId": "optOut",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OptOutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferenceView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "wellbeing-controller"
+        ]
+      }
+    },
+    "/api/v1/moderation/wellbeing/opt-outs/{category}": {
+      "delete": {
+        "operationId": "optIn",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "category",
+            "required": true,
+            "schema": {
+              "enum": [
+                "CHILD_SAFETY",
+                "GRAPHIC_VIOLENCE",
+                "NON_CONSENSUAL_INTIMATE_IMAGERY",
+                "ANIMAL_ABUSE",
+                "SELF_HARM_OR_SUICIDE",
+                "TERRORISM_OR_VIOLENT_EXTREMISM"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "preferenceId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "tags": [
+          "wellbeing-controller"
         ]
       }
     },

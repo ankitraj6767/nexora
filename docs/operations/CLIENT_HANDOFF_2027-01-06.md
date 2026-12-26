@@ -502,6 +502,30 @@ The dated follow-ups below record V1085 and V1086 separately.
   rows from V1093 remain unchanged. Staff case media requires its existing
   permission and exact available attachment, not an unverified external image.
 
+### V1096 reviewer wellbeing preferences — own generation and coordinated rollout
+
+- **27 December 2026 (IST).** `V1096__moderation_wellbeing_optout_generation.sql`
+  (exact blob `8b481dba74297c495a711e8e1f1c465e9ae28c7f`) adds a non-null unique
+  preference generation to existing reviewer-category rows. Disposable PostgreSQL
+  16.16 fresh 89 migrations and the focused strict suite 8/8 passed; the sequential
+  V1095→V1096 upgrade applied exactly one migration, retained the synthetic existing
+  temporary/indefinite category, creation and expiry values, generated distinct
+  immutable IDs and verified the unique index. No real staff preference was read
+  or changed.
+- The existing reviewer self-only permission is enforced on list/opt-out/exact
+  opt-in. New choices are indefinite; an already active temporary choice retains
+  its expiry. Removal names the exact current preference generation, so a stale
+  request cannot remove a later opt-out. There is no manager-facing list, performance
+  signal or automatic case release. Existing claim and preference mutation
+  serialization is reviewer-scoped.
+- Plan the ordinary migration window in staging with an appropriate backup and
+  independently verified restore procedure. The generated UUID default needs
+  values for existing rows; assess table rewrite/lock duration, index storage and
+  write impact. Coordinate compatible staff API replicas and claim processing
+  before exposing the preference controls; avoid mixed-version writes bypassing
+  the current reviewer serialization. No production migration or deployment
+  occurred.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

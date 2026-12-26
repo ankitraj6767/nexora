@@ -165,6 +165,9 @@ public class CaseService {
                     "You've reviewed a lot in the last hour. Take a break — the queue will still be here.");
         }
 
+        // Serialize new claims with this reviewer's own wellbeing mutation. An opt-out which
+        // committed first cannot lose to a claim that read a stale exclusion set.
+        optOuts.lockReviewer(reviewer.userId());
         Set<String> excluded = excludedReasonsFor(reviewer);
         List<CaseEntity> claimed = cases.claimNext(queueName, reviewer.userId(), excluded, Limit.of(1));
         if (claimed.isEmpty()) {
@@ -314,7 +317,8 @@ public class CaseService {
     /** Cases this reviewer currently holds. */
     @Transactional(readOnly = true)
     public List<CaseSummary> claimedBy(NexoraPrincipal reviewer) {
-        return cases.findClaimedBy(reviewer.userId()).stream().map(this::summarise).toList();
+        return cases.findClaimedBy(reviewer.userId(), excludedReasonsFor(reviewer)).stream()
+                .map(this::summarise).toList();
     }
 
     // ------------------------------------------------------------------ internals
@@ -562,6 +566,9 @@ public class CaseService {
      * {@code NOT IN} valid lives in one place.
      */
     public interface WellbeingOptOutRepositoryPort {
+
+        /** Serialize this reviewer's claim selection with their own preference mutation. */
+        void lockReviewer(UUID reviewerId);
 
         /** Categories this reviewer has opted out of, excluding expired opt-outs. */
         Set<String> activeCategoriesFor(UUID reviewerId, Instant now);

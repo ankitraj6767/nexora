@@ -489,6 +489,9 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/moderation/queues/{queueName}/cases`                           | `moderation:queue:read`                                              |
 | POST   | `/api/v1/moderation/queues/{queueName}/claim`                           | `moderation:case:assign:self`                                        |
 | GET    | `/api/v1/moderation/reports`                                            | `reports:report:read:any`                                            |
+| GET    | `/api/v1/moderation/wellbeing/opt-outs`                                 | `moderation:wellbeing:optout:own`                                    |
+| POST   | `/api/v1/moderation/wellbeing/opt-outs`                                 | `moderation:wellbeing:optout:own`                                    |
+| DELETE | `/api/v1/moderation/wellbeing/opt-outs/{category}`                      | `moderation:wellbeing:optout:own`                                    |
 | GET    | `/api/v1/reports`                                                       | `reports:report:read:own`                                            |
 | POST   | `/api/v1/reports`                                                       | `reports:report:create`                                              |
 | GET    | `/api/v1/reports/reasons`                                               | _anonymous_                                                          |
@@ -725,7 +728,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**498 routes.** Regenerate with `scripts/list-routes.sh`.
+**501 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1621,7 +1624,23 @@ case (`409 CONFLICT`). An urgent community report may be escalated, but its rece
 | POST       | `/moderation/bulk`                                                                 | `moderation:bulk:execute`                                                   |
 | GET · POST | `/moderation/appeals` (`/{id}/decision`)                                           | `appeals:appeal:*`                                                          |
 | GET · PUT  | `/moderation/policy`                                                               | `moderation:policy:write`                                                   |
-| POST       | `/moderation/wellbeing/opt-outs`                                                   | `moderation:wellbeing:optout:own`                                           |
+| GET · POST | `/moderation/wellbeing/opt-outs`                                                   | `moderation:wellbeing:optout:own`                                           |
+| DELETE     | `/moderation/wellbeing/opt-outs/{category}?preferenceId=`                          | `moderation:wellbeing:optout:own`                                           |
+
+**Own reviewer wellbeing preferences.** `GET /moderation/wellbeing/opt-outs`
+returns native 200 with only the current reviewer's active preferences, each
+`{ preferenceId: UUID, category, expiresAt: string | null }`. No reviewer ID,
+justification, manager-facing inventory, performance signal or cross-reviewer
+read is exposed. `POST /moderation/wellbeing/opt-outs` accepts `{ category }`
+and returns native 200 with that exact current preference. New opt-outs are
+indefinite; repeating an active preference preserves its generation and any
+existing temporary expiry. An expired preference receives a new generation.
+`DELETE /moderation/wellbeing/opt-outs/{category}?preferenceId=` requires the
+exact current active own generation and returns native 204; an absent or stale
+stored generation returns 409, not success or removal of a newer preference. The
+query parameter itself is required. Preference
+writes and case claim selection use the same reviewer-scoped serialization;
+existing case, queue-role and wellbeing authorization remain in effect.
 
 **Independent appeal queue.** `GET /moderation/appeals?limit=` requires `appeals:appeal:read:any` and is audited.
 Rows carry `canAssign`, `canDecide` and nullable `originalDecision` context

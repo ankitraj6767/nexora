@@ -4708,6 +4708,38 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/moderation/wellbeing/opt-outs": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["ownOptOuts"];
+        readonly put?: never;
+        readonly post: operations["optOut"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
+    readonly "/api/v1/moderation/wellbeing/opt-outs/{category}": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete: operations["optIn"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/notifications": {
         readonly parameters: {
             readonly query?: never;
@@ -8757,6 +8789,10 @@ export interface components {
             readonly created?: boolean;
             readonly summary?: components["schemas"]["CaseSummary"];
         };
+        readonly OptOutRequest: {
+            /** @enum {string} */
+            readonly category: "CHILD_SAFETY" | "GRAPHIC_VIOLENCE" | "NON_CONSENSUAL_INTIMATE_IMAGERY" | "ANIMAL_ABUSE" | "SELF_HARM_OR_SUICIDE" | "TERRORISM_OR_VIOLENT_EXTREMISM";
+        };
         readonly Option: {
             /** Format: uuid */
             readonly id?: string;
@@ -9279,6 +9315,14 @@ export interface components {
             readonly state?: string;
             readonly viewerBookmarked?: boolean;
             readonly viewerReaction?: string;
+        };
+        readonly PreferenceView: {
+            /** @enum {string} */
+            readonly category?: "CHILD_SAFETY" | "GRAPHIC_VIOLENCE" | "NON_CONSENSUAL_INTIMATE_IMAGERY" | "ANIMAL_ABUSE" | "SELF_HARM_OR_SUICIDE" | "TERRORISM_OR_VIOLENT_EXTREMISM";
+            /** Format: date-time */
+            readonly expiresAt?: string | null;
+            /** Format: uuid */
+            readonly preferenceId?: string;
         };
         readonly PreferencesView: {
             readonly contentLanguages?: readonly string[];
@@ -10814,6 +10858,7 @@ export type SchemaOpenCaseRequest = components['schemas']['OpenCaseRequest'];
 export type SchemaOpenDeletionStatus = components['schemas']['OpenDeletionStatus'];
 export type SchemaOpenDirectRequest = components['schemas']['OpenDirectRequest'];
 export type SchemaOpened = components['schemas']['Opened'];
+export type SchemaOptOutRequest = components['schemas']['OptOutRequest'];
 export type SchemaOption = components['schemas']['Option'];
 export type SchemaOriginalDecisionContext = components['schemas']['OriginalDecisionContext'];
 export type SchemaOutcome = components['schemas']['Outcome'];
@@ -10874,6 +10919,7 @@ export type SchemaPollView = components['schemas']['PollView'];
 export type SchemaPollVoteRequest = components['schemas']['PollVoteRequest'];
 export type SchemaPostPage = components['schemas']['PostPage'];
 export type SchemaPostView = components['schemas']['PostView'];
+export type SchemaPreferenceView = components['schemas']['PreferenceView'];
 export type SchemaPreferencesView = components['schemas']['PreferencesView'];
 export type SchemaPresence = components['schemas']['Presence'];
 export type SchemaPresenceQueryRequest = components['schemas']['PresenceQueryRequest'];
@@ -18992,6 +19038,72 @@ export interface operations {
                 content: {
                     readonly "*/*": components["schemas"]["PageReportView"];
                 };
+            };
+        };
+    };
+    readonly ownOptOuts: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": readonly components["schemas"]["PreferenceView"][];
+                };
+            };
+        };
+    };
+    readonly optOut: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["OptOutRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PreferenceView"];
+                };
+            };
+        };
+    };
+    readonly optIn: {
+        readonly parameters: {
+            readonly query: {
+                readonly preferenceId: string;
+            };
+            readonly header?: never;
+            readonly path: {
+                readonly category: "CHILD_SAFETY" | "GRAPHIC_VIOLENCE" | "NON_CONSENSUAL_INTIMATE_IMAGERY" | "ANIMAL_ABUSE" | "SELF_HARM_OR_SUICIDE" | "TERRORISM_OR_VIOLENT_EXTREMISM";
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description No Content */
+            readonly 204: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

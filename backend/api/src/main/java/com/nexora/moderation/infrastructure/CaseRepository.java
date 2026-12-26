@@ -135,10 +135,11 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
             """)
     boolean hasReporterConflict(@Param("caseId") UUID caseId, @Param("reviewerId") UUID reviewerId);
 
-    /** Cases claimed by one reviewer, for their own working list. */
+    /** The reviewer's own current claims, excluding opted-out categories before projection. */
     @Query("SELECT c FROM CaseEntity c WHERE c.assigneeId = :reviewerId AND c.status = 'IN_REVIEW' "
-            + "ORDER BY c.slaDeadline")
-    List<CaseEntity> findClaimedBy(@Param("reviewerId") UUID reviewerId);
+            + "AND c.reason NOT IN :excludedReasons ORDER BY c.slaDeadline")
+    List<CaseEntity> findClaimedBy(@Param("reviewerId") UUID reviewerId,
+                                  @Param("excludedReasons") java.util.Collection<String> excludedReasons);
 
     /**
      * Cases whose lock has expired.
