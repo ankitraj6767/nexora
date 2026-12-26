@@ -4310,5 +4310,13 @@
   "postBookmarkUnconfirmed": "Couldn’t confirm the bookmark change. Review your saved items before trying again.",
   "postBookmarkReviewSaved": "Review saved items",
   "commentModerationUnconfirmed": "Couldn’t confirm the comment action. Refresh the thread before trying again.",
-  "commentModerationRefresh": "Refresh comments"
+  "commentModerationRefresh": "Refresh comments",
+  "pageInsightsDeniedTitle": "Insights unavailable",
+  "pageInsightsDeniedBody": "Only a current page role can view these insights. Refresh if your access has changed.",
+  "pageInsightsUtcWindow": "{start} – {end} (UTC)",
+  "pageInsightsSurvivingGained": "Followers gained (still following)",
+  "pageInsightsSurvivingExplanation": "Only followers who still follow the page are counted in this period. This is not net growth or an unfollow count. Reach and post performance are not calculated.",
+  "pageInsightsSurvivingSeries": "Daily additions still following",
+  "pageInsightsDailyValues": "View daily values",
+  "@pageInsightsUtcWindow": {"placeholders": {"start": {"type": "String"}, "end": {"type": "String"}}}
 }

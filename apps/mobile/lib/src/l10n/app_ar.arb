@@ -2228,5 +2228,12 @@
   "postBookmarkUnconfirmed": "تعذّر تأكيد تغيير العنصر المحفوظ. راجع العناصر المحفوظة قبل المحاولة مرة أخرى.",
   "postBookmarkReviewSaved": "راجع العناصر المحفوظة",
   "commentModerationUnconfirmed": "تعذّر تأكيد إجراء التعليق. حدّث المحادثة قبل المحاولة مرة أخرى.",
-  "commentModerationRefresh": "حدّث التعليقات"
+  "commentModerationRefresh": "حدّث التعليقات",
+  "pageInsightsDeniedTitle": "الإحصاءات غير متاحة",
+  "pageInsightsDeniedBody": "لا يمكن عرض هذه الإحصاءات إلا لمن له دور حالي في الصفحة. حدّث الصفحة إذا تغير وصولك.",
+  "pageInsightsUtcWindow": "{start} – {end} (UTC)",
+  "pageInsightsSurvivingGained": "المتابعون الجدد الذين ما زالوا يتابعون",
+  "pageInsightsSurvivingExplanation": "لا يُحسب في هذه الفترة سوى من لا يزالون يتابعون الصفحة. هذا ليس صافي النمو ولا عدد إلغاءات المتابعة. لا يُحسب الوصول أو أداء المنشورات.",
+  "pageInsightsSurvivingSeries": "الإضافات اليومية التي لا تزال تتابع",
+  "pageInsightsDailyValues": "عرض القيم اليومية"
 }

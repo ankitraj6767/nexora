@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../core/api_exception.dart';
+import '../../services/session_controller.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/page_profile.dart';
 import '../../services/services.dart';
@@ -8,186 +12,145 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/states.dart';
 
-/// Page insights.
-///
-/// **Absent metrics are shown as absent, never as zero.** The server names what it does not compute — there
-/// is no unfollow count, no per-post performance and no audience demographics — and a zero in their place
-/// would be a claim the server never made. That distinction matters most in analytics, where a wrong number
-/// is acted on.
+/// Current authorized page insights. The server counts surviving follows only, not net growth.
 class PageInsightsScreen extends StatefulWidget {
-  const PageInsightsScreen({super.key, required this.pageId});
-
+  const PageInsightsScreen({super.key,required this.pageId});
   final String pageId;
-
   @override
-  State<PageInsightsScreen> createState() => _PageInsightsScreenState();
+  State<PageInsightsScreen> createState()=>_PageInsightsScreenState();
 }
 
 class _PageInsightsScreenState extends State<PageInsightsScreen> {
+  late final Services _services;
+  late String _target;
+  String? _owner;
+  late int _epoch,_session;
+  int _generation=0;
+  bool _visible=true,_deferred=false,_loading=true,_denied=false;
   PageInsights? _insights;
   Object? _error;
-  bool _loading = true;
+  StreamSubscription<void>? _credentials;
+
+  String? get _actor=>_services.api.hasSession && _services.session.isValidated &&
+      _services.session.status==AuthStatus.signedIn ? _services.session.profileCacheOwner:null;
+  bool get _ownsScope=>mounted && _owner!=null && _owner==_actor &&
+      _epoch==_services.api.credentialEpoch && _session==_services.api.sessionGeneration && _target==widget.pageId;
+  bool _current(int generation,String target)=>_ownsScope && generation==_generation && target==_target;
 
   @override
   void initState() {
     super.initState();
+    _services=NexoraScope.of(context);
+    _owner=_actor;_target=widget.pageId;
+    _epoch=_services.api.credentialEpoch;_session=_services.api.sessionGeneration;
+    _services.session.addListener(_sync);
+    _credentials=_services.api.credentialEpochChanges.listen((_)=>_sync());
     _load();
+  }
+  @override
+  void didUpdateWidget(PageInsightsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.pageId!=widget.pageId) _sync();
+  }
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible=TickerMode.valuesOf(context).enabled && (ModalRoute.isCurrentOf(context)??true);
+    if(_visible && _deferred) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if(mounted && _visible && _deferred && _ownsScope) _load();
+      });
+    }
+  }
+  void _sync() {
+    if(!mounted) return;
+    final actor=_actor,epoch=_services.api.credentialEpoch,session=_services.api.sessionGeneration,target=widget.pageId;
+    if(actor==_owner && epoch==_epoch && session==_session && target==_target) return;
+    _generation++;
+    setState((){
+      _owner=actor;_epoch=epoch;_session=session;_target=target;
+      _insights=null;_error=null;_loading=false;_denied=false;_deferred=actor!=null && !_visible;
+    });
+    if(actor!=null && _visible) _load();
+  }
+  @override
+  void dispose() {
+    _services.session.removeListener(_sync);_credentials?.cancel();super.dispose();
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if(!_ownsScope) {
+      if(mounted) setState(()=>_loading=false);
+      return;
+    }
+    final generation=++_generation,target=_target;
+    setState((){_insights=null;_error=null;_denied=false;_loading=true;_deferred=false;});
     try {
-      final insights = await NexoraScope.of(context).pages.insights(widget.pageId);
-      if (!mounted) return;
-      setState(() {
-        _insights = insights;
-        _loading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error;
-        _loading = false;
+      final page=await _services.pages.byIdExact(target);
+      if(!_current(generation,target)) return;
+      if(!page.canSeeInsights) {
+        setState((){_denied=true;_loading=false;});return;
+      }
+      final insights=await _services.pages.insights(target);
+      if(!_current(generation,target)) return;
+      setState((){_insights=insights;_loading=false;});
+    } catch(error) {
+      if(!_current(generation,target)) return;
+      setState((){
+        _denied=error is ApiException && error.isForbidden;
+        _error=_denied?null:error;_loading=false;
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    final insights = _insights;
-
-    return Scaffold(
-      appBar: AppBar(title: Text(l10n.pagesInsights)),
-      body: _loading
-          ? const LoadingState()
-          : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : insights == null
-                  ? EmptyStateView(
-                      title: l10n.pageInsightsEmptyTitle,
-                      message: l10n.pageInsightsEmptyBody,
-                      icon: Icons.insights_outlined,
-                    )
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView(
-                        padding: const EdgeInsets.all(Space.x16),
-                        children: [
-                          Row(
-                            children: [
-                              _MetricCard(
-                                label: l10n.profileFollowers,
-                                value: compactCount(insights.followerCount),
-                              ),
-                              const SizedBox(width: Space.x8),
-                              _MetricCard(
-                                label: l10n.profilePosts,
-                                value: compactCount(insights.postCount),
-                              ),
-                            ],
-                          ),
-                          if (insights.reachEstimate != null) ...[
-                            const SizedBox(height: Space.x8),
-                            _MetricCard(
-                              label: l10n.pageInsightsReach,
-                              value: compactCount(insights.reachEstimate),
-                              wide: true,
-                            ),
-                          ],
-                          if (insights.followerGrowth.isNotEmpty) ...[
-                            const SizedBox(height: Space.x24),
-                            Text(
-                              l10n.pageInsightsGrowthTitle,
-                              style: TextStyle(
-                                color: colors.textSubtle,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: 0.6,
-                              ),
-                            ),
-                            const SizedBox(height: Space.x12),
-                            _GrowthChart(points: insights.followerGrowth),
-                          ],
-                          if (insights.omissions.isNotEmpty) ...[
-                            const SizedBox(height: Space.x24),
-                            Container(
-                              padding: const EdgeInsets.all(Space.x12),
-                              decoration: BoxDecoration(
-                                color: colors.surfaceSunken,
-                                borderRadius: BorderRadius.circular(Radii.md),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Icon(Icons.info_outline, size: 16, color: colors.textMuted),
-                                      const SizedBox(width: Space.x8),
-                                      Text(
-                                        l10n.pagesNotComputed,
-                                        style: TextStyle(
-                                          color: colors.textMuted,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: Space.x8),
-                                  for (final omission in insights.omissions)
-                                    Padding(
-                                      padding: const EdgeInsets.only(bottom: 2),
-                                      child: Text(
-                                        '• ${_omissionLabel(l10n, omission)}',
-                                        style: TextStyle(
-                                          color: colors.textMuted,
-                                          fontSize: 12,
-                                          height: 1.4,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          if (insights.computedAt != null) ...[
-                            const SizedBox(height: Space.x16),
-                            Text(
-                              l10n.pageInsightsLastUpdated(relativeTime(insights.computedAt)),
-                              style: TextStyle(color: colors.textSubtle, fontSize: 12),
-                            ),
-                          ],
-                          const SizedBox(height: Space.x32),
-                        ],
-                      ),
-                    ),
-    );
+    final l10n=L10n.of(context),colors=context.colors,insights=_insights;
+    final dates=MaterialLocalizations.of(context);
+    return Scaffold(appBar:AppBar(title:Text(l10n.pagesInsights)),body:
+      !_ownsScope || _denied ? EmptyStateView(title:l10n.pageInsightsDeniedTitle,
+          message:l10n.pageInsightsDeniedBody,icon:Icons.lock_outline,
+          action:_ownsScope?TextButton(onPressed:_load,child:Text(l10n.actionRetry)):null):
+      _loading?const LoadingState():
+      _error!=null?ErrorStateView(error:_error!,onRetry:_load):
+      insights==null?EmptyStateView(title:l10n.pageInsightsEmptyTitle,message:l10n.pageInsightsEmptyBody,
+          icon:Icons.insights_outlined):RefreshIndicator(onRefresh:_load,child:ListView(
+        padding:const EdgeInsets.all(Space.x16),children:[
+          Text(l10n.pageInsightsUtcWindow(dates.formatShortDate(insights.from),
+              dates.formatShortDate(insights.to.subtract(const Duration(days:1)))),
+              style:TextStyle(color:colors.textMuted,fontSize:13)),
+          const SizedBox(height:Space.x12),
+          Row(children:[
+            _MetricCard(label:l10n.profileFollowers,value:compactCount(insights.followerCount)),
+            const SizedBox(width:Space.x8),
+            _MetricCard(label:l10n.pageInsightsSurvivingGained,value:compactCount(insights.followersGained)),
+          ]),
+          const SizedBox(height:Space.x16),
+          NoticeBanner(message:l10n.pageInsightsSurvivingExplanation,icon:Icons.info_outline),
+          const SizedBox(height:Space.x24),
+          Text(l10n.pageInsightsSurvivingSeries,style:TextStyle(color:colors.textSubtle,fontSize:13,fontWeight:FontWeight.w600)),
+          const SizedBox(height:Space.x12),
+          _GrowthChart(points:insights.series),
+          ExpansionTile(title:Text(l10n.pageInsightsDailyValues),children:[
+            for(final point in insights.series) ListTile(dense:true,
+                title:Text(dates.formatShortDate(point.date)),trailing:Text('${point.value}')),
+          ]),
+          const SizedBox(height:Space.x12),
+          Text(l10n.pagesNotComputed,style:TextStyle(color:colors.textMuted,fontWeight:FontWeight.w600)),
+          const SizedBox(height:Space.x8),
+          for(final item in [l10n.pageInsightsOmissionUnfollows,l10n.pageInsightsOmissionPostPerformance,
+            l10n.pageInsightsOmissionDemographics])
+            Padding(padding:const EdgeInsets.only(bottom:Space.x4),child:Text('• $item',style:TextStyle(color:colors.textMuted))),
+          const SizedBox(height:Space.x32),
+        ])));
   }
-
-  static String _omissionLabel(L10n l10n, String omission) => switch (omission) {
-        'UNFOLLOW_COUNT' => l10n.pageInsightsOmissionUnfollows,
-        'POST_PERFORMANCE' => l10n.pageInsightsOmissionPostPerformance,
-        'AUDIENCE_DEMOGRAPHICS' => l10n.pageInsightsOmissionDemographics,
-        _ => omission
-            .split('_')
-            .map((word) => word.isEmpty
-                ? word
-                : '${word[0]}${word.substring(1).toLowerCase()}')
-            .join(' '),
-      };
 }
 
 class _MetricCard extends StatelessWidget {
-  const _MetricCard({required this.label, required this.value, this.wide = false});
+  const _MetricCard({required this.label, required this.value});
 
   final String label;
   final String value;
-  final bool wide;
 
   @override
   Widget build(BuildContext context) {
@@ -207,7 +170,7 @@ class _MetricCard extends StatelessWidget {
         ],
       ),
     );
-    return wide ? SizedBox(width: double.infinity, child: card) : Expanded(child: card);
+    return Expanded(child: card);
   }
 }
 
@@ -223,13 +186,14 @@ class _GrowthChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
     final colors = context.colors;
-    final visible = points.length > 30 ? points.sublist(points.length - 30) : points;
-    final max = visible.fold<int>(1, (best, point) => point.value > best ? point.value : best);
+    final visible=points;
+    final max=visible.fold<int>(0,(best,point)=>point.value>best?point.value:best);
+    final scale=max==0?1:max;
 
     return Semantics(
-      label: l10n.pageInsightsGrowthSemantics(visible.length, max),
+      excludeSemantics:true,
+      label:L10n.of(context).pageInsightsSurvivingSeries,
       child: SizedBox(
         height: 96,
         child: Row(
@@ -244,7 +208,7 @@ class _GrowthChart extends StatelessWidget {
                     children: [
                       Container(
                         // A floor of 2px so a zero-day is still visible as a day rather than as a gap.
-                        height: (point.value / max * 80).clamp(2, 80),
+                        height: (point.value / scale * 80).clamp(2, 80),
                         decoration: BoxDecoration(
                           color: point.value == 0 ? colors.border : colors.accent,
                           borderRadius: BorderRadius.circular(2),

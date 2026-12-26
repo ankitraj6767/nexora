@@ -180,61 +180,72 @@ class PageVerificationRequest {
   }
 }
 
-/// Page insights — the API's `PageInsightsView`.
-///
-/// The absences are documented server-side and are reproduced here rather than filled in with plausible
-/// numbers: there is no unfollow count, no per-post performance and no audience demographics. A client
-/// that renders a zero for an absent metric is asserting something the server never said.
+/// Actual server projection of currently surviving follows in a UTC calendar window.
+/// It cannot distinguish unfollows, churn, reach or post performance.
 class PageInsights {
-  const PageInsights({
-    required this.pageId,
-    required this.followerCount,
-    required this.followerGrowth,
-    required this.postCount,
-    this.reachEstimate,
-    this.computedAt,
-    required this.omissions,
-  });
-
+  const PageInsights({required this.pageId,required this.from,required this.to,
+    required this.followerCount,required this.followersGained,required this.netGrowthOnly,
+    required this.series});
   final String pageId;
-  final int followerCount;
+  final DateTime from,to;
+  final int followerCount,followersGained;
+  final bool netGrowthOnly;
+  final List<InsightPoint> series;
 
-  /// New followers per day, most recent last.
-  final List<InsightPoint> followerGrowth;
-  final int postCount;
-  final int? reachEstimate;
-  final DateTime? computedAt;
+  static DateTime _day(Object? value) {
+    if(value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
+      throw const FormatException('Unconfirmed insights date');
+    }
+    final day=DateTime.tryParse('${value}T00:00:00Z');
+    if(day==null || day.toIso8601String().substring(0,10)!=value) {
+      throw const FormatException('Unconfirmed insights date');
+    }
+    return day;
+  }
 
-  /// Metrics the server explicitly does not compute yet, so the UI can say so.
-  final List<String> omissions;
+  static DateTime _midnight(Object? value) {
+    if(value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$').hasMatch(value)) {
+      throw const FormatException('Unconfirmed UTC insights boundary');
+    }
+    return _day(value.substring(0,10));
+  }
 
-  factory PageInsights.fromJson(Map<String, dynamic> json) => PageInsights(
-        pageId: json['pageId'] as String? ?? '',
-        followerCount: (json['followerCount'] as num?)?.toInt() ?? 0,
-        followerGrowth: (json['followerGrowth'] as List<dynamic>? ?? const [])
-            .whereType<Map<String, dynamic>>()
-            .map(InsightPoint.fromJson)
-            .toList(growable: false),
-        postCount: (json['postCount'] as num?)?.toInt() ?? 0,
-        reachEstimate: (json['reachEstimate'] as num?)?.toInt(),
-        computedAt: _date(json['computedAt']),
-        omissions: (json['omissions'] as List<dynamic>? ?? const [])
-            .whereType<String>()
-            .toList(growable: false),
-      );
+  static PageInsights fromExact(Object? raw,String pageId) {
+    if(raw is! Map<String,dynamic> || raw['pageId']!=pageId ||
+        raw['followerCount'] is! int || (raw['followerCount'] as int)<0 ||
+        raw['followersGained'] is! int || (raw['followersGained'] as int)<0 ||
+        raw['netGrowthOnly']!=true || raw['series'] is! List) {
+      throw const FormatException('Unconfirmed page insights');
+    }
+    final from=_midnight(raw['from']),to=_midnight(raw['to']);
+    final days=to.difference(from).inDays;
+    if(days<1 || days>90) {
+      throw const FormatException('Unconfirmed insights window');
+    }
+    final points=<InsightPoint>[];
+    for(final entry in raw['series'] as List) {
+      if(entry is! Map<String,dynamic> || entry['gained'] is! int || (entry['gained'] as int)<0) {
+        throw const FormatException('Unconfirmed insights series');
+      }
+      final day=_day(entry['date']);
+      if(day!=from.add(Duration(days:points.length)) || !day.isBefore(to)) {
+        throw const FormatException('Unconfirmed insights series date');
+      }
+      points.add(InsightPoint(date:day,value:entry['gained'] as int));
+    }
+    if(points.length!=days || points.fold<int>(0,(sum,p)=>sum+p.value)!=raw['followersGained']) {
+      throw const FormatException('Unconfirmed insights totals');
+    }
+    return PageInsights(pageId:pageId,from:from,to:to,
+      followerCount:raw['followerCount'] as int,followersGained:raw['followersGained'] as int,
+      netGrowthOnly:raw['netGrowthOnly'] as bool,series:List.unmodifiable(points));
+  }
 }
 
-/// One point on an insights series.
 class InsightPoint {
-  const InsightPoint({required this.date, required this.value});
-
+  const InsightPoint({required this.date,required this.value});
   final DateTime date;
   final int value;
-
-  factory InsightPoint.fromJson(Map<String, dynamic> json) => InsightPoint(
-        date: _date(json['date'] ?? json['day']) ?? DateTime.now(),
-        value: (json['value'] as num?)?.toInt() ?? (json['count'] as num?)?.toInt() ?? 0,
-      );
 }
 
 DateTime? _date(Object? value) =>

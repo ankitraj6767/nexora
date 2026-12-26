@@ -128,13 +128,18 @@ class PageService {
     return page;
   }
 
-  /// Insights. Requires `OWNER`, `EDITOR` or `ANALYST` on the page.
-  ///
-  /// The view names the metrics it does **not** compute; the UI states those as absent rather than
-  /// rendering zeroes, because a zero is a claim.
-  Future<PageInsights> insights(String pageId) async {
-    final json = await _api.get('/api/v1/pages/${Uri.encodeComponent(pageId)}/insights');
-    return PageInsights.fromJson(json as Map<String, dynamic>);
+  /// Exact current-role insights for a UTC day window; no invented default metrics.
+  Future<PageInsights> insights(String pageId,{int days=30}) async {
+    if(days<1 || days>90) throw const FormatException('Invalid insights window');
+    var complete=false;
+    final raw=await _api.readExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/insights?days=$days',
+        fresh:true,onHeaders:(headers)=>complete=_wholePageJson(headers));
+    if(!complete) throw const FormatException('Unconfirmed insights response');
+    final result=PageInsights.fromExact(raw,pageId);
+    if(result.to.difference(result.from).inDays!=days) {
+      throw const FormatException('Unconfirmed insights window');
+    }
+    return result;
   }
 
   /// Everybody holding a role on the page. Admin only.

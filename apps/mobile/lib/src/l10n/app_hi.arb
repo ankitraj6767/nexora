@@ -2228,5 +2228,12 @@
   "postBookmarkUnconfirmed": "बुकमार्क में बदलाव की पुष्टि नहीं हो सकी। फिर कोशिश करने से पहले सहेजी गई सामग्री देखें।",
   "postBookmarkReviewSaved": "सहेजी गई सामग्री देखें",
   "commentModerationUnconfirmed": "टिप्पणी पर कार्रवाई की पुष्टि नहीं हो सकी। फिर कोशिश करने से पहले थ्रेड रीफ़्रेश करें।",
-  "commentModerationRefresh": "टिप्पणियाँ रीफ़्रेश करें"
+  "commentModerationRefresh": "टिप्पणियाँ रीफ़्रेश करें",
+  "pageInsightsDeniedTitle": "इनसाइट उपलब्ध नहीं हैं",
+  "pageInsightsDeniedBody": "केवल पेज पर वर्तमान भूमिका वाले व्यक्ति ये इनसाइट देख सकते हैं। पहुँच बदली हो तो रीफ़्रेश करें।",
+  "pageInsightsUtcWindow": "{start} – {end} (UTC)",
+  "pageInsightsSurvivingGained": "नए फ़ॉलोअर (अब भी फ़ॉलो कर रहे हैं)",
+  "pageInsightsSurvivingExplanation": "इस अवधि में केवल अब भी पेज को फ़ॉलो करने वाले फ़ॉलोअर गिने जाते हैं। यह कुल शुद्ध वृद्धि या अनफ़ॉलो की संख्या नहीं है। रीच और पोस्ट प्रदर्शन की गणना नहीं होती।",
+  "pageInsightsSurvivingSeries": "प्रतिदिन जुड़े अब भी फ़ॉलो करने वाले",
+  "pageInsightsDailyValues": "प्रतिदिन के आँकड़े देखें"
 }
