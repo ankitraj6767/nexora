@@ -370,6 +370,35 @@ The dated follow-ups below record V1085 and V1086 separately.
   configuration review and restart. No production migration, flag activation, actual
   staff decision or deployment was performed here.
 
+### V1091 community quarantine notices — backend support, capability still held off
+
+- **27 December 2026 (IST).** Integrated additive
+  `V1091__community_quarantine_notices.sql` (exact blob
+  `60c85aff55bcafcec52a8e19711bda8376fd9f3c`) adds nullable constrained public reason
+  codes to the active community and retained decision receipt, plus bounded private owner
+  explanation/remediation to the moderation decision and enforcement. Existing provenance,
+  no-op history and legacy redress/expiry are preserved; there is no fabricated reason,
+  historical explanation or data backfill.
+- Disposable PostgreSQL verification at [cfd7147](https://github.com/ankitraj6767/nexora/commit/cfd7147):
+  all 84 migrations applied on fresh storage, an additive upgrade passed, upgraded strict
+  tests 193/193 and fresh PostgreSQL 16/16; the broader registered strict floor is 84 classes /
+  220 tests. This is synthetic evidence, not a production migration.
+- For newly issued quarantine decisions, the backend now exposes only bounded public reason
+  and expiry to an eligible current active non-banned member. The own enforcement explanation
+  and remediation are separate private fields; independent confirmation binds the exact
+  issued reason/text/duration. Existing rows without those fields remain truthfully absent,
+  and authorized appeal and expiry history must not depend on feature activation.
+- Startup capability proof now also requires V1091. Assess the ordinary additive table
+  alterations and constraint-validation lock/storage impact in the authorized migration
+  window; do not invent old notices or rewrite decision history if a review is needed.
+- V1091 closes backend support for new notice records, **not** the full product or rollout.
+  Keep `NEXORA_COMMUNITY_QUARANTINE_ENABLED=false` while member banner, owner remediation/
+  appeal presentation, staff issuance/confirmation UI, successor erasure/redress and
+  public community reporting are not fully implemented and qualified on the exact hosted
+  revision. Do not enable solely because the migration or synthetic backend suite passed.
+  No real account/staff decision, production migration, flag activation or deployment
+  was performed.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

@@ -272,6 +272,51 @@ a historical aggregate green baseline, not a result for later changes.
   evidence. Real providers, protected staging/restore, measured scale, signed stores, legal
   and operator approval remain separate. Leave the freeze and final go/no-go table pending.
 
+## Interim evidence checkpoint — 27 December 2026, 02:32 IST
+
+This is an exact historical run observation, not a freeze or authorization to release. Subsequent
+source corrections and isolated tests are not hosted acceptance.
+
+- At the QA observation, [CI 624 at 84a57d8](https://github.com/ankitraj6767/nexora/actions/runs/52006827069)
+  was active. Newer observed [main d59edb8](https://github.com/ankitraj6767/nexora/commit/d59edb85854568349ede0d7c760ecc43ccca645a)
+  had [CI 625](https://github.com/ankitraj6767/nexora/actions/runs/52007831985) pending,
+  [direct API contract 371](https://github.com/ankitraj6767/nexora/actions/runs/52007831990)
+  succeeded and [Deploy 484](https://github.com/ankitraj6767/nexora/actions/runs/52007831961)
+  skipped. No staging or production deployment was performed.
+- Completed [CI 612 at 684b305](https://github.com/ankitraj6767/nexora/actions/runs/52003108543)
+  was red. Static, packages, negative authorization, six container build/scan jobs and k6
+  smoke passed; strict PostgreSQL 83 classes / 205 tests and backend verification 29 suites /
+  2,555 assertions passed. Creator Studio passed 21/21, including its hosted virtual
+  passkey sign-in witness. That establishes synthetic hosted behavior, not real hardware,
+  production RP origin or provider readiness.
+- Chromium passed 223 with six explicit optional video skips and one hard hidden streamed
+  event witness; mobile browser passed 222 with six optional skips, one hard event witness
+  and one recovered authenticator recovery-code dismissal flake. The trace showed a successful
+  recovery receipt followed by an aborted Flight refresh after acknowledgement, not an
+  incorrect authenticator code. Newer source uses deliberate ordinary document readback;
+  the corrected browser execution is not yet qualified on its exact revision.
+- Staff completed at 02:26:36 IST with 61 passes, one exact empty-fixture skip and two
+  hard failures (older pending-MFA navigation and hardware-required post-proof console
+  transition). The previously missing passkey device cookie witness passed. Newer corrections
+  require exact hosted execution; no green staff aggregate is inferred.
+- iOS built, installed and fingerprinted the exact unsigned simulator artifact, and
+  launched actual XCTest. The first-screen test failed 0/1 after 55 seconds (not a boot
+  timeout); detailed diagnostic evidence was unavailable for this run. Native Flutter
+  passed 1,123 with one known skip and one hard failure corrected in newer source.
+  Terraform prod 36/staging 33 checks passed, with three remote rate-schema errors;
+  a newer pinned local source verification passed 72 checks. Neither source fix
+  establishes the pending hosted result or signed physical-device release.
+- [V1091 at cfd7147](https://github.com/ankitraj6767/nexora/commit/cfd7147) integrated
+  disabled-by-default community quarantine member/owner notice storage and backend
+  authority. Disposable PostgreSQL applied all 84 migrations fresh and an additive
+  upgrade; the associated strict suite passed 193/193 and fresh PostgreSQL tests 16/16.
+  Member/owner/admin actual UI, successor erasure/redress and public reporting still
+  require completion and verification. The operational flag remains false.
+- Keep exact final hosted native, browser, Creator, staff, Terraform, video/provider
+  fixture, cross-client and full master acceptance open. Real providers, protected
+  staging/restore, measured scale, signed stores, legal review and operator approval
+  remain separate prerequisites. No final freeze or go/no-go entry is filled here.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |
