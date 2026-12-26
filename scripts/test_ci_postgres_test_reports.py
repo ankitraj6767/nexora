@@ -43,6 +43,50 @@ class PostgresEvidenceTests(unittest.TestCase):
         self.assertEqual(discover(self.directory, {CLASS: 2}, labels), {CLASS: 2, OTHER: 1})
         self.assertEqual(labels, {CLASS: {CLASS: CLASS}, OTHER: {OTHER: OTHER}})
 
+    def test_literal_parameterized_sources_count_every_execution_and_report(self):
+        self.source(CLASS, 4)
+        path = self.directory / "FixtureDbTest.java"
+        existing = path.read_text(encoding="utf-8")
+        parameterized = (
+            '    @ParameterizedTest\n'
+            '    @ValueSource(strings = {"ASSIGN", "UPDATE", "CLOSE"})\n'
+            '    void first(String value) {}\n'
+            '    @ParameterizedTest\n'
+            '    @ValueSource(strings = {"REMOVE", "BAN"})\n'
+            '    void second(String value) {}\n'
+        )
+        path.write_text(existing[:-1] + parameterized + "}", encoding="utf-8")
+        selected = discover(self.directory, {CLASS: 9})
+        self.assertEqual(selected, {CLASS: 9})
+        self.xml(CLASS, report(CLASS, 9))
+        self.assertEqual(verify(self.directory, selected), 9)
+        self.xml(CLASS, report(CLASS, 8))
+        with self.assertRaises(EvidenceError):
+            verify(self.directory, selected)
+        path.write_text(existing[:-1] + parameterized.replace(', "CLOSE"', '') + "}",
+                        encoding="utf-8")
+        with self.assertRaises(EvidenceError):
+            discover(self.directory, {CLASS: 9})
+
+    def test_parameterized_sources_fail_closed_on_duplicates_or_unsupported_forms(self):
+        self.source(CLASS, 1)
+        path = self.directory / "FixtureDbTest.java"
+        existing = path.read_text(encoding="utf-8")
+        unsupported = [
+            '@ValueSource(strings = {"SAME", "SAME"})',
+            '@ValueSource(strings = {})',
+            '@ValueSource(strings = {UNRESOLVED})',
+            '@ValueSource(strings = {"bad\\q"})',
+            '@MethodSource("cases")',
+            '@ValueSource(ints = {1, 2})',
+            '@ValueSource(strings = {"one",})',
+        ]
+        for source in unsupported:
+            with self.subTest(source=source), self.assertRaises(EvidenceError):
+                path.write_text(existing[:-1] + "    @ParameterizedTest\n    " + source +
+                                "\n    void check(String value) {}\n}", encoding="utf-8")
+                discover(self.directory, {CLASS: 1})
+
     def test_missing_or_removed_required_source_fails(self):
         self.source(CLASS, 1)
         for expected in ({CLASS: 2}, {CLASS: 1, OTHER: 1}):

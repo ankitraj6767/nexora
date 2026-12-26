@@ -104,6 +104,15 @@ CONDITIONAL = re.compile(
 PACKAGE = re.compile(r'^package\s+([a-zA-Z_][\w.]*)\s*;', re.MULTILINE)
 TEST_METHOD = re.compile(r'^\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b',
                          re.MULTILINE)
+# Expand only the explicitly supported, literal JUnit @ValueSource string list.
+# Unsupported sources fail closed rather than silently counting a parameterized
+# method as one execution and accepting incomplete Surefire evidence.
+PARAMETERIZED_STRING_SOURCE = re.compile(
+    r'[ \t]*\r?\n[ \t]*@ValueSource\(\s*strings\s*=\s*'
+    r'\{\s*(?P<values>"(?:\\.|[^"\\\r\n])*"(?:\s*,\s*'
+    r'"(?:\\.|[^"\\\r\n])*")*)\s*\}\s*\)[ \t]*$',
+    re.MULTILINE,
+)
 # JUnit 6 retains the Java name for the XML suite but may phrase each
 # testcase classname via @DisplayName. Accept only annotations on exact test
 # class declarations, never arbitrary display text or method-level labels.
@@ -174,6 +183,25 @@ def declared_aliases(text, outer):
     return aliases
 
 
+def declared_case_count(text):
+    count = 0
+    for method in TEST_METHOD.finditer(text):
+        if method[1] != "ParameterizedTest":
+            count += 1
+            continue
+        source = PARAMETERIZED_STRING_SOURCE.match(text, method.end())
+        require(source is not None, "unsupported PostgreSQL parameterized test source")
+        try:
+            values = json.loads("[" + source["values"] + "]")
+        except ValueError as error:
+            raise EvidenceError("malformed PostgreSQL parameterized test source") from error
+        require(bool(values) and all(isinstance(value, str) for value in values)
+                and len(values) == len(set(values)),
+                "duplicate or empty PostgreSQL parameterized test source")
+        count += len(values)
+    return count
+
+
 def discover(source, required=REQUIRED, class_labels=None):
     selected = {}
     for path in source.rglob("*.java"):
@@ -183,7 +211,7 @@ def discover(source, required=REQUIRED, class_labels=None):
         package = PACKAGE.search(text)
         require(package is not None, "opt-in PostgreSQL test has no package")
         name = package[1] + "." + path.stem
-        count = len(TEST_METHOD.findall(text))
+        count = declared_case_count(text)
         require(count > 0 and name not in selected, "duplicate or empty opt-in PostgreSQL test")
         selected[name] = count
         if class_labels is not None:
