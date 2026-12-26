@@ -256,6 +256,7 @@
     }
   },
   "composerPublishUnconfirmed": "Couldn’t confirm that your post was created. Review your posts before trying again.",
+  "outboxPostReviewRequired": "Some posts need review. They won’t be sent again automatically.",
   "composerReviewPosts": "Review your posts",
   "composerPosted": "Posted.",
   "composerAttachmentsNotConfirmed": "Posted. Not all attachments were confirmed.",

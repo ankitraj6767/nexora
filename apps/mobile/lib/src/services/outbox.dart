@@ -57,6 +57,8 @@ class OutboxEntry {
     this.mediaAssetId,
     this.messageReviewVersion = 0,
     this.messageReplayEligible = false,
+    this.postOwner,
+    this.postNeverAttempted = false,
   });
 
   /// The idempotency key. Generated once, when the entry is queued, and **never regenerated** — that is
@@ -104,6 +106,11 @@ class OutboxEntry {
   final int messageReviewVersion;
   final bool messageReplayEligible;
 
+  /// Only a queue entry with explicit own identity and a durable never-attempted
+  /// marker may perform its first dispatch. Legacy or attempted posts never replay.
+  final String? postOwner;
+  final bool postNeverAttempted;
+
   OutboxEntry withAttempt({String? error, bool? replayEligible, bool increment = true}) => OutboxEntry(
         key: key,
         kind: kind,
@@ -126,6 +133,7 @@ class OutboxEntry {
         mediaAssetId: mediaAssetId,
         messageReviewVersion: messageReviewVersion,
         messageReplayEligible: replayEligible ?? messageReplayEligible,
+        postOwner: postOwner,
       );
 
   Map<String, Object?> toJson() => {
@@ -151,6 +159,8 @@ class OutboxEntry {
         if (mediaAssetId != null) 'mediaAssetId': mediaAssetId,
         if (kind == OutboxKind.message) 'messageReviewVersion': messageReviewVersion,
         if (kind == OutboxKind.message) 'messageReplayEligible': messageReplayEligible,
+        if (kind == OutboxKind.post) 'postOwner': postOwner,
+        if (kind == OutboxKind.post) 'postNeverAttempted': postNeverAttempted,
       };
 
   static OutboxEntry? tryFromJson(Map<String, dynamic> json) {
@@ -185,6 +195,8 @@ class OutboxEntry {
       mediaAssetId: json['mediaAssetId'] as String?,
       messageReviewVersion: json['messageReviewVersion'] is int && json['messageReviewVersion'] == 1 ? 1 : 0,
       messageReplayEligible: json['messageReplayEligible'] == true,
+      postOwner: json['postOwner'] is String ? json['postOwner'] as String : null,
+      postNeverAttempted: json['postNeverAttempted'] == true && json['postOwner'] is String && json['attempts'] == 0,
     );
   }
 }
@@ -198,11 +210,10 @@ class OutboxEntry {
 /// Brief §45: *nothing a user typed is lost.* A composer that shows "couldn't post" and keeps the text on
 /// screen loses it the moment the app is killed, which on a phone is whenever the OS decides.
 ///
-/// **Posts and comments retry safely because the server deduplicates them.** Each entry carries an
-/// `Idempotency-Key` generated once at enqueue time; the server scopes it to `{actor, route, key}`,
-/// fingerprints the body, and replays the original response rather than executing again. The interceptor
-/// that does this has no route allow-list — any authenticated POST/PUT/PATCH/DELETE carrying a key gets the
-/// guarantee — so a comment gets the same protection as a post.
+/// Posts retain their original queue key, but the generic response cache does
+/// not provide an atomic durable create-once guarantee. A never-attempted
+/// post drains once; an attempted ambiguous post remains review-only.
+/// Comments still use the existing generic keyed interceptor.
 ///
 /// **Reactions need no key, because they are a state rather than an event.** `PUT /reactions/…` sets the
 /// viewer's reaction and `DELETE` clears it; sending either twice converges. So a newer reaction on the same
@@ -254,8 +265,13 @@ class Outbox extends ChangeNotifier {
 
   bool _ownedMessage(OutboxEntry e) => e.kind == OutboxKind.message &&
       e.messageOwner != null && e.messageOwner == _messageOwner?.call();
-  bool _dispatchable(OutboxEntry e) => e.kind != OutboxKind.message ||
-      (_ownedMessage(e) && e.messageNeverAttempted);
+  bool _ownedPost(OutboxEntry e) => e.kind == OutboxKind.post &&
+      e.postOwner != null && e.postOwner!.isNotEmpty && e.postOwner == _messageOwner?.call();
+  bool _dispatchable(OutboxEntry e) => switch (e.kind) {
+    OutboxKind.message => _ownedMessage(e) && e.messageNeverAttempted,
+    OutboxKind.post => _ownedPost(e) && e.postNeverAttempted,
+    _ => true,
+  };
   final _random = Random();
 
   /// Each queued message as the server stored it, the moment it drains — so an open conversation can swap
@@ -269,14 +285,27 @@ class Outbox extends ChangeNotifier {
   int _generation = 0;
   Future<void> _queueWrites = Future.value();
   final _manualReplays = <String, Object>{};
+  final _postInFlight = <String>{};
 
   /// Everything waiting to be sent, oldest first.
   List<OutboxEntry> get entries => List.unmodifiable(_entries.where(_dispatchable));
 
-  int get pendingCount => _entries.where(_dispatchable).length;
+  int get pendingCount => _entries.where((entry) => _dispatchable(entry) || (_ownedPost(entry) && _postInFlight.contains(entry.key))).length;
 
   /// Queued posts only — what the feed's "waiting to send" notice counts.
-  int get pendingPostCount => _entries.where((entry) => entry.kind == OutboxKind.post).length;
+  int get pendingPostCount => _entries.where((entry) => _ownedPost(entry) && (entry.postNeverAttempted || _postInFlight.contains(entry.key))).length;
+
+  List<OutboxEntry> get reviewedPosts => List.unmodifiable(
+    _entries.where((entry) => _ownedPost(entry) && !entry.postNeverAttempted && !_postInFlight.contains(entry.key)),
+  );
+
+  Future<void> discardReviewedPost(OutboxEntry entry) async {
+    if (!_ownedPost(entry) || entry.postNeverAttempted || _postInFlight.contains(entry.key) ||
+        !_entries.any((e) => identical(e, entry))) {
+      return;
+    }
+    await remove(entry.key);
+  }
 
   /// Comments queued against one post, so the thread can show them as pending rather than missing.
   List<OutboxEntry> pendingCommentsFor(String postId) => _entries
@@ -334,9 +363,14 @@ class Outbox extends ChangeNotifier {
     String? communityName,
     String? feeling,
     String? locationName,
-  }) =>
-      _add(OutboxEntry(
+  }) async {
+    final owner = _messageOwner?.call();
+    if (owner == null || owner.isEmpty || _messageCanDispatch?.call() == false) {
+      throw StateError('Post queue owner unavailable');
+    }
+    return _add(OutboxEntry(
         key: _newKey('post'),
+        postOwner: owner, postNeverAttempted: true,
         body: body,
         audience: audience,
         createdAt: DateTime.now().toUtc(),
@@ -346,6 +380,7 @@ class Outbox extends ChangeNotifier {
         feeling: feeling,
         locationName: locationName,
       ));
+  }
 
   /// Queues a comment on [postId].
   Future<OutboxEntry> enqueueComment({
@@ -532,7 +567,7 @@ class Outbox extends ChangeNotifier {
   /// is unchanged, so this is still safe against a duplicate.
   Future<void> retryFailed(String key) async {
     final entry = failed.where((candidate) => candidate.key == key).firstOrNull;
-    if (entry == null || entry.kind == OutboxKind.message) return;
+    if (entry == null || entry.kind == OutboxKind.message || entry.kind == OutboxKind.post) return;
     failed.remove(entry);
     await _add(OutboxEntry(
       key: entry.key,
@@ -594,6 +629,32 @@ class Outbox extends ChangeNotifier {
         // The queue may have changed since the snapshot was taken, even when
         // the account did not. Never dispatch a removed or replaced entry.
         if (!_entries.any((candidate) => identical(candidate, entry)) || !_dispatchable(entry)) continue;
+        if (entry.kind == OutboxKind.post) {
+          if (_messageCanDispatch?.call() == false) continue;
+          final reviewed = entry.withAttempt();
+          _postInFlight.add(reviewed.key);
+          _entries = _entries.map((e) => identical(e, entry) ? reviewed : e).toList(growable: false);
+          try {
+            // Durable attempt marker precedes the first HTTP request.
+            await _persist();
+            if (retired() || !_ownedPost(reviewed) || _messageCanDispatch?.call() == false) return;
+            await _send(reviewed, retired);
+            if (retired() || !_ownedPost(reviewed)) return;
+            _entries = _entries.where((e) => !identical(e, reviewed)).toList(growable: false);
+            await _persist();
+          } catch (error) {
+            if (retired() || !_ownedPost(reviewed)) return;
+            final replacement = reviewed.withAttempt(
+              error: error is ApiException ? error.message : null, increment: false);
+            _entries = _entries.map((e) => identical(e, reviewed) ? replacement : e).toList(growable: false);
+            try { await _persist(); } catch (_) {}
+            // Similar to messages, no automatic replay and no new key.
+            break;
+          } finally {
+            if (generation == _generation) _postInFlight.remove(reviewed.key);
+          }
+          continue;
+        }
         if (entry.kind == OutboxKind.message) {
           if (_messages == null || _messageCanDispatch?.call() == false) continue;
           // Commit review-only before touching the network. Even a crash
@@ -676,6 +737,7 @@ class Outbox extends ChangeNotifier {
           feeling: entry.feeling,
           location: entry.locationName == null ? null : PostLocation(name: entry.locationName),
           idempotencyKey: entry.key,
+          exactOwner: entry.postOwner!,
         );
         return true;
       case OutboxKind.comment:
@@ -742,6 +804,7 @@ class Outbox extends ChangeNotifier {
     _draining = false;
     _entries = const [];
     _manualReplays.clear();
+    _postInFlight.clear();
     failed.clear();
     await _persist();
     notifyListeners();

@@ -168,6 +168,7 @@
   "composerDraftAttachmentUnconfirmed": "इस ड्राफ़्ट के अटैचमेंट की पुष्टि नहीं हो सकी। दोबारा जाँचें या इसे ड्राफ़्ट से हटाएँ।",
   "composerCharactersLeft": "{count} शेष",
   "composerPublishUnconfirmed": "यह पुष्टि नहीं हो सकी कि आपकी पोस्ट बनी है। फिर कोशिश करने से पहले अपनी पोस्ट देखें।",
+  "outboxPostReviewRequired": "कुछ पोस्ट की समीक्षा ज़रूरी है। उन्हें अपने आप फिर नहीं भेजा जाएगा।",
   "composerReviewPosts": "अपनी पोस्ट देखें",
   "composerPosted": "पोस्ट हो गया।",
   "composerAttachmentsNotConfirmed": "पोस्ट हो गई। सभी अटैचमेंट की पुष्टि नहीं हुई।",

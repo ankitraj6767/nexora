@@ -104,18 +104,27 @@ class OutboxBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final outbox = NexoraScope.of(context).outbox;
+    final services = NexoraScope.of(context);
+    final outbox = services.outbox;
     final l10n = L10n.of(context);
 
-    return ListenableBuilder(
-      listenable: outbox,
+    return StreamBuilder<void>(stream: services.api.credentialEpochChanges,
+      builder: (context, _) => ListenableBuilder(
+      listenable: Listenable.merge([outbox, services.session]),
       builder: (context, _) {
+        final review = outbox.reviewedPosts.isEmpty ? null : NoticeBanner(
+            message: l10n.outboxPostReviewRequired,
+            icon: Icons.info_outline, tone: NoticeTone.warning,
+            actionLabel: l10n.composerReviewPosts,
+            onAction: () => _review(context, services),
+          );
+        Widget withReview(Widget other) => review == null ? other : Column(children: [review, other]);
         if (outbox.pendingCount == 0 && outbox.failed.isEmpty) {
-          return const SizedBox.shrink();
+          return review ?? const SizedBox.shrink();
         }
 
         if (outbox.failed.isNotEmpty) {
-          return NoticeBanner(
+          return withReview(NoticeBanner(
             message: outbox.failed.length == 1
                 ? l10n.outboxFailedOne(outbox.failed.first.lastError ?? l10n.stateErrorGeneric)
                 : l10n.outboxFailedMany(outbox.failed.length),
@@ -123,16 +132,56 @@ class OutboxBanner extends StatelessWidget {
             tone: NoticeTone.danger,
             actionLabel: l10n.outboxDismiss,
             onAction: () => outbox.failed.clear(),
-          );
+          ));
         }
 
-        return NoticeBanner(
+        return withReview(NoticeBanner(
           message: outbox.isDraining ? l10n.outboxSending : l10n.outboxWaiting(outbox.pendingCount),
           icon: outbox.isDraining ? Icons.sync : Icons.schedule_send_outlined,
           actionLabel: outbox.isDraining ? null : l10n.outboxSendNow,
           onAction: outbox.isDraining ? null : outbox.drain,
-        );
+        ));
       },
+    ));
+  }
+
+  void _review(BuildContext context, Services services) {
+    final owner = services.session.profileCacheOwner;
+    final epoch = services.api.credentialEpoch;
+    bool current() => owner != null && owner == services.session.profileCacheOwner &&
+        epoch == services.api.credentialEpoch && services.session.isValidated && services.api.hasSession;
+    if (!current()) return;
+    showModalBottomSheet<void>(context: context, isScrollControlled: true,
+      builder: (context) => StreamBuilder<void>(stream: services.api.credentialEpochChanges,
+        builder: (context, _) => ListenableBuilder(listenable: Listenable.merge([services.session,services.outbox]),
+          builder: (context, _) {
+            final l10n = L10n.of(context);
+            if (!current()) {
+              return SafeArea(child: Padding(padding: const EdgeInsets.all(Space.x16),
+                child: Text(l10n.deleteAccountScreenSessionChanged)));
+            }
+            return SafeArea(child: ListView(shrinkWrap: true, padding: const EdgeInsets.all(Space.x16), children: [
+              Text(l10n.outboxPostReviewRequired),
+              for (final entry in services.outbox.reviewedPosts)
+                ListTile(title: Text(entry.body),
+                  subtitle: entry.lastError == null ? null : Text(entry.lastError!),
+                  trailing: Wrap(children: [TextButton(onPressed: () {
+                    if (!current()) return;
+                    final router = GoRouter.of(context);
+                    Navigator.of(context).pop();
+                    router.push(entry.communityId == null ? '/me' : '/c/${Uri.encodeComponent(entry.communityId!)}');
+                  }, child: Text(l10n.composerReviewPosts)),
+                  TextButton(onPressed: () async {
+                    if (!current()) return;
+                    final ok = await confirmDestructive(context, title: l10n.outboxDismiss,
+                        message: l10n.outboxPostReviewRequired, confirmLabel: l10n.outboxDismiss);
+                    if (!ok || !context.mounted || !current()) return;
+                    await services.outbox.discardReviewedPost(entry);
+                  }, child: Text(l10n.outboxDismiss))])),
+            ]));
+          },
+        ),
+      ),
     );
   }
 }

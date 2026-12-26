@@ -168,6 +168,7 @@
   "composerDraftAttachmentUnconfirmed": "تعذّر التحقّق من هذا المرفق المحفوظ. تحقّق منه مجددًا أو أزِله من المسوّدة.",
   "composerCharactersLeft": "متبقٍ {count}",
   "composerPublishUnconfirmed": "تعذّر تأكيد إنشاء منشورك. راجع منشوراتك قبل المحاولة مرة أخرى.",
+  "outboxPostReviewRequired": "تحتاج بعض المنشورات إلى المراجعة. لن تُرسل مرة أخرى تلقائيًا.",
   "composerReviewPosts": "راجع منشوراتك",
   "composerPosted": "تم النشر.",
   "composerAttachmentsNotConfirmed": "تم النشر. لم يتم تأكيد جميع المرفقات.",
