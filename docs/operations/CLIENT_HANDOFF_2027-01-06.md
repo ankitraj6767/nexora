@@ -289,6 +289,18 @@ The dated follow-ups below record V1085 and V1086 separately.
   DNS/TLS, monitoring and backups; configure and verify the appropriate environment explicitly.
 - SMTP/SES email; FCM/APNs push, Google/Apple OAuth, SMS/DLT and GIF provider only if those
   capabilities are included and configured. Real provider round-trips require staging credentials.
+- Staff WebAuthn: configure `NEXORA_WEBAUTHN_ORIGINS` with the **exact HTTPS origin**
+  of the deployed admin console as well as the account-security enrollment origin, and
+  `NEXORA_WEBAUTHN_RP_ID` with a valid RP ID shared by enrollment and sign-in (the
+  origin's registrable domain or an allowed domain suffix). Do not use wildcards or widen
+  default origins. The staff browser fixture may explicitly allow `http://localhost:3201`
+  alongside local web origins 3000/3100; this is isolated synthetic CI configuration, not
+  a production origin. Staff enroll a passkey in Nexora account security, then use their
+  registered credential with required user verification during the admin password/MFA
+  flow. A globally enabled WebAuthn capability does not authorize an unlisted origin;
+  TOTP and recovery codes do not satisfy hardware-required staff roles. Before manual
+  rollout, verify the exact origins, role policy, enrollment/sign-in and supported
+  authenticators in staging. Do not export credentials or log challenge responses.
 - Real malware scanner in staging/production; do not substitute the local noop provider.
 - Web export downloads: configure `NEXORA_EXPORT_DOWNLOAD_ORIGIN` on the web process as
   the exact trusted private storage **HTTPS origin** (no path, user information, or query)

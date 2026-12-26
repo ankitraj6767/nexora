@@ -190,6 +190,43 @@ This does not certify subsequent main or authorize a public release.
   and operator approval remain external. No production deployment or feature flag
   enablement is implied by CI 549.
 
+## Interim evidence checkpoint — 27 December 2026, 00:41 IST
+
+This dated observation is not a freeze, launch approval, or completeness percentage. CI 549
+remains an exact earlier aggregate-green reference, not a guarantee of subsequent changes.
+
+- Observed main: [0abd582](https://github.com/ankitraj6767/nexora/commit/0abd5829706948d98522e9bca921b4e9fee103bf).
+  [CI 583](https://github.com/ankitraj6767/nexora/actions/runs/51994951469) pending;
+  [direct API contract 329](https://github.com/ankitraj6767/nexora/actions/runs/51994951479)
+  succeeded; [Deploy 442](https://github.com/ankitraj6767/nexora/actions/runs/51994951463)
+  skipped. No staging or production deployment was performed. The separate
+  [CI 582 at bc19198](https://github.com/ankitraj6767/nexora/actions/runs/51994330841)
+  was still active; its direct contract check passed and Deploy skipped.
+- Completed [CI 570 at 4e83d8b](https://github.com/ankitraj6767/nexora/actions/runs/51990738727)
+  was aggregate red. Backend verification passed 29 suites / 2,555 assertions and the strict
+  PostgreSQL lane passed 73 classes / 172 tests. Static checks and all six container jobs
+  passed. Creator Studio passed 20/20; staff browser passed 61 with one known empty
+  dead-letter fixture skipped and no flaky results (finished 00:39:31 IST). Flutter passed
+  1,027 tests with one skip, six synthetic host checks and the Android APK build passed.
+  Mobile browser passed 210 with four optional video skips and no flaky results. The
+  new browser-runner wrapper qualified Creator Studio, staff and mobile browser, and
+  correctly rejected the Chromium failures.
+- Chromium at CI 570 passed 207 with four optional video skips and three hard failures:
+  onboarding Finish did not navigate to feed after a cookie-changing Flight response,
+  the stranger messaging witness, and report-history duplicate rendering. Newer source
+  revisions contain scoped corrections; they require hosted execution on their exact
+  integrated revision. The iOS `Runner.app` simulator artifact built, but the new isolated
+  XCTest host phase timed out (100 seconds). That is not an installed-native runtime pass;
+  a bounded sequential retry strategy is under review, and the actual installed-app gate
+  remains unqualified.
+- Source/synthetic verification since the green baseline includes additive V1087 text-post
+  receipt and V1088 owned-block pagination migrations (fresh 81 migrations in disposable
+  PostgreSQL), owner-bound settings and guide/recommendation actions, report-history read
+  handling, and staff passkey UI with exact synthetic origin configuration. Real provider
+  delivery, production flags, credential enrollment, signed store builds, device runtime,
+  staging/restore/capacity and legal/operator approval remain separate. No broader
+  production readiness or master-completion percentage is inferred.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |
