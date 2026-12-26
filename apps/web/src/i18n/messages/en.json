@@ -3751,6 +3751,8 @@
     "following": "Following",
     "joinError": "We could not join that community.",
     "followError": "We could not follow that account.",
-    "hideError": "We could not hide that suggestion."
+    "hideError": "We could not hide that suggestion.",
+    "suggestionUnconfirmed": "We couldn’t confirm this suggestion change. Review your suggestions before trying again.",
+    "reviewSuggestions": "Review suggestions"
   }
 }

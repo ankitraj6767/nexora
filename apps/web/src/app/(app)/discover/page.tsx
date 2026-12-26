@@ -7,6 +7,7 @@ import { hasConfirmedEmptyGraphSuggestions, worthShowing } from '@/lib/recommend
 import { compactCount } from '@/lib/format';
 import { getT } from '@/i18n/server';
 import { getViewer } from '@/lib/viewer';
+import { ownListScope } from '../settings/own-list-scope';
 import { PersonSuggestion } from './PersonSuggestion';
 import { CommunitySuggestion } from './CommunitySuggestion';
 import { RecommendedPost } from './RecommendedPost';
@@ -53,7 +54,7 @@ export async function generateMetadata(): Promise<Metadata> {
 const PER_SECTION = 6;
 
 export default async function DiscoverPage() {
-  const [t, viewer] = await Promise.all([getT(), getViewer()]);
+  const [t, viewer, owner] = await Promise.all([getT(), getViewer(), ownListScope()]);
   const viewerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
   const [trending, people, creators, communityPicks, recommended] = await Promise.all([
     api<Trending>('/api/v1/search/trending?limit=10').catch(() => null),
@@ -198,7 +199,17 @@ export default async function DiscoverPage() {
               }
               return (
                 <li key={pick.candidateId}>
-                  <PersonSuggestion recommendation={pick} person={person} domain="PEOPLE" />
+                  <PersonSuggestion
+                    key={
+                      (owner ? owner.userId + ':' + owner.binding : 'unavailable') +
+                      ':' +
+                      person.userId
+                    }
+                    owner={owner}
+                    recommendation={pick}
+                    person={person}
+                    domain="PEOPLE"
+                  />
                 </li>
               );
             })}
@@ -221,7 +232,17 @@ export default async function DiscoverPage() {
               }
               return (
                 <li key={pick.candidateId}>
-                  <PersonSuggestion recommendation={pick} person={person} domain="CREATORS" />
+                  <PersonSuggestion
+                    key={
+                      (owner ? owner.userId + ':' + owner.binding : 'unavailable') +
+                      ':' +
+                      person.userId
+                    }
+                    owner={owner}
+                    recommendation={pick}
+                    person={person}
+                    domain="CREATORS"
+                  />
                 </li>
               );
             })}

@@ -1,10 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { ProfileSummary, RecommendationDomain, RecommendationView } from '@/lib/types';
 import { reasonSentence } from '@/lib/recommendations';
-import { acceptSuggestion, dismissSuggestion, followFromSuggestion } from './discover-actions';
+import { dismissPerson, followFromSuggestion } from './discover-actions';
+import type { OwnListScope } from '../settings/own-list-scope';
+import { verifyCurrentStepUpScope } from '../settings/security/step-up-actions';
 import { Avatar } from '../Avatar';
 import { useT } from '@/i18n/client';
 import { useAnalytics } from '../../_analytics/AnalyticsProvider';
@@ -12,14 +14,10 @@ import { useAnalytics } from '../../_analytics/AnalyticsProvider';
 /**
  * One suggested account, with its reason and its two controls.
  *
- * <h2>Following and reporting the acceptance are two calls, and the second is allowed to fail</h2>
- * The server deliberately does not infer an acceptance from the follow itself: a follow has many origins, and
- * attributing every one to the recommender would make the accept rate meaningless. So the client reports it.
- *
- * That means the follow is the outcome the user cares about and the acceptance is bookkeeping. If the follow
- * succeeds and the acceptance call fails, the user has followed somebody and the metric is one short — so the
- * error is swallowed rather than surfaced. Telling somebody "we could not record that" about a follow that plainly
- * worked would be reporting our own accounting problem as their failure.
+ * <h2>Current owner, exact relationship and optional bookkeeping</h2>
+ * Follow is an explicit durable result, including a pending request. A stale owner,
+ * mismatched or lost receipt retires the card. Optional recommendation acceptance is
+ * recorded only for an acknowledged transition, never instead of the relationship.
  *
  * <h2>Dismissal is not optimistic</h2>
  * It removes something from view, and showing it as gone before the server agrees would leave the user believing
@@ -30,10 +28,14 @@ export function PersonSuggestion({
   recommendation,
   person,
   domain,
+  owner,
+  reviewHref = '/discover',
 }: {
   recommendation: RecommendationView;
   person: ProfileSummary;
   domain: RecommendationDomain;
+  owner: OwnListScope | null;
+  reviewHref?: string;
 }) {
   const t = useT();
   const [isPending, startTransition] = useTransition();
@@ -41,6 +43,101 @@ export function PersonSuggestion({
   const [error, setError] = useState<string | null>(null);
   const [followed, setFollowed] = useState<'no' | 'yes' | 'requested'>('no');
   const [dismissed, setDismissed] = useState(false);
+  const [retired, setRetired] = useState(false);
+  const lock = useRef(false),
+    retiredRef = useRef(false),
+    mounted = useRef(true),
+    followComplete = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [owner?.userId, owner?.binding, person.userId, domain]);
+  function retire() {
+    retiredRef.current = true;
+    if (mounted.current) {
+      setRetired(true);
+      setError(t('discover.suggestionUnconfirmed'));
+    }
+  }
+  function act(kind: 'follow' | 'dismiss') {
+    if (
+      lock.current ||
+      retiredRef.current ||
+      dismissed ||
+      !owner ||
+      recommendation.candidateId !== person.userId ||
+      recommendation.domain !== domain
+    )
+      return;
+    if (kind === 'follow' && (followed !== 'no' || followComplete.current)) return;
+    lock.current = true;
+    const path = window.location.pathname;
+    const current = () => mounted.current && window.location.pathname === path;
+    setError(null);
+    startTransition(async () => {
+      try {
+        if (kind === 'follow') {
+          const result = await followFromSuggestion(owner, domain, person.userId);
+          if (!current()) return;
+          if (
+            !result.ok ||
+            typeof result.pending !== 'boolean' ||
+            typeof result.changed !== 'boolean'
+          ) {
+            retire();
+            return;
+          }
+          if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) {
+            retire();
+            return;
+          }
+          if (!current()) return;
+          followComplete.current = true;
+          setFollowed(result.pending ? 'requested' : 'yes');
+          if (result.changed)
+            try {
+              track('follow_created', {
+                targetUserId: person.userId,
+                source: 'suggestion',
+                requiredApproval: result.pending,
+              });
+            } catch {
+              /* Analytics is not relationship confirmation. */
+            }
+        } else {
+          const result = await dismissPerson(owner, domain, person.userId);
+          if (!current()) return;
+          if (!result.ok || !(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) {
+            retire();
+            return;
+          }
+          if (!current()) return;
+          retiredRef.current = true;
+          setDismissed(true);
+        }
+      } catch {
+        if (current()) retire();
+      } finally {
+        lock.current = false;
+      }
+    });
+  }
+  if (
+    retired ||
+    !owner ||
+    recommendation.candidateId !== person.userId ||
+    recommendation.domain !== domain
+  )
+    return (
+      <div role="alert" className="p-12 text-sm">
+        <p>{error ?? t('discover.suggestionUnconfirmed')}</p>
+        <a href={reviewHref} className="nx-btn-secondary mt-8">
+          {t('discover.reviewSuggestions')}
+        </a>
+      </div>
+    );
 
   const reason = reasonSentence(recommendation);
 
@@ -96,27 +193,7 @@ export function PersonSuggestion({
           <button
             type="button"
             disabled={isPending}
-            onClick={() => {
-              setError(null);
-              startTransition(async () => {
-                const result = await followFromSuggestion(person.userId);
-                if (!result.ok) {
-                  setError(result.error ?? t('discover.followError'));
-                  return;
-                }
-                // `pending` is a success, not a failure: the target has follow approval on, so the edge exists
-                // in PENDING and grants no visibility yet. The button has to say "Requested" rather than
-                // claiming a follow that has not happened.
-                setFollowed(result.pending ? 'requested' : 'yes');
-                track('follow_created', {
-                  targetUserId: person.userId,
-                  source: 'suggestion',
-                  requiredApproval: result.pending === true,
-                });
-                // Bookkeeping. Deliberately unchecked — see the note at the top of this file.
-                void acceptSuggestion(domain, recommendation.candidateId);
-              });
-            }}
+            onClick={() => act('follow')}
             className="nx-btn-primary px-12 text-xs"
           >
             {t('tags.follow')}
@@ -134,17 +211,7 @@ export function PersonSuggestion({
             name: person.displayName ?? person.handle ?? '',
           })}
           title={t('discover.notInterested')}
-          onClick={() => {
-            setError(null);
-            startTransition(async () => {
-              const result = await dismissSuggestion(domain, recommendation.candidateId);
-              if (result.ok) {
-                setDismissed(true);
-              } else {
-                setError(result.error ?? t('discover.hideError'));
-              }
-            });
-          }}
+          onClick={() => act('dismiss')}
           className="nx-btn-ghost px-8 text-xs"
         >
           <span aria-hidden="true">×</span>

@@ -45,6 +45,8 @@ export default async function OnboardingPeople() {
             <li key={pick.candidateId}>
               <PersonSuggestion
                 key={owner.userId + ':' + owner.binding + ':' + pick.candidateId}
+                owner={owner}
+                reviewHref="/onboarding/people"
                 recommendation={pick}
                 person={person}
                 domain="PEOPLE"

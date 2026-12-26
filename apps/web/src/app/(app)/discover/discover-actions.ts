@@ -3,6 +3,8 @@
 import { api, ApiError } from '@/lib/api';
 import type { RecommendationDomain } from '@/lib/types';
 import type { ActionResult } from '../actions';
+import type { OwnListScope } from '../settings/own-list-scope';
+import { verifyCurrentStepUpScope } from '../settings/security/step-up-actions';
 
 /**
  * Recommendation feedback.
@@ -53,6 +55,7 @@ export async function acceptSuggestion(
   domain: RecommendationDomain,
   candidateId: string,
 ): Promise<ActionResult> {
+  if (domain === 'PEOPLE' || domain === 'CREATORS') return personReview;
   try {
     await api<void>(`/api/v1/recommendations/${domain}/${candidateId}/accept`, { method: 'POST' });
     return { ok: true };
@@ -73,6 +76,7 @@ export async function dismissSuggestion(
   domain: RecommendationDomain,
   candidateId: string,
 ): Promise<ActionResult> {
+  if (domain === 'PEOPLE' || domain === 'CREATORS') return personReview;
   try {
     await api<void>(`/api/v1/recommendations/${domain}/${candidateId}/dismiss`, { method: 'POST' });
     return { ok: true };
@@ -81,40 +85,84 @@ export async function dismissSuggestion(
   }
 }
 
-/**
- * Dismisses an account, in every domain that can suggest an account.
- *
- * <h2>Why one click has to be two calls</h2>
- * Suppression is scoped per domain server-side — `findDismissed(viewerId, domain, …)` — which is right when the
- * domains are genuinely different questions. But `PEOPLE` and `CREATORS` **share one generator today**, so the
- * same account appears in both lists, and this screen puts both lists on one page. Dismissing under `PEOPLE`
- * alone therefore suppressed the row in one section and left it in the other, one heading further down.
- *
- * That is not a subtle inconsistency, it is the exact complaint the suppression exists to prevent: a "not
- * interested" that brings the same suggestion straight back. A browser test caught it — the row was gone from
- * People and present under Creators after a reload — which no API assertion could have, because the server did
- * precisely what it promises for each call it received.
- *
- * The fix belongs here rather than on the server. The server is right to keep the domains separate; the client is
- * the only thing that knows both are on one screen, and "not interested in this person" is plainly
- * domain-independent from the person clicking it.
- *
- * <h2>A partial failure still counts as a dismissal</h2>
- * The two calls are independent, and the user's intent is served as long as one lands. Reporting failure because
- * the second of two suppressions did not stick would put the row back on screen for something they successfully
- * asked for — so this fails only when both fail, and says so.
- */
-export async function dismissPerson(candidateId: string): Promise<ActionResult> {
-  const outcomes = await Promise.all([
-    dismissSuggestion('PEOPLE', candidateId),
-    dismissSuggestion('CREATORS', candidateId),
-  ]);
-
-  const succeeded = outcomes.filter((outcome) => outcome.ok);
-  if (succeeded.length > 0) {
-    return { ok: true };
+const personReview = { ok: false, code: 'SUGGESTION_REVIEW' } as const;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type PersonDomain = 'PEOPLE' | 'CREATORS';
+function personDomain(value: unknown): value is PersonDomain {
+  return value === 'PEOPLE' || value === 'CREATORS';
+}
+function targetValid(value: unknown): value is string {
+  return typeof value === 'string' && UUID.test(value);
+}
+async function own(owner: OwnListScope): Promise<boolean> {
+  try {
+    return (await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok;
+  } catch {
+    return false;
   }
-  return outcomes[0];
+}
+async function exactJson(path: string, method: 'GET' | 'POST' = 'GET'): Promise<unknown> {
+  let whole = false;
+  const result = await api<unknown>(path, {
+    method,
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    boundedJsonBytes: 65536,
+    onHeaders(headers) {
+      const media = headers.get('content-type');
+      whole =
+        !headers.has('content-range') &&
+        media !== null &&
+        !media.includes(',') &&
+        media.split(';')[0]?.trim().toLowerCase() === 'application/json';
+    },
+  });
+  if (!whole) throw new Error('Suggestion receipt unavailable');
+  return result;
+}
+type OwnFollow = { following: boolean; pending: boolean };
+function relationship(value: unknown): OwnFollow | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  return typeof r.following === 'boolean' &&
+    typeof r.followPending === 'boolean' &&
+    !(r.following && r.followPending)
+    ? { following: r.following, pending: r.followPending }
+    : null;
+}
+function followReceipt(value: unknown): OwnFollow | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  return typeof r.following === 'boolean' &&
+    typeof r.pending === 'boolean' &&
+    r.following !== r.pending
+    ? { following: r.following, pending: r.pending }
+    : null;
+}
+async function readRelationship(targetId: string): Promise<OwnFollow | null> {
+  return relationship(await exactJson(`/api/v1/graph/relationship/${targetId}`));
+}
+/** One native domain dismissal is the authority. Backend owns sibling suppression;
+ * do not infer success from absence on a bounded recommendation list. */
+export async function dismissPerson(
+  owner: OwnListScope,
+  domain: RecommendationDomain,
+  candidateId: string,
+): Promise<ActionResult> {
+  if (!personDomain(domain) || !targetValid(candidateId) || !(await own(owner)))
+    return personReview;
+  try {
+    await api<void>(`/api/v1/recommendations/${domain}/${candidateId}/dismiss`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    return (await own(owner)) ? { ok: true } : personReview;
+  } catch {
+    return personReview;
+  }
 }
 
 /**
@@ -149,14 +197,38 @@ export async function notInterestedInPost(postId: string): Promise<ActionResult>
  * their next render, which in this app is every navigation (nothing personalised is cached).
  */
 export async function followFromSuggestion(
+  owner: OwnListScope,
+  domain: RecommendationDomain,
   targetId: string,
-): Promise<ActionResult & { pending?: boolean }> {
+): Promise<ActionResult & { pending?: boolean; changed?: boolean }> {
+  if (!personDomain(domain) || !targetValid(targetId) || !(await own(owner))) return personReview;
   try {
-    const response = await api<{ pending?: boolean }>(`/api/v1/graph/follows/${targetId}`, {
+    const before = await readRelationship(targetId);
+    if (!before || !(await own(owner))) return personReview;
+    // A refreshed recommendation may still describe a pending or existing edge.
+    // Return its exact current state without re-sending or inventing a new event.
+    if (before.following || before.pending)
+      return { ok: true, pending: before.pending, changed: false };
+    const receipt = followReceipt(await exactJson(`/api/v1/graph/follows/${targetId}`, 'POST'));
+    if (!receipt || !(await own(owner))) return personReview;
+    const saved = await readRelationship(targetId);
+    if (
+      saved?.following !== receipt.following ||
+      saved.pending !== receipt.pending ||
+      !(await own(owner))
+    )
+      return personReview;
+    // Optional acceptance bookkeeping is not the authority for the confirmed follow.
+    // A bookkeeping failure cannot make a real stored edge untrue.
+    await api<void>(`/api/v1/recommendations/${domain}/${targetId}/accept`, {
       method: 'POST',
-    });
-    return { ok: true, pending: response.pending };
-  } catch (error) {
-    return failure(error, 'We could not follow that account.');
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    }).catch(() => undefined);
+    if (!(await own(owner))) return personReview;
+    return { ok: true, pending: receipt.pending, changed: true };
+  } catch {
+    return personReview;
   }
 }
