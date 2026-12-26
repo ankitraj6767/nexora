@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { api, apiOrForbidden, ApiError } from '@/lib/api';
+import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { compactCount, exactCount, relativeTime, percent, shortDateTime } from '@/lib/format';
-import { AccessNotice, PageHeader, StatTile } from '@/components/ui';
-import type { PostInsights, PostView, ReactionState } from '@/lib/types';
+import { AccessNotice, ErrorNote, PageHeader, StatTile } from '@/components/ui';
+import { checkedPost, checkedInsights, checkedReactions, postIdentity } from './insights-receipt';
+import type { PostInsights, ReactionState } from '@/lib/types';
 import { PostComments } from './PostComments';
 
 export const metadata: Metadata = { title: 'Post insights' };
@@ -39,11 +40,13 @@ export default async function PostInsightsPage({
 }) {
   const { postId } = await params;
   const { comments: commentsCursor } = await searchParams;
+  if (!postIdentity(postId)) notFound();
   const encoded = encodeURIComponent(postId);
+  const read = { expectedStatus: 200, cache: 'no-store' as const };
 
-  let post: PostView;
+  let post: ReturnType<typeof checkedPost>;
   try {
-    post = await api<PostView>(`/api/v1/posts/${encoded}`);
+    post = checkedPost(await api<unknown>(`/api/v1/posts/${encoded}`, read), postId);
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
       notFound();
@@ -51,33 +54,46 @@ export default async function PostInsightsPage({
     throw error;
   }
 
+  if (!post)
+    return (
+      <>
+        <PageHeader title="Post insights" />
+        <ErrorNote message="The post could not be confirmed. No insights or comment controls are shown." />
+      </>
+    );
   /*
    * The author's figures. `404 POST_NOT_FOUND` is what a reader who is neither the author nor a role holder
    * on the publishing page gets — the post may be visible to them, its insights are not — so it is treated
    * exactly like the post read above. A `403` (the account lacks `posts:insights:read:own`) degrades to a
    * permission notice for this panel rather than failing the screen.
    */
-  let insights: PostInsights | null;
+  let insights: PostInsights | null = null;
+  let insightDenied = false;
   try {
-    insights = await apiOrForbidden<PostInsights>(`/api/v1/posts/${encoded}/insights`);
+    insights = checkedInsights(
+      await api<unknown>(`/api/v1/posts/${encoded}/insights`, read),
+      postId,
+    );
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
-      notFound();
-    }
-    throw error;
+    if (error instanceof ApiError) {
+      if (error.status === 404) notFound();
+      if (error.isUnauthenticated) await redirectUnauthenticated();
+      if (error.isForbidden) insightDenied = true;
+      else throw error;
+    } else throw error;
   }
 
   // Reaction breakdown. Not fatal if it fails — the totals still render.
   let reactions: ReactionState | null = null;
   try {
-    reactions = await api<ReactionState>(`/api/v1/reactions/POST/${encoded}`);
+    reactions = checkedReactions(await api<unknown>(`/api/v1/reactions/POST/${encoded}`, read));
   } catch {
     reactions = null;
   }
 
   const breakdown = reactions?.breakdown ?? {};
   const entries = Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
-  const reactionTotal = reactions?.total ?? insights?.reactions ?? post.reactionCount;
+  const reactionTotal = reactions?.total ?? 0;
   const audienceLabel = post.audience === 'PUBLIC' ? 'Public' : humanise(post.audience);
 
   return (
@@ -94,7 +110,7 @@ export default async function PostInsightsPage({
 
       <article className="nx-card mb-24 p-16">
         <p className="whitespace-pre-wrap break-words text-base text-text">
-          {post.body || <span className="text-text-subtle">(media post, no caption)</span>}
+          {post.body ?? <span className="text-text-subtle">(media post, no caption)</span>}
         </p>
       </article>
 
@@ -132,14 +148,20 @@ export default async function PostInsightsPage({
         </section>
       ) : (
         <div className="mb-24">
-          <AccessNotice what="this post's insights" />
+          {insightDenied ? (
+            <AccessNotice what="this post's insights" />
+          ) : (
+            <ErrorNote message="The post analytics could not be confirmed." />
+          )}
         </div>
       )}
 
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Reaction mix
       </h2>
-      {entries.length === 0 ? (
+      {reactions === null ? (
+        <ErrorNote message="The reaction breakdown could not be confirmed." />
+      ) : entries.length === 0 ? (
         <p className="text-sm text-text-muted">No reactions on this post yet.</p>
       ) : (
         <ul className="space-y-8">

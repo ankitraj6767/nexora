@@ -1,5 +1,7 @@
 import Link from 'next/link';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
+import { ErrorNote } from '@/components/ui';
+import { checkedComments, validCommentCursor, postIdentity } from './insights-receipt';
 import { relativeTime } from '@/lib/format';
 import type { CommentView } from '@/lib/types';
 import { HeldCommentCard } from '../../comments/HeldCommentCard';
@@ -26,33 +28,48 @@ const PAGE_SIZE = 20;
  * `?comments=` so the post's other panels are untouched by paging.
  */
 export async function PostComments({ postId, cursor }: { postId: string; cursor?: string }) {
+  if (!postIdentity(postId)) return <ErrorNote message="The post could not be confirmed." />;
   const encoded = encodeURIComponent(postId);
-
-  let held: CommentView[] | null;
+  const read = { expectedStatus: 200, cache: 'no-store' as const };
+  let held: CommentView[] | null = null;
+  let heldDenied = false;
   try {
-    held = await api<CommentView[]>(`/api/v1/posts/${encoded}/comments/held`);
+    held = checkedComments(
+      await api<unknown>(`/api/v1/posts/${encoded}/comments/held`, read),
+      postId,
+      true,
+    );
   } catch (error) {
-    if (error instanceof ApiError && (error.status === 404 || error.isForbidden)) {
-      held = null;
-    } else {
-      throw error;
+    if (error instanceof ApiError && (error.status === 404 || error.isForbidden)) heldDenied = true;
+    else if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
+  }
+  const query = new URLSearchParams({ sort: 'NEWEST', limit: String(PAGE_SIZE) });
+  if (cursor && validCommentCursor(cursor)) query.set('cursor', cursor);
+  let thread: CommentView[] | null = null;
+  let cursorInvalid = Boolean(cursor && !validCommentCursor(cursor));
+  const paging: { next: string | null } = { next: null };
+  if (!cursorInvalid) {
+    try {
+      thread = checkedComments(
+        await api<unknown>(`/api/v1/posts/${encoded}/comments?${query.toString()}`, {
+          ...read,
+          onHeaders: (headers) => {
+            paging.next = headers.get('X-Next-Cursor');
+          },
+        }),
+        postId,
+        false,
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
+      if (error instanceof ApiError && error.code === 'INVALID_CURSOR') cursorInvalid = true;
     }
   }
-
-  const query = new URLSearchParams({ sort: 'NEWEST', limit: String(PAGE_SIZE) });
-  if (cursor) {
-    query.set('cursor', cursor);
-  }
-  // A holder rather than a `let`: the header arrives in a callback, which control-flow narrowing cannot see.
-  const paging: { next: string | null } = { next: null };
-  const thread = await api<CommentView[]>(`/api/v1/posts/${encoded}/comments?${query.toString()}`, {
-    onHeaders: (headers) => {
-      paging.next = headers.get('X-Next-Cursor');
-    },
-  });
-  const nextCursor = paging.next;
-  // Roots with their replies, flattened one level for a moderation list.
-  const rows = thread.flatMap((root) => [root, ...(root.replies ?? [])]);
+  const nextCursor = validCommentCursor(paging.next) ? paging.next : null;
+  const invalidNext = paging.next !== null && nextCursor === null;
+  if (invalidNext) thread = null;
+  const rows = thread?.flatMap((root) => [root, ...root.replies]) ?? null;
+  // A true comment flag is not enough when the independent scoped author queue is unconfirmed.
   const canModerate = held !== null;
 
   return (
@@ -64,11 +81,13 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
         Comments
       </h2>
 
-      {!canModerate ? (
+      {heldDenied ? (
         <p className="mb-16 text-sm text-text-muted">
           Only the person who published this post can moderate its comments.
         </p>
-      ) : held && held.length > 0 ? (
+      ) : held === null ? (
+        <ErrorNote message="The held comment queue could not be confirmed. Moderation controls are withheld." />
+      ) : held.length > 0 ? (
         <div className="mb-24">
           <h3 className="mb-8 text-sm font-medium text-text">Waiting for review ({held.length})</h3>
           <div className="space-y-12">
@@ -92,7 +111,15 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
         </div>
       ) : null}
 
-      {rows.length === 0 ? (
+      {rows === null ? (
+        <ErrorNote
+          message={
+            cursorInvalid
+              ? 'This comment page is no longer available. Return to the newest comments.'
+              : 'The current comment list could not be confirmed.'
+          }
+        />
+      ) : rows.length === 0 ? (
         <p className="text-sm text-text-muted">
           {cursor ? 'No more comments.' : 'No published comments on this post yet.'}
         </p>
@@ -116,7 +143,7 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
                   <span className="text-text-subtle">Collapsed by your muted words.</span>
                 )}
               </p>
-              {comment.canModerate ? (
+              {canModerate && comment.canModerate ? (
                 <ModerationGroup className="mt-8 flex flex-wrap items-center gap-12">
                   {comment.depth === 0 ? (
                     <ModerationButton
@@ -168,7 +195,7 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
             Newest comments
           </Link>
         ) : null}
-        {nextCursor ? (
+        {rows !== null && nextCursor ? (
           <Link
             href={`/content/${encoded}?comments=${encodeURIComponent(nextCursor)}`}
             className="nx-btn-secondary"

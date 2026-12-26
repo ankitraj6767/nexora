@@ -1,0 +1,235 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { expect, it, vi } from 'vitest';
+import { ApiError } from '@/lib/api';
+import * as receipts from './insights-receipt';
+import * as formats from '@/lib/format';
+type Page = typeof import('./page').default;
+type Comments = typeof import('./PostComments').PostComments;
+const postId = '00000000-0000-4000-8000-000000000001';
+const other = '00000000-0000-4000-8000-000000000002';
+const commentId = '00000000-0000-4000-8000-000000000003';
+const date = '2026-12-25T00:00:00Z';
+const post = {
+  id: postId,
+  body: 'Synthetic caption',
+  audience: 'PRIVATE',
+  createdAt: date,
+  reactionCount: 3,
+};
+const insights = {
+  postId,
+  reactions: 3,
+  comments: 1,
+  shares: 0,
+  reposts: 0,
+  quotes: 0,
+  impressions: 5,
+  uniqueViewers: 4,
+  asOf: date,
+};
+const comment = {
+  id: commentId,
+  postId,
+  authorId: other,
+  depth: 0,
+  state: 'PUBLISHED',
+  pinned: false,
+  isOwn: false,
+  canModerate: true,
+  body: 'Synthetic comment',
+  reactionCount: 0,
+  replyCount: 0,
+  createdAt: date,
+  replies: [],
+};
+function load<T>(file: string, name: string, deps: Record<string, unknown>): T {
+  const source = ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), {
+    fileName: file,
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  }).outputText;
+  const run = compileFunction(source, ['exports', 'require']) as (
+    out: Record<string, unknown>,
+    dep: (n: string) => unknown,
+  ) => void;
+  const out: Record<string, unknown> = {};
+  run(out, (n) => {
+    if (!(n in deps)) throw Error(n);
+    return deps[n];
+  });
+  return out[name] as T;
+}
+const ui = {
+  PageHeader: ({ title }: { title: string }) => createElement('h1', null, title),
+  ErrorNote: ({ message }: { message: string }) => createElement('p', { role: 'alert' }, message),
+  AccessNotice: ({ what }: { what: string }) => createElement('p', null, `Access denied: ${what}`),
+  StatTile: ({ label, value }: { label: string; value: unknown }) =>
+    createElement('p', null, `${label}: ${String(value)}`),
+};
+function base(api: unknown) {
+  return {
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
+    'next/link': {
+      default: ({ href, children }: { href: string; children: ReactNode }) =>
+        createElement('a', { href }, children),
+    },
+    'next/navigation': {
+      notFound: () => {
+        throw Error('NOT_FOUND');
+      },
+    },
+    '@/lib/api': {
+      api,
+      ApiError,
+      redirectUnauthenticated: () => {
+        throw Error('AUTH');
+      },
+    },
+    '@/lib/format': formats,
+    '@/components/ui': ui,
+    './insights-receipt': receipts,
+  };
+}
+async function renderPost(values: unknown[]) {
+  const api = vi.fn<(path: string, options: unknown) => Promise<unknown>>();
+  for (const v of values) {
+    if (v instanceof Error) api.mockRejectedValueOnce(v);
+    else api.mockResolvedValueOnce(v);
+  }
+  const Page = load<Page>('./page.tsx', 'default', {
+    ...base(api),
+    './PostComments': { PostComments: () => createElement('p', null, 'Synthetic comments panel') },
+  });
+  const node = await Page({
+    params: Promise.resolve({ postId }),
+    searchParams: Promise.resolve({}),
+  });
+  return { api, html: renderToStaticMarkup(node) };
+}
+it('wrong post receipt never asks insights or comments and never renders foreign caption', async () => {
+  const { api, html } = await renderPost([{ ...post, id: other, body: 'Wrong target content' }]);
+  expect(html).toContain('The post could not be confirmed');
+  expect(html).not.toContain('Wrong target content');
+  expect(html).not.toContain('Synthetic comments panel');
+  expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/posts/${postId}`, {
+    expectedStatus: 200,
+    cache: 'no-store',
+  });
+});
+it('wrong post analytics and failed mix are unavailable, never positive zero reaction claim', async () => {
+  const { api, html } = await renderPost([
+    post,
+    { ...insights, postId: other },
+    new Error('transport'),
+  ]);
+  expect(html).toContain('The post analytics could not be confirmed.');
+  expect(html).toContain('The reaction breakdown could not be confirmed.');
+  expect(html).not.toContain('No reactions on this post yet.');
+  expect(html).not.toContain('Impressions:');
+  expect(api).toHaveBeenCalledTimes(3);
+});
+it('exact positive analytics and authoritative empty mix render truthfully', async () => {
+  const { html } = await renderPost([post, insights, { total: 0, breakdown: {} }]);
+  expect(html).toContain('Impressions: 5');
+  expect(html).toContain('No reactions on this post yet.');
+});
+it('native insights refusal remains distinct from malformed data and native404 not-found', async () => {
+  const { html } = await renderPost([
+    post,
+    new ApiError(403, { error: { code: 'FORBIDDEN', message: 'Denied' } }, ''),
+    { total: 0, breakdown: {} },
+  ]);
+  expect(html).toContain('Access denied: this post');
+  await expect(
+    renderPost([
+      post,
+      new ApiError(404, { error: { code: 'POST_NOT_FOUND', message: 'Missing' } }, ''),
+    ]),
+  ).rejects.toThrow('NOT_FOUND');
+});
+async function renderComments(
+  held: unknown,
+  thread: unknown,
+  next: string | null = null,
+  cursor?: string,
+) {
+  const api = vi.fn((path: string, opts: { onHeaders?: (headers: Headers) => void }) => {
+    if (path.endsWith('/held')) {
+      if (held instanceof Error) return Promise.reject(held);
+      return Promise.resolve(held);
+    }
+    if (thread instanceof Error) return Promise.reject(thread);
+    opts.onHeaders?.(new Headers(next === null ? {} : { 'X-Next-Cursor': next }));
+    return Promise.resolve(thread);
+  });
+  const Comments = load<Comments>('./PostComments.tsx', 'PostComments', {
+    ...base(api),
+    '../../comments/HeldCommentCard': {
+      HeldCommentCard: () => createElement('p', null, 'Held control'),
+    },
+    '../../comments/ModerationButton': {
+      ModerationButton: ({ label, fields }: { label: string; fields: Record<string, string> }) =>
+        createElement(
+          'button',
+          { 'data-post': fields.postId, 'data-comment': fields.commentId },
+          label,
+        ),
+      ModerationGroup: ({ children }: { children: ReactNode }) =>
+        createElement(Fragment, null, children),
+    },
+    '../../comments/actions': {
+      deleteComment: vi.fn(),
+      hideComment: vi.fn(),
+      restrictAccount: vi.fn(),
+      setCommentPinned: vi.fn(),
+    },
+  });
+  return { api, html: renderToStaticMarkup(await Comments({ postId, cursor })) };
+}
+it('exact own thread shows correct target moderation and opaque cursor, malformed next header withholds list', async () => {
+  const valid = await renderComments([], [comment], 'abc_123-xyz');
+  expect(valid.html).toContain('Hide');
+  expect(valid.html).toContain(`data-post="${postId}"`);
+  expect(valid.html).toContain(`data-comment="${commentId}"`);
+  expect(valid.html).toContain('comments=abc_123-xyz');
+  const bad = await renderComments([], [comment], 'bad/value');
+  expect(bad.html).toContain('The current comment list could not be confirmed.');
+  expect(bad.html).not.toContain('Synthetic comment');
+  expect(bad.html).not.toContain('Older comments');
+});
+it('wrong post comment never renders unrelated content/actions or fake empty', async () => {
+  const result = await renderComments(
+    [],
+    [{ ...comment, postId: other, body: 'Other post comment' }],
+  );
+  expect(result.html).toContain('The current comment list could not be confirmed.');
+  expect(result.html).not.toContain('Other post comment');
+  expect(result.html).not.toContain('No published comments on this post yet.');
+  expect(result.html).not.toContain('Restrict commenter');
+});
+it('native non-author or malformed held queue prevents forged comment flag from offering moderation', async () => {
+  for (const held of [
+    new ApiError(404, { error: { code: 'POST_NOT_FOUND', message: 'Missing' } }, ''),
+    null,
+  ]) {
+    const result = await renderComments(held, [comment]);
+    expect(result.html).toContain('Synthetic comment');
+    expect(result.html).not.toContain('Restrict commenter');
+    expect(result.html).not.toContain('Held control');
+  }
+});
+it('expired or malformed cursor provides newest comments recovery, no fake empty and no read for malformed cursor', async () => {
+  const result = await renderComments([], [], null, 'bad/value');
+  expect(result.api).toHaveBeenCalledTimes(1);
+  expect(result.html).toContain('Return to the newest comments.');
+  expect(result.html).toContain('Newest comments');
+  expect(result.html).not.toContain('No more comments.');
+});
