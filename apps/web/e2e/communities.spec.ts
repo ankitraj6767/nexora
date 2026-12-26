@@ -34,6 +34,115 @@ test.describe('communities', () => {
     await expect(page).toHaveURL(/\/login/);
   });
 
+  test('a committed lost private community creation retains permanent address and exact privacy flags for own review', async ({
+    page,
+    context,
+    browser,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic community only',
+    );
+    const owner = await createVerifiedAccount('cmlostcreate');
+    const stranger = await createVerifiedAccount('cmloststranger');
+    const token = await tokenFor(owner),
+      strangerToken = await tokenFor(stranger);
+    const me = await apiAs<{ userId: string }>(token, 'GET', '/api/v1/users/me');
+    const slug = uniqueSlug('lost-private');
+    const title = `Synthetic private community ${Date.now()}`;
+    await signIn(page, owner);
+    await page.goto('/communities/new');
+    const main = page.locator('main#main');
+    await main.getByLabel('Name', { exact: true }).fill(title);
+    await main.getByLabel('Address', { exact: true }).fill(slug);
+    await main.getByLabel('Description (optional)').fill('Disposable private fixture');
+    await main.getByRole('radio', { name: /Private/ }).check();
+    const approval = main.getByRole('checkbox', { name: /Review join requests/i });
+    await expect(approval).toBeChecked();
+    await expect(approval).toBeDisabled();
+    const invites = main.getByRole('checkbox', { name: /members.*invite/i });
+    await invites.uncheck();
+    const submit = main.getByRole('button', { name: 'Create community', exact: true });
+    let writes = 0;
+    await page.route('**/communities/new', async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(slug)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await submit.click();
+    await expect(main.getByRole('alert')).toContainText(
+      'We couldn’t confirm whether your community was created.',
+    );
+    await expect(main.getByLabel('Name', { exact: true })).toHaveValue(title);
+    await expect(main.getByLabel('Address', { exact: true })).toHaveValue(slug);
+    await expect(main.getByRole('radio', { name: /Private/ })).toBeChecked();
+    await expect(approval).toBeChecked();
+    await expect(invites).not.toBeChecked();
+    await expect(submit).toBeDisabled();
+    expect(writes).toBe(1);
+    const mine = await apiAs<{
+      items: {
+        id: string;
+        slug: string;
+        name: string;
+        visibility: string;
+        ownerId: string;
+        viewerRole: string;
+        approvalRequired: boolean;
+        memberInviteEnabled: boolean;
+        memberCount: number;
+      }[];
+    }>(token, 'GET', '/api/v1/communities/mine?limit=20');
+    const actual = mine.items.filter((row) => row.slug === slug);
+    expect(actual).toHaveLength(1);
+    expect(actual[0]).toMatchObject({
+      slug,
+      name: title,
+      visibility: 'PRIVATE',
+      ownerId: me.userId,
+      viewerRole: 'OWNER',
+      approvalRequired: true,
+      memberInviteEnabled: false,
+      memberCount: 1,
+    });
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review your communities (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    await expect(
+      review
+        .locator('main#main section[aria-labelledby="mine-heading"]')
+        .getByRole('link', { name: title, exact: true }),
+    ).toBeVisible();
+    await review.close();
+    const strangerContext = await browser.newContext();
+    try {
+      const visitor = await strangerContext.newPage();
+      await signIn(visitor, stranger);
+      await visitor.goto(`/c/${slug}`);
+      await expect(visitor.locator('main#main').getByText(title, { exact: true })).toHaveCount(0);
+      const response = await fetch(`${API_URL}/api/v1/communities/by-slug/${slug}`, {
+        headers: {
+          Authorization: `Bearer ${strangerToken}`,
+          'X-Nexora-Platform': 'web',
+          'X-Nexora-App-Version': '0.1.0',
+        },
+      });
+      expect(response.status).toBe(404);
+    } finally {
+      await strangerContext.close();
+    }
+    expect(writes).toBe(1);
+  });
+
   test('creating a community makes you its owner', async ({ page }) => {
     test.slow();
 
@@ -48,13 +157,30 @@ test.describe('communities', () => {
     await page.getByLabel('Description (optional)').fill('A community for testing ownership.');
     await page.getByRole('button', { name: 'Create community' }).click();
 
-    // The action redirects to the new community on success.
+    // Exact creation receipt opens the permanent confirmed community address.
     await page.waitForURL(new RegExp(`/c/${slug}$`), { timeout: 30_000 });
-
+    const main = page.locator('main#main');
     await expect(
-      page.getByRole('heading', { name: 'Owner Test Community', level: 1 }),
+      main.getByRole('heading', { name: 'Owner Test Community', level: 1 }),
     ).toBeVisible();
-    await expect(page.getByRole('main').getByText('You are a owner')).toBeVisible();
+    await expect(main.getByText('You are a owner', { exact: true })).toBeVisible();
+    const token = await tokenFor(account);
+    const created = await apiAs<{
+      slug: string;
+      name: string;
+      viewerRole: string;
+      visibility: string;
+      approvalRequired: boolean;
+      memberInviteEnabled: boolean;
+    }>(token, 'GET', `/api/v1/communities/by-slug/${slug}`);
+    expect(created).toMatchObject({
+      slug,
+      name: 'Owner Test Community',
+      viewerRole: 'OWNER',
+      visibility: 'PUBLIC',
+      approvalRequired: false,
+      memberInviteEnabled: true,
+    });
 
     /*
      * Owner-only surfaces are linked, and the settings page renders rather than refusing.

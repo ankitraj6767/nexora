@@ -4,6 +4,11 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { communityPostReceipt } from '@/lib/community-post-receipt';
+import {
+  communityCreateBody,
+  exactCommunityCreateReceipt,
+  type CommunityCreateDraft,
+} from '@/lib/community-create-receipt';
 import type {
   CommunityAnnouncementView,
   CommunityRuleView,
@@ -158,37 +163,31 @@ export async function withdrawJoinRequest(
  * repaired** — a silently corrected address is one somebody has already shared. So the field error comes back
  * for the form to render, and this action does not try to normalise anything first.
  */
-export async function createCommunity(input: {
-  slug: string;
-  name: string;
-  description?: string;
-  visibility: CommunityVisibility;
-  category?: string;
-  approvalRequired: boolean;
-  memberInviteEnabled: boolean;
-}): Promise<ActionResult> {
-  let created: CommunityView;
+export async function createCommunity(
+  input: CommunityCreateDraft,
+): Promise<
+  | { ok: true; communityId: string; slug: string }
+  | { ok: false; error?: string; unconfirmed?: boolean }
+> {
+  const body = communityCreateBody(input);
+  if (!body) return { ok: false };
+  if (await communityViewer(input.expectedViewerId)) return { ok: false, unconfirmed: true };
   try {
-    created = await api<CommunityView>('/api/v1/communities', {
+    const created = await api<CommunityView>('/api/v1/communities', {
       method: 'POST',
-      body: {
-        slug: input.slug.trim(),
-        name: input.name.trim(),
-        ...(input.description?.trim() ? { description: input.description.trim() } : {}),
-        visibility: input.visibility,
-        ...(input.category?.trim() ? { category: input.category.trim() } : {}),
-        // Sent explicitly rather than omitted. The server coerces null to false for approvalRequired and to
-        // *true* for memberInviteEnabled, so omitting them would mean two different defaults from one form.
-        approvalRequired: input.approvalRequired,
-        memberInviteEnabled: input.memberInviteEnabled,
-      },
+      body,
+      expectedStatus: 201,
+      rejectRedirect: true,
+      noRetry: true,
     });
+    if (!exactCommunityCreateReceipt(created, input.expectedViewerId, body))
+      return { ok: false, unconfirmed: true };
+    return { ok: true, communityId: created.id, slug: created.slug };
   } catch (error) {
-    return failure(error, 'We could not create that community.');
+    if (error instanceof ApiError && [400, 409, 422, 429].includes(error.status))
+      return { ok: false, error: error.message };
+    return { ok: false, unconfirmed: true };
   }
-
-  revalidatePath('/communities');
-  redirect(`/c/${created.slug}`);
 }
 
 /**

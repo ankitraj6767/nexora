@@ -1,6 +1,8 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
+import { api } from '@/lib/api';
+import type { ProfileView } from '@/lib/types';
 import { CreateCommunityForm } from './CreateCommunityForm';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -9,7 +11,12 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function NewCommunityPage() {
-  const t = await getT();
+  const [t, viewer] = await Promise.all([
+    getT(),
+    api<ProfileView>('/api/v1/users/me', { expectedStatus: 200, rejectRedirect: true }).catch(
+      () => null,
+    ),
+  ]);
   return (
     <section aria-labelledby="new-community-heading" className="space-y-16">
       <div className="flex items-center gap-12">
@@ -25,7 +32,16 @@ export default async function NewCommunityPage() {
         </h1>
       </div>
 
-      <CreateCommunityForm />
+      {viewer?.userId ? (
+        <CreateCommunityForm key={viewer.userId} expectedViewerId={viewer.userId} />
+      ) : (
+        <div role="alert" className="nx-card p-16 space-y-8">
+          <p>{t('communities.new.error')}</p>
+          <a href="/communities" className="nx-btn-secondary">
+            {t('communities.new.back')}
+          </a>
+        </div>
+      )}
     </section>
   );
 }
