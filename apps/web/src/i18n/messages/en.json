@@ -3575,6 +3575,7 @@
     "commentTarget": "this comment",
     "messageTarget": "this message",
     "storyTarget": "this story",
+    "reelTarget": "this reel",
     "messageContext": "Reporting a message shares the relevant nearby conversation context with authorized reviewers so they can assess the report.",
     "sentPrivate": "A reviewer will look at this. The person being reported will not be told who reported them.",
     "title": "Your reports",

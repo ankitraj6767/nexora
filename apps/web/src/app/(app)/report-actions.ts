@@ -25,8 +25,15 @@ import type { ActionResult } from './actions';
  * So the acknowledgement is deliberately plain: we have it, a person will look at it.
  */
 
-export type ReportTarget = 'POST' | 'PROFILE' | 'COMMENT' | 'MESSAGE' | 'STORY';
-const SUPPORTED_TARGETS = new Set<ReportTarget>(['POST', 'PROFILE', 'COMMENT', 'MESSAGE', 'STORY']);
+export type ReportTarget = 'POST' | 'PROFILE' | 'COMMENT' | 'MESSAGE' | 'STORY' | 'SHORT_VIDEO';
+const SUPPORTED_TARGETS = new Set<ReportTarget>([
+  'POST',
+  'PROFILE',
+  'COMMENT',
+  'MESSAGE',
+  'STORY',
+  'SHORT_VIDEO',
+]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UNCONFIRMED = {
   ok: false,
@@ -66,8 +73,9 @@ export async function reportReasons(): Promise<ReasonOption[]> {
 /**
  * Files a report.
  *
- * @param targetType One of the five current ReportableTargetResolver privacy-gated target types.
- *                   SHORT_VIDEO, COMMUNITY and PAGE are not supported by the resolver and are not offered.
+ * @param targetType One of the six current privacy-gated target types. SHORT_VIDEO resolves to the
+ *                   readable companion POST; own history therefore correctly shows Post.
+ *                   COMMUNITY and PAGE are not offered.
  * @param alsoBlock  report metadata only. Filing does not block the account, and the Web report
  *                   dialog does not claim a block.
  */

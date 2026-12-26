@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ReelComments } from './ReelComments';
-import type { ShortVideoView } from '@/lib/types';
+import type { ReasonOption, ShortVideoView } from '@/lib/types';
 import { compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '../Avatar';
+import { ReportDialog } from '../ReportDialog';
 import { recordWatch, type WatchEvent } from '../shortvideo-actions';
 import { VideoPlayer } from '../VideoPlayer';
 import { useT } from '@/i18n/client';
@@ -35,10 +36,12 @@ export function ReelCard({
   video,
   viewerId,
   editWindowSeconds,
+  reportOptions,
 }: {
   video: ShortVideoView;
   viewerId?: string;
   editWindowSeconds?: number;
+  reportOptions: ReasonOption[];
 }) {
   const t = useT();
   const ref = useRef<HTMLElement>(null);
@@ -123,7 +126,7 @@ export function ReelCard({
           </p>
         ) : null}
 
-        <div className="mt-12 flex items-center gap-16 border-t border-border pt-8 text-xs text-text-muted">
+        <div className="mt-12 flex flex-wrap items-center gap-12 border-t border-border pt-8 text-xs text-text-muted">
           <span>
             <span className="font-semibold text-text">{compactCount(video.viewCount)}</span>{' '}
             {t('reels.views')}
@@ -144,6 +147,18 @@ export function ReelCard({
             <Link href={`/reels/${video.id}/edit`} className="nx-btn-ghost ms-auto px-12">
               {t('reels.edit')}
             </Link>
+          ) : null}
+          {viewerId && video.authorId && viewerId !== video.authorId ? (
+            <ReportDialog
+              key={`${viewerId}:${video.id}`}
+              targetType="SHORT_VIDEO"
+              targetId={video.id}
+              expectedViewerId={viewerId}
+              targetLabel={t('reportHistory.reelTarget')}
+              sourceSurface="REELS"
+              reasons={reportOptions}
+              compact
+            />
           ) : null}
           <Link
             href={`/p/${video.postId}`}

@@ -156,6 +156,86 @@ test.describe('video', () => {
     });
   }
 
+  test('a visible non-own reel can be reported and own history truthfully shows its canonical post', async ({
+    page,
+    browser,
+  }) => {
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic report fixture only',
+    );
+    test.setTimeout(180_000);
+    const author = await createVerifiedAccount('e2ereelreportauthor');
+    const reporter = await createVerifiedAccount('e2ereelreportviewer');
+    const authorToken = await tokenFor(author);
+    const reporterToken = await tokenFor(reporter);
+    const own = await apiAs<{ userId: string }>(authorToken, 'GET', '/api/v1/users/me');
+    const caption = `Disposable synthetic reel report ${Date.now()}`;
+    await signIn(page, author);
+    await page.goto('/reels/new');
+    await page.getByLabel('Choose a video').setInputFiles(makeClip(4));
+    await page.getByLabel('Caption').fill(caption);
+    await page.getByLabel('Who can see it').selectOption('PUBLIC');
+    const publish = page.getByRole('button', { name: 'Publish reel', exact: true });
+    await expect(publish).toBeEnabled({ timeout: 60_000 });
+    await publish.click();
+    await page.waitForURL(/\/p\/[0-9a-f-]{36}$/);
+    const postId = new URL(page.url()).pathname.split('/').at(-1);
+    const ownReels = await apiAs<{ items: { id: string; postId: string; caption?: string }[] }>(
+      authorToken,
+      'GET',
+      `/api/v1/shortvideos/users/${own.userId}`,
+    );
+    const ownReel = ownReels.items.filter((row) => row.caption === caption);
+    expect(ownReel).toHaveLength(1);
+    expect(ownReel[0]?.postId).toBe(postId);
+    expect(ownReel[0]?.id).not.toBe(postId);
+    await page.goto('/reels');
+    const ownCard = page.locator('main#main article').filter({ hasText: caption });
+    await expect(ownCard).toHaveCount(1);
+    await expect(ownCard.getByRole('button', { name: 'Report', exact: true })).toHaveCount(0);
+    const reporterContext = await browser.newContext();
+    try {
+      const reporterPage = await reporterContext.newPage();
+      await signIn(reporterPage, reporter);
+      await reporterPage.goto('/reels');
+      const main = reporterPage.locator('main#main');
+      const card = main.getByRole('article').filter({ hasText: caption });
+      await expect(card).toHaveCount(1);
+      const report = card.getByRole('button', { name: 'Report', exact: true });
+      await expect(report).toHaveCount(1);
+      await report.click();
+      const dialog = card.getByRole('dialog');
+      await expect(
+        dialog.getByRole('heading', { name: 'Report this reel', exact: true }),
+      ).toBeVisible();
+      await dialog.getByLabel('Reason').selectOption('SPAM');
+      await dialog.getByRole('button', { name: 'Send report', exact: true }).click();
+      await expect(dialog.getByRole('heading', { name: 'Thanks — we have it' })).toBeVisible();
+      const reports = await apiAs<{ targetType: string; reason: string; status: string }[]>(
+        reporterToken,
+        'GET',
+        '/api/v1/reports?limit=50',
+      );
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ targetType: 'POST', reason: 'SPAM', status: 'RECEIVED' });
+      expect(reports[0]).not.toHaveProperty('targetId');
+      expect(reports[0]).not.toHaveProperty('caseId');
+      expect(reports[0]).not.toHaveProperty('contentLimited');
+      await reporterPage.goto('/settings/reports');
+      const row = main.getByRole('listitem');
+      await expect(row).toHaveCount(1);
+      await expect(row).toContainText('Post');
+      await expect(row).toContainText('Spam');
+      await expect(row).toContainText('Received');
+      await expect(main.getByText(caption, { exact: true })).toHaveCount(0);
+    } finally {
+      await reporterContext.close();
+    }
+    expect(await apiAs<unknown[]>(authorToken, 'GET', '/api/v1/reports?limit=50')).toEqual([]);
+  });
+
   test('a video story plays in the viewer', async ({ page }) => {
     test.setTimeout(150_000);
     const account = await createVerifiedAccount('e2evstory');

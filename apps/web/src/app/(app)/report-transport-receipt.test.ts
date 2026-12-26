@@ -143,7 +143,7 @@ it('a report draft from a different current viewer cannot file or expose a recei
   );
 });
 
-it.each(['COMMENT', 'MESSAGE', 'STORY'] as const)(
+it.each(['COMMENT', 'MESSAGE', 'STORY', 'SHORT_VIDEO'] as const)(
   'confirms only the exact supported privacy-gated %s submission',
   async (targetType) => {
     fetchMock
@@ -170,7 +170,7 @@ it.each(['COMMENT', 'MESSAGE', 'STORY'] as const)(
     expect(fetchMock).toHaveBeenCalledTimes(2);
   },
 );
-it.each(['SHORT_VIDEO', 'COMMUNITY', 'PAGE'])(
+it.each(['COMMUNITY', 'PAGE'])(
   'does not offer an unsupported target as a successful report: %s',
   async (unsupported) => {
     expect(
