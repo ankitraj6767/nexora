@@ -2,11 +2,12 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
-import { api, ApiError } from '@/lib/api';
 import { contentLanguageOptions } from '@/lib/content-languages';
 import { getMetaConfig } from '@/lib/meta';
 import { countryOptions, languageOptions, timezoneOptions } from '@/lib/locale-options';
-import type { AccountPreferences } from '../preferences-actions';
+import { readOwnedLocalePreferences, type AccountPreferences } from '../preferences-actions';
+import { getViewer } from '@/lib/viewer';
+import { currentPasskeyBinding } from '../security/passkey-session';
 import { LanguageForm } from './LanguageForm';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -29,14 +30,13 @@ function regionLabel(t: Translator, region: string): string {
 export default async function LanguageSettingsPage() {
   const t = await getT();
   const formatLocale = await getFormatLocale();
-  let prefs: AccountPreferences | null = null;
-  let error: string | null = null;
+  const viewer = await getViewer().catch(() => null);
+  const userId =
+    viewer?.kind === 'signed-in' && viewer.me.isSelf === true ? viewer.me.userId : undefined;
+  const binding = typeof userId === 'string' ? await currentPasskeyBinding(userId) : null;
   const metaPromise = getMetaConfig();
-  try {
-    prefs = await api<AccountPreferences>('/api/v1/users/me/preferences');
-  } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('settings.languagePage.loadError');
-  }
+  const prefs: AccountPreferences | null =
+    userId && binding ? await readOwnedLocalePreferences(userId, binding) : null;
   const meta = await metaPromise;
   const translationProvider = meta?.capabilities?.translation
     ? (meta.translationProvider ?? null)
@@ -60,9 +60,9 @@ export default async function LanguageSettingsPage() {
         <h1 className="mt-4 text-xl">{t('settings.language')}</h1>
       </div>
 
-      {error || !prefs ? (
+      {!prefs || !userId || !binding ? (
         <div role="alert" className="nx-card p-24">
-          <p className="text-sm text-text">{error ?? t('settings.languagePage.loadError')}</p>
+          <p className="text-sm text-text">{t('settings.languagePage.loadError')}</p>
           <Link href="/settings/language" className="nx-btn-secondary mt-16">
             {t('common.retry')}
           </Link>
@@ -70,6 +70,9 @@ export default async function LanguageSettingsPage() {
       ) : (
         <>
           <LanguageForm
+            key={userId + ':' + binding}
+            userId={userId}
+            binding={binding}
             initial={prefs}
             languages={languageOptions()}
             timezones={timezoneOptions()}

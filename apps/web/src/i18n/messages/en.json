@@ -756,6 +756,7 @@
     },
     "languagePage": {
       "saveFailed": "We could not save your language and region.",
+      "saveUnconfirmed": "We couldn’t confirm your language settings. Reload to check what was saved before trying again.",
       "timezone": "Time zone",
       "timezoneHelp": "Used for event reminders and quiet hours.",
       "deviceZone": "This device is set to {zone}.",

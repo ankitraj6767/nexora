@@ -7,7 +7,9 @@ import { cookieSecure } from '@/lib/session';
 import { THEME_COOKIE, isTheme, type Theme } from '@/lib/theme';
 import { DATA_SAVER_COOKIE, isDataSaverChoice, type DataSaverChoice } from '@/lib/data-saver';
 import { rememberLocale } from '../../locale-actions';
+import { isLanguageTag } from '@/i18n/config';
 import type { ActionResult } from '../actions';
+import { verifyCurrentStepUpScope } from './security/step-up-actions';
 
 export interface AccountPreferences {
   locale: string;
@@ -29,108 +31,185 @@ type LanguageChanges = Pick<
 >;
 type LanguageUpdate = Partial<LanguageChanges>;
 
-const LANGUAGE_UNCONFIRMED =
-  'We could not confirm your language and region changes. Reload to check what was saved.';
-
-function confirmsLanguageChanges(
-  receipt: unknown,
-  changes: LanguageUpdate,
-): receipt is AccountPreferences {
-  if (receipt === null || typeof receipt !== 'object' || Array.isArray(receipt)) return false;
-  const view = receipt as Record<string, unknown>;
-  if (
-    typeof view.locale !== 'string' ||
-    !view.locale.trim() ||
-    typeof view.timezone !== 'string' ||
-    !view.timezone.trim() ||
-    typeof view.region !== 'string' ||
-    !view.region.trim() ||
-    (view.countryCode != null && typeof view.countryCode !== 'string') ||
-    (view.translateAutomatically !== undefined &&
-      typeof view.translateAutomatically !== 'boolean') ||
-    (view.contentLanguages !== undefined &&
-      (!Array.isArray(view.contentLanguages) ||
-        view.contentLanguages.some(
-          (code: unknown) => typeof code !== 'string' || !/^[a-z]{2}$/.test(code),
+const LANGUAGE_REVIEW = { ok: false, code: 'LANGUAGE_REVIEW' } as const;
+const languageKeys = ['locale', 'timezone', 'contentLanguages', 'translateAutomatically'] as const;
+function completePreferences(value: unknown): value is AccountPreferences {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const view = value as Record<string, unknown>;
+  return (
+    typeof view.locale === 'string' &&
+    !!view.locale.trim() &&
+    typeof view.timezone === 'string' &&
+    !!view.timezone.trim() &&
+    typeof view.region === 'string' &&
+    !!view.region.trim() &&
+    (view.countryCode == null || typeof view.countryCode === 'string') &&
+    typeof view.translateAutomatically === 'boolean' &&
+    Array.isArray(view.contentLanguages) &&
+    view.contentLanguages.length <= 10 &&
+    new Set(view.contentLanguages).size === view.contentLanguages.length &&
+    view.contentLanguages.every(
+      (code: unknown) => typeof code === 'string' && /^[a-z]{2}$/.test(code),
+    )
+  );
+}
+function sameLanguages(left: string[] | undefined, right: string[] | undefined): boolean {
+  return (
+    !!left &&
+    !!right &&
+    left.length === right.length &&
+    left.every((code, index) => code === right[index])
+  );
+}
+function validUpdate(value: unknown): value is LanguageUpdate {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  if (Object.keys(row).some((key) => !languageKeys.includes(key as (typeof languageKeys)[number])))
+    return false;
+  return (
+    (row.locale === undefined || (typeof row.locale === 'string' && !!row.locale.trim())) &&
+    (row.timezone === undefined || (typeof row.timezone === 'string' && !!row.timezone.trim())) &&
+    (row.translateAutomatically === undefined || typeof row.translateAutomatically === 'boolean') &&
+    (row.contentLanguages === undefined ||
+      (Array.isArray(row.contentLanguages) &&
+        row.contentLanguages.length <= 50 &&
+        row.contentLanguages.every(
+          (tag: unknown) =>
+            typeof tag === 'string' &&
+            tag.length <= 35 &&
+            /^[A-Za-z]{2}(?:[-_][A-Za-z0-9]+)*$/.test(tag.trim()),
         )))
+  );
+}
+function confirmsLanguageChanges(view: AccountPreferences, changes: LanguageUpdate): boolean {
+  if (
+    changes.locale !== undefined &&
+    view.locale.toLowerCase() !== changes.locale.trim().toLowerCase()
   )
     return false;
-  if (changes.locale && view.locale.toLowerCase() !== changes.locale.trim().toLowerCase())
-    return false;
-  if (changes.timezone && view.timezone !== changes.timezone.trim()) return false;
+  if (changes.timezone !== undefined && view.timezone !== changes.timezone.trim()) return false;
   if (
     changes.translateAutomatically !== undefined &&
     view.translateAutomatically !== changes.translateAutomatically
   )
     return false;
   if (changes.contentLanguages !== undefined) {
-    // Native stores the lower-case primary language subtag, deduplicated in the submitted order.
     const expected = [
       ...new Set(
-        changes.contentLanguages.map((tag) => tag.trim().split(/[-_]/, 1)[0]?.toLowerCase()),
+        changes.contentLanguages.map((tag) => tag.trim().split(/[-_]/, 1)[0]?.toLowerCase() ?? ''),
       ),
     ];
-    if (
-      !Array.isArray(view.contentLanguages) ||
-      view.contentLanguages.length !== expected.length ||
-      view.contentLanguages.some((code, index) => code !== expected[index])
-    )
-      return false;
+    if (!sameLanguages(view.contentLanguages, expected)) return false;
   }
   return true;
 }
-
-/**
- * Saves language, timezone, reading languages and/or the translation choice on the account. Only what changed is
- * sent: an absent field is left alone by the server, and an empty `contentLanguages` clears the list.
- */
+function matchesBaseline(
+  before: AccountPreferences,
+  fresh: AccountPreferences,
+  changes: LanguageUpdate,
+): boolean {
+  return (
+    (changes.locale === undefined || before.locale.toLowerCase() === fresh.locale.toLowerCase()) &&
+    (changes.timezone === undefined || before.timezone === fresh.timezone) &&
+    (changes.contentLanguages === undefined ||
+      sameLanguages(before.contentLanguages, fresh.contentLanguages)) &&
+    (changes.translateAutomatically === undefined ||
+      before.translateAutomatically === fresh.translateAutomatically)
+  );
+}
+function wholePreferenceJson(headers: Headers): boolean {
+  const media = headers.get('content-type');
+  return (
+    !headers.has('content-range') &&
+    media !== null &&
+    !media.includes(',') &&
+    media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
+  );
+}
+async function readPreferences(): Promise<AccountPreferences | null> {
+  let whole = false;
+  const view = await api<unknown>('/api/v1/users/me/preferences', {
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    boundedJsonBytes: 65536,
+    onHeaders: (headers) => {
+      whole = wholePreferenceJson(headers);
+    },
+  });
+  return whole && completePreferences(view) ? view : null;
+}
+export async function readOwnedLocalePreferences(
+  userId: string,
+  binding: string,
+): Promise<AccountPreferences | null> {
+  try {
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return null;
+    return await readPreferences();
+  } catch {
+    return null;
+  }
+}
+/** Save only the deliberate rendered own fields, never overwriting a known changed same field.
+ * The precheck is not an atomic compare-and-set across devices; the existing API remains authoritative. */
 export async function saveLocalePreferences(
+  userId: string,
+  binding: string,
+  baseline: AccountPreferences,
   changes: LanguageUpdate,
 ): Promise<ActionResult & { view?: AccountPreferences }> {
-  if (
-    !changes.locale &&
-    !changes.timezone &&
-    changes.contentLanguages === undefined &&
-    changes.translateAutomatically === undefined
-  ) {
-    return { ok: true };
-  }
+  if (!completePreferences(baseline) || !validUpdate(changes)) return LANGUAGE_REVIEW;
   try {
-    let completeJson = false;
+    if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return LANGUAGE_REVIEW;
+    const fresh = await readPreferences();
+    if (!fresh || !matchesBaseline(baseline, fresh, changes)) return LANGUAGE_REVIEW;
+    if (Object.values(changes).every((value) => value === undefined))
+      return { ok: true, view: fresh };
+    let whole = false;
     const view = await api<unknown>('/api/v1/users/me/preferences', {
       method: 'PATCH',
       body: changes,
       expectedStatus: 200,
       noRetry: true,
       rejectRedirect: true,
+      boundedJsonBytes: 65536,
       onHeaders: (headers) => {
-        completeJson =
-          !headers.has('content-range') &&
-          headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ===
-            'application/json';
+        whole = wholePreferenceJson(headers);
       },
     });
-    if (!completeJson || !confirmsLanguageChanges(view, changes)) {
-      return { ok: false, error: LANGUAGE_UNCONFIRMED };
-    }
-    // Mirrored into the device cookie so the screens stay in this language after signing out. The account
-    // value still wins while signed in (i18n/server.ts), so another device changing it is not overridden.
-    if (view?.locale) {
-      await rememberLocale(view.locale);
-    }
-    // The layout re-renders with the new catalogue and direction, because `<html lang dir>` live there.
-    revalidatePath('/', 'layout');
-    return { ok: true, view };
+    if (!whole || !completePreferences(view) || !confirmsLanguageChanges(view, changes))
+      return LANGUAGE_REVIEW;
   } catch (error) {
     if (
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500 &&
-      error.status !== 408
-    ) {
+      ![401, 403, 408, 409].includes(error.status) &&
+      error.code !== 'UNKNOWN'
+    )
       return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false, error: LANGUAGE_UNCONFIRMED };
+    return LANGUAGE_REVIEW;
+  }
+  const stored = await readPreferences().catch(() => null);
+  if (!stored || !confirmsLanguageChanges(stored, changes)) return LANGUAGE_REVIEW;
+  // No Flight revalidation or cookie mutation in the account write response.
+  return { ok: true, view: stored };
+}
+/** Device fallback is mirrored only for the exact current own account after durable account
+ * acknowledgement. The account mutation is never replayed to recover a cookie receipt. */
+export async function mirrorOwnedLocale(
+  userId: string,
+  binding: string,
+  expectedLocale: string,
+): Promise<ActionResult> {
+  try {
+    const current = await readOwnedLocalePreferences(userId, binding);
+    if (current?.locale !== expectedLocale || !isLanguageTag(current.locale))
+      return LANGUAGE_REVIEW;
+    await rememberLocale(current.locale);
+    return { ok: true };
+  } catch {
+    return LANGUAGE_REVIEW;
   }
 }
 

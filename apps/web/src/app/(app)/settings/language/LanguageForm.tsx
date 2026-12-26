@@ -1,15 +1,22 @@
 'use client';
 
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { Option } from '@/lib/locale-options';
 import { sameList } from '@/lib/content-languages';
 import { providerDisplayName } from '@/lib/translation';
-import { saveLocalePreferences, type AccountPreferences } from '../preferences-actions';
+import {
+  saveLocalePreferences,
+  mirrorOwnedLocale,
+  type AccountPreferences,
+} from '../preferences-actions';
 import { useT } from '@/i18n/client';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 import { ContentLanguagesField } from './ContentLanguagesField';
 
 export function LanguageForm({
   initial,
+  userId,
+  binding,
   languages,
   timezones,
   contentLanguages: contentOptions,
@@ -17,6 +24,8 @@ export function LanguageForm({
   translationProvider = null,
 }: {
   initial: AccountPreferences;
+  userId: string;
+  binding: string;
   languages: Option[];
   timezones: Option[];
   /** The closed list the server accepts, labelled for this reader. */
@@ -37,6 +46,22 @@ export function LanguageForm({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const locked = useRef(false);
+  const retiredRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [userId, binding]);
+  const [retired, setRetired] = useState(false);
+  const retire = () => {
+    if (!mounted.current) return;
+    retiredRef.current = true;
+    setRetired(true);
+    setError(t('settings.languagePage.saveUnconfirmed'));
+  };
 
   // The stored value may be a tag this list does not offer (set by another client). It is kept selectable
   // rather than silently replaced by the first option.
@@ -66,33 +91,55 @@ export function LanguageForm({
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
+    if (locked.current || retiredRef.current || !dirty) return;
+    locked.current = true;
+    const origin = window.location.href;
+    const current = () => mounted.current && window.location.href === origin;
     setError(null);
     setNotice(null);
+    const changes = {
+      ...(locale !== saved.locale ? { locale } : {}),
+      ...(timezone !== saved.timezone ? { timezone } : {}),
+      ...(readingChanged ? { contentLanguages: reading } : {}),
+      ...(translateChanged ? { translateAutomatically: translate } : {}),
+    };
+    const originalLocale = saved.locale;
     startTransition(async () => {
-      const result = await saveLocalePreferences({
-        ...(locale !== saved.locale ? { locale } : {}),
-        ...(timezone !== saved.timezone ? { timezone } : {}),
-        ...(readingChanged ? { contentLanguages: reading } : {}),
-        ...(translateChanged ? { translateAutomatically: translate } : {}),
-      });
-      if (!result.ok) {
-        setError(result.error ?? t('settings.languagePage.saveFailed'));
-        return;
-      }
-      if (result.view) {
-        if (result.view.locale !== saved.locale) {
-          // The acknowledgement can arrive while the existing root still uses the old catalogue.
-          // Read the saved account preference on a fresh document request, including HTML lang/dir.
+      try {
+        const result = await saveLocalePreferences(userId, binding, saved, changes);
+        if (!current()) return;
+        if (!result.ok || !result.view) {
+          if (result.code === 'LANGUAGE_REVIEW' || result.ok) retire();
+          else setError(result.error ?? t('settings.languagePage.saveFailed'));
+          return;
+        }
+        if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
+          retire();
+          return;
+        }
+        if (!current()) return;
+        const view = result.view;
+        setSaved(view);
+        setLocale(view.locale);
+        setTimezone(view.timezone);
+        setReading(view.contentLanguages ?? []);
+        setTranslate(view.translateAutomatically ?? false);
+        if (view.locale !== originalLocale) {
+          const mirror = await mirrorOwnedLocale(userId, binding, view.locale);
+          if (!current()) return;
+          if (!mirror.ok) {
+            retire();
+            return;
+          }
           window.location.reload();
           return;
         }
-        setSaved(result.view);
-        setLocale(result.view.locale);
-        setTimezone(result.view.timezone);
-        setReading(result.view.contentLanguages ?? []);
-        setTranslate(result.view.translateAutomatically ?? false);
+        setNotice(t('common.saved'));
+      } catch {
+        retire();
+      } finally {
+        locked.current = false;
       }
-      setNotice(t('common.saved'));
     });
   };
 
@@ -105,6 +152,7 @@ export function LanguageForm({
         <select
           id="locale"
           className="nx-input"
+          disabled={pending || retired}
           value={locale}
           onChange={(event) => setLocale(event.target.value)}
           aria-describedby="locale-help"
@@ -127,6 +175,7 @@ export function LanguageForm({
         <select
           id="timezone"
           className="nx-input"
+          disabled={pending || retired}
           value={timezone}
           onChange={(event) => setTimezone(event.target.value)}
           aria-describedby="timezone-help"
@@ -146,6 +195,7 @@ export function LanguageForm({
               <button
                 type="button"
                 className="nx-focusable rounded-sm text-accent-text hover:underline"
+                disabled={pending || retired}
                 onClick={() => setTimezone(browserZone)}
               >
                 {t('settings.languagePage.useThat')}
@@ -159,7 +209,7 @@ export function LanguageForm({
         value={reading}
         onChange={setReading}
         options={contentOptions}
-        disabled={pending}
+        disabled={pending || retired}
         displayLocale={displayLocale}
       />
 
@@ -170,7 +220,7 @@ export function LanguageForm({
           className="nx-focusable mt-2 size-20 shrink-0"
           checked={translate}
           onChange={(event) => setTranslate(event.target.checked)}
-          disabled={pending}
+          disabled={pending || retired}
           aria-describedby="translate-automatically-help"
         />
         <div>
@@ -197,7 +247,12 @@ export function LanguageForm({
         ) : null}
       </div>
 
-      <button type="submit" className="nx-btn-primary" disabled={pending || !dirty}>
+      {retired ? (
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          {t('common.retry')}
+        </button>
+      ) : null}
+      <button type="submit" className="nx-btn-primary" disabled={pending || retired || !dirty}>
         <span aria-live="polite">{pending ? t('common.saving') : t('common.save')}</span>
       </button>
     </form>

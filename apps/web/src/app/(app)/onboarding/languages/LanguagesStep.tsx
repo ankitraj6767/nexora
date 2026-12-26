@@ -1,12 +1,17 @@
 'use client';
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { Option } from '@/lib/locale-options';
 import { useT } from '@/i18n/client';
 import { normaliseContentLanguages, sameList } from '@/lib/content-languages';
-import { saveLocalePreferences, type AccountPreferences } from '../../settings/preferences-actions';
+import {
+  saveLocalePreferences,
+  mirrorOwnedLocale,
+  type AccountPreferences,
+} from '../../settings/preferences-actions';
 import { ContentLanguagesField } from '../../settings/language/ContentLanguagesField';
 import { ConfirmedGuideLink } from '../ConfirmedGuideLink';
-import { recordGuideStep } from '../onboarding-actions';
+import { recordOwnedLanguageStep } from '../onboarding-actions';
+import { verifyCurrentStepUpScope } from '../../settings/security/step-up-actions';
 import { useConnectivity } from '../../../_connectivity/ConnectivityProvider';
 
 /**
@@ -28,18 +33,20 @@ import { useConnectivity } from '../../../_connectivity/ConnectivityProvider';
  */
 export function LanguagesStep({
   initial,
+  userId,
+  binding,
   languages,
   timezones,
   contentLanguages: contentOptions,
   displayLocale,
-  next,
 }: {
   initial: AccountPreferences;
+  userId: string;
+  binding: string;
   languages: Option[];
   timezones: Option[];
   contentLanguages: Option[];
   displayLocale: string;
-  next: string;
 }) {
   const t = useT();
   const { online } = useConnectivity();
@@ -52,6 +59,22 @@ export function LanguagesStep({
   const [acceptedPath, setAcceptedPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const locked = useRef(false);
+  const retiredRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [userId, binding]);
+  const [retired, setRetired] = useState(false);
+  const retire = () => {
+    if (!mounted.current) return;
+    retiredRef.current = true;
+    setRetired(true);
+    setError(t('settings.languagePage.saveUnconfirmed'));
+  };
 
   useEffect(() => {
     try {
@@ -74,23 +97,49 @@ export function LanguagesStep({
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
+    if (locked.current || retiredRef.current || !online) return;
+    locked.current = true;
+    const origin = window.location.href;
+    const current = () => mounted.current && window.location.href === origin;
     setError(null);
+    const changes = {
+      ...(locale !== initial.locale ? { locale } : {}),
+      ...(timezone !== initial.timezone ? { timezone } : {}),
+      ...(!sameList(reading, storedReading) ? { contentLanguages: reading } : {}),
+    };
     startTransition(async () => {
-      const result = await saveLocalePreferences({
-        ...(locale !== initial.locale ? { locale } : {}),
-        ...(timezone !== initial.timezone ? { timezone } : {}),
-        ...(!sameList(reading, storedReading) ? { contentLanguages: reading } : {}),
-      });
-      if (!result.ok) {
-        setError(result.error ?? t('settings.languagePage.saveFailed'));
-        return;
+      try {
+        const result = await saveLocalePreferences(userId, binding, initial, changes);
+        if (!current()) return;
+        if (!result.ok || !result.view) {
+          if (result.code === 'LANGUAGE_REVIEW' || result.ok) retire();
+          else setError(result.error ?? t('settings.languagePage.saveFailed'));
+          return;
+        }
+        const recorded = await recordOwnedLanguageStep(userId, binding);
+        if (!current()) return;
+        if (!recorded.ok) {
+          retire();
+          return;
+        }
+        if (!(await verifyCurrentStepUpScope(userId, binding)).ok) {
+          retire();
+          return;
+        }
+        if (result.view.locale !== initial.locale) {
+          const mirror = await mirrorOwnedLocale(userId, binding, result.view.locale);
+          if (!current()) return;
+          if (!mirror.ok) {
+            retire();
+            return;
+          }
+        }
+        if (current()) setAcceptedPath(recorded.next);
+      } catch {
+        retire();
+      } finally {
+        locked.current = false;
       }
-      const recorded = await recordGuideStep('languages', false);
-      if (!recorded.ok) {
-        setError(recorded.error);
-        return;
-      }
-      setAcceptedPath(next);
     });
   };
 
@@ -111,6 +160,7 @@ export function LanguagesStep({
         <select
           id="onboarding-locale"
           className="nx-input"
+          disabled={pending || retired}
           value={locale}
           onChange={(event) => setLocale(event.target.value)}
           aria-describedby="onboarding-locale-help"
@@ -132,6 +182,7 @@ export function LanguagesStep({
         <select
           id="onboarding-timezone"
           className="nx-input"
+          disabled={pending || retired}
           value={timezone}
           onChange={(event) => setTimezone(event.target.value)}
           aria-describedby="onboarding-timezone-help"
@@ -150,7 +201,7 @@ export function LanguagesStep({
         value={reading}
         onChange={setReading}
         options={contentOptions}
-        disabled={pending}
+        disabled={pending || retired}
         displayLocale={displayLocale}
         title={t('onboarding.contentLanguagesTitle')}
         help={t('onboarding.contentLanguagesHelp')}
@@ -162,11 +213,16 @@ export function LanguagesStep({
           </p>
         ) : null}
       </div>
+      {retired ? (
+        <button type="button" className="nx-btn-secondary" onClick={() => window.location.reload()}>
+          {t('common.retry')}
+        </button>
+      ) : null}
       <div className="flex flex-wrap items-center gap-8">
         <button
           type="submit"
           className="nx-btn-primary"
-          disabled={pending || !online}
+          disabled={pending || retired || !online}
           aria-describedby={online ? undefined : 'onboarding-language-offline'}
         >
           <span aria-live="polite">

@@ -104,6 +104,41 @@ export async function recordOwnedPrivacyStep(
   }
 }
 
+export async function recordOwnedLanguageStep(
+  userId: string,
+  binding: string,
+): Promise<GuideResult> {
+  const uncertain = async () => ({
+    ok: false as const,
+    error: (await getT())('settings.languagePage.saveUnconfirmed'),
+  });
+  if (!(await verifyCurrentStepUpScope(userId, binding)).ok) return uncertain();
+  try {
+    let complete = false;
+    const view = await api<OnboardingView>('/api/v1/users/me/onboarding/steps/9', {
+      method: 'POST',
+      body: { skipped: false },
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      onHeaders: (headers) => {
+        const media = headers.get('content-type');
+        complete =
+          !headers.has('content-range') &&
+          media !== null &&
+          !media.includes(',') &&
+          media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+      },
+    });
+    if (!complete || !validOnboarding(view)) return await uncertain();
+    if (view.state === 'COMPLETED') return { ok: true, next: '/feed' };
+    if (view.completedSteps.includes(9)) return { ok: true, next: '/onboarding/profile' };
+    return await uncertain();
+  } catch {
+    return uncertain();
+  }
+}
+
 export async function advanceGuide(
   step: GuideStep,
   skipped: boolean,
