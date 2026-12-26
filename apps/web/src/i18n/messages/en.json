@@ -3000,7 +3000,10 @@
       "make": "Make co-host",
       "remove": "Remove co-host",
       "stepDown": "Step down as co-host",
-      "labelFor": "{label}: {name}"
+      "labelFor": "{label}: {name}",
+      "unconfirmed": "We couldn’t confirm this co-host change. Review the event before trying again.",
+      "stepDownUnconfirmed": "We couldn’t confirm whether you stepped down. Review the event to check your current access.",
+      "stepDownConfirmed": "You stepped down as co-host."
     },
     "host": {
       "heading": "You host this event",

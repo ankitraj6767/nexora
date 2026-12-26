@@ -190,7 +190,9 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
   return (
     <CohostRosterProvider
       initialIds={hostCohostIds}
-      key={JSON.stringify([event.id, editableCohosts, [...hostCohostIds].sort()])}
+      eventId={event.id}
+      viewerId={viewerId}
+      key={JSON.stringify([viewerId, event.id, editableCohosts, [...hostCohostIds].sort()])}
     >
       <div className="space-y-16">
         {structured ? <JsonLd data={structured} /> : null}
@@ -410,7 +412,14 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
         {isCohost && !isHost && viewerId ? (
           <section className="nx-card flex flex-wrap items-center justify-between gap-8 p-16">
             <p className="text-sm text-text">{t('events.youAreCohost')}</p>
-            <CohostButton eventId={event.id} userId={viewerId} mode="step-down" name="" />
+            <CohostButton
+              eventId={event.id}
+              expectedHostId={event.hostId}
+              viewerId={viewerId}
+              userId={viewerId}
+              mode="step-down"
+              name=""
+            />
           </section>
         ) : null}
 
@@ -472,6 +481,8 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
                         event.cohostIds.includes(attendee.userId)) ? (
                         <CohostButton
                           eventId={event.id}
+                          expectedHostId={event.hostId}
+                          viewerId={viewerId ?? ''}
                           userId={attendee.userId}
                           mode={event.cohostIds.includes(attendee.userId) ? 'remove' : 'add'}
                           name={attendee.displayName}

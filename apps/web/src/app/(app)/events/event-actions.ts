@@ -330,32 +330,92 @@ export async function inviteToEvent(
  * error. Handing management of an event to somebody who has not said they are coming is handing it to somebody
  * who may not know they have it.
  */
-export async function addCohost(
-  eventId: string,
-  userId: string,
-): Promise<ActionResult & { event?: EventView }> {
+export type CohostScope = {
+  eventId: string;
+  expectedHostId: string;
+  expectedViewerId: string;
+  userId: string;
+};
+type CohostReceipt =
+  | { ok: true; cohost: boolean; authorityRetired?: true }
+  | { ok: false; error?: string; unconfirmed?: true };
+const cohostUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function exactCohostIds(event: EventView): boolean {
+  return (
+    Array.isArray(event.cohostIds) &&
+    event.cohostIds.length <= 20 &&
+    new Set(event.cohostIds).size === event.cohostIds.length &&
+    event.cohostIds.every(
+      (id) => typeof id === 'string' && cohostUuid.test(id) && id !== event.hostId,
+    )
+  );
+}
+async function changeCohost(scope: CohostScope, add: boolean): Promise<CohostReceipt> {
+  const unknown = { ok: false, unconfirmed: true } as const;
+  if (
+    !scope ||
+    ![scope.eventId, scope.expectedHostId, scope.expectedViewerId, scope.userId].every(
+      (id) => typeof id === 'string' && cohostUuid.test(id),
+    ) ||
+    scope.userId === scope.expectedHostId
+  )
+    return unknown;
+  const host = scope.expectedViewerId === scope.expectedHostId;
+  const ownStepDown = !add && !host && scope.expectedViewerId === scope.userId;
+  if (!host && !ownStepDown) return unknown;
+  const read = { expectedStatus: 200, rejectRedirect: true } as const;
+  let currentState: EventView['state'];
   try {
-    const event = await api<EventView>(`/api/v1/events/${eventId}/cohosts`, {
-      method: 'POST',
-      body: { userId },
-    });
-    return { ok: true, event };
+    const me = await api<ProfileView>('/api/v1/users/me', read);
+    if (me?.userId !== scope.expectedViewerId) return unknown;
+    const current = await api<EventView>(`/api/v1/events/${scope.eventId}`, read);
+    if (
+      current?.id !== scope.eventId ||
+      current.hostId !== scope.expectedHostId ||
+      (!ownStepDown && current.state !== 'SCHEDULED') ||
+      !['SCHEDULED', 'CANCELLED', 'COMPLETED'].includes(current.state) ||
+      current.canManage !== true ||
+      !exactCohostIds(current) ||
+      current.cohostIds.includes(scope.userId) === add
+    )
+      return unknown;
+    currentState = current.state;
+  } catch {
+    return unknown;
+  }
+  try {
+    const updated = await api<EventView>(
+      add
+        ? `/api/v1/events/${scope.eventId}/cohosts`
+        : `/api/v1/events/${scope.eventId}/cohosts/${scope.userId}`,
+      {
+        method: add ? 'POST' : 'DELETE',
+        ...(add ? { body: { userId: scope.userId } } : {}),
+        ...read,
+        noRetry: true,
+      },
+    );
+    if (
+      updated?.id !== scope.eventId ||
+      updated.hostId !== scope.expectedHostId ||
+      updated.state !== currentState ||
+      updated.canManage !== host ||
+      !exactCohostIds(updated) ||
+      updated.cohostIds.includes(scope.userId) !== add ||
+      (ownStepDown && updated.viewerRsvp !== 'GOING' && updated.onlineUrl != null)
+    )
+      return unknown;
+    // Browser needs only the authorized row confirmation or its own authority retirement, never the full event.
+    return { ok: true, cohost: add, ...(ownStepDown ? { authorityRetired: true as const } : {}) };
   } catch (error) {
-    return failure(error, 'We could not add that co-host.');
+    if (!ownStepDown && error instanceof ApiError && [400, 422].includes(error.status))
+      return { ok: false, error: error.message };
+    return unknown;
   }
 }
-
-/** Removes a co-host. Host, or the co-host standing down themselves. */
-export async function removeCohost(
-  eventId: string,
-  userId: string,
-): Promise<ActionResult & { event?: EventView }> {
-  try {
-    const event = await api<EventView>(`/api/v1/events/${eventId}/cohosts/${userId}`, {
-      method: 'DELETE',
-    });
-    return { ok: true, event };
-  } catch (error) {
-    return failure(error, 'We could not remove that co-host.');
-  }
+export async function addCohost(scope: CohostScope): Promise<CohostReceipt> {
+  return changeCohost(scope, true);
+}
+export async function removeCohost(scope: CohostScope): Promise<CohostReceipt> {
+  return changeCohost(scope, false);
 }

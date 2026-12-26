@@ -224,6 +224,88 @@ test.describe('event hosting', () => {
     expect(actions).toBe(1);
   });
 
+  test('an uncertain co-host stepdown immediately retires stale private joining link and manager controls', async ({
+    page,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic event only',
+    );
+    const host = await createVerifiedAccount('evstephost');
+    const friend = await createVerifiedAccount('evstepcohost');
+    await befriend(host, friend);
+    const hostToken = await tokenFor(host),
+      friendToken = await tokenFor(friend);
+    const own = await apiAs<{ userId: string }>(friendToken, 'GET', '/api/v1/users/me');
+    const join = 'https://example.invalid/disposable-private-join';
+    const title = `Synthetic cohost stepdown ${Date.now()}`;
+    const id = await createEvent(host, title, {
+      visibility: 'FRIENDS',
+      online: true,
+      onlineUrl: join,
+    });
+    await apiAs(friendToken, 'POST', `/api/v1/events/${id}/rsvp`, { status: 'INTERESTED' });
+    const added = await apiAs<{ cohostIds: string[] }>(
+      hostToken,
+      'POST',
+      `/api/v1/events/${id}/cohosts`,
+      { userId: own.userId },
+    );
+    expect(added.cohostIds).toContain(own.userId);
+    const before = await apiAs<{ canManage: boolean; viewerRsvp: string; onlineUrl?: string }>(
+      friendToken,
+      'GET',
+      `/api/v1/events/${id}`,
+    );
+    expect(before).toMatchObject({ canManage: true, viewerRsvp: 'INTERESTED', onlineUrl: join });
+    await signIn(page, friend);
+    await page.goto(`/e/${id}`);
+    const main = page.locator('main#main');
+    await expect(main.getByRole('link', { name: join, exact: true })).toBeVisible();
+    const step = main.getByRole('button', { name: 'Step down as co-host', exact: true });
+    await expect(step).toBeVisible();
+    let writes = 0;
+    await page.route(`**/e/${id}`, async (route) => {
+      if (
+        route.request().method() !== 'POST' ||
+        !route.request().postData()?.includes(own.userId)
+      ) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await step.click();
+    await expect(main.getByRole('alert')).toContainText(
+      'We couldn’t confirm whether you stepped down.',
+    );
+    await expect(main.getByRole('link', { name: join, exact: true })).toHaveCount(0);
+    await expect(main.locator(`a[href="${join}"]`)).toHaveCount(0);
+    await expect(main.getByRole('link', { name: 'Edit details', exact: true })).toHaveCount(0);
+    await expect(step).toHaveCount(0);
+    expect(writes).toBe(1);
+    const current = await apiAs<{
+      canManage: boolean;
+      viewerRsvp: string;
+      onlineUrl?: string;
+      cohostIds: string[];
+    }>(friendToken, 'GET', `/api/v1/events/${id}`);
+    expect(current).toMatchObject({ canManage: false, viewerRsvp: 'INTERESTED' });
+    expect(current.onlineUrl ?? null).toBeNull();
+    expect(current.cohostIds).not.toContain(own.userId);
+    await main.getByRole('link', { name: 'Reload event', exact: true }).click();
+    await expect(main.getByRole('heading', { name: title, exact: true })).toBeVisible();
+    await expect(main.getByRole('link', { name: join, exact: true })).toHaveCount(0);
+    await expect(main.getByRole('link', { name: 'Edit details', exact: true })).toHaveCount(0);
+    await expect(step).toHaveCount(0);
+    expect(writes).toBe(1);
+  });
+
   test('the host invites a friend, and a friend who answers can be made co-host', async ({
     browser,
   }) => {
