@@ -168,6 +168,9 @@ public class EventService implements EventAccess {
                 : command.visibility();
 
         validateTiming(command.startsAt(), command.endsAt(), now);
+        if (command.online() && !EventEntity.isSafeOnlineUrl(command.onlineUrl())) {
+            throw NexoraException.validation("onlineUrl", "INVALID", "Enter an absolute HTTP or HTTPS join link.");
+        }
         if (command.title() == null || command.title().isBlank()) {
             throw NexoraException.validation("title", "REQUIRED", "Give the event a name.");
         }

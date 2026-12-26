@@ -122,7 +122,10 @@ public class EventProjector {
                     event.getEndsAt(),
                     event.getTimezone(),
                     event.isOnline(),
-                    mayJoin ? event.getOnlineUrl() : null,
+                    // Legacy non-web or malformed values are not navigation targets. A manager may
+                    // replace them through the ordinary relocate action; no stored value is rewritten.
+                    mayJoin && event.isOnline() && EventEntity.isSafeOnlineUrl(event.getOnlineUrl())
+                            ? event.getOnlineUrl().trim() : null,
                     event.getLocationName(),
                     event.getLocationLat(),
                     event.getLocationLon(),

@@ -149,8 +149,8 @@ public class EventEntity {
         if (endsAt != null && !endsAt.isAfter(startsAt)) {
             throw new IllegalArgumentException("An event must end after it starts.");
         }
-        if (online && (onlineUrl == null || onlineUrl.isBlank())) {
-            throw new IllegalArgumentException("An online event needs a join link.");
+        if (online && !isSafeOnlineUrl(onlineUrl)) {
+            throw new IllegalArgumentException("An online event needs an absolute HTTP or HTTPS join link.");
         }
         if (visibility.requiresCommunity() && communityId == null) {
             throw new IllegalArgumentException("A community event needs a community.");
@@ -253,6 +253,24 @@ public class EventEntity {
         return changed;
     }
 
+    /** Valid absolute web URL for a user-opened joining link. No external fetch or DNS resolution. */
+    static boolean isSafeOnlineUrl(String value) {
+        if (value == null) return false;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 500) return false;
+        try {
+            java.net.URI uri = new java.net.URI(trimmed);
+            String scheme = uri.getScheme();
+            return uri.isAbsolute() && !uri.isOpaque()
+                    && ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null && !uri.getHost().isBlank()
+                    && uri.getRawUserInfo() == null
+                    && uri.getPort() >= -1 && uri.getPort() <= 65535;
+        } catch (java.net.URISyntaxException invalid) {
+            return false;
+        }
+    }
+
     /**
      * Moves the event in space, online or off.
      *
@@ -260,19 +278,20 @@ public class EventEntity {
      */
     public boolean relocate(boolean online, String onlineUrl, String locationName,
                             Double locationLat, Double locationLon) {
-        if (online && (onlineUrl == null || onlineUrl.isBlank())) {
-            throw new IllegalArgumentException("An online event needs a join link.");
+        if (online && !isSafeOnlineUrl(onlineUrl)) {
+            throw new IllegalArgumentException("An online event needs an absolute HTTP or HTTPS join link.");
         }
+        String joinLink = online ? onlineUrl.trim() : null;
         BigDecimal lat = roundCoordinate(locationLat);
         BigDecimal lon = roundCoordinate(locationLon);
         boolean changed = this.online != online
-                || !java.util.Objects.equals(this.onlineUrl, online ? onlineUrl : null)
+                || !java.util.Objects.equals(this.onlineUrl, joinLink)
                 || !java.util.Objects.equals(this.locationName, locationName)
                 || !java.util.Objects.equals(this.locationLat, lat)
                 || !java.util.Objects.equals(this.locationLon, lon);
 
         this.online = online;
-        this.onlineUrl = online ? onlineUrl.trim() : null;
+        this.onlineUrl = joinLink;
         this.locationName = locationName;
         this.locationLat = lat;
         this.locationLon = lon;

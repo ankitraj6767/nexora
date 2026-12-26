@@ -218,6 +218,53 @@ class EventCursorPrivacyDbTest {
         });
     }
 
+    @Test
+    void invalidNewJoinLinksAreRejectedAndLegacyValuesNeverBecomeNavigationTargets() {
+        tx.executeWithoutResult(status -> {
+            NexoraPrincipal host = principal(UUID.randomUUID());
+            NexoraPrincipal viewer = principal(UUID.randomUUID());
+            NexoraPrincipal going = principal(UUID.randomUUID());
+            EventService service = service(UUID.randomUUID(), Set.of(host.userId(),viewer.userId(),going.userId()));
+            assertThatThrownBy(() -> service.create(host,new EventService.CreateCommand("Synthetic event",null,
+                    EventVisibility.PUBLIC,null,null,NOW.plusSeconds(3600),null,"UTC",true,
+                    "relative/path",null,null,null))).isInstanceOfSatisfying(NexoraException.class,
+                    ex -> assertThat(ex.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+            assertThat(events.countByHostSince(host.userId(),NOW.minusSeconds(1))).isZero();
+            EventView created = service.create(host,new EventService.CreateCommand("Synthetic event",null,
+                    EventVisibility.PUBLIC,null,null,NOW.plusSeconds(3600),null,"UTC",true,
+                    " https://example.invalid/meeting ",null,null,null));
+            assertThat(created.onlineUrl()).isEqualTo("https://example.invalid/meeting");
+            assertThat(service.get(viewer,created.id()).onlineUrl()).isNull();
+            assertThat(service.rsvp(going,created.id(),RsvpStatus.GOING).onlineUrl())
+                    .isEqualTo("https://example.invalid/meeting");
+
+            em.flush();
+            var jdbc = ThrowawayPostgres.jdbc();
+            assertThat(jdbc.update("UPDATE events_event SET online_url=? WHERE id=? AND host_id=?",
+                    "mailto:fixture@example.invalid",created.id(),host.userId())).isOne();
+            em.clear();
+            EventView legacy = service.get(host,created.id());
+            assertThat(legacy.online()).isTrue();
+            assertThat(legacy.onlineUrl()).isNull();
+            assertThat(service.get(going,created.id()).onlineUrl()).isNull();
+            assertThat(jdbc.queryForObject("SELECT online_url FROM events_event WHERE id=?",String.class,created.id()))
+                    .isEqualTo("mailto:fixture@example.invalid");
+            assertThatThrownBy(() -> service.update(host,created.id(),new EventService.UpdateCommand(
+                    null,null,null,null,null,null,null,true,true,"relative/path",null,null,null)))
+                    .isInstanceOfSatisfying(NexoraException.class,
+                            ex -> assertThat(ex.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
+            EventView repaired = service.update(host,created.id(),new EventService.UpdateCommand(
+                    null,null,null,null,null,null,null,true,true," https://example.invalid/repaired ",null,null,null));
+            assertThat(repaired.onlineUrl()).isEqualTo("https://example.invalid/repaired");
+            em.flush();
+            assertThat(jdbc.queryForObject("SELECT online_url FROM events_event WHERE id=?",String.class,created.id()))
+                    .isEqualTo("https://example.invalid/repaired");
+            assertThat(service.get(viewer,created.id()).onlineUrl()).isNull();
+            assertThat(service.get(going,created.id()).onlineUrl()).isEqualTo("https://example.invalid/repaired");
+            status.setRollbackOnly();
+        });
+    }
+
     private static EventService service(UUID blockedHost, Set<UUID> visibleProfiles) {
         PrivacyDecisionService privacy = mock(PrivacyDecisionService.class);
         when(privacy.canViewContentBatch(any(), any(), eq(ErrorCode.EVENT_NOT_FOUND))).thenAnswer(call -> {

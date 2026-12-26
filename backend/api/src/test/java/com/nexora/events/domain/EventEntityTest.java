@@ -124,6 +124,23 @@ class EventEntityTest {
         }
     }
 
+    @Test
+    void onlyAbsoluteWebJoinLinksAreAcceptedAndNormalized() {
+        for (String invalid : java.util.List.of("relative/path", "mailto:fixture@example.invalid",
+                "https://", "https://fixture:placeholder@example.invalid/join")) {
+            assertThatThrownBy(() -> EventEntity.create(Uuid7.generate(),HOST,null,null,"Call",null,
+                    EventVisibility.PUBLIC,STARTS,null,"UTC",true,invalid,null,null,null,NOW))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("join link");
+            assertThatThrownBy(() -> inPerson().relocate(true,invalid,null,null,null))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("join link");
+        }
+        var event = EventEntity.create(Uuid7.generate(),HOST,null,null,"Call",null,EventVisibility.PUBLIC,
+                STARTS,null,"UTC",true,"  HTTPS://example.invalid/join?token=fixture  ",null,null,null,NOW);
+        assertThat(event.getOnlineUrl()).isEqualTo("HTTPS://example.invalid/join?token=fixture");
+        assertThat(event.relocate(true," HTTPS://example.invalid/join?token=fixture ",null,null,null)).isFalse();
+        assertThat(EventEntity.isSafeOnlineUrl("http://example.invalid/meeting")).isTrue();
+    }
+
     @Nested
     @DisplayName("change detection")
     class ChangeDetection {
