@@ -188,12 +188,12 @@ const TREND_GROUPS: readonly {
   {
     title: 'Time and watch minutes',
     description:
-      'Context, never a goal: read these beside the hide, report and block rates, never alone.',
+      'Context, never a goal: read these beside the hide, report and block rates, never alone. Reported foreground time covers only consented, focused and visible web segments that report a valid duration; other clients, hidden time and missing end events are not measured. Overlapping tabs or devices may count more than once. This is not total time spent. No valid reporting sample is not a measured zero; insufficient data is withheld.',
     metrics: [
       {
         key: 'time_spent_minutes_per_actor',
-        label: 'Time spent',
-        unit: 'minutes per active account',
+        label: 'Reported foreground time',
+        unit: 'minutes per contributing account',
       },
       {
         key: 'weighted_video_watch_minutes_per_viewer',
