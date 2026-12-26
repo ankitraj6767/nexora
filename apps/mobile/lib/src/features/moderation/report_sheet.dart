@@ -23,6 +23,7 @@ Future<bool?> showReportSheet(
   required String targetType,
   required String targetId,
   String? sourceSurface,
+  bool Function()? targetScopeCurrent,
 }) {
   final services = NexoraScope.of(context);
   final openedReporter = _currentReporter(services);
@@ -37,6 +38,7 @@ Future<bool?> showReportSheet(
       reportServices: services,
       openedReporter: openedReporter,
       openedEpoch: openedEpoch,
+      targetScopeCurrent: targetScopeCurrent,
     ),
   );
 }
@@ -59,6 +61,7 @@ class _ReportSheet extends StatefulWidget {
     required this.openedReporter,
     required this.openedEpoch,
     this.sourceSurface,
+    this.targetScopeCurrent,
   });
 
   final String targetType;
@@ -67,6 +70,7 @@ class _ReportSheet extends StatefulWidget {
   final Services reportServices;
   final String? openedReporter;
   final int openedEpoch;
+  final bool Function()? targetScopeCurrent;
 
   @override
   State<_ReportSheet> createState() => _ReportSheetState();
@@ -157,6 +161,7 @@ class _ReportSheetState extends State<_ReportSheet> {
 
   bool _sameReporter() =>
       !_retired &&
+      (widget.targetScopeCurrent?.call() ?? true) &&
       widget.openedReporter != null &&
       identical(widget.reportServices, NexoraScope.of(context)) &&
       _currentReporter(widget.reportServices) == widget.openedReporter &&
@@ -214,7 +219,11 @@ class _ReportSheetState extends State<_ReportSheet> {
     widget.reportServices.analytics.record(
       'report_submitted',
       properties: {
-        'targetType': widget.targetType,
+        // The verified SHORT_VIDEO alias is canonicalized to POST by the server.
+        // Preserve the existing canonical analytics category rather than inventing a subtype.
+        'targetType': widget.targetType == 'SHORT_VIDEO'
+            ? 'POST'
+            : widget.targetType,
         'reason': reason,
         'alsoBlocked': false,
       },
@@ -278,9 +287,11 @@ class _ReportSheetState extends State<_ReportSheet> {
                   padding: const EdgeInsets.all(Space.x20),
                   child: Semantics(
                     liveRegion: true,
-                    child: Text(_retiredBeforeSubmit
-                        ? l10n.deleteAccountScreenSessionChanged
-                        : l10n.reportSheetUnconfirmed),
+                    child: Text(
+                      _retiredBeforeSubmit
+                          ? l10n.deleteAccountScreenSessionChanged
+                          : l10n.reportSheetUnconfirmed,
+                    ),
                   ),
                 )
               else if (_loadError != null)

@@ -3,9 +3,9 @@ import 'media.dart';
 /// One short video — the API's `ShortVideoView`.
 ///
 /// Every short video **is also a post**, which is why [postId] is here and is load-bearing rather than
-/// informational: reactions, comments, bookmarks, reposts and reporting all go through the ordinary post
-/// endpoints using that id. The client must not look for parallel short-video versions of those — there
-/// are none, deliberately, so that a reel and a post cannot drift into two different moderation stories.
+/// informational: reactions, comments, bookmarks and reposts go through ordinary post endpoints.
+/// Reporting accepts the SHORT_VIDEO item alias, which the server resolves to the same canonical
+/// companion post after checking live visibility.
 class ShortVideo {
   ShortVideo({
     required this.id,
@@ -33,7 +33,7 @@ class ShortVideo {
 
   final String id;
 
-  /// The post this video is also. Use for reactions, comments, bookmarks and reports.
+  /// The post this video is also. Use for reactions, comments and bookmarks. Reports use the reel item alias.
   final String postId;
   final String authorId;
   final String? authorHandle;

@@ -418,6 +418,29 @@ class StoryService {
     return ShortVideo.fromJson(json as Map<String, dynamic>);
   }
 
+  /// A report is allowed only for a known non-own reel with its own identity
+  /// and companion identity. The fresh exact detail is still only a preflight:
+  /// the server rechecks live visibility when the alias is submitted.
+  static bool reportableReelIdentity(ShortVideo video,String? viewerId) =>
+      viewerId!=null && viewerId.isNotEmpty &&
+      viewerId.toLowerCase()!=video.authorId.toLowerCase() &&
+      _reelReportUuid.hasMatch(video.id) &&
+      _reelReportUuid.hasMatch(video.postId) &&
+      _reelReportUuid.hasMatch(video.authorId);
+
+  Future<bool> verifyReelReportIdentity(ShortVideo video,String viewerId) async {
+    if (!reportableReelIdentity(video,viewerId)) return false;
+    var complete=false;
+    try {
+      final raw=await _api.readExactSession('/api/v1/shortvideos/${Uri.encodeComponent(video.id)}',
+          onHeaders:(headers)=>complete=_wholeHighlightJson(headers));
+      return complete && raw is Map<String,dynamic> && raw['id']==video.id &&
+          raw['postId']==video.postId && raw['authorId']==video.authorId;
+    } catch (_) { return false; }
+  }
+
+  static final _reelReportUuid=RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+
   Future<CursorPage<ShortVideo>> reelsByAuthor(String userId, {String? cursor, int limit = 20}) async {
     final json = await _api.get('/api/v1/shortvideos/users/${Uri.encodeComponent(userId)}',
         query: {'limit': limit, 'cursor': cursor});

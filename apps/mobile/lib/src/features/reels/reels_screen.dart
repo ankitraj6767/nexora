@@ -14,6 +14,7 @@ import '../../services/outbox.dart';
 import '../../services/reaction_intent.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
+import '../../services/story_service.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -30,7 +31,7 @@ import 'reel_watch_progress.dart';
 /// **Chronological, and it says so.** Ranking this needs the watch telemetry the module has only just
 /// started collecting, so presenting it as "for you" would misdescribe a reverse-chronological query.
 ///
-/// Every reel is also a post, so reactions, comments, bookmarks and reporting all go through the ordinary
+/// Every reel is also a post, so reactions, comments and bookmarks all go through the ordinary
 /// post routes using `postId`. There are no parallel short-video versions of those, deliberately — a reel
 /// and a post must not drift into two different moderation stories.
 ///
@@ -309,6 +310,7 @@ class _ReelPageState extends State<_ReelPage> {
   StreamSubscription<ReactionQueueReceipt>? _reactionReceipts;
   bool _bookmarkBusy = false;
   bool _bookmarkReview=false;
+  bool _reportBusy=false;
   late final Services _services;
   late final String? _owner;
   late final int _session;
@@ -941,50 +943,57 @@ class _ReelPageState extends State<_ReelPage> {
                             );
                           },
                         ),
-                      _OverlayAction(
-                        icon: Icons.more_vert,
-                        label: '',
-                        onTap: () async {
-                          if (!mounted || !_current) return;
-                          final video = _video;
-                          _watch.pause();
-                          player?.pause();
-                          _savePosition();
-                          final viewerId = NexoraScope.of(
-                            context,
-                          ).session.me?.userId;
-                          if (viewerId != null && viewerId == _video.authorId) {
-                            final outcome = await showReelEditSheet(
-                              context,
-                              _video,
-                            );
-                            if (!mounted || !_current || _video != video) {
+                      if (_owner==_video.authorId ||
+                          StoryService.reportableReelIdentity(_video,_owner))
+                        _OverlayAction(
+                          icon:Icons.more_vert,
+                          label:'',
+                          semanticLabel:_owner==_video.authorId?l10n.postMoreOptions:l10n.actionReport,
+                          onTap:() async {
+                            if (!_current || !widget.isActive || _reportBusy ||
+                                !_services.session.isValidated) {
                               return;
                             }
-                            if (outcome != null) {
-                              widget.onOwnerChange(outcome);
-                              if (outcome is ReelDeleted) return;
+                            final video=_video;
+                            final owner=_owner!;
+                            final epoch=_services.api.credentialEpoch;
+                            bool current()=>_current && widget.isActive &&
+                                identical(_video,video) && _services.api.credentialEpoch==epoch;
+                            if (owner!=video.authorId &&
+                                !StoryService.reportableReelIdentity(video,owner)) {
+                              return;
                             }
-                            if (_current &&
-                                widget.isActive &&
-                                _player == player) {
-                              player?.play();
+                            _watch.pause();
+                            player?.pause();
+                            _savePosition();
+                            if (owner==video.authorId) {
+                              final result=await showReelEditSheet(context,video);
+                              if (!mounted || !current()) return;
+                              if (result!=null) {
+                                widget.onOwnerChange(result);
+                                if (result is ReelDeleted) return;
+                              }
+                              if (current() && _player==player) player?.play();
+                              return;
                             }
-                            return;
-                          }
-                          await showReportSheet(
-                            context,
-                            targetType: 'POST',
-                            targetId: _video.postId,
-                            sourceSurface: 'REELS',
-                          );
-                          if (_current &&
-                              widget.isActive &&
-                              _player == player) {
-                            player?.play();
-                          }
-                        },
-                      ),
+                            setState(()=>_reportBusy=true);
+                            try {
+                              final visible=await _services.stories.verifyReelReportIdentity(video,owner);
+                              if (!context.mounted || !current()) return;
+                              if (!visible) {
+                                showMessage(context,l10n.postUnavailableTitle,isError:true);
+                                return;
+                              }
+                              await showReportSheet(context,targetType:'SHORT_VIDEO',
+                                  targetId:video.id,sourceSurface:'REELS',targetScopeCurrent:current);
+                            } finally {
+                              if (_current && identical(_video,video)) {
+                                setState(()=>_reportBusy=false);
+                                if (current() && _player==player) player?.play();
+                              }
+                            }
+                          },
+                        ),
                     ],
                   ),
                 ],
