@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { readStanding, readOwnAppealRows, loadOwnStanding, loadOwnAppeals } from './standing-view';
+import {
+  readStanding,
+  readOwnAppealRows,
+  loadOwnStanding,
+  loadOwnAppeals,
+  readOwnerQuarantineNotice,
+} from './standing-view';
 
 vi.mock('@/lib/session', () => ({
   getAccessToken: () => Promise.resolve('synthetic-session'),
@@ -74,4 +80,56 @@ it('reads only complete bounded native own JSON and refuses unexpected transport
     ['/api/v1/appeals?limit=50', 'GET', 'error'],
     ['/api/v1/account-status', 'GET', 'error'],
   ]);
+});
+
+const communityId = '00000000-0000-4000-8000-000000000004';
+const own = {
+  communityId,
+  ownerExplanation: 'Approved explanation',
+  ownerRemediation: 'Approved remediation',
+};
+it('own exact community quarantine notice preserves the associated historical fields, not private staff rationale', () => {
+  const actual = {
+    ...notice,
+    action: 'COMMUNITY_QUARANTINE',
+    ...own,
+    staffRationale: 'Do not disclose',
+  };
+  const parsed = readStanding({ ...status, notices: [actual] });
+  expect(parsed?.notices[0]).toMatchObject(own);
+  expect(parsed?.notices[0]).not.toHaveProperty('staffRationale');
+  expect(readOwnerQuarantineNotice(parsed?.notices[0])).toEqual(own);
+});
+it.each([
+  { communityId: null },
+  { communityId: 'wrong' },
+  { ownerExplanation: '' },
+  { ownerExplanation: ' ' },
+  { ownerExplanation: 'x'.repeat(1001) },
+  { ownerRemediation: null },
+  { ownerRemediation: 'x'.repeat(501) },
+  { action: 'WARNING' },
+])(
+  'partial/malformed or unrelated owner fields %j never hide basic own notice or expose private text',
+  (patch) => {
+    const value = { ...notice, action: 'COMMUNITY_QUARANTINE', ...own, ...patch };
+    const safe = readStanding({ ...status, notices: [value] });
+    expect(safe?.notices[0]).toMatchObject({ enforcementId, decisionId, appealable: true });
+    expect(safe?.notices[0]).not.toHaveProperty('communityId');
+    expect(safe?.notices[0]).not.toHaveProperty('ownerExplanation');
+    expect(safe?.notices[0]).not.toHaveProperty('ownerRemediation');
+    expect(readOwnerQuarantineNotice(safe?.notices[0])).toBeNull();
+  },
+);
+it('legacy quarantine without owner marker remains an ordinary own historical notice, not a guessed reason', () => {
+  const legacy = {
+    ...notice,
+    action: 'COMMUNITY_QUARANTINE',
+    communityId: null,
+    ownerExplanation: null,
+    ownerRemediation: null,
+  };
+  const parsed = readStanding({ ...status, notices: [legacy] });
+  expect(parsed?.notices[0]).toMatchObject({ enforcementId, action: 'COMMUNITY_QUARANTINE' });
+  expect(readOwnerQuarantineNotice(parsed?.notices[0])).toBeNull();
 });

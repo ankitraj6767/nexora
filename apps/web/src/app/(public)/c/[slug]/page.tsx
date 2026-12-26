@@ -18,6 +18,8 @@ import { getViewer } from '@/lib/viewer';
 import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
+import { memberQuarantineNotice } from '@/lib/community-quarantine-notice';
+import { CommunityQuarantineNotice } from './CommunityQuarantineNotice';
 import { JsonLd } from '@/app/JsonLd';
 import {
   canModerate,
@@ -197,6 +199,7 @@ export default async function CommunityPage({
   const role = roleLabel(community.viewerRole);
   const moderator = canModerate(community);
   const owner = canAdminister(community);
+  const quarantineNotice = memberQuarantineNotice(community, viewer);
 
   const structured =
     anonymous && community.visibility === 'PUBLIC' && !community.quarantined
@@ -324,6 +327,13 @@ export default async function CommunityPage({
             */}
             {t('communities.page.quarantineBody')}
           </p>
+          {quarantineNotice ? (
+            <CommunityQuarantineNotice
+              notice={quarantineNotice}
+              owner={owner && viewer.kind === 'signed-in' && viewer.me.userId === community.ownerId}
+              t={t}
+            />
+          ) : null}
         </div>
       ) : null}
 

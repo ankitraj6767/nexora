@@ -8,11 +8,13 @@ import { currentPasskeyBinding } from '../security/passkey-session';
 import {
   loadOwnStanding,
   loadOwnAppeals,
+  readOwnerQuarantineNotice,
   type AccountStatus,
   type MyAppeal,
 } from './standing-view';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { AppealForm } from './AppealForm';
+import { OwnerQuarantineNoticeCard } from './OwnerQuarantineNoticeCard';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.standing') };
@@ -143,38 +145,44 @@ export default async function StandingPage() {
               <p className="nx-card p-16 text-sm text-text-muted">{t('standing.noDecisions')}</p>
             ) : (
               <ul className="space-y-8">
-                {status.notices.map((notice) => (
-                  <li key={notice.enforcementId} className="nx-card p-16">
-                    <p className="text-sm font-semibold text-text">{words(notice.action, t)}</p>
-                    <p className="mt-2 text-xs text-text-muted">
-                      <time dateTime={notice.createdAt} title={absoluteTime(notice.createdAt)}>
-                        {relativeTime(notice.createdAt)}
-                      </time>
-                      {notice.policyRule ? t('standing.rule', { rule: notice.policyRule }) : ''}
-                      {notice.expiresAt
-                        ? t('standing.ends', { date: absoluteTime(notice.expiresAt) })
-                        : ''}
-                    </p>
-                    {notice.reason ? (
-                      <p className="mt-8 text-sm text-text">{words(notice.reason, t)}</p>
-                    ) : null}
-                    {notice.appealable && notice.decisionId ? (
-                      appealedDecisions.has(notice.decisionId) ? (
-                        <p className="mt-8 text-xs text-text-muted">{t('standing.appealed')}</p>
+                {status.notices.map((notice) => {
+                  const ownNotice = readOwnerQuarantineNotice(notice);
+                  return (
+                    <li key={notice.enforcementId} className="nx-card p-16">
+                      <p className="text-sm font-semibold text-text">{words(notice.action, t)}</p>
+                      <p className="mt-2 text-xs text-text-muted">
+                        <time dateTime={notice.createdAt} title={absoluteTime(notice.createdAt)}>
+                          {relativeTime(notice.createdAt)}
+                        </time>
+                        {notice.policyRule ? t('standing.rule', { rule: notice.policyRule }) : ''}
+                        {notice.expiresAt
+                          ? t('standing.ends', { date: absoluteTime(notice.expiresAt) })
+                          : ''}
+                      </p>
+                      {notice.reason ? (
+                        <p className="mt-8 text-sm text-text">{words(notice.reason, t)}</p>
+                      ) : null}
+                      {ownNotice ? <OwnerQuarantineNoticeCard notice={ownNotice} t={t} /> : null}
+                      {notice.appealable && notice.decisionId ? (
+                        appealedDecisions.has(notice.decisionId) ? (
+                          <p className="mt-8 text-xs text-text-muted">{t('standing.appealed')}</p>
+                        ) : (
+                          <AppealForm
+                            key={binding + ':' + notice.enforcementId}
+                            userId={userId}
+                            binding={binding}
+                            enforcementId={notice.enforcementId}
+                            decisionId={notice.decisionId}
+                          />
+                        )
                       ) : (
-                        <AppealForm
-                          key={binding + ':' + notice.enforcementId}
-                          userId={userId}
-                          binding={binding}
-                          enforcementId={notice.enforcementId}
-                          decisionId={notice.decisionId}
-                        />
-                      )
-                    ) : (
-                      <p className="mt-8 text-xs text-text-subtle">{t('standing.notAppealable')}</p>
-                    )}
-                  </li>
-                ))}
+                        <p className="mt-8 text-xs text-text-subtle">
+                          {t('standing.notAppealable')}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>

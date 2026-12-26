@@ -42,6 +42,11 @@ const KNOWN_REASONS = new Set([
   'SOMETHING_ELSE',
 ]);
 
+/** Closed public moderation notice code; unknown text is deliberately not rendered as a reason. */
+export function isKnownReportReason(reason: unknown): reason is string {
+  return typeof reason === 'string' && KNOWN_REASONS.has(reason);
+}
+
 /** Sentence-cases an unknown enum value so a newly added server reason is still readable. */
 export function reportReasonLabel(t: Translator, reason: string): string {
   if (KNOWN_REASONS.has(reason)) {

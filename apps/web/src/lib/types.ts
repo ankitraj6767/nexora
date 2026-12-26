@@ -1270,6 +1270,8 @@ export interface CommunityView {
   viewerBanned: boolean;
   canRead: boolean;
   quarantined: boolean;
+  /** Backend-authorized active member notice; absent for outsiders, legacy or disabled policy. */
+  quarantineNotice?: { reasonCode: string; expiresAt: string } | null;
   createdAt: string;
 }
 

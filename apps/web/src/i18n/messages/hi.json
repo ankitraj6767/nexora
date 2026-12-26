@@ -2522,6 +2522,10 @@
     "minor": "आपकी कुछ सेटिंग शुरू से ज़्यादा सख़्त हैं, क्योंकि आपका खाता 18 साल से कम उम्र के व्यक्ति के नाम पर दर्ज है। इनमें से ज़्यादातर को आप एक-एक करके ढीला कर सकते हैं।"
   },
   "standing": {
+    "ownerQuarantineTitle": "समुदाय के मालिक के लिए सूचना",
+    "ownerQuarantineReference": "समुदाय का संदर्भ: {id}",
+    "ownerQuarantineExplanation": "निर्णय का स्पष्टीकरण",
+    "ownerQuarantineRemediation": "समुदाय के मालिक के लिए कदम",
     "action": {
       "NO_ACTION": "समीक्षा हुई — कोई कार्रवाई नहीं की गई",
       "EDUCATIONAL_NOTICE": "हमारे नियमों की याद दिलाना",
@@ -2728,6 +2732,9 @@
       "sendForReview": "समीक्षा के लिए भेजें"
     },
     "page": {
+      "quarantineReason": "समीक्षा का कारण: {reason}",
+      "quarantineEnd": "समीक्षा समाप्त होने का निर्धारित समय: {when}",
+      "quarantineOwnerReview": "खाते की स्थिति में निर्णय और उपलब्ध अपील विकल्प देखें",
       "metaTitle": "{brand} पर {name}",
       "created": "बनाया गया",
       "youAreA": "आप {role} हैं",

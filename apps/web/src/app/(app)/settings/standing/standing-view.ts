@@ -38,6 +38,30 @@ function optionalTime(value: unknown): boolean {
 function uuid(value: unknown): value is string {
   return typeof value === 'string' && appealUuid.test(value);
 }
+export type OwnerQuarantineNotice = {
+  communityId: string;
+  ownerExplanation: string;
+  ownerRemediation: string;
+};
+export function readOwnerQuarantineNotice(value: unknown): OwnerQuarantineNotice | null {
+  if (
+    !record(value) ||
+    value.action !== 'COMMUNITY_QUARANTINE' ||
+    !uuid(value.communityId) ||
+    typeof value.ownerExplanation !== 'string' ||
+    !value.ownerExplanation.trim() ||
+    value.ownerExplanation.length > 1000 ||
+    typeof value.ownerRemediation !== 'string' ||
+    !value.ownerRemediation.trim() ||
+    value.ownerRemediation.length > 500
+  )
+    return null;
+  return {
+    communityId: value.communityId,
+    ownerExplanation: value.ownerExplanation,
+    ownerRemediation: value.ownerRemediation,
+  };
+}
 export interface AccountStatus {
   activeStrikeWeight: number;
   activeStrikes: number;
@@ -52,6 +76,9 @@ export interface AccountStatus {
     appealable: boolean;
     decisionId?: string | null;
     createdAt: string;
+    communityId?: string;
+    ownerExplanation?: string;
+    ownerRemediation?: string;
   }[];
   inGoodStanding: boolean;
 }
@@ -107,7 +134,26 @@ export function readStanding(value: unknown): AccountStatus | null {
       return null;
     seen.add(notice.enforcementId);
   }
-  return value as unknown as AccountStatus;
+  // Owner-specific notice fields are all-or-none and only on the exact quarantine action. Older,
+  // partial or malformed additional fields must not hide the safe historical notice or expose text.
+  const status = value as unknown as AccountStatus;
+  return {
+    ...status,
+    notices: status.notices.map((notice) => {
+      const basic = {
+        enforcementId: notice.enforcementId,
+        action: notice.action,
+        ...(notice.reason !== undefined ? { reason: notice.reason } : {}),
+        ...(notice.policyRule !== undefined ? { policyRule: notice.policyRule } : {}),
+        ...(notice.expiresAt !== undefined ? { expiresAt: notice.expiresAt } : {}),
+        appealable: notice.appealable,
+        ...(notice.decisionId !== undefined ? { decisionId: notice.decisionId } : {}),
+        createdAt: notice.createdAt,
+      };
+      const own = readOwnerQuarantineNotice(notice);
+      return own ? { ...basic, ...own } : basic;
+    }),
+  };
 }
 export function readOwnAppealRows(value: unknown): MyAppeal[] | null {
   if (!Array.isArray(value) || value.length > 50) return null;

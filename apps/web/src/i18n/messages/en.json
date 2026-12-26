@@ -2522,6 +2522,10 @@
     "minor": "Some of your settings start tighter because your account is registered to someone under 18. You can loosen most of them individually."
   },
   "standing": {
+    "ownerQuarantineTitle": "Community owner notice",
+    "ownerQuarantineReference": "Community reference: {id}",
+    "ownerQuarantineExplanation": "Explanation of the decision",
+    "ownerQuarantineRemediation": "Steps for the community owner",
     "action": {
       "NO_ACTION": "Reviewed — no action taken",
       "EDUCATIONAL_NOTICE": "Reminder about our rules",
@@ -2728,6 +2732,9 @@
       "sendForReview": "Send for review"
     },
     "page": {
+      "quarantineReason": "Reason for the review: {reason}",
+      "quarantineEnd": "Scheduled review end: {when}",
+      "quarantineOwnerReview": "Review the decision and available appeal options in account standing",
       "metaTitle": "{name} on {brand}",
       "created": "created",
       "youAreA": "You are a {role}",
