@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
+import { confirmedPostEditReceipt, type PostEditScope } from '@/lib/post-edit-receipt';
 import { hydratePeople, personName } from '@/lib/people';
 import { conversationTitle, isIncomingRequest } from '@/lib/conversations';
 import { absoluteUrl } from '@/lib/seo';
@@ -386,12 +387,28 @@ const FEELING_KEY = /^[A-Z_]{1,40}$/;
 export async function editPost(
   postId: string,
   change: EditPostRequest,
+  expectedViewerId: string,
+  expectedState: PostEditScope['state'],
+  previousEditedAt?: string,
+  expectedPageId?: string,
 ): Promise<ActionResult & { post?: PostView }> {
-  if (!UUID.test(postId)) {
+  if (
+    typeof postId !== 'string' ||
+    !UUID.test(postId) ||
+    typeof expectedViewerId !== 'string' ||
+    !UUID.test(expectedViewerId) ||
+    (expectedPageId !== undefined &&
+      (typeof expectedPageId !== 'string' || !UUID.test(expectedPageId))) ||
+    !['PUBLISHED', 'SCHEDULED', 'PENDING_APPROVAL'].includes(expectedState)
+  ) {
     return { ok: false, error: (await getT())('post.errors.editFailed') };
   }
+  if (!change || typeof change !== 'object')
+    return { ok: false, error: (await getT())('post.errors.editFailed') };
   const body: EditPostRequest = {};
   if (change.body !== undefined) {
+    if (typeof change.body !== 'string')
+      return { ok: false, error: (await getT())('post.errors.editFailed') };
     const trimmed = change.body.trim();
     if (trimmed === '') {
       return { ok: false, error: (await getT())('post.errors.editEmpty') };
@@ -401,31 +418,68 @@ export async function editPost(
     }
     body.body = trimmed;
   }
-  if (change.clearLocation) {
+  if (change.clearLocation === true) {
+    if (change.location !== undefined)
+      return { ok: false, error: (await getT())('post.errors.editFailed') };
     body.clearLocation = true;
-  } else if (change.location?.name !== undefined) {
-    const name = change.location.name.trim();
-    if (name !== '') {
-      body.location = { name: Array.from(name).slice(0, 160).join('') };
-    }
+  } else if (change.location !== undefined) {
+    const name = typeof change.location?.name === 'string' ? change.location.name.trim() : '';
+    if (!name || Array.from(name).length > 160)
+      return { ok: false, error: (await getT())('post.errors.editFailed') };
+    body.location = { name };
   }
-  if (change.clearFeeling) {
+  if (change.clearFeeling === true) {
+    if (change.feeling !== undefined)
+      return { ok: false, error: (await getT())('post.errors.editFailed') };
     body.clearFeeling = true;
-  } else if (change.feeling !== undefined && FEELING_KEY.test(change.feeling)) {
+  } else if (change.feeling !== undefined) {
+    if (typeof change.feeling !== 'string' || !FEELING_KEY.test(change.feeling))
+      return { ok: false, error: (await getT())('post.errors.editFailed') };
     body.feeling = change.feeling;
   }
   if (Object.keys(body).length === 0) {
     return { ok: false, error: (await getT())('post.errors.noChange'), code: 'NO_CHANGE' };
   }
+  const unknown = { ok: false, code: 'POST_EDIT_UNCONFIRMED' };
   try {
-    const post = await api<PostView>(`/api/v1/posts/${postId}`, { method: 'PATCH', body });
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (me?.userId !== expectedViewerId) return { ok: false, code: 'POST_EDIT_SCOPE_CHANGED' };
+  } catch {
+    return { ok: false, code: 'POST_EDIT_SCOPE_CHANGED' };
+  }
+  const scope: PostEditScope = {
+    postId,
+    viewerId: expectedViewerId,
+    authorPageId: expectedPageId,
+    state: expectedState,
+    previousEditedAt,
+  };
+  try {
+    const post = await api<PostView>(`/api/v1/posts/${postId}`, {
+      method: 'PATCH',
+      body,
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    if (!confirmedPostEditReceipt(post, scope, body)) return unknown;
     // Return the committed edit independently of an action Flight tree. PostOwnerActions
     // accepts the receipt before its one explicit router.refresh(); embedding another route
     // patch here races that read. The post/feed use no-store API reads, and the refresh
     // invalidates the client router cache before subsequent navigation.
     return { ok: true, post };
   } catch (error) {
-    return failure(error, (await getT())('post.errors.editFailed'));
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![401, 404, 408, 409].includes(error.status)
+    )
+      return failure(error, (await getT())('post.errors.editFailed'));
+    return unknown;
   }
 }
 

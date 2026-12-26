@@ -4,6 +4,8 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import type { ReactElement } from 'react';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
+import { confirmedPostEditReceipt } from '@/lib/post-edit-receipt';
+const viewer = '44444444-4444-4444-8444-444444444444';
 
 const source = ts.transpileModule(
   readFileSync(new URL('./PostOwnerActions.tsx', import.meta.url), 'utf8'),
@@ -54,6 +56,8 @@ function fixture() {
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/app/_ui/Dialog': {},
     '@/app/_post/post-actions': {},
+    '@/app/_post/reactions': { useReactionViewer: () => viewer },
+    '@/lib/post-edit-receipt': { confirmedPostEditReceipt },
     './comment-actions': {},
     './PostEditProjection': { usePostEditProjection: () => ({ accept, receipt: null }) },
   };
@@ -66,10 +70,17 @@ function fixture() {
     if (!(name in dependencies)) throw new Error(`Unexpected dependency ${name}`);
     return dependencies[name];
   });
-  function render(postId = 'post-one') {
+  function render(postId = 'post-one', authorPageId?: string) {
     cursor = 0;
     effects = [];
-    const tree = exports.PostOwnerActions({ postId, body: 'original', feelings: [] });
+    const tree = exports.PostOwnerActions({
+      postId,
+      viewerId: viewer,
+      authorPageId,
+      postState: 'PUBLISHED',
+      body: 'original',
+      feelings: [],
+    });
     const nodes: ReactElement<Record<string, unknown>>[] = [];
     function visit(node: unknown) {
       if (Array.isArray(node)) return node.forEach(visit);
@@ -103,7 +114,15 @@ it('commits the accepted receipt and closes the dialog before one separate refre
   const editing = f.render();
   editing.commit();
   expect(editing.dialog.props.open).toBe(true);
-  const post = { id: 'post-one', isOwn: true, editedAt: '2026-12-25T00:00:00Z' };
+  const post = {
+    id: 'post-one',
+    authorId: viewer,
+    isOwn: true,
+    state: 'PUBLISHED',
+    entities: [],
+    body: 'edited',
+    editedAt: '2026-12-25T00:00:00Z',
+  };
   (editing.dialog.props.onSaved as (post: unknown) => void)(post);
   expect(f.accept).toHaveBeenCalledExactlyOnceWith(post);
   expect(f.refresh).not.toHaveBeenCalled();
@@ -122,9 +141,48 @@ it('does not refresh another post after an old receipt arrives', () => {
   const editing = f.render();
   (editing.dialog.props.onSaved as (post: unknown) => void)({
     id: 'post-one',
+    authorId: viewer,
+    state: 'PUBLISHED',
+    entities: [],
+    body: 'edited',
     isOwn: true,
     editedAt: '2026-12-25T00:00:00Z',
   });
   f.render('post-two').commit();
   expect(f.refresh).not.toHaveBeenCalled();
+});
+
+it('keeps the dialog open when a generic ok response lacks the exact current author receipt', () => {
+  const f = fixture();
+  f.render().open();
+  const editing = f.render();
+  expect(
+    (editing.dialog.props.onSaved as (post: unknown) => boolean)({
+      id: 'post-one',
+      isOwn: true,
+      editedAt: '2026-12-25T00:00:00Z',
+    }),
+  ).toBe(false);
+  expect(f.render().dialog.props.open).toBe(true);
+  expect(f.accept).not.toHaveBeenCalled();
+  expect(f.refresh).not.toHaveBeenCalled();
+});
+
+it('accepts a verified own page edit receipt with only the expected page byline, not an invented actor identity', () => {
+  const f = fixture();
+  const pageId = '55555555-5555-4555-8555-555555555555';
+  f.render('post-one', pageId).open();
+  const editing = f.render('post-one', pageId);
+  const value = {
+    id: 'post-one',
+    isOwn: true,
+    state: 'PUBLISHED',
+    entities: [],
+    body: 'edited',
+    authorPage: { pageId, slug: 'synthetic', name: 'Synthetic' },
+    editedAt: '2026-12-25T00:00:00Z',
+  };
+  expect((editing.dialog.props.onSaved as (post: unknown) => boolean)(value)).toBe(true);
+  expect(f.accept).toHaveBeenCalledExactlyOnceWith(value);
+  expect(f.render('post-one', pageId).dialog.props.open).toBe(false);
 });

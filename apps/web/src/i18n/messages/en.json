@@ -1635,6 +1635,7 @@
   },
   "editPost": {
     "unconfirmed": "We couldn’t confirm whether the edit was saved. Your draft is still here. Check the post before trying again.",
+    "reviewBeforeEditing": "Check the current post before editing it again.",
     "currentReadOptions": "Post view options",
     "currentReadHint": "If the comments here look out of date, open the current post without closing this tab.",
     "currentReadNewTab": "Open current post in a new tab",

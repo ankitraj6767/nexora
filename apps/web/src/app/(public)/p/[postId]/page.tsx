@@ -348,17 +348,24 @@ export default async function PostPage({
                   />
                 ) : null}
                 {post.isOwn ? (
-                  <PostOwnerActions
-                    postId={post.id}
-                    body={body}
-                    locationName={post.location?.name ?? post.locationName}
-                    feeling={post.feeling}
-                    feelings={feelings}
-                    // A repost carries no words of its own to edit; a quote does.
-                    editable={post.kind !== 'REPOST'}
-                    archived={Boolean(post.archivedAt)}
-                    removedByCommunity={Boolean(post.communityRemoval)}
-                  />
+                  viewer.kind === 'signed-in' && viewer.me.userId ? (
+                    <PostOwnerActions
+                      key={`${viewer.me.userId}:${post.id}`}
+                      postId={post.id}
+                      viewerId={viewer.me.userId}
+                      authorPageId={post.authorPage?.pageId}
+                      postState={post.state}
+                      editedAt={post.editedAt}
+                      body={body}
+                      locationName={post.location?.name ?? post.locationName}
+                      feeling={post.feeling}
+                      feelings={feelings}
+                      // A repost carries no words of its own to edit; a quote does.
+                      editable={post.kind !== 'REPOST'}
+                      archived={Boolean(post.archivedAt)}
+                      removedByCommunity={Boolean(post.communityRemoval)}
+                    />
+                  ) : null
                 ) : (
                   // A disclosure so the report control is not a permanent button competing with the
                   // content, but is still one keystroke away.

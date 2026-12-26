@@ -126,6 +126,118 @@ test.describe('post edit', () => {
     expect(saved.feeling).toBeUndefined();
   });
 
+  test('a committed edit with a lost response keeps its exact draft and blocks blind resubmission', async ({
+    page,
+    context,
+  }) => {
+    test.slow();
+    const author = await createVerifiedAccount('e2eeditlost');
+    const token = await tokenFor(author);
+    const original = `Original draft ${Date.now()}`;
+    const post = await apiAs<{ id: string }>(token, 'POST', '/api/v1/posts', {
+      body: original,
+      audience: 'PUBLIC',
+    });
+    await signIn(page, author);
+    await page.goto(`/p/${post.id}`);
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Edit post' });
+    const revised = `Committed edit ${Date.now()}`;
+    const text = dialog.getByLabel('Post text');
+    await text.fill(revised);
+    let writes = 0;
+    await page.route(`**/p/${post.id}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(revised)) {
+        await route.continue();
+        return;
+      }
+      writes += 1;
+      const real = await route.fetch({ maxRedirects: 0 });
+      expect(real.status()).toBe(200);
+      await route.abort('failed');
+    });
+    const save = dialog.getByRole('button', { name: 'Save', exact: true });
+    await save.click();
+    await expect(dialog.getByRole('alert')).toContainText(
+      'We couldn’t confirm whether the edit was saved.',
+    );
+    await expect(dialog).toBeVisible();
+    await expect(text).toHaveValue(revised);
+    await expect(save).toBeDisabled();
+    expect(writes).toBe(1);
+    const actual = await apiAs<{ id: string; body: string; isOwn: boolean; editedAt?: string }>(
+      token,
+      'GET',
+      `/api/v1/posts/${post.id}`,
+    );
+    expect(actual).toMatchObject({ id: post.id, body: revised, isOwn: true });
+    expect(actual.editedAt).toBeTruthy();
+    const review = context.waitForEvent('page');
+    await dialog.getByRole('link', { name: 'Check the post (opens in a new tab)' }).click();
+    const reviewPage = await review;
+    await expect(reviewPage.locator('main').getByText(revised, { exact: true })).toBeVisible();
+    await reviewPage.close();
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeDisabled();
+    expect(writes).toBe(1);
+    await page.reload();
+    await expect(page.locator('main').getByText(revised, { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Edit', exact: true })).toBeEnabled();
+  });
+
+  test('the actual page author edits a page post without disclosing their personal author id', async ({
+    page,
+  }) => {
+    test.slow();
+    const author = await createVerifiedAccount('e2epageedit');
+    const token = await tokenFor(author);
+    const brandPage = await apiAs<{ id: string }>(token, 'POST', '/api/v1/pages', {
+      name: 'Synthetic editorial page',
+      slug: `${author.handle}-page`,
+      category: 'Education',
+    });
+    const publishedPage = await apiAs<{ id: string; state: string }>(
+      token,
+      'POST',
+      `/api/v1/pages/${brandPage.id}/state`,
+      { state: 'PUBLISHED' },
+    );
+    expect(publishedPage).toMatchObject({ id: brandPage.id, state: 'PUBLISHED' });
+    const post = await apiAs<{
+      id: string;
+      authorId?: string;
+      authorPage?: { pageId: string };
+      isOwn: boolean;
+    }>(token, 'POST', '/api/v1/posts', {
+      body: 'Original page editorial',
+      audience: 'PUBLIC',
+      authorPageId: brandPage.id,
+    });
+    const initial = await apiAs<PostView>(token, 'GET', `/api/v1/posts/${post.id}`);
+    expect(initial.isOwn).toBe(true);
+    expect(initial.authorPage?.pageId).toBe(brandPage.id);
+    expect(initial.authorId ?? null).toBeNull();
+    await signIn(page, author);
+    await page.goto(`/p/${post.id}`);
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Edit post' });
+    const revised = `Updated page editorial ${Date.now()}`;
+    await dialog.getByLabel('Post text').fill(revised);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(dialog).toBeHidden({ timeout: 15_000 });
+    await expect(page.locator('main').getByText(revised, { exact: true })).toBeVisible();
+    const persisted = await apiAs<PostView>(token, 'GET', `/api/v1/posts/${post.id}`);
+    expect(persisted).toMatchObject({
+      id: post.id,
+      isOwn: true,
+      body: revised,
+      authorPage: { pageId: brandPage.id },
+    });
+    expect(persisted.authorId ?? null).toBeNull();
+    expect(persisted.editedAt).toBeTruthy();
+  });
+
   test('somebody else sees no edit control', async ({ page }) => {
     const author = await createVerifiedAccount('e2eeditown');
     const reader = await createVerifiedAccount('e2eeditrd');

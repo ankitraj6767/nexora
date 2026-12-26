@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, useTransition } from 'react';
-import { unstable_rethrow, useRouter } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import type { FeelingOption, PostView } from '@/lib/types';
 import { feelingLabelKey } from '@/lib/feelings';
 import { useT } from '@/i18n/client';
@@ -9,6 +9,8 @@ import { Dialog } from '@/app/_ui/Dialog';
 import { editPost, setPostArchived } from '@/app/_post/post-actions';
 import { deletePost } from './comment-actions';
 import { usePostEditProjection } from './PostEditProjection';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { confirmedPostEditReceipt, type PostEditScope } from '@/lib/post-edit-receipt';
 
 /**
  * Edit and delete, for the post's own author.
@@ -29,6 +31,10 @@ import { usePostEditProjection } from './PostEditProjection';
  */
 export function PostOwnerActions({
   postId,
+  viewerId,
+  authorPageId,
+  postState,
+  editedAt,
   body,
   locationName,
   feeling,
@@ -38,6 +44,10 @@ export function PostOwnerActions({
   removedByCommunity = false,
 }: {
   postId: string;
+  viewerId: string;
+  authorPageId?: string;
+  postState?: PostView['state'];
+  editedAt?: string;
   body: string;
   locationName?: string;
   feeling?: string;
@@ -56,6 +66,12 @@ export function PostOwnerActions({
   const t = useT();
   const router = useRouter();
   const projection = usePostEditProjection();
+  const activeViewer = useReactionViewer();
+  const retiredOwner = useRef(false);
+  if (activeViewer !== viewerId) retiredOwner.current = true;
+  const ownerMatches = activeViewer === viewerId && !retiredOwner.current;
+  const [blockedEdit, setBlockedEdit] = useState(false);
+  const verifiedEditable = editable && !!postState && ownerMatches;
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editSession, setEditSession] = useState(0);
@@ -67,6 +83,7 @@ export function PostOwnerActions({
   useEffect(() => {
     if (
       !refreshReceipt ||
+      !ownerMatches ||
       editing ||
       refreshReceipt.postId !== postId ||
       refreshReceipt.session !== latestEditSession.current ||
@@ -77,7 +94,7 @@ export function PostOwnerActions({
     // The confirmed overlay and closed dialog have committed. Keep the subsequent independent
     // App Router read out of the edit dialog's async server-action transition.
     router.refresh();
-  }, [refreshReceipt, editing, postId, router]);
+  }, [refreshReceipt, editing, postId, router, ownerMatches]);
   const [confirmedRead, setConfirmedRead] = useState<{ postId: string; session: number } | null>(
     null,
   );
@@ -87,6 +104,7 @@ export function PostOwnerActions({
 
   /** Not optimistic: the label flips once the server has agreed, and the page re-renders from it. */
   function toggleArchive() {
+    if (!ownerMatches) return;
     setConfirmedRead(null);
     setError(null);
     setNotice(null);
@@ -102,6 +120,7 @@ export function PostOwnerActions({
   }
 
   function remove() {
+    if (!ownerMatches) return;
     setError(null);
     startTransition(async () => {
       const result = await deletePost(postId);
@@ -125,7 +144,7 @@ export function PostOwnerActions({
           <button
             type="button"
             onClick={() => setConfirming(false)}
-            disabled={isPending}
+            disabled={isPending || !ownerMatches}
             className="nx-btn-secondary px-12 text-xs"
           >
             {t('post.deleteKeep')}
@@ -133,7 +152,7 @@ export function PostOwnerActions({
           <button
             type="button"
             onClick={remove}
-            disabled={isPending}
+            disabled={isPending || !ownerMatches}
             className="nx-btn-danger px-12 text-xs"
           >
             <span aria-live="polite">{isPending ? t('post.deleting') : t('post.delete')}</span>
@@ -151,10 +170,12 @@ export function PostOwnerActions({
   return (
     <div className="flex flex-col items-end gap-4">
       <div className="flex items-center gap-4">
-        {editable ? (
+        {verifiedEditable ? (
           <button
             type="button"
+            disabled={blockedEdit}
             onClick={() => {
+              if (blockedEdit || retiredOwner.current) return;
               setConfirmedRead(null);
               // Start the next draft from the current post; a refresh can update it while closed.
               latestEditSession.current += 1;
@@ -170,7 +191,7 @@ export function PostOwnerActions({
           <button
             type="button"
             onClick={toggleArchive}
-            disabled={isPending}
+            disabled={isPending || !ownerMatches}
             className="nx-btn-ghost px-12 text-xs"
             aria-describedby={`${postId}-archive-help`}
           >
@@ -179,7 +200,9 @@ export function PostOwnerActions({
         )}
         <button
           type="button"
+          disabled={!ownerMatches}
           onClick={() => {
+            if (!ownerMatches) return;
             setConfirmedRead(null);
             setConfirming(true);
           }}
@@ -201,7 +224,20 @@ export function PostOwnerActions({
           {error}
         </p>
       ) : null}
-      {editable &&
+      {blockedEdit && !editing ? (
+        <div role="alert" className="space-y-4 text-xs text-danger">
+          <p>{t('editPost.reviewBeforeEditing')}</p>
+          <a
+            href={`/p/${encodeURIComponent(postId)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="nx-focusable underline"
+          >
+            {t('editPost.checkNewTab')}
+          </a>
+        </div>
+      ) : null}
+      {verifiedEditable &&
       projection &&
       !archived &&
       !removedByCommunity &&
@@ -223,32 +259,40 @@ export function PostOwnerActions({
           </a>
         </details>
       ) : null}
-      {editable ? (
+      {verifiedEditable && postState ? (
         <EditPostDialog
           key={editSession}
           open={editing}
           onClose={() => setEditing(false)}
           postId={postId}
+          viewerId={viewerId}
+          authorPageId={authorPageId}
+          postState={postState}
+          previousEditedAt={projection?.receipt?.editedAt ?? editedAt ?? undefined}
+          onUnconfirmed={() => setBlockedEdit(true)}
           body={projection?.receipt ? (projection.receipt.body ?? '') : body}
           locationName={projection?.receipt ? projection.receipt.locationName : locationName}
           feeling={projection?.receipt ? projection.receipt.feeling : feeling}
           feelings={feelings}
           onSaved={(post) => {
+            const scope: PostEditScope = {
+              postId,
+              viewerId,
+              authorPageId,
+              state: postState,
+              previousEditedAt: projection?.receipt?.editedAt ?? editedAt,
+            };
             if (
-              projection &&
-              editSession === latestEditSession.current &&
-              post?.id === postId &&
-              post.isOwn === true &&
-              typeof post.editedAt === 'string' &&
-              post.editedAt === post.editedAt.trim() &&
-              /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(post.editedAt) &&
-              Number.isFinite(Date.parse(post.editedAt))
-            ) {
-              setConfirmedRead({ postId, session: editSession });
-            }
+              retiredOwner.current ||
+              editSession !== latestEditSession.current ||
+              !confirmedPostEditReceipt(post, scope, {})
+            )
+              return false;
+            if (projection && post.editedAt) setConfirmedRead({ postId, session: editSession });
             projection?.accept(post);
             setEditing(false);
             setRefreshReceipt({ postId, session: editSession });
+            return true;
           }}
         />
       ) : null}
@@ -260,6 +304,11 @@ function EditPostDialog({
   open,
   onClose,
   postId,
+  viewerId,
+  authorPageId,
+  postState,
+  previousEditedAt,
+  onUnconfirmed,
   body,
   locationName,
   feeling,
@@ -269,11 +318,16 @@ function EditPostDialog({
   open: boolean;
   onClose: () => void;
   postId: string;
+  viewerId: string;
+  authorPageId?: string;
+  postState: PostEditScope['state'];
+  previousEditedAt?: string;
+  onUnconfirmed: () => void;
   body: string;
   locationName?: string;
   feeling?: string;
   feelings: FeelingOption[];
-  onSaved: (post: PostView | undefined) => void;
+  onSaved: (post: PostView | undefined) => boolean;
 }) {
   const t = useT();
   const id = useId();
@@ -284,6 +338,16 @@ function EditPostDialog({
   const [unconfirmed, setUnconfirmed] = useState(false);
   const writeState = useRef<'idle' | 'pending' | 'unconfirmed'>('idle');
   const [isPending, startTransition] = useTransition();
+  const activeViewer = useReactionViewer();
+  const liveOwner = useRef(activeViewer);
+  liveOwner.current = activeViewer;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [postId, viewerId]);
 
   const length = Array.from(text).length;
   const over = length > 5000;
@@ -293,6 +357,7 @@ function EditPostDialog({
   const changed = bodyChanged || placeChanged || moodChanged;
 
   function close() {
+    if (writeState.current === 'pending' || isPending) return;
     // Reopening starts from the post as it stands, not from an abandoned draft.
     setText(body);
     setPlace(locationName ?? '');
@@ -302,37 +367,57 @@ function EditPostDialog({
   }
 
   function save() {
-    if (!changed || over || isPending || writeState.current !== 'idle') {
+    if (
+      !changed ||
+      over ||
+      isPending ||
+      liveOwner.current !== viewerId ||
+      writeState.current !== 'idle'
+    ) {
       return;
     }
     writeState.current = 'pending';
     setError(null);
     startTransition(async () => {
-      let result: Awaited<ReturnType<typeof editPost>>;
-      try {
-        result = await editPost(postId, {
-          ...(bodyChanged ? { body: text } : {}),
-          ...(placeChanged
-            ? place.trim() === ''
-              ? { clearLocation: true }
-              : { location: { name: place } }
-            : {}),
-          ...(moodChanged ? (mood === '' ? { clearFeeling: true } : { feeling: mood }) : {}),
-        });
-      } catch (error) {
-        unstable_rethrow(error);
-        // The write may have reached the server even if the action response did not.
+      const stillCurrent = () => mounted.current && liveOwner.current === viewerId;
+      const uncertain = () => {
+        if (!stillCurrent()) return;
         writeState.current = 'unconfirmed';
         setUnconfirmed(true);
-        return;
+        onUnconfirmed();
+      };
+      try {
+        const result = await editPost(
+          postId,
+          {
+            ...(bodyChanged ? { body: text } : {}),
+            ...(placeChanged
+              ? place.trim() === ''
+                ? { clearLocation: true }
+                : { location: { name: place } }
+              : {}),
+            ...(moodChanged ? (mood === '' ? { clearFeeling: true } : { feeling: mood }) : {}),
+          },
+          viewerId,
+          postState,
+          previousEditedAt,
+          authorPageId,
+        );
+        if (!stillCurrent()) return;
+        if (result.ok) {
+          if (!onSaved(result.post)) uncertain();
+          return;
+        }
+        if (result.code === 'POST_EDIT_UNCONFIRMED' || result.code === 'POST_EDIT_SCOPE_CHANGED') {
+          uncertain();
+          return;
+        }
+        writeState.current = 'idle';
+        setError(result.error ?? t('editPost.failed'));
+      } catch {
+        uncertain();
       } finally {
         if (writeState.current === 'pending') writeState.current = 'idle';
-      }
-      if (result.ok) {
-        onSaved(result.post);
-      } else {
-        // The text stays. A refusal — the window has passed, a rate limit — must not cost the edit.
-        setError(result.error ?? t('editPost.failed'));
       }
     });
   }
@@ -348,69 +433,74 @@ function EditPostDialog({
           save();
         }}
         className="space-y-12"
+        method="post"
       >
-        <div>
-          <label htmlFor={`${id}-body`} className="nx-label">
-            {t('editPost.body')}
-          </label>
-          <textarea
-            id={`${id}-body`}
-            value={text}
-            onChange={(event) => setText(event.target.value)}
-            rows={5}
-            className="nx-input resize-y"
-            aria-describedby={`${id}-hint`}
-          />
-          {length >= 4000 ? (
-            <p
-              aria-live="polite"
-              className={`mt-4 text-xs ${over ? 'text-danger' : 'text-text-muted'}`}
-            >
-              {5000 - length}
-            </p>
-          ) : null}
-        </div>
-
-        <div>
-          <label htmlFor={`${id}-place`} className="nx-label">
-            {t('composer.location')}
-          </label>
-          <input
-            id={`${id}-place`}
-            type="text"
-            value={place}
-            onChange={(event) => setPlace(event.target.value)}
-            maxLength={160}
-            placeholder={t('composer.locationPlaceholder')}
-            className="nx-input"
-          />
-        </div>
-
-        {feelings.length > 0 || feeling ? (
+        <fieldset
+          disabled={isPending || unconfirmed || activeViewer !== viewerId}
+          className="space-y-12 min-w-0"
+        >
           <div>
-            <label htmlFor={`${id}-feeling`} className="nx-label">
-              {t('composer.feeling')}
+            <label htmlFor={`${id}-body`} className="nx-label">
+              {t('editPost.body')}
             </label>
-            <select
-              id={`${id}-feeling`}
-              value={mood}
-              onChange={(event) => setMood(event.target.value)}
-              className="nx-input"
-            >
-              <option value="">{t('composer.noFeeling')}</option>
-              {currentUnknown ? <option value={feeling}>{feeling}</option> : null}
-              {feelings.map((option) => {
-                const label = feelingLabelKey(option.key);
-                return (
-                  <option key={option.key} value={option.key}>
-                    {option.emoji} {label ? t(label) : option.key}
-                  </option>
-                );
-              })}
-            </select>
+            <textarea
+              id={`${id}-body`}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={5}
+              className="nx-input resize-y"
+              aria-describedby={`${id}-hint`}
+            />
+            {length >= 4000 ? (
+              <p
+                aria-live="polite"
+                className={`mt-4 text-xs ${over ? 'text-danger' : 'text-text-muted'}`}
+              >
+                {5000 - length}
+              </p>
+            ) : null}
           </div>
-        ) : null}
 
+          <div>
+            <label htmlFor={`${id}-place`} className="nx-label">
+              {t('composer.location')}
+            </label>
+            <input
+              id={`${id}-place`}
+              type="text"
+              value={place}
+              onChange={(event) => setPlace(event.target.value)}
+              maxLength={160}
+              placeholder={t('composer.locationPlaceholder')}
+              className="nx-input"
+            />
+          </div>
+
+          {feelings.length > 0 || feeling ? (
+            <div>
+              <label htmlFor={`${id}-feeling`} className="nx-label">
+                {t('composer.feeling')}
+              </label>
+              <select
+                id={`${id}-feeling`}
+                value={mood}
+                onChange={(event) => setMood(event.target.value)}
+                className="nx-input"
+              >
+                <option value="">{t('composer.noFeeling')}</option>
+                {currentUnknown ? <option value={feeling}>{feeling}</option> : null}
+                {feelings.map((option) => {
+                  const label = feelingLabelKey(option.key);
+                  return (
+                    <option key={option.key} value={option.key}>
+                      {option.emoji} {label ? t(label) : option.key}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+          ) : null}
+        </fieldset>
         <p id={`${id}-hint`} className="text-xs text-text-muted">
           {t('editPost.hint')}
         </p>
@@ -443,7 +533,7 @@ function EditPostDialog({
           </button>
           <button
             type="submit"
-            disabled={!changed || over || isPending || unconfirmed}
+            disabled={!changed || over || isPending || unconfirmed || activeViewer !== viewerId}
             className="nx-btn-primary px-20"
           >
             <span aria-live="polite">{isPending ? t('common.saving') : t('common.save')}</span>
