@@ -28,7 +28,6 @@ import {
   type CommunityCreateDraft,
 } from '@/lib/community-create-receipt';
 import type {
-  CommunityAnnouncementView,
   CommunityMemberView,
   Page,
   CommunityRuleView,
@@ -516,51 +515,6 @@ export async function removeRule(scope: RuleScope, ruleId: string): Promise<Rule
 }
 
 // ------------------------------------------------------------------ announcements
-
-/**
- * Posts an announcement. Moderator or owner.
- *
- * Announcements are moderator notices kept apart from the community's posts (see `createCommunityPost` below), so
- * the important things stay findable. Capped at 20 per community server-side.
- */
-export async function postAnnouncement(
-  communityId: string,
-  slug: string,
-  body: string,
-): Promise<ActionResult> {
-  if (body.trim() === '') {
-    return { ok: false, error: 'Write something first.' };
-  }
-  try {
-    await api<CommunityAnnouncementView>(`/api/v1/communities/${communityId}/announcements`, {
-      method: 'POST',
-      // `pinnedUntil` is deliberately not sent. Omitting it pins the announcement until a moderator removes it,
-      // which is the sensible default; offering a date picker without also filtering expired pins — which the
-      // server does not do — would produce a control whose effect is invisible.
-      body: { body: body.trim() },
-    });
-    refresh(slug);
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'We could not post that announcement.');
-  }
-}
-
-export async function removeAnnouncement(
-  communityId: string,
-  slug: string,
-  announcementId: string,
-): Promise<ActionResult> {
-  try {
-    await api<void>(`/api/v1/communities/${communityId}/announcements/${announcementId}`, {
-      method: 'DELETE',
-    });
-    refresh(slug);
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'We could not remove that announcement.');
-  }
-}
 
 // ------------------------------------------------------------------ moderation
 

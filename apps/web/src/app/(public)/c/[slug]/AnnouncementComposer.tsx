@@ -1,53 +1,81 @@
 'use client';
-
-import { useRef, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
-import { postAnnouncement } from '@/app/(app)/communities/community-actions';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { postAnnouncement } from '@/app/(app)/communities/community-announcement-actions';
+import type { ModerationScope } from '@/lib/community-moderation-receipt';
+import { useAnnouncementScope } from './AnnouncementScope';
 
-/** The server's own ceiling. Enforced here so the limit is felt while typing rather than reported after. */
 const BODY_MAX = 2000;
-
-/**
- * Posting an announcement. Moderators and owners only.
- *
- * The text is kept on failure, for the same reason the message composer keeps it: an announcement is something
- * somebody composed, there is no draft store to recover it from, and a rate limit or a lost connection must not
- * destroy it (brief §45).
- *
- * No pin-date control, deliberately. The API accepts `pinnedUntil`, but the server does **not** filter expired
- * pins out of the announcement list — so a date picker here would set a value whose only effect is a line of
- * text elsewhere. Offering it as though it scheduled an unpin would be a control that misrepresents itself;
- * omitting it means an announcement stays until a moderator removes it, which is what the null default does.
- */
-export function AnnouncementComposer({ communityId, slug }: { communityId: string; slug: string }) {
-  const t = useT();
-  const [body, setBody] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const router = useRouter();
-
+export function AnnouncementComposer({ scope }: { scope: ModerationScope }) {
+  const t = useT(),
+    actor = useReactionViewer(),
+    context = useAnnouncementScope();
+  const [body, setBody] = useState(''),
+    [error, setError] = useState<string | null>(null),
+    [pending, setPending] = useState(false),
+    [uncertain, setUncertain] = useState(false);
+  const lock = useRef(false),
+    retired = useRef(false),
+    mounted = useRef(false),
+    first = useRef(JSON.stringify(scope));
+  if (actor !== scope.viewerId || first.current !== JSON.stringify(scope)) retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  if (retired.current || !context) return null;
+  function submit() {
+    if (
+      !context ||
+      retired.current ||
+      lock.current ||
+      !body.trim() ||
+      body.length > BODY_MAX ||
+      !context.begin()
+    )
+      return;
+    lock.current = true;
+    setPending(true);
+    setError(null);
+    const draft = body;
+    void (async () => {
+      try {
+        const result = await postAnnouncement(scope, draft);
+        if (!mounted.current || retired.current) return;
+        if (result.ok) {
+          setBody('');
+          context.settle(true);
+          try {
+            window.location.reload();
+          } catch {
+            /* Native exact receipt stays confirmed. */
+          }
+        } else if (result.unconfirmed) {
+          setUncertain(true);
+          context.settle(false);
+        } else {
+          lock.current = false;
+          context.release();
+          setError(result.error ?? t('communities.announcements.postError'));
+        }
+      } catch {
+        if (mounted.current && !retired.current) {
+          setUncertain(true);
+          context.settle(false);
+        }
+      } finally {
+        if (mounted.current && !retired.current) setPending(false);
+      }
+    })();
+  }
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (body.trim() === '' || isPending) {
-          return;
-        }
-        setError(null);
-        startTransition(async () => {
-          const result = await postAnnouncement(communityId, slug, body);
-          if (result.ok) {
-            setBody('');
-            router.refresh();
-          } else {
-            // Includes the 20-per-community cap, which arrives as a field error on `announcements`. Surfaced
-            // verbatim: the server's message names the limit, and a moderator needs to know to remove one first.
-            setError(result.error ?? t('communities.announcements.postError'));
-          }
-          inputRef.current?.focus();
-        });
+        submit();
       }}
       className="nx-card space-y-8 p-12"
     >
@@ -56,17 +84,16 @@ export function AnnouncementComposer({ communityId, slug }: { communityId: strin
       </label>
       <textarea
         id="announcement-body"
-        ref={inputRef}
         value={body}
         onChange={(event) => setBody(event.target.value)}
         rows={3}
         maxLength={BODY_MAX}
+        disabled={pending || uncertain}
         placeholder={t('communities.announcements.placeholder')}
         aria-describedby={error ? 'announcement-error' : 'announcement-hint'}
         className="nx-input resize-none"
       />
-
-      <div className="flex items-center gap-8">
+      <div className="flex flex-wrap items-center gap-8">
         <p id="announcement-hint" className="text-2xs text-text-subtle">
           {t('communities.announcements.hint')}
         </p>
@@ -77,18 +104,18 @@ export function AnnouncementComposer({ communityId, slug }: { communityId: strin
         ) : null}
         <button
           type="submit"
-          disabled={isPending || body.trim() === ''}
+          disabled={pending || uncertain || !body.trim() || body.length > BODY_MAX}
           className="nx-btn-primary ms-auto px-16"
         >
-          {isPending ? t('composer.posting') : t('composer.post')}
+          {pending ? t('composer.posting') : t('composer.post')}
         </button>
       </div>
-
       {error ? (
         <p id="announcement-error" role="alert" className="text-xs text-danger">
           {error} {t('communities.textKept')}
         </p>
       ) : null}
+      {uncertain ? <p className="text-xs text-text-muted">{t('communities.textKept')}</p> : null}
     </form>
   );
 }

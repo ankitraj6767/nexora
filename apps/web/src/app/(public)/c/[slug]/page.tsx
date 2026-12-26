@@ -41,6 +41,9 @@ import { CommunityInvitePicker } from './CommunityInvitePicker';
 import { CommunityComposer } from './CommunityComposer';
 import { AnnouncementComposer } from './AnnouncementComposer';
 import { AnnouncementActions } from './AnnouncementActions';
+import { CommunityAnnouncementScope } from './AnnouncementScope';
+import { announcementSelection } from '@/lib/community-announcement-receipt';
+import type { ModerationScope } from '@/lib/community-moderation-receipt';
 import { EventCard } from '@/app/(app)/events/EventCard';
 import { PinButton } from './PinButton';
 import { RemovePostButton } from './RemovePostButton';
@@ -207,6 +210,17 @@ export default async function CommunityPage({
     viewer.kind === 'signed-in' && viewer.me.isSelf === true ? viewer.me.userId : undefined;
   const reportOwner = reporterId ? communityReportOwner(community, reporterId) : null;
   const reportOptions = reportOwner ? await reportReasons() : [];
+  const announcementScope: ModerationScope | undefined =
+    reporterId &&
+    moderator &&
+    (community.viewerRole === 'OWNER' || community.viewerRole === 'MODERATOR')
+      ? {
+          communityId: community.id,
+          slug: community.slug,
+          viewerId: reporterId,
+          viewerRole: community.viewerRole,
+        }
+      : undefined;
 
   const structured =
     anonymous && community.visibility === 'PUBLIC' && !community.quarantined
@@ -558,91 +572,95 @@ export default async function CommunityPage({
             )}
           </section>
 
-          <section aria-labelledby="announcements-heading" className="space-y-8">
-            <div className="flex items-center gap-12">
-              <h2 id="announcements-heading" className="text-base font-semibold text-text">
-                {t('communities.page.announcements')}
-              </h2>
-            </div>
+          <CommunityAnnouncementScope
+            scope={announcementScope}
+            key={`${community.id}:${announcementScope?.viewerId ?? 'reader'}:${announcementScope?.viewerRole ?? 'reader'}`}
+          >
+            <section aria-labelledby="announcements-heading" className="space-y-8">
+              <div className="flex items-center gap-12">
+                <h2 id="announcements-heading" className="text-base font-semibold text-text">
+                  {t('communities.page.announcements')}
+                </h2>
+              </div>
 
-            {/*
+              {/*
               Announcements are no longer the community's only content surface — posts exist now — so this says
               what distinguishes them rather than apologising for the absence of posting.
             */}
-            <p className="text-xs text-text-subtle">{t('communities.page.announcementsIntro')}</p>
+              <p className="text-xs text-text-subtle">{t('communities.page.announcementsIntro')}</p>
 
-            {moderator ? (
-              <AnnouncementComposer communityId={community.id} slug={community.slug} />
-            ) : null}
+              {announcementScope && announcements !== null ? (
+                <AnnouncementComposer scope={announcementScope} />
+              ) : null}
 
-            {announcements === null ? (
-              <p role="alert" className="nx-card p-16 text-xs text-danger">
-                {t('communities.page.announcementsError')}
-              </p>
-            ) : announcements.length === 0 ? (
-              <p className="nx-card p-24 text-center text-sm text-text-muted">
-                {t('communities.page.noAnnouncements')}
-              </p>
-            ) : (
-              <ul className="space-y-8">
-                {announcements.map((announcement) => (
-                  <li key={announcement.id} className="nx-card p-16">
-                    <div className="flex items-baseline gap-8">
-                      <p className="text-xs font-semibold text-text">
-                        {announcement.createdByHandle ? (
-                          <Link
-                            href={`/u/${announcement.createdByHandle}`}
-                            className="nx-focusable rounded-sm hover:underline"
-                          >
-                            @{announcement.createdByHandle}
-                          </Link>
-                        ) : (
-                          t('communities.page.aModerator')
-                        )}
-                      </p>
-                      <time
-                        dateTime={announcement.createdAt}
-                        title={absoluteTime(announcement.createdAt)}
-                        className="ms-auto shrink-0 text-2xs text-text-subtle"
-                      >
-                        {relativeTime(announcement.createdAt)}
-                      </time>
-                    </div>
+              {announcements === null ? (
+                <p role="alert" className="nx-card p-16 text-xs text-danger">
+                  {t('communities.page.announcementsError')}
+                </p>
+              ) : announcements.length === 0 ? (
+                <p className="nx-card p-24 text-center text-sm text-text-muted">
+                  {t('communities.page.noAnnouncements')}
+                </p>
+              ) : (
+                <ul className="space-y-8">
+                  {announcements.map((announcement) => (
+                    <li key={announcement.id} className="nx-card p-16">
+                      <div className="flex items-baseline gap-8">
+                        <p className="text-xs font-semibold text-text">
+                          {announcement.createdByHandle ? (
+                            <Link
+                              href={`/u/${announcement.createdByHandle}`}
+                              className="nx-focusable rounded-sm hover:underline"
+                            >
+                              @{announcement.createdByHandle}
+                            </Link>
+                          ) : (
+                            t('communities.page.aModerator')
+                          )}
+                        </p>
+                        <time
+                          dateTime={announcement.createdAt}
+                          title={absoluteTime(announcement.createdAt)}
+                          className="ms-auto shrink-0 text-2xs text-text-subtle"
+                        >
+                          {relativeTime(announcement.createdAt)}
+                        </time>
+                      </div>
 
-                    {/*
+                      {/*
                       Rendered as text, never markup — it is moderator-supplied input and the server does not
                       sanitise it into HTML. `whitespace-pre-wrap` keeps the line breaks they typed.
                     */}
-                    <p className="mt-8 whitespace-pre-wrap break-words text-sm text-text">
-                      {announcement.body}
-                    </p>
+                      <p className="mt-8 whitespace-pre-wrap break-words text-sm text-text">
+                        {announcement.body}
+                      </p>
 
-                    {/*
+                      {/*
                       `pinnedUntil` is a prominence hint, not a filter — the server does not remove expired pins
                       from this list, so it is labelled rather than acted on. Treating it as a filter would hide
                       announcements the server intended to return.
                     */}
-                    {announcement.pinnedUntil ? (
-                      <p className="mt-6 text-2xs text-text-subtle">
-                        {t('communities.page.pinnedUntil')}{' '}
-                        <time dateTime={announcement.pinnedUntil}>
-                          {absoluteTime(announcement.pinnedUntil)}
-                        </time>
-                      </p>
-                    ) : null}
+                      {announcement.pinnedUntil ? (
+                        <p className="mt-6 text-2xs text-text-subtle">
+                          {t('communities.page.pinnedUntil')}{' '}
+                          <time dateTime={announcement.pinnedUntil}>
+                            {absoluteTime(announcement.pinnedUntil)}
+                          </time>
+                        </p>
+                      ) : null}
 
-                    {moderator ? (
-                      <AnnouncementActions
-                        communityId={community.id}
-                        slug={community.slug}
-                        announcementId={announcement.id}
-                      />
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
+                      {announcementScope ? (
+                        <AnnouncementActions
+                          scope={announcementScope}
+                          selected={announcementSelection(announcement)}
+                        />
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </CommunityAnnouncementScope>
 
           {/* ------------------------------------------------------------- members preview */}
 

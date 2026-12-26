@@ -361,6 +361,176 @@ test.describe('communities', () => {
     }
   });
 
+  test('native announcement creation confirms exact current notice; a lost second receipt preserves its draft and requires a fresh review', async ({
+    page,
+    context,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic announcement receipt only',
+    );
+    const owner = await createVerifiedAccount('cmannounceown'),
+      token = await tokenFor(owner),
+      slug = uniqueSlug('announcement');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Synthetic announcements',
+      visibility: 'PRIVATE',
+    });
+    const path = `/c/${slug}`,
+      apiPath = `/api/v1/communities/${community.id}/announcements?limit=20`;
+    type Notice = {
+      id: string;
+      communityId: string;
+      body: string;
+      createdBy: string;
+      postId?: string | null;
+      pinnedUntil?: string | null;
+    };
+    await signIn(page, owner);
+    await page.goto(path);
+    const main = page.locator('main#main'),
+      section = main.locator('section[aria-labelledby="announcements-heading"]');
+    const field = section.getByLabel('Post an announcement', { exact: true }),
+      submit = section.getByRole('button', { name: 'Post', exact: true });
+    const first = 'Synthetic confirmed announcement';
+    await field.fill(first);
+    const document = page.waitForResponse(
+      (response) =>
+        response.request().isNavigationRequest() &&
+        response.request().resourceType() === 'document' &&
+        new URL(response.url()).pathname === path,
+    );
+    await submit.click();
+    expect((await document).status()).toBe(200);
+    await expect(section.getByText(first, { exact: true })).toBeVisible();
+    const known = await apiAs<Notice[]>(token, 'GET', apiPath);
+    expect(known).toHaveLength(1);
+    expect(known[0]).toMatchObject({ body: first, communityId: community.id });
+    expect(known[0]?.pinnedUntil ?? null).toBeNull();
+    expect(known[0]?.postId ?? null).toBeNull();
+    const draft = 'Synthetic committed lost announcement';
+    await field.fill(draft);
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(draft)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await submit.click();
+    await expect(
+      main
+        .getByRole('alert')
+        .getByText(
+          'We couldn’t confirm this announcement change. Do not repeat it before reviewing the current announcements.',
+          { exact: true },
+        ),
+    ).toBeVisible();
+    await expect(field).toHaveValue(draft);
+    await expect(submit).toBeDisabled();
+    expect(writes).toBe(1);
+    const current = await apiAs<Notice[]>(token, 'GET', apiPath);
+    expect(current).toHaveLength(2);
+    expect(current.filter((row) => row.body === draft)).toHaveLength(1);
+    expect(current.find((row) => row.body === first)?.id).toBe(known[0]?.id);
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review current announcements (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    try {
+      const reviewSection = review
+        .locator('main#main')
+        .locator('section[aria-labelledby="announcements-heading"]');
+      await expect(reviewSection.getByText(draft, { exact: true })).toBeVisible();
+      await expect(reviewSection.getByText(first, { exact: true })).toBeVisible();
+      await expect(field).toHaveValue(draft);
+      expect(writes).toBe(1);
+    } finally {
+      await review.close();
+    }
+  });
+
+  test('lost native removal receipt does not infer removal from stale UI or replay selected announcement; current review confirms absence', async ({
+    page,
+    context,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic announcement receipt only',
+    );
+    const owner = await createVerifiedAccount('cmannounceremove'),
+      token = await tokenFor(owner),
+      slug = uniqueSlug('announcement-remove');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Synthetic announcement removal',
+      visibility: 'PUBLIC',
+    });
+    const path = `/c/${slug}`,
+      apiPath = `/api/v1/communities/${community.id}/announcements`,
+      body = 'Synthetic selected removal notice';
+    const notice = await apiAs<{ id: string; body: string }>(token, 'POST', apiPath, { body });
+    expect(notice.body).toBe(body);
+    await signIn(page, owner);
+    await page.goto(path);
+    const main = page.locator('main#main'),
+      section = main.locator('section[aria-labelledby="announcements-heading"]'),
+      row = section.getByRole('listitem').filter({ hasText: body });
+    await row.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(
+      row.getByText('Remove this announcement for everybody?', { exact: true }),
+    ).toBeVisible();
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(notice.id)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await row.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(
+      main
+        .getByRole('alert')
+        .getByText(
+          'We couldn’t confirm this announcement change. Do not repeat it before reviewing the current announcements.',
+          { exact: true },
+        ),
+    ).toBeVisible();
+    await expect(row.getByText(body, { exact: true })).toBeVisible();
+    await expect(row.getByRole('button', { name: 'Remove', exact: true })).toBeDisabled();
+    expect(writes).toBe(1);
+    expect(await apiAs<unknown[]>(token, 'GET', `${apiPath}?limit=20`)).toEqual([]);
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review current announcements (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    try {
+      const reviewSection = review
+        .locator('main#main')
+        .locator('section[aria-labelledby="announcements-heading"]');
+      await expect(reviewSection.getByText('No announcements yet.', { exact: true })).toBeVisible();
+      await expect(reviewSection.getByText(body, { exact: true })).toHaveCount(0);
+      expect(writes).toBe(1);
+    } finally {
+      await review.close();
+    }
+  });
+
   test('a RESTRICTED community publishes its shell and withholds its roster', async ({
     browser,
   }) => {
