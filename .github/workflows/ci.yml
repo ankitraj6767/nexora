@@ -194,6 +194,9 @@ jobs:
       - name: Verify Playwright discovery and execution evidence checker
         run: python3 -m unittest discover -s scripts -p 'test_ci_playwright*.py'
 
+      - name: Verify installed iOS smoke guards (mock simulator only)
+        run: python3 apps/mobile/tool/ios-artifact-smoke/test_verify.py -v
+
       - name: Restore drill regression (mock AWS only)
         run: env -u DRILL_FIXTURE_SCRIPT python3 -I scripts/dr/test_restore_drill.py -v
       - name: Verify deployment smoke checks on loopback
@@ -1748,6 +1751,11 @@ jobs:
           path: apps/mobile/build/ios/iphonesimulator/Runner.app
           retention-days: 7
           if-no-files-found: error
+
+      - name: Installed unsigned simulator first-screen smoke
+        if: steps.probe.outputs.found == 'true'
+        timeout-minutes: 8
+        run: bash apps/mobile/tool/ios-artifact-smoke/run.sh
 
   # --------------------------------------------------------------------------
   # Browser end-to-end. The Next.js app, in a real browser, against the real API.

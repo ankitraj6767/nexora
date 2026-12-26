@@ -1,0 +1,206 @@
+"""Offline guards for the installed-artifact smoke. All simulator commands are local mocks."""
+
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+DEVICE = "12345678-1234-1234-1234-123456789abc"
+SHA = "1" * 40
+
+TOOL = r'''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import sys
+
+args = sys.argv[1:]
+tool = Path(sys.argv[0]).name
+repo = Path(os.environ["MOCK_REPO"])
+scenario = os.environ["MOCK_SCENARIO"]
+device = os.environ["MOCK_DEVICE"]
+with Path(os.environ["MOCK_LOG"]).open("a") as handle:
+    handle.write(json.dumps([tool, *args]) + "\n")
+
+def info(path, bundle):
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle}))
+
+if tool == "git":
+    if args == ["rev-parse", "--show-toplevel"]:
+        print(repo)
+    elif args == ["rev-parse", "HEAD"]:
+        print("2" * 40 if scenario == "wrong-commit" else os.environ["GITHUB_SHA"])
+    else:
+        sys.exit(90)
+elif tool == "xcrun":
+    if args[:3] == ["simctl", "list", "-j"]:
+        runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-0"
+        kind = "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+        print(json.dumps({"runtimes": [{"identifier": runtime, "isAvailable": True}],
+                          "devices": {runtime: [{"deviceTypeIdentifier": kind, "isAvailable": True,
+                                                "udid": device, "state": "Booting"}]}}))
+    elif args[:2] == ["simctl", "create"]:
+        print(device)
+    elif args[:2] == ["simctl", "boot"]:
+        assert args[2] == device
+    elif args[:2] == ["simctl", "bootstatus"]:
+        assert args[2:] == [device, "-b"]
+        if scenario == "boot-fail":
+            print("Waiting on BackBoard")
+            sys.exit(1)
+    elif args[:2] == ["simctl", "install"]:
+        assert args[2] == device
+        src = repo / "apps/mobile/build/ios/iphonesimulator/Runner.app"
+        assert Path(args[3]) == src
+        installed = repo / "installed/Runner.app"
+        shutil.copytree(src, installed)
+        if scenario == "installed-mismatch":
+            (installed / "Runner").write_bytes(b"mismatch")
+    elif args[:2] == ["simctl", "get_app_container"]:
+        assert args[2:] == [device, "com.nexora.nexoraMobile", "app"]
+        print(repo / "installed/Runner.app")
+    elif args[:2] in (["simctl", "shutdown"], ["simctl", "delete"]):
+        assert args[2:] == [device]
+    elif args[:4] == ["xcresulttool", "get", "test-results", "summary"]:
+        print(json.dumps({"passedTests": 0 if scenario == "summary-fail" else 1,
+                          "failedTests": 1 if scenario == "summary-fail" else 0,
+                          "skippedTests": 0, "expectedFailures": 0, "totalTestCount": 1}))
+    else:
+        sys.exit(91)
+elif tool == "xcodebuild":
+    if "build-for-testing" in args:
+        assert "CODE_SIGNING_ALLOWED=NO" in args and "CODE_SIGNING_REQUIRED=NO" in args
+        products = Path(args[args.index("-derivedDataPath") + 1]) / "Build/Products"
+        runner = products / "ArtifactSmokeUITests-Runner.app"
+        host = products / "ArtifactSmokeHost.app"
+        tests = runner / "PlugIns/ArtifactSmokeUITests.xctest"
+        info(runner, "com.nexora.ci.ArtifactSmokeUITests.xctrunner")
+        info(host, "com.nexora.ci.ArtifactSmokeHost")
+        info(tests, "com.nexora.ci.ArtifactSmokeUITests")
+        if scenario == "plan-extra-app":
+            info(products / "Runner.app", "com.nexora.nexoraMobile")
+        target = {"IsUITestBundle": True, "TestHostPath": "__TESTROOT__/ArtifactSmokeUITests-Runner.app",
+                  "UITargetAppPath": "__TESTROOT__/ArtifactSmokeHost.app",
+                  "TestBundlePath": "__TESTHOST__/PlugIns/ArtifactSmokeUITests.xctest"}
+        plan = {"TestConfigurations": [{"TestTargets": [target]}]}
+        (products / "ArtifactSmoke.xctestrun").write_bytes(plistlib.dumps(plan))
+    elif "test-without-building" in args:
+        assert "-only-testing:ArtifactSmokeUITests/FirstScreenSmoke/testFirstScreen" in args
+        assert "platform=iOS Simulator,id=" + device in args
+        assert args[args.index("-collect-test-diagnostics") + 1] == "never"
+        if scenario == "test-fail":
+            sys.exit(1)
+    else:
+        sys.exit(92)
+else:
+    sys.exit(93)
+'''
+
+
+class SmokeGuard(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="nexora-ios-guard-")
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name)
+        self.tools = self.repo / "apps/mobile/tool/ios-artifact-smoke"
+        self.tools.mkdir(parents=True)
+        for name in ("run.sh", "verify.py"):
+            dest = self.tools / name
+            shutil.copyfile(HERE / name, dest)
+            dest.chmod(0o755)
+        self.app = self.repo / "apps/mobile/build/ios/iphonesimulator/Runner.app"
+        (self.app / "Frameworks/App.framework").mkdir(parents=True)
+        (self.app / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "com.nexora.nexoraMobile", "CFBundleExecutable": "Runner"
+        }))
+        (self.app / "Runner").write_bytes(b"synthetic runner")
+        (self.app / "Frameworks/App.framework/App").write_bytes(b"synthetic framework")
+        self.bin = self.repo / "bin"
+        self.bin.mkdir()
+        for name in ("git", "xcrun", "xcodebuild"):
+            p = self.bin / name
+            p.write_text(TOOL)
+            p.chmod(0o755)
+        self.runner_temp = self.repo / "runner"
+        self.runner_temp.mkdir()
+        self.log = self.repo / "calls"
+        self.env = dict(os.environ, PATH=str(self.bin) + ":" + os.environ["PATH"],
+                        GITHUB_ACTIONS="true", CI="true", RUNNER_OS="macOS",
+                        RUNNER_TEMP=str(self.runner_temp), GITHUB_SHA=SHA,
+                        MOCK_REPO=str(self.repo), MOCK_DEVICE=DEVICE,
+                        MOCK_LOG=str(self.log))
+
+    def execute(self, scenario="success", **env):
+        result = subprocess.run(["bash", str(self.tools / "run.sh")], cwd=self.repo,
+                                env=dict(self.env, MOCK_SCENARIO=scenario, **env),
+                                capture_output=True, text=True, timeout=40)
+        calls = [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+        self.assertEqual(list(self.runner_temp.iterdir()), [])
+        return result, calls
+
+    @staticmethod
+    def index(calls, prefix):
+        return next(i for i, row in enumerate(calls) if row[:len(prefix)] == prefix)
+
+    def test_exact_app_and_isolated_test_order(self):
+        result, calls = self.execute()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("opened the signed-out welcome and sign-in screens", result.stdout)
+        boot = self.index(calls, ["xcrun", "simctl", "boot"])
+        build = self.index(calls, ["xcodebuild"])
+        ready = self.index(calls, ["xcrun", "simctl", "bootstatus"])
+        install = self.index(calls, ["xcrun", "simctl", "install"])
+        self.assertLess(boot, build)
+        self.assertLess(build, ready)
+        self.assertLess(ready, install)
+        self.assertEqual(sum(c[:3] == ["xcrun", "simctl", "get_app_container"] for c in calls), 2)
+        self.assertEqual(calls[-2:], [["xcrun", "simctl", "shutdown", DEVICE],
+                                      ["xcrun", "simctl", "delete", DEVICE]])
+
+    def test_no_actions_outside_hosted_ci(self):
+        result, calls = self.execute(GITHUB_ACTIONS="false")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+    def test_wrong_checkout_refused_before_simulator(self):
+        result, calls = self.execute("wrong-commit")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[0] == "xcrun" for c in calls))
+
+    def test_no_extra_app_in_isolated_plan(self):
+        result, calls = self.execute("plan-extra-app")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[:3] == ["xcrun", "simctl", "install"] for c in calls))
+
+    def test_boot_state_is_not_readiness(self):
+        result, calls = self.execute("boot-fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("booting", result.stderr)
+        self.assertFalse(any(c[:3] == ["xcrun", "simctl", "install"] for c in calls))
+
+    def test_wrong_installed_artifact_stops_ui_test(self):
+        result, calls = self.execute("installed-mismatch")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any("test-without-building" in c for c in calls))
+
+    def test_xctest_failure_is_not_success(self):
+        result, calls = self.execute("test-fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[:2] == ["xcrun", "xcresulttool"] for c in calls))
+
+    def test_failed_summary_is_not_success(self):
+        result, _ = self.execute("summary-fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("opened the signed-out welcome", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
