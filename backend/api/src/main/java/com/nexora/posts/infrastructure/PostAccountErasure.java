@@ -59,6 +59,7 @@ public class PostAccountErasure implements AccountErasure {
     public Set<String> tablesCovered() {
         return Set.of(
                 "posts_post",
+                "posts_text_create_receipt",
                 "posts_media",
                 "posts_entity",
                 "posts_tag",
@@ -77,6 +78,9 @@ public class PostAccountErasure implements AccountErasure {
     @Transactional
     public Result erase(UUID userId) {
         int removed = 0;
+
+        // Their bounded private text-create correlations, including those whose post has since been removed.
+        removed += eraser.eraseBy("posts_text_create_receipt", "owner_id", userId);
 
         // Their own content. Cascades through media, entities, tags, polls, bookmarks and audience members.
         removed += eraser.eraseBy("posts_post", "author_id", userId);

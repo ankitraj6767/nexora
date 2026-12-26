@@ -5188,6 +5188,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/posts/create-once": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        readonly put?: never;
+        readonly post: operations["createOnce"];
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/posts/mine": {
         readonly parameters: {
             readonly query?: never;
@@ -6892,6 +6908,7 @@ export interface components {
             readonly gifSearch?: boolean;
             readonly googleSignIn?: boolean;
             readonly keyedMessageReplay?: boolean;
+            readonly keyedTextPostCreate?: boolean;
             readonly passkeySignIn?: boolean;
             readonly phoneSignIn?: boolean;
             readonly translation?: boolean;
@@ -7496,6 +7513,17 @@ export interface components {
             readonly mediaAssetId?: string;
             readonly stickers?: readonly components["schemas"]["StickerRequest"][];
             readonly textBody?: string;
+        };
+        readonly CreateTextOnceRequest: {
+            readonly allowReshare?: boolean;
+            /** @enum {string} */
+            readonly audience?: "PUBLIC" | "FOLLOWERS" | "FRIENDS" | "CLOSE_FRIENDS" | "PRIVATE" | "CUSTOM";
+            readonly body: string;
+            /** Format: uuid */
+            readonly clientRequestId: string;
+            readonly language?: string;
+            /** @enum {string} */
+            readonly replySettings?: "EVERYONE" | "FOLLOWERS" | "FRIENDS" | "MENTIONED" | "NO_ONE";
         };
         readonly CreateTicketRequest: {
             /** Format: int64 */
@@ -10607,6 +10635,7 @@ export type SchemaCreateInviteRequest = components['schemas']['CreateInviteReque
 export type SchemaCreatePageRequest = components['schemas']['CreatePageRequest'];
 export type SchemaCreatePostRequest = components['schemas']['CreatePostRequest'];
 export type SchemaCreateStoryRequest = components['schemas']['CreateStoryRequest'];
+export type SchemaCreateTextOnceRequest = components['schemas']['CreateTextOnceRequest'];
 export type SchemaCreateTicketRequest = components['schemas']['CreateTicketRequest'];
 export type SchemaCreatedInvite = components['schemas']['CreatedInvite'];
 export type SchemaCreatorDashboard = components['schemas']['CreatorDashboard'];
@@ -19767,6 +19796,32 @@ export interface operations {
                     readonly [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readonly createOnce: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: {
+                readonly "Idempotency-Key"?: string;
+            };
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["CreateTextOnceRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description Created */
+            readonly 201: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PostView"];
+                };
             };
         };
     };

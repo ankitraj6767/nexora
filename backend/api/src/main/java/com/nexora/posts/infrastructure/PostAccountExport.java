@@ -41,6 +41,9 @@ public class PostAccountExport implements AccountExport {
             // V1078: a community's decision about the account holder's own post is theirs to see in an export.
             "community_removed_at", "community_removal_reason");
 
+    private static final List<String> TEXT_RECEIPT_COLUMNS = List.of(
+            "client_request_id", "post_id", "created_at", "expires_at");
+
     private static final List<String> MEDIA_COLUMNS = List.of("post_id", "media_asset_id", "sort_order");
 
     private static final List<String> ENTITY_COLUMNS = List.of(
@@ -80,6 +83,7 @@ public class PostAccountExport implements AccountExport {
     public Map<String, List<String>> disclosedColumns() {
         return Map.of(
                 "posts_post", POST_COLUMNS,
+                "posts_text_create_receipt", TEXT_RECEIPT_COLUMNS,
                 "posts_media", MEDIA_COLUMNS,
                 "posts_entity", ENTITY_COLUMNS,
                 "posts_tag", TAG_COLUMNS,
@@ -96,6 +100,14 @@ public class PostAccountExport implements AccountExport {
                 "Every post you wrote, oldest first, including ones you deleted — those carry a "
                         + "deleted_at date. The audience column is who you shared each one with.");
         exporter.exportBy("posts_post", POST_COLUMNS, "author_id", userId, "created_at", posts::row);
+
+        Dataset receipts = sink.dataset("posts_text_create_receipts",
+                "Recent text creation receipts",
+                "Your bounded text creation correlations; the post itself appears in the posts file when retained.");
+        exporter.exportBy("posts_text_create_receipt", TEXT_RECEIPT_COLUMNS, "owner_id", userId,
+                "created_at", receipts::row);
+        sink.omit("Text creation request and receipt fingerprints",
+                "Internal integrity digests; no text or response is copied into the receipt table.");
 
         Dataset media = sink.dataset("posts_attachments",
                 "Images attached to your posts",

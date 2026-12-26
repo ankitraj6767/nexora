@@ -729,6 +729,9 @@
           "keyedMessageReplay": {
             "type": "boolean"
           },
+          "keyedTextPostCreate": {
+            "type": "boolean"
+          },
           "passkeySignIn": {
             "type": "boolean"
           },
@@ -2465,6 +2468,53 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "CreateTextOnceRequest": {
+        "properties": {
+          "allowReshare": {
+            "type": "boolean"
+          },
+          "audience": {
+            "enum": [
+              "PUBLIC",
+              "FOLLOWERS",
+              "FRIENDS",
+              "CLOSE_FRIENDS",
+              "PRIVATE",
+              "CUSTOM"
+            ],
+            "type": "string"
+          },
+          "body": {
+            "maxLength": 5000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "clientRequestId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "language": {
+            "maxLength": 10,
+            "minLength": 0,
+            "type": "string"
+          },
+          "replySettings": {
+            "enum": [
+              "EVERYONE",
+              "FOLLOWERS",
+              "FRIENDS",
+              "MENTIONED",
+              "NO_ONE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "clientRequestId"
+        ],
         "type": "object"
       },
       "CreateTicketRequest": {
@@ -24757,6 +24807,46 @@
         },
         "tags": [
           "post-controller"
+        ]
+      }
+    },
+    "/api/v1/posts/create-once": {
+      "post": {
+        "operationId": "createOnce",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTextOnceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "tags": [
+          "text-post-create-once-controller"
         ]
       }
     },

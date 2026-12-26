@@ -59,6 +59,7 @@ public class MetaController {
 
     private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
     private final KeyedMessageReplayCapability keyedMessageReplay;
+    private final com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate;
 
     public MetaController(com.nexora.platform.config.EffectiveLimits effectiveLimits,
                           NexoraProperties properties,
@@ -74,11 +75,13 @@ public class MetaController {
                                   com.nexora.search.api.SearchAvailability> search,
                           org.springframework.beans.factory.ObjectProvider<
                                   com.nexora.translation.domain.TranslationService> translation,
-                          KeyedMessageReplayCapability keyedMessageReplay) {
+                          KeyedMessageReplayCapability keyedMessageReplay,
+                          com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate) {
         this.search = search;
         this.gifs = gifs;
         this.translation = translation;
         this.keyedMessageReplay = keyedMessageReplay;
+        this.keyedTextPostCreate = keyedTextPostCreate;
         this.effectiveLimits = effectiveLimits;
         this.attachments = attachments;
         this.properties = properties;
@@ -213,7 +216,8 @@ public class MetaController {
                         // Passwordless sign-in runs on the same ceremony configuration; a separate flag so a
                         // client can tell a server that has POST /auth/webauthn/login from one that predates it.
                         properties.webauthn() != null && properties.webauthn().configured(),
-                        translationProvider() != null, keyedMessageReplay.available()),
+                        translationProvider() != null, keyedMessageReplay.available(),
+                        keyedTextPostCreate.available()),
                 new AttachmentConfig(
                         attachments.maxPerMessage(),
                         attachments.allowedAudioTypes(),
@@ -401,7 +405,8 @@ public class MetaController {
                                boolean gifSearch,
                                boolean passkeySignIn,
                                boolean translation,
-                               boolean keyedMessageReplay) {
+                               boolean keyedMessageReplay,
+                               boolean keyedTextPostCreate) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

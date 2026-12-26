@@ -71,11 +71,27 @@ class KeyedMessageReplayCapabilityTest {
         verifyNoMoreInteractions(jdbc);
     }
 
+    @Test void keyedTextPostCreateRemainsAnIndependentExactBoolean() {
+        var mapper = new PlatformConfiguration().nexoraObjectMapper();
+        var message = new KeyedMessageReplayCapability(false, mock(JdbcTemplate.class));
+        var off = mapper.valueToTree(controller(message, () -> false).config().getBody());
+        var on = mapper.valueToTree(controller(message, () -> true).config().getBody());
+        assertThat(off.path("capabilities").path("keyedTextPostCreate").isBoolean()).isTrue();
+        assertThat(off.path("capabilities").path("keyedTextPostCreate").booleanValue()).isFalse();
+        assertThat(on.path("capabilities").path("keyedTextPostCreate").booleanValue()).isTrue();
+        assertThat(on.path("capabilities").path("keyedMessageReplay").booleanValue()).isFalse();
+    }
+
     private static MetaController controller(KeyedMessageReplayCapability capability) {
+        return controller(capability, () -> false);
+    }
+
+    private static MetaController controller(KeyedMessageReplayCapability capability,
+            com.nexora.posts.api.KeyedTextPostCreateCapability textCapability) {
         var props=PropertiesFixture.defaults();
         var effective=mock(EffectiveLimits.class);
         when(effective.current()).thenReturn(props.limits());
         return new MetaController(effective,props,mock(JdbcTemplate.class),mock(StringRedisTemplate.class),
-                Clock.systemUTC(),mock(),mock(),mock(),mock(),mock(),mock(),mock(),capability);
+                Clock.systemUTC(),mock(),mock(),mock(),mock(),mock(),mock(),mock(),capability, textCapability);
     }
 }

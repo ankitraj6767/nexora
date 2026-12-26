@@ -53,6 +53,11 @@ Opt-in is the right shape because only the client knows whether it intends to re
 `POST /posts` is a fresh compose when somebody taps Post and a retry when an offline outbox drains, and the
 server cannot tell those apart from the payload.
 
+The explicitly separate `POST /posts/create-once` contract (§2.4) is an exception: it rejects
+the generic `Idempotency-Key` header and accepts only its own immutable owner-bound
+`clientRequestId`. Do not fall back to the ordinary post-create route after an ambiguous
+keyed request.
+
 **Grammar.** 8–128 characters of `[A-Za-z0-9-_:.]`. Anything else is `400 VALIDATION_FAILED`.
 
 **Scope.** An entry is `{actorId, route, key}`. The actor is included so two clients that both choose
@@ -548,6 +553,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/posts/community/{communityId}/pending`                         | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/approve`        | `posts:post:read`                                                    |
 | POST   | `/api/v1/posts/community/{communityId}/pending/{postId}/reject`         | `posts:post:read`                                                    |
+| POST   | `/api/v1/posts/create-once`                                             | `posts:post:create`                                                  |
 | GET    | `/api/v1/posts/mine`                                                    | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/mine/pending`                                            | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/page/{pageId}`                                           | _anonymous_                                                          |
@@ -718,7 +724,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**496 routes.** Regenerate with `scripts/list-routes.sh`.
+**497 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -980,6 +986,7 @@ the usual `FOLLOW` / `FOLLOW_REQUEST`. A block either way skips the follow. For 
 | Method                | Path                                                              | Perm                                                                                                                                |
 | --------------------- | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | POST                  | `/posts`                                                          | `posts:post:create`                                                                                                                 |
+| POST                  | `/posts/create-once`                                              | `posts:post:create` — opt-in ordinary personal text, see below                                                                      |
 | GET                   | `/posts/{id}`                                                     | `posts:post:read`                                                                                                                   |
 | PATCH                 | `/posts/{id}`                                                     | `posts:post:update:own` (24-hour edit window)                                                                                       |
 | PUT                   | `/posts/{id}/audience`                                            | `posts:post:audience:write:own`                                                                                                     |
@@ -1003,6 +1010,23 @@ the usual `FOLLOW` / `FOLLOW_REQUEST`. A block either way skips the follow. For 
 | GET                   | `/posts/{id}/reactions?type=`                                     | `posts:post:read`                                                                                                                   |
 | PUT · DELETE          | `/comments/{id}/reactions`                                        | `comments:reaction:write`                                                                                                           |
 | GET                   | `/reactions/types`                                                | — (the configurable reaction set)                                                                                                   |
+
+**Opt-in personal text creation.** `GET /api/v1/meta/config` advertises the explicit boolean
+`capabilities.keyedTextPostCreate`. Missing or false means unavailable; the keyed endpoint
+then returns `503 DEPENDENCY_UNAVAILABLE` without creating a post. No automatic fallback.
+
+`POST /posts/create-once` accepts the UUIDv7 `clientRequestId`, required `body` (1–5,000
+characters), and ordinary `audience`, `replySettings`, `allowReshare` (defaults true) and
+`language` (maximum ten characters). Media, schedules, polls, pages, other context fields and
+the generic idempotency header are rejected. A key is valid for 24 hours from its issue time,
+with at most five minutes of future clock skew. An exact unchanged request for the same owner
+returns the original still-unchanged published personal text post with HTTP 201; a changed
+request, missing/deleted/changed post or conflicting key is not another creation and returns
+409 for review. An expired key returns 410 even after receipt retention has purged it. This
+is not generic response replay, does not recreate a removed post, and does not establish
+exactly-once semantics for other compose modes. Clients must retain the same immutable
+request only during its valid window and never automatically resubmit or generate a new key
+to recover an ambiguous write.
 
 **Scheduled post cancellation.** `DELETE /posts/{postId}/schedule` is audited and cancels only the caller’s own
 still-scheduled post; an already published post is not deleted by this endpoint.
