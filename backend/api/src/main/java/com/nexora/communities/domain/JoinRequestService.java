@@ -149,6 +149,8 @@ public class JoinRequestService {
             throw new NexoraException(ErrorCode.FORBIDDEN);
         }
         JoinRequestEntity request = requirePendingInCommunity(communityId, requestId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId(), request.getUserId());
+        authority.requireUnchangedMembership(resolved.membership(), locked);
         refuseIfBlocked(actor, request.getUserId());
 
         authority.refuseIfBanned(communityId, request.getUserId());
@@ -159,6 +161,9 @@ public class JoinRequestService {
 
         membership.admit(resolved.community(), request.getUserId(), null, now,
                 CommunityEvents.MemberJoined.Via.REQUEST_APPROVED);
+        // Admit flushes a new target membership before taking the live community lock. The actor row
+        // was already locked above; verify the current community/role on that same transaction.
+        authority.requireCurrentModeratorForMutation(actor, communityId);
 
         moderationLog.record(communityId, actor.userId(),
                 ModerationLogEntity.Action.JOIN_REQUEST_APPROVED,
@@ -180,8 +185,11 @@ public class JoinRequestService {
      */
     @Transactional
     public void deny(NexoraPrincipal actor, UUID communityId, UUID requestId, String reason) {
-        authority.requireModerator(actor, communityId);
+        CommunityAuthority.Resolved resolved = authority.requireModerator(actor, communityId);
         JoinRequestEntity request = requirePendingInCommunity(communityId, requestId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId());
+        authority.requireUnchangedMembership(resolved.membership(), locked);
+        authority.requireCurrentModeratorForMutation(actor, communityId);
         refuseIfBlocked(actor, request.getUserId());
 
         request.deny(actor.userId(), clock.instant());

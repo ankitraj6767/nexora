@@ -316,6 +316,8 @@ public class MembershipService {
         invites.lockForInvitee(communityId, userId);
         var locked = authority.lockMembershipsForMutation(communityId, actor.userId(), userId);
         authority.requireUnchangedMembership(resolved.membership(), locked);
+        // The live community row also serializes a ban on a target that has no membership or ban row yet.
+        authority.requireCurrentModeratorForMutation(actor, communityId);
 
         // The same protection as removal: a moderator cannot ban a peer or the owner.
         memberships.findActive(communityId, userId).ifPresent(target -> {
@@ -359,7 +361,10 @@ public class MembershipService {
      */
     @Transactional
     public void unban(NexoraPrincipal actor, UUID communityId, UUID userId) {
-        authority.requireModerator(actor, communityId);
+        CommunityAuthority.Resolved resolved = authority.requireModerator(actor, communityId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId(), userId);
+        authority.requireUnchangedMembership(resolved.membership(), locked);
+        authority.requireCurrentModeratorForMutation(actor, communityId);
         BanEntity ban = bans.findAny(communityId, userId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         bans.delete(ban);
@@ -411,6 +416,9 @@ public class MembershipService {
         // it committed before this current check; this entire admission then rolls back.
         memberships.flush();
         authority.requireGrowthOpenForUpdate(community.getId());
+        // A ban can win while the target had no membership row to lock. The current community lock
+        // serializes that decision; if it is now in force, roll back the newly flushed membership.
+        authority.refuseIfBanned(community.getId(), userId);
         communities.adjustMemberCount(community.getId(), 1);
 
         events.publish(new CommunityEvents.MemberJoined(
@@ -438,6 +446,7 @@ public class MembershipService {
         joinRequests.save(request);
         joinRequests.flush();
         authority.requireGrowthOpenForUpdate(community.getId());
+        authority.refuseIfBanned(community.getId(), userId);
 
         List<UUID> moderatorIds = memberships
                 .findModerators(community.getId(), Limit.of(MODERATORS_NOTIFIED))

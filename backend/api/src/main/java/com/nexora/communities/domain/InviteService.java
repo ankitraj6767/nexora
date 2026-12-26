@@ -218,6 +218,7 @@ public class InviteService {
         // The invitation row precedes the current community growth lock, consistent with admission/ban.
         invites.flush();
         authority.requireGrowthOpenForUpdate(communityId);
+        authority.refuseIfBanned(communityId, inviteeId);
         events.publish(new CommunityEvents.MemberInvited(
                 Uuid7.generate(), communityId, invite.getId(), inviterId, inviteeId, now));
 
