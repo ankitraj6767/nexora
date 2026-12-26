@@ -3,14 +3,15 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { isConfirmedInviteRejection, isExactInviteReceipt } from '@/lib/event-invite-settlement';
-import type {
-  EventView,
-  EventVisibility,
-  InviteReceipt,
-  ProfileView,
-  RsvpStatus,
-} from '@/lib/types';
+import type { EventView, InviteReceipt, ProfileView, RsvpStatus } from '@/lib/types';
 import { exactEventRsvpReceipt } from '@/lib/event-rsvp-receipt';
+import {
+  currentEventManager,
+  eventEditBody,
+  exactEventEditReceipt,
+  type EventEditScope,
+  type EventEditPatch,
+} from '@/lib/event-update-receipt';
 import {
   eventCreateBody,
   exactEventCreateReceipt,
@@ -250,29 +251,34 @@ export async function cancelEvent(
  * true; one that edits only the title does not.
  */
 export async function updateEvent(
-  eventId: string,
-  changes: {
-    title?: string;
-    description?: string;
-    visibility?: EventVisibility;
-    startsAt?: string;
-    endsAt?: string;
-    timezone?: string;
-    relocate?: boolean;
-    online?: boolean;
-    onlineUrl?: string;
-    locationName?: string;
-  },
-): Promise<ActionResult> {
+  scope: EventEditScope,
+  changes: EventEditPatch,
+): Promise<ActionResult & { unconfirmed?: boolean }> {
+  const unknown = { ok: false, unconfirmed: true };
+  const body = eventEditBody(scope, changes);
+  if (!body) return { ok: false };
+  const read = { expectedStatus: 200, rejectRedirect: true } as const;
   try {
-    await api<EventView>(`/api/v1/events/${eventId}`, {
+    const me = await api<ProfileView>('/api/v1/users/me', read);
+    if (me?.userId !== scope.expectedViewerId) return unknown;
+    const current = await api<EventView>(`/api/v1/events/${scope.eventId}`, read);
+    if (!currentEventManager(current, scope)) return unknown;
+  } catch {
+    return unknown;
+  }
+  try {
+    const updated = await api<EventView>(`/api/v1/events/${scope.eventId}`, {
       method: 'PATCH',
-      body: changes,
+      body,
+      ...read,
+      noRetry: true,
     });
-    refresh(eventId);
+    if (!exactEventEditReceipt(updated, scope, body)) return unknown;
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not save those changes.');
+    if (error instanceof ApiError && [400, 422].includes(error.status))
+      return failure(error, 'We could not save those changes.');
+    return unknown;
   }
 }
 

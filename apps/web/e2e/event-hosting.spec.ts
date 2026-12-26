@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { befriend, tokenFor } from './helpers/graph';
+import { apiAs } from './helpers/api';
 
 /**
  * Host tools on an event: edit, invite friends, appoint and remove a co-host.
@@ -12,6 +13,7 @@ import { befriend, tokenFor } from './helpers/graph';
 async function createEvent(
   account: { email: string; password: string },
   title: string,
+  overrides: Record<string, unknown> = {},
 ): Promise<string> {
   const token = await tokenFor(account);
   const response = await fetch(`${API_URL}/api/v1/events`, {
@@ -29,6 +31,7 @@ async function createEvent(
       timezone: 'Asia/Kolkata',
       online: false,
       locationName: 'Old venue',
+      ...overrides,
     }),
   });
   const raw = await response.text();
@@ -40,6 +43,12 @@ test.describe('event hosting', () => {
   test('the host edits the details, including the venue', async ({ page }) => {
     const host = await createVerifiedAccount('evhostedit');
     const eventId = await createEvent(host, 'Original title');
+    const token = await tokenFor(host);
+    const before = await apiAs<{ startsAt: string; timezone: string }>(
+      token,
+      'GET',
+      `/api/v1/events/${eventId}`,
+    );
     await signIn(page, host);
 
     await page.goto(`/e/${eventId}`);
@@ -54,6 +63,93 @@ test.describe('event hosting', () => {
     await page.waitForURL(`**/e/${eventId}`);
     await expect(page.getByRole('heading', { name: 'Renamed meetup', level: 1 })).toBeVisible();
     await expect(page.getByText('New venue')).toBeVisible();
+    const saved = await apiAs<{
+      title: string;
+      locationName: string;
+      startsAt: string;
+      timezone: string;
+    }>(token, 'GET', `/api/v1/events/${eventId}`);
+    expect(saved).toMatchObject({
+      title: 'Renamed meetup',
+      locationName: 'New venue',
+      startsAt: before.startsAt,
+      timezone: before.timezone,
+    });
+  });
+
+  test('a committed lost sparse event edit preserves original precise schedule and privacy, with draft locked for review', async ({
+    page,
+    context,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic event only',
+    );
+    const host = await createVerifiedAccount('evlostedit');
+    const token = await tokenFor(host);
+    const start = new Date(Date.now() + 72 * 3600 * 1000);
+    start.setSeconds(37, 0);
+    const end = new Date(start.getTime() + 2 * 3600 * 1000);
+    end.setSeconds(59, 0);
+    const id = await createEvent(host, 'Synthetic original event', {
+      visibility: 'PRIVATE',
+      startsAt: start.toISOString(),
+      endsAt: end.toISOString(),
+      timezone: 'Asia/Kolkata',
+    });
+    const path = `/e/${id}/edit`;
+    await signIn(page, host);
+    await page.goto(path);
+    const main = page.locator('main#main');
+    const title = main.getByLabel('Name', { exact: true });
+    const draft = 'Synthetic changed event title';
+    await title.fill(draft);
+    const submit = main.getByRole('button', { name: 'Save changes', exact: true });
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(draft)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await submit.click();
+    await expect(main.getByRole('alert')).toContainText('We couldn’t confirm your event changes.');
+    await expect(title).toHaveValue(draft);
+    await expect(submit).toBeDisabled();
+    expect(writes).toBe(1);
+    const current = await apiAs<{
+      title: string;
+      startsAt: string;
+      endsAt: string;
+      timezone: string;
+      visibility: string;
+      locationName: string;
+    }>(token, 'GET', `/api/v1/events/${id}`);
+    expect(current).toMatchObject({
+      title: draft,
+      timezone: 'Asia/Kolkata',
+      visibility: 'PRIVATE',
+      locationName: 'Old venue',
+    });
+    expect(Date.parse(current.startsAt)).toBe(start.getTime());
+    expect(Date.parse(current.endsAt)).toBe(end.getTime());
+    expect(new URL(page.url()).pathname).toBe(path);
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review the event (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    await expect(
+      review.locator('main#main').getByRole('heading', { name: draft, exact: true }),
+    ).toBeVisible();
+    await review.close();
+    expect(writes).toBe(1);
   });
 
   test('a committed invite whose response is lost cannot be sent again without reloading', async ({

@@ -2962,6 +2962,8 @@
       "creationUnconfirmed": "We couldn’t confirm whether your event was created. Your draft is still here. Review your events before creating another.",
       "reviewEvents": "Review your events (opens in a new tab)",
       "createdOpen": "Event created. Open it",
+      "updateUnconfirmed": "We couldn’t confirm your event changes. Your draft is still here. Review the event before trying again.",
+      "updatedOpen": "Changes saved. Open the event",
       "communityUnavailable": "This community is unavailable for hosting an event. No public event has been selected instead.",
       "invalidLocalTime": "Choose a valid local start and end time.",
       "name": "Name",

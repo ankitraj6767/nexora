@@ -24,7 +24,7 @@ const VISIBILITIES = new Set<EventVisibility>([
   'COMMUNITY',
   'PRIVATE',
 ]);
-function isoInstant(value: unknown): string | null {
+export function isoInstant(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value);
   if (!match) return null;

@@ -5,15 +5,19 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import type { EventView } from '@/lib/types';
+import { eventEditBase, sameEventEditBase } from '@/lib/event-update-receipt';
 
 type Form = typeof import('./EditEventForm').EditEventForm;
+type Scope = Parameters<typeof import('../../../events/event-actions').updateEvent>[0];
 type Patch = Parameters<typeof import('../../../events/event-actions').updateEvent>[1];
+const viewer = 'fixture-manager';
 type Props = {
   children?: ReactNode;
   id?: string;
   role?: string;
   value?: string;
   disabled?: boolean;
+  href?: string;
   type?: string;
   onChange?: (event: { target: { value: string } }) => void;
   onSubmit?: (event: { preventDefault: () => void }) => void;
@@ -48,9 +52,10 @@ const output = ts.transpileModule(
     },
   },
 ).outputText;
-const load = compileFunction(output, ['exports', 'require']) as (
+const load = compileFunction(output, ['exports', 'require', 'window']) as (
   module: { EditEventForm: Form },
   dependency: (specifier: string) => unknown,
+  window: { location: { assign: (url: string) => void } },
 ) => void;
 
 function elements(node: ReactNode): ReactElement<Props>[] {
@@ -62,11 +67,13 @@ function mount() {
   const hooks: unknown[] = [];
   const effects: (() => void)[] = [];
   let index = 0;
-  let pending: Promise<void> | undefined;
-  const push = vi.fn();
-  const refresh = vi.fn();
+  let activeViewer = viewer;
+  const navigate = vi.fn();
   const updateEvent = vi.fn<
-    (id: string, changes: Patch) => Promise<{ ok: boolean; error?: string }>
+    (
+      scope: Scope,
+      changes: Patch,
+    ) => Promise<{ ok: boolean; error?: string; unconfirmed?: boolean }>
   >(() => Promise.resolve({ ok: true }));
   const dependencies: Record<string, unknown> = {
     react: {
@@ -87,33 +94,35 @@ function mount() {
         hooks[at] = deps;
         effects.push(run);
       },
-      useTransition: () => [
-        Boolean(pending),
-        (action: () => Promise<void>) => {
-          pending = action().finally(() => {
-            pending = undefined;
-          });
-        },
-      ],
+      useRef: (initial: unknown) => {
+        const at = index++;
+        if (!(at in hooks)) hooks[at] = { current: initial };
+        return hooks[at];
+      },
     },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
-    'next/navigation': { useRouter: () => ({ push, refresh }) },
+    '@/app/_post/reactions': { useReactionViewer: () => activeViewer },
+    '@/lib/event-update-receipt': { eventEditBase, sameEventEditBase },
     '@/lib/events': { visibilityLabel: () => '', visibilityExplanation: () => '' },
     '@/i18n/client': { useT: () => (key: string) => key },
     '../../../events/event-actions': { updateEvent },
   };
   const compiled = {} as { EditEventForm: Form };
-  load(compiled, (key) => {
-    if (!(key in dependencies)) throw Error(`Unexpected dependency: ${key}`);
-    return dependencies[key];
-  });
-  function render() {
+  load(
+    compiled,
+    (key) => {
+      if (!(key in dependencies)) throw Error(`Unexpected dependency: ${key}`);
+      return dependencies[key];
+    },
+    { location: { assign: navigate } },
+  );
+  function render(current: EventView = event) {
     index = 0;
-    let nodes = elements(compiled.EditEventForm({ event }));
+    let nodes = elements(compiled.EditEventForm({ event: current, viewerId: viewer }));
     if (effects.length > 0) {
       effects.splice(0).forEach((run) => run());
       index = 0;
-      nodes = elements(compiled.EditEventForm({ event }));
+      nodes = elements(compiled.EditEventForm({ event: current, viewerId: viewer }));
     }
     const field = (name: string) => nodes.find(({ props }) => props.id === `edit-${name}`)?.props;
     const form = nodes.find(({ type }) => type === 'form')?.props;
@@ -127,15 +136,23 @@ function mount() {
         input.onChange({ target: { value } });
       },
       error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
+      links: nodes.filter(({ type }) => type === 'a').map(({ props }) => props.href),
       canSubmit: submit?.props.disabled === false,
       async submit() {
         if (!form?.onSubmit) throw Error('Missing form');
         form.onSubmit({ preventDefault: vi.fn() });
-        await pending;
+        for (let i = 0; i < 8; i++) await Promise.resolve();
       },
     };
   }
-  return { render, updateEvent, push, refresh };
+  return {
+    render,
+    updateEvent,
+    navigate,
+    retire: () => {
+      activeViewer = 'other';
+    },
+  };
 }
 
 describe('event time edits can be temporarily incomplete', () => {
@@ -149,20 +166,27 @@ describe('event time edits can be temporarily incomplete', () => {
     expect(editing.canSubmit).toBe(false);
     await editing.submit();
     expect(form.updateEvent).not.toHaveBeenCalled();
-    expect(form.push).not.toHaveBeenCalled();
+    expect(form.navigate).not.toHaveBeenCalled();
 
     editing.change('starts', '2030-09-12T12:10');
     const repaired = form.render();
     expect(repaired.canSubmit).toBe(true);
     await repaired.submit();
-    expect(form.updateEvent).toHaveBeenCalledExactlyOnceWith('fixture-event', {
-      title: 'Retained title draft',
-      startsAt: new Date('2030-09-12T12:10').toISOString(),
-      endsAt: new Date('2030-09-12T13:00').toISOString(),
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    });
-    expect(form.push).toHaveBeenCalledExactlyOnceWith('/e/fixture-event');
-    expect(form.refresh).toHaveBeenCalledOnce();
+    expect(form.updateEvent).toHaveBeenCalledExactlyOnceWith(
+      {
+        eventId: event.id,
+        expectedHostId: event.hostId,
+        expectedViewerId: viewer,
+        base: eventEditBase(event),
+      },
+      {
+        title: 'Retained title draft',
+        startsAt: new Date('2030-09-12T12:10').toISOString(),
+        endsAt: eventEditBase(event).endsAt,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
+    );
+    expect(form.navigate).toHaveBeenCalledExactlyOnceWith('/e/fixture-event');
   });
 
   it('does not serialize an invalid nonempty start or end', async () => {
@@ -173,7 +197,7 @@ describe('event time edits can be temporarily incomplete', () => {
       expect(editing.canSubmit).toBe(false);
       await editing.submit();
       expect(form.updateEvent).not.toHaveBeenCalled();
-      expect(form.push).not.toHaveBeenCalled();
+      expect(form.navigate).not.toHaveBeenCalled();
     }
   });
 
@@ -181,11 +205,68 @@ describe('event time edits can be temporarily incomplete', () => {
     const form = mount();
     form.render().change('title', 'A different title');
     await form.render().submit();
-    expect(form.updateEvent).toHaveBeenCalledExactlyOnceWith('fixture-event', {
-      title: 'A different title',
-    });
+    expect(form.updateEvent).toHaveBeenCalledExactlyOnceWith(
+      {
+        eventId: event.id,
+        expectedHostId: event.hostId,
+        expectedViewerId: viewer,
+        base: eventEditBase(event),
+      },
+      {
+        title: 'A different title',
+      },
+    );
   });
 
+  it('keeps original exact start seconds and original zone when only the end changes', async () => {
+    const form = mount();
+    form.render().change('ends', '2030-09-12T15:00');
+    await form.render().submit();
+    expect(form.updateEvent).toHaveBeenCalledExactlyOnceWith(
+      {
+        eventId: event.id,
+        expectedHostId: event.hostId,
+        expectedViewerId: viewer,
+        base: eventEditBase(event),
+      },
+      {
+        startsAt: eventEditBase(event).startsAt,
+        endsAt: new Date('2030-09-12T15:00').toISOString(),
+        timezone: event.timezone,
+      },
+    );
+  });
+  it('unknown save preserves draft, offers review and rejects stale handler replay; retired actor cannot write', async () => {
+    const form = mount();
+    form.updateEvent.mockResolvedValueOnce({ ok: false, unconfirmed: true });
+    form.render().change('title', 'Unknown edit draft');
+    const attempted = form.render();
+    await attempted.submit();
+    const current = form.render();
+    expect(current.title).toBe('Unknown edit draft');
+    expect(current.canSubmit).toBe(false);
+    expect(current.error).toBe('events.form.updateUnconfirmed');
+    expect(current.links).toContain('/e/fixture-event');
+    await attempted.submit();
+    expect(form.updateEvent).toHaveBeenCalledTimes(1);
+    expect(form.navigate).not.toHaveBeenCalled();
+    const retired = mount();
+    retired.render().change('title', 'Old owner draft');
+    const old = retired.render();
+    retired.retire();
+    expect(retired.render().canSubmit).toBe(false);
+    await old.submit();
+    expect(retired.updateEvent).not.toHaveBeenCalled();
+  });
+  it('fresh changed actual authorized source freezes old draft without replacing its values', () => {
+    const form = mount();
+    form.render().change('title', 'Old draft');
+    const newer = form.render({ ...event, title: 'Newer actual title' });
+    expect(newer.title).toBe('Old draft');
+    expect(newer.canSubmit).toBe(false);
+    expect(newer.error).toBe('events.form.updateUnconfirmed');
+    expect(form.updateEvent).not.toHaveBeenCalled();
+  });
   it('keeps existing end-before-start and refused-save behavior', async () => {
     const form = mount();
     form.render().change('ends', '2030-09-12T10:25');
@@ -196,6 +277,6 @@ describe('event time edits can be temporarily incomplete', () => {
     form.render().change('ends', '2030-09-12T14:00');
     await form.render().submit();
     expect(form.render().error).toBe('Event change refused');
-    expect(form.push).not.toHaveBeenCalled();
+    expect(form.navigate).not.toHaveBeenCalled();
   });
 });
