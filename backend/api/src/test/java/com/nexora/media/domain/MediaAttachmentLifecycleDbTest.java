@@ -35,7 +35,8 @@ class MediaAttachmentLifecycleDbTest {
     @Test
     void confirmedUploadsAttachInGalleryOrderAndUnavailableAssetsAreOmitted() throws Exception {
         var ds = ThrowawayPostgres.dataSource();
-        var cfg = new Configuration().addAnnotatedClass(MediaAssetEntity.class).addAnnotatedClass(UploadTicketEntity.class);
+        var cfg = new Configuration().addAnnotatedClass(MediaAssetEntity.class)
+                .addAnnotatedClass(UploadTicketEntity.class).addAnnotatedClass(MediaVariantEntity.class);
         cfg.getProperties().put("hibernate.connection.datasource", ds);
         cfg.setProperty("hibernate.hbm2ddl.auto", "validate");
         UUID owner = UUID.randomUUID(), target = UUID.randomUUID();

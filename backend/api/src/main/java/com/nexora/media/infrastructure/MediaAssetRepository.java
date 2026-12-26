@@ -46,6 +46,36 @@ public interface MediaAssetRepository extends JpaRepository<MediaAssetEntity, UU
     int claimAttachment(@Param("id") UUID id, @Param("ownerId") UUID ownerId,
                         @Param("targetType") String targetType, @Param("targetId") UUID targetId);
 
+    /** Single successful own READY GIF claim; no retry/target reuse or generic asset kind. */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE MediaAssetEntity a
+               SET a.attachedToType = 'COMMENT', a.attachedToId = :commentId
+             WHERE a.id = :assetId AND a.ownerId = :ownerId AND a.deletedAt IS NULL
+               AND a.kind = 'GIF' AND a.status = 'READY'
+               AND a.attachedToType IS NULL AND a.attachedToId IS NULL
+               AND EXISTS (SELECT 1 FROM MediaVariantEntity v WHERE v.assetId = a.id
+                           AND v.variant = 'ORIGINAL' AND v.contentType = 'image/gif')
+            """)
+    int claimReadyCommentGif(@Param("ownerId") UUID ownerId, @Param("commentId") UUID commentId,
+                             @Param("assetId") UUID assetId);
+
+    /**
+     * Current authoritative scalar references and asset row in the same query.
+     * Attachment owner/target must be checked against the caller's authorized comment before rendering;
+     * scalar values are not substituted by a possibly already managed entity's previous attachment.
+     */
+    @Query("""
+            SELECT a, a.ownerId, a.attachedToId
+              FROM MediaAssetEntity a
+             WHERE a.id IN :ids AND a.deletedAt IS NULL
+               AND a.kind = 'GIF' AND a.status = 'READY'
+               AND a.attachedToType = 'COMMENT' AND a.attachedToId IS NOT NULL
+               AND EXISTS (SELECT 1 FROM MediaVariantEntity v WHERE v.assetId = a.id
+                           AND v.variant = 'ORIGINAL' AND v.contentType = 'image/gif')
+            """)
+    List<Object[]> readyCommentGifClaims(@Param("ids") Collection<UUID> assetIds);
+
     /**
      * The processing queue.
      *

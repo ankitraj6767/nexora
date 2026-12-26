@@ -40,6 +40,33 @@ public interface MediaAccess {
     List<UUID> attach(UUID ownerId, AttachmentTarget target, UUID targetId,
                       List<UUID> requestedIds);
 
+    /**
+     * Claims exactly one existing own READY GIF for a new comment inside its transaction.
+     * Missing, foreign, non-GIF, non-ready, deleted or already claimed assets all return false.
+     * A real sanitized GIF original rendition must exist; historical flattened GIF assets do not qualify.
+     * This is not a generic attachment or an idempotent creation receipt.
+     */
+    boolean claimReadyCommentGif(UUID ownerId, UUID commentId, UUID assetId);
+
+    /**
+     * An exact comment-to-asset relationship obtained from an already authorized current comment.
+     * This is an internal reference only: neither owner nor target is inferred from an asset id.
+     */
+    record CommentGifRef(UUID commentId, UUID ownerId, UUID assetId) {
+        public CommentGifRef {
+            java.util.Objects.requireNonNull(commentId);
+            java.util.Objects.requireNonNull(ownerId);
+            java.util.Objects.requireNonNull(assetId);
+        }
+    }
+
+    /**
+     * Renders only READY GIFs with the exact current owner and COMMENT attachment target.
+     * The caller must first authorize the comment and respect any collapsed-content choice.
+     * The result is keyed by comment id; missing or mismatched references are absent, with no URL minted.
+     */
+    Map<UUID, MediaView> renderReadyCommentGifs(Collection<CommentGifRef> references);
+
     /** Releases assets from a target, so a deleted post's media becomes reapable. */
     void detachAll(AttachmentTarget target, UUID targetId);
 

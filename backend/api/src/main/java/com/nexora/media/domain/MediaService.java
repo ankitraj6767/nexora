@@ -394,6 +394,9 @@ public class MediaService implements MediaAccess {
     @Transactional
     public List<UUID> attach(UUID ownerId, AttachmentTarget target, UUID targetId,
                              List<UUID> requestedIds) {
+        if (target == AttachmentTarget.COMMENT) {
+            throw new IllegalArgumentException("Comments require the exact READY GIF claim");
+        }
         if (requestedIds == null || requestedIds.isEmpty()) {
             return List.of();
         }
@@ -445,6 +448,54 @@ public class MediaService implements MediaAccess {
         }
 
         return ordered.stream().filter(attached::contains).toList();
+    }
+
+    @Override
+    @Transactional
+    public boolean claimReadyCommentGif(UUID ownerId, UUID commentId, UUID assetId) {
+        if (ownerId == null || commentId == null || assetId == null) {
+            return false;
+        }
+        return assets.claimReadyCommentGif(ownerId, commentId, assetId) == 1;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, MediaView> renderReadyCommentGifs(Collection<CommentGifRef> references) {
+        if (references == null || references.isEmpty()) {
+            return Map.of();
+        }
+        // Reject contradictory references for a comment rather than choosing its media heuristically.
+        Map<UUID, Set<CommentGifRef>> byComment = references.stream()
+                .collect(java.util.stream.Collectors.groupingBy(CommentGifRef::commentId,
+                        java.util.stream.Collectors.toSet()));
+        Map<UUID, CommentGifRef> expected = new LinkedHashMap<>();
+        byComment.forEach((id, refs) -> {
+            if (refs.size() == 1) {
+                expected.put(id, refs.iterator().next());
+            }
+        });
+        if (expected.isEmpty()) {
+            return Map.of();
+        }
+
+        List<MediaAssetEntity> eligible = new ArrayList<>();
+        Map<UUID, UUID> commentOfAsset = new LinkedHashMap<>();
+        List<UUID> assetIds = expected.values().stream().map(CommentGifRef::assetId).distinct().toList();
+        for (Object[] row : assets.readyCommentGifClaims(assetIds)) {
+            MediaAssetEntity asset = (MediaAssetEntity) row[0];
+            UUID owner = (UUID) row[1];
+            UUID comment = (UUID) row[2];
+            CommentGifRef reference = expected.get(comment);
+            if (reference != null && reference.ownerId().equals(owner) && reference.assetId().equals(asset.getId())
+                    && asset.getKind() == MediaAssetEntity.Kind.GIF && asset.isReady()) {
+                eligible.add(asset);
+                commentOfAsset.put(asset.getId(), comment);
+            }
+        }
+        Map<UUID, MediaView> result = new LinkedHashMap<>();
+        renderFound(eligible, true).forEach((asset, view) -> result.put(commentOfAsset.get(asset), view));
+        return Map.copyOf(result);
     }
 
     @Override
@@ -507,7 +558,10 @@ public class MediaService implements MediaAccess {
             return Map.of();
         }
 
-        List<MediaAssetEntity> found = assets.findAllLiveByIdIn(assetIds);
+        return renderFound(assets.findAllLiveByIdIn(assetIds), false);
+    }
+
+    private Map<UUID, MediaView> renderFound(List<MediaAssetEntity> found, boolean requireGifOriginal) {
         if (found.isEmpty()) {
             return Map.of();
         }
@@ -522,9 +576,13 @@ public class MediaService implements MediaAccess {
 
         Map<UUID, MediaView> views = new LinkedHashMap<>();
         for (MediaAssetEntity asset : found) {
+            List<MediaVariantEntity> renditions = variantsByAsset.getOrDefault(asset.getId(), List.of());
+            if (requireGifOriginal && renditions.stream().noneMatch(v ->
+                    v.getVariant() == MediaVariantEntity.Variant.ORIGINAL && "image/gif".equals(v.getContentType()))) {
+                continue;
+            }
             views.put(asset.getId(),
-                    render(asset, variantsByAsset.getOrDefault(asset.getId(), List.of()),
-                            captionsByVideo.getOrDefault(asset.getId(), List.of())));
+                    render(asset, renditions, captionsByVideo.getOrDefault(asset.getId(), List.of())));
         }
         return Map.copyOf(views);
     }
