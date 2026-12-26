@@ -816,6 +816,7 @@ class AccountService {
     var complete = false;
     final json = await _api.readExactSession(
       '/api/v1/account-status',
+      fresh: true,
       onHeaders: (headers) {
         final type = headers['content-type'];
         complete =

@@ -28,7 +28,12 @@ class StandingScreen extends StatefulWidget {
   State<StandingScreen> createState() => _StandingScreenState();
 }
 
-typedef _StandingScope = ({Services services, String actor, int epoch});
+typedef _StandingScope = ({
+  Services services,
+  String actor,
+  int epoch,
+  int session,
+});
 
 class _StandingScreenState extends State<StandingScreen> {
   AccountStatus? _status;
@@ -48,7 +53,9 @@ class _StandingScreenState extends State<StandingScreen> {
     super.initState();
     _services = NexoraScope.of(context);
     _services.session.addListener(_retireScope);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _retireScope());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _retireScope(),
+    );
     _load();
   }
 
@@ -78,12 +85,18 @@ class _StandingScreenState extends State<StandingScreen> {
     final services = _services;
     final actor = services.session.profileCacheOwner;
     if (actor == null ||
+        actor != services.session.me?.userId ||
         !services.session.isValidated ||
         services.session.status != AuthStatus.signedIn ||
         !services.api.hasSession) {
       return null;
     }
-    return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+    return (
+      services: services,
+      actor: actor,
+      epoch: services.api.credentialEpoch,
+      session: services.api.sessionGeneration,
+    );
   }
 
   Future<void> _load() async {
@@ -147,7 +160,9 @@ class _StandingScreenState extends State<StandingScreen> {
 
   Future<void> _appeal(EnforcementNotice notice) async {
     final scope = _scope();
-    if (scope == null || scope != _loadedScope || notice.decisionId == null) return;
+    if (scope == null || scope != _loadedScope || notice.decisionId == null) {
+      return;
+    }
     final filed = await showModalBottomSheet<FiledAppeal>(
       context: context,
       isScrollControlled: true,
@@ -155,10 +170,15 @@ class _StandingScreenState extends State<StandingScreen> {
         decisionId: notice.decisionId!,
         expectedOwner: scope.actor,
         expectedEpoch: scope.epoch,
-        expectedSession: scope.services.api.sessionGeneration,
+        expectedSession: scope.session,
       ),
     );
-    if (filed == null || !mounted || _scope() != scope || _loadedScope != scope) return;
+    if (filed == null ||
+        !mounted ||
+        _scope() != scope ||
+        _loadedScope != scope) {
+      return;
+    }
     final l10n = L10n.of(context);
     showMessage(
       context,
@@ -171,9 +191,9 @@ class _StandingScreenState extends State<StandingScreen> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: NexoraScope.of(context).session,
-        builder: (context, _) => _content(context),
-      );
+    listenable: NexoraScope.of(context).session,
+    builder: (context, _) => _content(context),
+  );
 
   Widget _content(BuildContext context) {
     final l10n = L10n.of(context);
@@ -187,58 +207,60 @@ class _StandingScreenState extends State<StandingScreen> {
       body: _loading
           ? const LoadingState()
           : error != null
-              ? ErrorStateView(error: error, onRetry: _load)
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(
-                    padding: const EdgeInsetsDirectional.only(bottom: Space.x32),
+          ? ErrorStateView(error: error, onRetry: _load)
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                padding: const EdgeInsetsDirectional.only(bottom: Space.x32),
+                children: [
+                  if (status != null) _summary(context, status),
+                  if (status != null && status.notices.isNotEmpty)
+                    SettingsSection(
+                      title: l10n.standingDecisions,
+                      children: [
+                        for (final notice in status.notices)
+                          _notice(context, notice, history),
+                      ],
+                    ),
+                  SettingsSection(
+                    title: l10n.appealsTitle,
                     children: [
-                      if (status != null) _summary(context, status),
-                      if (status != null && status.notices.isNotEmpty)
-                        SettingsSection(
-                          title: l10n.standingDecisions,
-                          children: [
-                            for (final notice in status.notices) _notice(context, notice, history),
-                          ],
-                        ),
-                      SettingsSection(
-                        title: l10n.appealsTitle,
-                        children: [
-                          if (_appealsLoading && currentView)
-                            const LinearProgressIndicator()
-                          else if (history == null)
-                            Padding(
-                              padding: const EdgeInsets.all(Space.x16),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(l10n.appealsReadUnavailable),
-                                  TextButton(
-                                    key: const Key('own-appeals-retry'),
-                                    onPressed: currentView ? _retryAppeals : _load,
-                                    child: Text(l10n.actionRetry),
-                                  ),
-                                ],
+                      if (_appealsLoading && currentView)
+                        const LinearProgressIndicator()
+                      else if (history == null)
+                        Padding(
+                          padding: const EdgeInsets.all(Space.x16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(l10n.appealsReadUnavailable),
+                              TextButton(
+                                key: const Key('own-appeals-retry'),
+                                onPressed: currentView ? _retryAppeals : _load,
+                                child: Text(l10n.actionRetry),
                               ),
-                            )
-                          else if (history.rows.isEmpty)
-                            ListTile(
-                              title: Text(l10n.appealsNone),
-                              subtitle: Text(l10n.appealsNoneBody),
-                            )
-                          else ...[
-                            if (history.mayHaveOlder)
-                              Padding(
-                                padding: const EdgeInsets.all(Space.x16),
-                                child: Text(l10n.appealsRecentOnly),
-                              ),
-                            for (final appeal in history.rows) _AppealTile(appeal: appeal),
-                          ],
-                        ],
-                      ),
+                            ],
+                          ),
+                        )
+                      else if (history.rows.isEmpty)
+                        ListTile(
+                          title: Text(l10n.appealsNone),
+                          subtitle: Text(l10n.appealsNoneBody),
+                        )
+                      else ...[
+                        if (history.mayHaveOlder)
+                          Padding(
+                            padding: const EdgeInsets.all(Space.x16),
+                            child: Text(l10n.appealsRecentOnly),
+                          ),
+                        for (final appeal in history.rows)
+                          _AppealTile(appeal: appeal),
+                      ],
                     ],
                   ),
-                ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -258,15 +280,20 @@ class _StandingScreenState extends State<StandingScreen> {
         children: [
           Row(
             children: [
-              Icon(good ? Icons.verified_user_outlined : Icons.gavel_outlined,
-                  color: good ? colors.success : colors.warning),
+              Icon(
+                good ? Icons.verified_user_outlined : Icons.gavel_outlined,
+                color: good ? colors.success : colors.warning,
+              ),
               const SizedBox(width: Space.x8),
               Expanded(
                 child: Semantics(
                   header: true,
                   child: Text(
                     good ? l10n.standingGood : l10n.standingLimited,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                    ),
                   ),
                 ),
               ),
@@ -281,7 +308,9 @@ class _StandingScreenState extends State<StandingScreen> {
           ),
           if (status.nextStrikeExpiry != null)
             Text(
-              l10n.standingNextExpiry(formatDay(context, status.nextStrikeExpiry!)),
+              l10n.standingNextExpiry(
+                formatDay(context, status.nextStrikeExpiry!),
+              ),
               style: TextStyle(color: colors.textMuted, height: 1.4),
             ),
           for (final restriction in status.restrictions)
@@ -306,35 +335,74 @@ class _StandingScreenState extends State<StandingScreen> {
   ) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final existing = history?.rows.where((row) => row.decisionId == notice.decisionId).firstOrNull;
-    final canAppeal = notice.appealable && notice.decisionId != null && existing == null;
-    final priorAppealUnverified = canAppeal && (history == null || history.mayHaveOlder);
+    final existing = history?.rows
+        .where((row) => row.decisionId == notice.decisionId)
+        .firstOrNull;
+    final canAppeal =
+        notice.appealable && notice.decisionId != null && existing == null;
+    final priorAppealUnverified =
+        canAppeal && (history == null || history.mayHaveOlder);
     final displayedScope = _loadedScope;
+    final guidance = notice.ownerQuarantineGuidance;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Space.x16, vertical: Space.x12),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x16,
+        vertical: Space.x12,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            notice.reason?.isNotEmpty == true ? notice.reason! : l10n.standingNoReason,
+            notice.reason?.isNotEmpty == true
+                ? notice.reason!
+                : l10n.standingNoReason,
             style: const TextStyle(fontWeight: FontWeight.w500, height: 1.4),
           ),
           const SizedBox(height: Space.x4),
           Text(
             [
               if (notice.policyRule != null) notice.policyRule!,
-              if (notice.createdAt != null) formatDay(context, notice.createdAt!),
-              if (notice.expiresAt != null) l10n.standingExpires(formatDay(context, notice.expiresAt!)),
+              if (notice.createdAt != null)
+                formatDay(context, notice.createdAt!),
+              if (notice.expiresAt != null)
+                l10n.standingExpires(formatDay(context, notice.expiresAt!)),
             ].join(' · '),
             style: TextStyle(color: colors.textMuted, fontSize: 12),
           ),
+          if (guidance != null) ...[
+            const SizedBox(height: Space.x12),
+            Text(
+              l10n.standingQuarantineOwnerHeading,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: Space.x6),
+            Text(
+              l10n.standingQuarantineExplanation,
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+            ),
+            Text(
+              guidance.explanation,
+              key: const Key('standing-quarantine-explanation'),
+            ),
+            const SizedBox(height: Space.x6),
+            Text(
+              l10n.standingQuarantineRemediation,
+              style: TextStyle(color: colors.textMuted, fontSize: 12),
+            ),
+            Text(
+              guidance.remediation,
+              key: const Key('standing-quarantine-remediation'),
+            ),
+          ],
           const SizedBox(height: Space.x8),
           if (existing != null)
             Pill(
               label: appealStatusLabel(l10n, existing),
               color: existing.reversed ? colors.success : colors.accentText,
-              background: existing.reversed ? colors.successSubtle : colors.accentSubtle,
+              background: existing.reversed
+                  ? colors.successSubtle
+                  : colors.accentSubtle,
             )
           else if (canAppeal) ...[
             if (priorAppealUnverified)
@@ -354,7 +422,10 @@ class _StandingScreenState extends State<StandingScreen> {
           ] else
             // Said rather than hidden: somebody looking for the Appeal button deserves to know it is not
             // missing by accident.
-            Text(l10n.appealNotAvailable, style: TextStyle(color: colors.textSubtle, fontSize: 12)),
+            Text(
+              l10n.appealNotAvailable,
+              style: TextStyle(color: colors.textSubtle, fontSize: 12),
+            ),
         ],
       ),
     );
@@ -371,7 +442,8 @@ class _AppealTile extends StatelessWidget {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final lines = <String>[
-      if (appeal.createdAt != null) l10n.appealFiledOn(formatDay(context, appeal.createdAt!)),
+      if (appeal.createdAt != null)
+        l10n.appealFiledOn(formatDay(context, appeal.createdAt!)),
       if (!appeal.isDecided && appeal.slaDeadline != null)
         l10n.appealDueBy(formatDay(context, appeal.slaDeadline!)),
       if (appeal.outcomeNote?.isNotEmpty == true) appeal.outcomeNote!,
@@ -379,7 +451,9 @@ class _AppealTile extends StatelessWidget {
     return ListTile(
       leading: Icon(
         appeal.isDecided
-            ? (appeal.reversed ? Icons.check_circle_outline : Icons.cancel_outlined)
+            ? (appeal.reversed
+                  ? Icons.check_circle_outline
+                  : Icons.cancel_outlined)
             : Icons.hourglass_top,
         color: appeal.reversed ? colors.success : colors.textMuted,
       ),
@@ -395,8 +469,13 @@ class _AppealTile extends StatelessWidget {
 /// Pops with the [FiledAppeal] on success. On failure the text stays in the field, because an appeal is
 /// often the most carefully written thing a person sends us.
 class AppealForm extends StatefulWidget {
-  const AppealForm({super.key, required this.decisionId, required this.expectedOwner,
-    required this.expectedEpoch, required this.expectedSession});
+  const AppealForm({
+    super.key,
+    required this.decisionId,
+    required this.expectedOwner,
+    required this.expectedEpoch,
+    required this.expectedSession,
+  });
 
   final String decisionId;
   final String expectedOwner;
@@ -415,9 +494,12 @@ class _AppealFormState extends State<AppealForm> {
   late final Services _services;
   StreamSubscription<void>? _credentials;
 
-  bool get _current => _services.session.profileCacheOwner == widget.expectedOwner &&
-      _services.session.isValidated && _services.session.status == AuthStatus.signedIn &&
-      _services.api.hasSession && _services.api.credentialEpoch == widget.expectedEpoch &&
+  bool get _current =>
+      _services.session.profileCacheOwner == widget.expectedOwner &&
+      _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn &&
+      _services.api.hasSession &&
+      _services.api.credentialEpoch == widget.expectedEpoch &&
       _services.api.sessionGeneration == widget.expectedSession;
 
   @override
@@ -425,7 +507,9 @@ class _AppealFormState extends State<AppealForm> {
     super.initState();
     _services = NexoraScope.of(context);
     _services.session.addListener(_retire);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _retire());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _retire(),
+    );
   }
 
   void _retire() {
@@ -454,10 +538,10 @@ class _AppealFormState extends State<AppealForm> {
     });
     try {
       final filed = await _services.moderation.appeal(
-            decisionId: widget.decisionId,
-            statement: _statement.text,
-            structuredReason: _reason,
-          );
+        decisionId: widget.decisionId,
+        statement: _statement.text,
+        structuredReason: _reason,
+      );
       if (mounted && _current) Navigator.of(context).pop(filed);
     } catch (error) {
       if (!mounted || !_current) return;
@@ -486,10 +570,16 @@ class _AppealFormState extends State<AppealForm> {
           children: [
             Semantics(
               header: true,
-              child: Text(l10n.appealFormTitle, style: Theme.of(context).textTheme.titleLarge),
+              child: Text(
+                l10n.appealFormTitle,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
             ),
             const SizedBox(height: Space.x8),
-            Text(l10n.appealFormBody, style: TextStyle(color: colors.textMuted, height: 1.4)),
+            Text(
+              l10n.appealFormBody,
+              style: TextStyle(color: colors.textMuted, height: 1.4),
+            ),
             const SizedBox(height: Space.x16),
             DropdownButtonFormField<String>(
               initialValue: _reason,
@@ -497,9 +587,14 @@ class _AppealFormState extends State<AppealForm> {
               decoration: InputDecoration(labelText: l10n.appealReasonLabel),
               items: [
                 for (final reason in appealReasons)
-                  DropdownMenuItem(value: reason, child: Text(appealReasonLabel(l10n, reason))),
+                  DropdownMenuItem(
+                    value: reason,
+                    child: Text(appealReasonLabel(l10n, reason)),
+                  ),
               ],
-              onChanged: _sending || !_current ? null : (value) => setState(() => _reason = value),
+              onChanged: _sending || !_current
+                  ? null
+                  : (value) => setState(() => _reason = value),
             ),
             const SizedBox(height: Space.x12),
             TextField(
@@ -522,12 +617,17 @@ class _AppealFormState extends State<AppealForm> {
               ),
             FilledButton(
               onPressed: _sending || !_current ? null : _submit,
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+              ),
               child: _sending
                   ? const SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : Text(l10n.appealSubmit),
             ),
@@ -539,20 +639,23 @@ class _AppealFormState extends State<AppealForm> {
 }
 
 /// A day in the reader's locale — "12 Oct 2026" or "12 अक्तू॰ 2026".
-String formatDay(BuildContext context, DateTime when) =>
-    DateFormat.yMMMd(Localizations.localeOf(context).toLanguageTag()).format(when.toLocal());
+String formatDay(BuildContext context, DateTime when) => DateFormat.yMMMd(
+  Localizations.localeOf(context).toLanguageTag(),
+).format(when.toLocal());
 
 String appealReasonLabel(L10n l10n, String reason) => switch (reason) {
-      'MISTAKE' => l10n.appealReasonMistake,
-      'CONTEXT' => l10n.appealReasonContext,
-      'TOO_SEVERE' => l10n.appealReasonTooSevere,
-      'ACCOUNT_COMPROMISED' => l10n.appealReasonCompromised,
-      _ => l10n.appealReasonOther,
-    };
+  'MISTAKE' => l10n.appealReasonMistake,
+  'CONTEXT' => l10n.appealReasonContext,
+  'TOO_SEVERE' => l10n.appealReasonTooSevere,
+  'ACCOUNT_COMPROMISED' => l10n.appealReasonCompromised,
+  _ => l10n.appealReasonOther,
+};
 
 String appealStatusLabel(L10n l10n, Appeal appeal) {
   if (!appeal.isDecided) {
-    return appeal.status == 'IN_REVIEW' ? l10n.appealStatusInReview : l10n.appealStatusReceived;
+    return appeal.status == 'IN_REVIEW'
+        ? l10n.appealStatusInReview
+        : l10n.appealStatusReceived;
   }
   return switch (appeal.outcome) {
     'OVERTURNED' => l10n.appealOutcomeOverturned,
@@ -564,11 +667,11 @@ String appealStatusLabel(L10n l10n, Appeal appeal) {
 
 /// What a restricted capability means for the person, in their language.
 String capabilityLabel(L10n l10n, String capability) => switch (capability) {
-      'POST_CREATE' => l10n.capabilityPost,
-      'COMMENT_CREATE' => l10n.capabilityComment,
-      'MESSAGE_SEND' => l10n.capabilityMessage,
-      'REACTION_CREATE' => l10n.capabilityReact,
-      'FOLLOW_CREATE' => l10n.capabilityFollow,
-      'MEDIA_UPLOAD' => l10n.capabilityMedia,
-      _ => l10n.capabilityOther(capability.toLowerCase().replaceAll('_', ' ')),
-    };
+  'POST_CREATE' => l10n.capabilityPost,
+  'COMMENT_CREATE' => l10n.capabilityComment,
+  'MESSAGE_SEND' => l10n.capabilityMessage,
+  'REACTION_CREATE' => l10n.capabilityReact,
+  'FOLLOW_CREATE' => l10n.capabilityFollow,
+  'MEDIA_UPLOAD' => l10n.capabilityMedia,
+  _ => l10n.capabilityOther(capability.toLowerCase().replaceAll('_', ' ')),
+};

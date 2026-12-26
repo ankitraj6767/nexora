@@ -45,11 +45,24 @@ class PrivacySetting {
 
   /// `PrivacyLevel`, ordered from most open to most closed so a picker reads as a spectrum — the web's
   /// `PrivacyForm` order.
-  static const levels = ['EVERYONE', 'FOLLOWERS', 'FRIENDS_OF_FRIENDS', 'FRIENDS', 'CLOSE_FRIENDS', 'NO_ONE'];
+  static const levels = [
+    'EVERYONE',
+    'FOLLOWERS',
+    'FRIENDS_OF_FRIENDS',
+    'FRIENDS',
+    'CLOSE_FRIENDS',
+    'NO_ONE',
+  ];
 
   /// `Audience` minus `CUSTOM`: a custom list is chosen per post, so as a *default* it would address posts to an
   /// empty list. Same omission as the web form.
-  static const audiences = ['PUBLIC', 'FOLLOWERS', 'FRIENDS', 'CLOSE_FRIENDS', 'PRIVATE'];
+  static const audiences = [
+    'PUBLIC',
+    'FOLLOWERS',
+    'FRIENDS',
+    'CLOSE_FRIENDS',
+    'PRIVATE',
+  ];
 
   /// Settings a 13–17 account cannot change (`PrivacySetting#minorForcedValue`): the server refuses any other
   /// value with `MINOR_LOCKED`, so they are shown with the reason rather than as a control. Mirrors the web's
@@ -59,40 +72,40 @@ class PrivacySetting {
   /// The native catalogue's known key→kind mapping. A future key or kind
   /// can be shown with its actual value but cannot authorize a guessed edit.
   static const knownKinds = <String, String>{
-    'privacy.profile.visibility':'LEVEL',
-    'privacy.profile.searchability':'LEVEL',
-    'privacy.profile.suggest_to_others':'BOOLEAN',
-    'privacy.profile.bio_visibility':'LEVEL',
-    'privacy.profile.location_visibility':'LEVEL',
-    'privacy.profile.work_education_visibility':'LEVEL',
-    'privacy.profile.communities_visibility':'LEVEL',
-    'privacy.profile.birthday_visibility':'LEVEL',
-    'privacy.graph.friends_list_visibility':'LEVEL',
-    'privacy.graph.following_list_visibility':'LEVEL',
-    'privacy.graph.followers_list_visibility':'LEVEL',
-    'privacy.graph.follow_approval_required':'BOOLEAN',
-    'privacy.graph.who_can_send_friend_request':'LEVEL',
-    'privacy.content.default_post_audience':'AUDIENCE',
-    'privacy.content.post_visibility_ceiling':'LEVEL',
-    'privacy.content.who_can_comment':'LEVEL',
-    'privacy.content.who_can_share':'LEVEL',
-    'privacy.content.who_can_tag':'LEVEL',
-    'privacy.content.tag_review_required':'BOOLEAN',
-    'privacy.content.who_can_mention':'LEVEL',
-    'privacy.messaging.who_can_message':'LEVEL',
-    'privacy.messaging.who_can_add_to_group':'LEVEL',
-    'privacy.messaging.read_receipts':'BOOLEAN',
-    'privacy.messaging.typing_indicators':'BOOLEAN',
-    'privacy.events.who_can_invite':'LEVEL',
-    'privacy.presence.show_online_status':'LEVEL',
-    'privacy.presence.show_last_active':'LEVEL',
-    'privacy.search_engine_indexing':'BOOLEAN',
-    'privacy.discovery.by_email':'BOOLEAN',
-    'privacy.discovery.by_phone':'BOOLEAN',
-    'privacy.discovery.contact_sync':'BOOLEAN',
-    'privacy.data.personalised_recommendations':'BOOLEAN',
-    'privacy.data.analytics_telemetry':'BOOLEAN',
-    'privacy.data.sensitive_content_filter':'BOOLEAN',
+    'privacy.profile.visibility': 'LEVEL',
+    'privacy.profile.searchability': 'LEVEL',
+    'privacy.profile.suggest_to_others': 'BOOLEAN',
+    'privacy.profile.bio_visibility': 'LEVEL',
+    'privacy.profile.location_visibility': 'LEVEL',
+    'privacy.profile.work_education_visibility': 'LEVEL',
+    'privacy.profile.communities_visibility': 'LEVEL',
+    'privacy.profile.birthday_visibility': 'LEVEL',
+    'privacy.graph.friends_list_visibility': 'LEVEL',
+    'privacy.graph.following_list_visibility': 'LEVEL',
+    'privacy.graph.followers_list_visibility': 'LEVEL',
+    'privacy.graph.follow_approval_required': 'BOOLEAN',
+    'privacy.graph.who_can_send_friend_request': 'LEVEL',
+    'privacy.content.default_post_audience': 'AUDIENCE',
+    'privacy.content.post_visibility_ceiling': 'LEVEL',
+    'privacy.content.who_can_comment': 'LEVEL',
+    'privacy.content.who_can_share': 'LEVEL',
+    'privacy.content.who_can_tag': 'LEVEL',
+    'privacy.content.tag_review_required': 'BOOLEAN',
+    'privacy.content.who_can_mention': 'LEVEL',
+    'privacy.messaging.who_can_message': 'LEVEL',
+    'privacy.messaging.who_can_add_to_group': 'LEVEL',
+    'privacy.messaging.read_receipts': 'BOOLEAN',
+    'privacy.messaging.typing_indicators': 'BOOLEAN',
+    'privacy.events.who_can_invite': 'LEVEL',
+    'privacy.presence.show_online_status': 'LEVEL',
+    'privacy.presence.show_last_active': 'LEVEL',
+    'privacy.search_engine_indexing': 'BOOLEAN',
+    'privacy.discovery.by_email': 'BOOLEAN',
+    'privacy.discovery.by_phone': 'BOOLEAN',
+    'privacy.discovery.contact_sync': 'BOOLEAN',
+    'privacy.data.personalised_recommendations': 'BOOLEAN',
+    'privacy.data.analytics_telemetry': 'BOOLEAN',
+    'privacy.data.sensitive_content_filter': 'BOOLEAN',
   };
 
   static List<String> domain(String kind) => switch (kind) {
@@ -106,19 +119,23 @@ class PrivacySetting {
   List<String> get options {
     final known = domain(kind);
     final supplied = allowedValues;
-    if (supplied != null) return supplied.where(known.contains).toList(growable: false);
+    if (supplied != null) {
+      return supplied.where(known.contains).toList(growable: false);
+    }
     return known;
   }
 
   bool get canEdit {
     if (knownKinds[key] != kind || options.isEmpty) return false;
     final known = domain(kind);
-    bool recognised(String raw) => known.contains(raw) || (kind == 'AUDIENCE' && raw == 'CUSTOM');
+    bool recognised(String raw) =>
+        known.contains(raw) || (kind == 'AUDIENCE' && raw == 'CUSTOM');
     return recognised(value) && recognised(defaultValue);
   }
 
   /// Whether this setting is forced for this account and so shown read-only.
-  bool lockedFor({required bool minor}) => minor && minorLockedKeys.contains(key);
+  bool lockedFor({required bool minor}) =>
+      minor && minorLockedKeys.contains(key);
 
   factory PrivacySetting.fromJson(Map<String, dynamic> json) {
     final allowed = json['allowedValues'] ?? json['options'];
@@ -128,7 +145,9 @@ class PrivacySetting {
       defaultValue: json['defaultValue'] as String? ?? '',
       kind: json['kind'] as String? ?? 'UNKNOWN',
       explicit: json['explicit'] as bool? ?? false,
-      allowedValues: allowed is List ? allowed.whereType<String>().toList(growable: false) : null,
+      allowedValues: allowed is List
+          ? allowed.whereType<String>().toList(growable: false)
+          : null,
     );
   }
 }
@@ -161,8 +180,8 @@ class PrivacySettings {
       final group = setting.key == 'privacy.search_engine_indexing'
           ? 'discovery'
           : parts.length > 2
-              ? parts[1]
-              : 'general';
+          ? parts[1]
+          : 'general';
       result.putIfAbsent(group, () => []).add(setting);
     }
     return result;
@@ -171,13 +190,20 @@ class PrivacySettings {
   /// Ordinary complete native catalogue. Unknown rows with exact literal
   /// values can render read-only; missing fields cannot become defaults.
   factory PrivacySettings.fromExactCatalogue(
-    Object? payload, {required String? contentType, required bool hasContentRange}
-  ) {
+    Object? payload, {
+    required String? contentType,
+    required bool hasContentRange,
+  }) {
     const invalid = FormatException('Privacy catalogue unconfirmed.');
-    if (hasContentRange || contentType == null || contentType.contains(',') ||
-        contentType.split(';').first.trim().toLowerCase() != 'application/json' ||
-        payload is! Map<String,dynamic> || payload['minor'] is! bool ||
-        payload['settings'] is! List || (payload['settings'] as List).isEmpty ||
+    if (hasContentRange ||
+        contentType == null ||
+        contentType.contains(',') ||
+        contentType.split(';').first.trim().toLowerCase() !=
+            'application/json' ||
+        payload is! Map<String, dynamic> ||
+        payload['minor'] is! bool ||
+        payload['settings'] is! List ||
+        (payload['settings'] as List).isEmpty ||
         (payload['settings'] as List).length > 256) {
       throw invalid;
     }
@@ -185,31 +211,59 @@ class PrivacySettings {
     final settings = <PrivacySetting>[];
     final keySyntax = RegExp(r'^privacy(?:\.[a-z0-9_]+)+$');
     for (final row in payload['settings'] as List) {
-      if (row is! Map<String,dynamic>) throw invalid;
+      if (row is! Map<String, dynamic>) throw invalid;
       final key = row['key'];
       final kind = row['kind'];
       final value = row['value'];
       final defaultValue = row['defaultValue'];
       final allowed = row['allowedValues'];
-      if (key is! String || key.length > 256 || !keySyntax.hasMatch(key) || !keys.add(key) ||
-          kind is! String || kind.isEmpty || kind.length > 64 ||
-          value is! String || value.isEmpty || value.length > 256 ||
-          defaultValue is! String || defaultValue.isEmpty || defaultValue.length > 256 ||
+      if (key is! String ||
+          key.length > 256 ||
+          !keySyntax.hasMatch(key) ||
+          !keys.add(key) ||
+          kind is! String ||
+          kind.isEmpty ||
+          kind.length > 64 ||
+          value is! String ||
+          value.isEmpty ||
+          value.length > 256 ||
+          defaultValue is! String ||
+          defaultValue.isEmpty ||
+          defaultValue.length > 256 ||
           row['explicit'] is! bool ||
-          (allowed != null && (allowed is! List || allowed.length > 64 ||
-              allowed.any((option) => option is! String || option.isEmpty || option.length > 256) ||
-              allowed.toSet().length != allowed.length))) {
+          (allowed != null &&
+              (allowed is! List ||
+                  allowed.length > 64 ||
+                  allowed.any(
+                    (option) =>
+                        option is! String ||
+                        option.isEmpty ||
+                        option.length > 256,
+                  ) ||
+                  allowed.toSet().length != allowed.length))) {
         throw invalid;
       }
-      settings.add(PrivacySetting(
-        key:key,kind:kind,value:value,defaultValue:defaultValue,explicit:row['explicit'] as bool,
-        allowedValues:allowed is List ? List<String>.unmodifiable(allowed.cast<String>()) : null,
-      ));
+      settings.add(
+        PrivacySetting(
+          key: key,
+          kind: kind,
+          value: value,
+          defaultValue: defaultValue,
+          explicit: row['explicit'] as bool,
+          allowedValues: allowed is List
+              ? List<String>.unmodifiable(allowed.cast<String>())
+              : null,
+        ),
+      );
     }
-    return PrivacySettings(settings: List.unmodifiable(settings), minor: payload['minor'] as bool);
+    return PrivacySettings(
+      settings: List.unmodifiable(settings),
+      minor: payload['minor'] as bool,
+    );
   }
 
-  factory PrivacySettings.fromJson(Map<String, dynamic> json) => PrivacySettings(
+  factory PrivacySettings.fromJson(Map<String, dynamic> json) =>
+      PrivacySettings(
         settings: (json['settings'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
             .map(PrivacySetting.fromJson)
@@ -296,8 +350,11 @@ class NotificationPreferences {
         value['pushAvailable'] is! bool ||
         value['emailAvailable'] is! bool ||
         value['customised'] is! bool ||
-        (preview != 'FULL' && preview != 'SENDER_ONLY' && preview != 'GENERIC') ||
-        !((start == null && end == null) || (_validHour(start) && _validHour(end)))) {
+        (preview != 'FULL' &&
+            preview != 'SENDER_ONLY' &&
+            preview != 'GENERIC') ||
+        !((start == null && end == null) ||
+            (_validHour(start) && _validHour(end)))) {
       throw unconfirmed;
     }
 
@@ -321,9 +378,11 @@ class NotificationPreferences {
 
   static final _categorySyntax = RegExp(r'^[A-Z][A-Z0-9_]{0,63}$');
 
-  static bool _validHour(Object? value) => value is int && value >= 0 && value <= 23;
+  static bool _validHour(Object? value) =>
+      value is int && value >= 0 && value <= 23;
 
-  factory NotificationPreferences.fromJson(Map<String, dynamic> json) => NotificationPreferences(
+  factory NotificationPreferences.fromJson(Map<String, dynamic> json) =>
+      NotificationPreferences(
         categories: (json['categories'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
             .map(NotificationCategoryPreference.fromJson)
@@ -374,25 +433,25 @@ class SessionInfo {
   }
 
   static String _platformName(String raw) => switch (raw.toLowerCase()) {
-        'android' => 'Android',
-        'ios' => 'iPhone or iPad',
-        'web' => 'Web browser',
-        'macos' => 'Mac',
-        _ => raw,
-      };
+    'android' => 'Android',
+    'ios' => 'iPhone or iPad',
+    'web' => 'Web browser',
+    'macos' => 'Mac',
+    _ => raw,
+  };
 
   factory SessionInfo.fromJson(Map<String, dynamic> json) => SessionInfo(
-        sessionId: json['sessionId'] as String,
-        platform: json['platform'] as String?,
-        appVersion: json['appVersion'] as String?,
-        approximateCity: json['approximateCity'] as String?,
-        authMethods: (json['authMethods'] as List<dynamic>? ?? const [])
-            .whereType<String>()
-            .toList(growable: false),
-        current: json['current'] as bool? ?? false,
-        createdAt: _date(json['createdAt']),
-        lastSeenAt: _date(json['lastSeenAt']),
-      );
+    sessionId: json['sessionId'] as String,
+    platform: json['platform'] as String?,
+    appVersion: json['appVersion'] as String?,
+    approximateCity: json['approximateCity'] as String?,
+    authMethods: (json['authMethods'] as List<dynamic>? ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    current: json['current'] as bool? ?? false,
+    createdAt: _date(json['createdAt']),
+    lastSeenAt: _date(json['lastSeenAt']),
+  );
 }
 
 /// A past sign-in, for the security screen.
@@ -414,12 +473,12 @@ class SignInEvent {
   bool get failed => outcome != 'SUCCESS';
 
   factory SignInEvent.fromJson(Map<String, dynamic> json) => SignInEvent(
-        outcome: json['outcome'] as String? ?? 'SUCCESS',
-        platform: json['platform'] as String?,
-        approximateCity: json['approximateCity'] as String?,
-        at: _date(json['at'] ?? json['createdAt']),
-        method: json['method'] as String?,
-      );
+    outcome: json['outcome'] as String? ?? 'SUCCESS',
+    platform: json['platform'] as String?,
+    approximateCity: json['approximateCity'] as String?,
+    at: _date(json['at'] ?? json['createdAt']),
+    method: json['method'] as String?,
+  );
 }
 
 /// A reportable reason, from `GET /reports/reasons`.
@@ -436,15 +495,54 @@ class ReportReason {
   /// A readable label from the server's enum name.
   String get label => reason
       .split('_')
-      .map((word) => word.isEmpty
-          ? word
-          : '${word[0].toUpperCase()}${word.substring(1).toLowerCase()}')
+      .map(
+        (word) => word.isEmpty
+            ? word
+            : '${word[0].toUpperCase()}${word.substring(1).toLowerCase()}',
+      )
       .join(' ');
 
   factory ReportReason.fromJson(Map<String, dynamic> json) => ReportReason(
-        reason: json['reason'] as String? ?? 'OTHER',
-        isCatchAll: json['isCatchAll'] as bool? ?? false,
-      );
+    reason: json['reason'] as String? ?? 'OTHER',
+    isCatchAll: json['isCatchAll'] as bool? ?? false,
+  );
+}
+
+/// Own community owner-facing explanation and remediation, never staff rationale.
+class OwnerQuarantineGuidance {
+  const OwnerQuarantineGuidance({
+    required this.communityId,
+    required this.explanation,
+    required this.remediation,
+  });
+  final String communityId, explanation, remediation;
+  static OwnerQuarantineGuidance? fromNotice(Map<String, dynamic> json) {
+    final id = json['communityId'],
+        explanation = json['ownerExplanation'],
+        remediation = json['ownerRemediation'];
+    if (id == null && explanation == null && remediation == null) return null;
+    if (json['action'] != 'COMMUNITY_QUARANTINE' ||
+        id is! String ||
+        id.length != 36 ||
+        !RegExp(
+          r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+        ).hasMatch(id) ||
+        explanation is! String ||
+        explanation.trim().isEmpty ||
+        explanation.trim() != explanation ||
+        explanation.length > 1000 ||
+        remediation is! String ||
+        remediation.trim().isEmpty ||
+        remediation.trim() != remediation ||
+        remediation.length > 500) {
+      throw const FormatException('Unconfirmed owner quarantine guidance');
+    }
+    return OwnerQuarantineGuidance(
+      communityId: id,
+      explanation: explanation,
+      remediation: remediation,
+    );
+  }
 }
 
 /// A live enforcement against the account.
@@ -458,6 +556,7 @@ class EnforcementNotice {
     this.decisionId,
     this.createdAt,
     this.expiresAt,
+    this.ownerQuarantineGuidance,
   });
 
   final String enforcementId;
@@ -468,8 +567,10 @@ class EnforcementNotice {
   final String? decisionId;
   final DateTime? createdAt;
   final DateTime? expiresAt;
+  final OwnerQuarantineGuidance? ownerQuarantineGuidance;
 
-  factory EnforcementNotice.fromJson(Map<String, dynamic> json) => EnforcementNotice(
+  factory EnforcementNotice.fromJson(Map<String, dynamic> json) =>
+      EnforcementNotice(
         enforcementId: (json['enforcementId'] ?? json['id'] ?? '') as String,
         action: json['action'] as String? ?? '',
         reason: json['reason'] as String?,
@@ -478,6 +579,7 @@ class EnforcementNotice {
         decisionId: json['decisionId'] as String?,
         createdAt: _date(json['createdAt']),
         expiresAt: _date(json['expiresAt']),
+        ownerQuarantineGuidance: OwnerQuarantineGuidance.fromNotice(json),
       );
 }
 
@@ -488,7 +590,8 @@ class CapabilityRestriction {
   final String capability;
   final DateTime? expiresAt;
 
-  factory CapabilityRestriction.fromJson(Map<String, dynamic> json) => CapabilityRestriction(
+  factory CapabilityRestriction.fromJson(Map<String, dynamic> json) =>
+      CapabilityRestriction(
         capability: json['capability'] as String? ?? '',
         expiresAt: _date(json['expiresAt']),
       );
@@ -519,8 +622,12 @@ class AccountStatus {
   bool restricts(String capability) =>
       restrictions.any((restriction) => restriction.capability == capability);
 
-  static final _standingUuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
-  static final _standingUtc = RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+  static final _standingUuid = RegExp(
+    r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+  );
+  static final _standingUtc = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$',
+  );
 
   static bool _validId(Object? value) =>
       value is String && value.length == 36 && _standingUuid.hasMatch(value);
@@ -531,8 +638,9 @@ class AccountStatus {
       throw const FormatException('Unconfirmed standing timestamp.');
     }
     final parsed = DateTime.tryParse(raw);
-    if (parsed == null || !parsed.isUtc ||
-        parsed.toIso8601String().substring(0,19) != raw.substring(0,19)) {
+    if (parsed == null ||
+        !parsed.isUtc ||
+        parsed.toIso8601String().substring(0, 19) != raw.substring(0, 19)) {
       throw const FormatException('Unconfirmed standing timestamp.');
     }
     return parsed;
@@ -545,16 +653,24 @@ class AccountStatus {
     final weight = json['activeStrikeWeight'];
     final rawNotices = json['notices'];
     final rawRestrictions = json['restrictions'];
-    if (good is! bool || strikes is! int || strikes < 0 ||
-        weight is! num || !weight.isFinite || weight < 0 ||
-        rawNotices is! List || rawNotices.length > 20 || rawRestrictions is! List ||
+    if (good is! bool ||
+        strikes is! int ||
+        strikes < 0 ||
+        weight is! num ||
+        !weight.isFinite ||
+        weight < 0 ||
+        rawNotices is! List ||
+        rawNotices.length > 20 ||
+        rawRestrictions is! List ||
         good != (rawNotices.isEmpty && rawRestrictions.isEmpty)) {
       throw const FormatException('Unconfirmed account standing.');
     }
     final notices = <EnforcementNotice>[];
     final ids = <String>{};
     for (final row in rawNotices) {
-      if (row is! Map<String, dynamic>) throw const FormatException('Invalid enforcement notice.');
+      if (row is! Map<String, dynamic>) {
+        throw const FormatException('Invalid enforcement notice.');
+      }
       final id = row['enforcementId'];
       final action = row['action'];
       final reason = row['reason'];
@@ -562,36 +678,54 @@ class AccountStatus {
       final appealable = row['appealable'];
       final decision = row['decisionId'];
       final created = _instant(row['createdAt']);
-      if (!_validId(id) || !ids.add(id as String) ||
-          action is! String || action.isEmpty ||
-          reason is! String || reason.isEmpty ||
+      if (!_validId(id) ||
+          !ids.add(id as String) ||
+          action is! String ||
+          action.isEmpty ||
+          reason is! String ||
+          reason.isEmpty ||
           (rule != null && rule is! String) ||
           appealable is! bool ||
           (decision != null && !_validId(decision)) ||
-          (appealable && decision == null) || created == null) {
+          (appealable && decision == null) ||
+          created == null) {
         throw const FormatException('Invalid enforcement notice.');
       }
-      notices.add(EnforcementNotice(
-        enforcementId: id, action: action, reason: reason,
-        policyRule: rule as String?, appealable: appealable, decisionId: decision as String?,
-        createdAt: created, expiresAt: _instant(row['expiresAt']),
-      ));
+      notices.add(
+        EnforcementNotice(
+          enforcementId: id,
+          action: action,
+          reason: reason,
+          policyRule: rule as String?,
+          appealable: appealable,
+          decisionId: decision as String?,
+          createdAt: created,
+          expiresAt: _instant(row['expiresAt']),
+          ownerQuarantineGuidance: OwnerQuarantineGuidance.fromNotice(row),
+        ),
+      );
     }
     final restrictions = <CapabilityRestriction>[];
     for (final row in rawRestrictions) {
-      if (row is! Map<String, dynamic> || row['capability'] is! String ||
+      if (row is! Map<String, dynamic> ||
+          row['capability'] is! String ||
           (row['capability'] as String).isEmpty) {
         throw const FormatException('Invalid capability restriction.');
       }
-      restrictions.add(CapabilityRestriction(
-        capability: row['capability'] as String,
-        expiresAt: _instant(row['expiresAt']),
-      ));
+      restrictions.add(
+        CapabilityRestriction(
+          capability: row['capability'] as String,
+          expiresAt: _instant(row['expiresAt']),
+        ),
+      );
     }
     return AccountStatus(
-      inGoodStanding: good, activeStrikes: strikes, activeStrikeWeight: weight.toDouble(),
+      inGoodStanding: good,
+      activeStrikes: strikes,
+      activeStrikeWeight: weight.toDouble(),
       nextStrikeExpiry: _instant(json['nextStrikeExpiry']),
-      notices: List.unmodifiable(notices), restrictions: List.unmodifiable(restrictions),
+      notices: List.unmodifiable(notices),
+      restrictions: List.unmodifiable(restrictions),
     );
   }
 }
@@ -646,13 +780,13 @@ class DataRequest {
 
   /// Whether the request has reached an end state and nothing more will happen to it.
   bool get isTerminal => const {
-        'COMPLETED',
-        'PARTIALLY_FULFILLED',
-        'REJECTED',
-        'CANCELLED',
-        'FAILED',
-        'EXPIRED',
-      }.contains(status);
+    'COMPLETED',
+    'PARTIALLY_FULFILLED',
+    'REJECTED',
+    'CANCELLED',
+    'FAILED',
+    'EXPIRED',
+  }.contains(status);
 
   /// The part numbers to offer, 1-based as `POST /users/me/export/{id}/download?part=` expects.
   List<int> get downloadParts {
@@ -662,17 +796,17 @@ class DataRequest {
   }
 
   factory DataRequest.fromJson(Map<String, dynamic> json) => DataRequest(
-        requestId: (json['requestId'] ?? json['id'] ?? '') as String,
-        kind: json['type'] as String? ?? json['kind'] as String? ?? 'EXPORT',
-        status: json['status'] as String? ?? 'RECEIVED',
-        requestedAt: _date(json['requestedAt'] ?? json['createdAt']),
-        completedAt: _date(json['completedAt']),
-        expiresAt: _date(json['downloadExpiresAt'] ?? json['expiresAt']),
-        digest: json['digest'] as String?,
-        scheduledFor: _date(json['effectiveAt'] ?? json['scheduledFor']),
-        downloadable: json['downloadable'] as bool?,
-        exportPartCount: (json['exportPartCount'] as num?)?.toInt(),
-      );
+    requestId: (json['requestId'] ?? json['id'] ?? '') as String,
+    kind: json['type'] as String? ?? json['kind'] as String? ?? 'EXPORT',
+    status: json['status'] as String? ?? 'RECEIVED',
+    requestedAt: _date(json['requestedAt'] ?? json['createdAt']),
+    completedAt: _date(json['completedAt']),
+    expiresAt: _date(json['downloadExpiresAt'] ?? json['expiresAt']),
+    digest: json['digest'] as String?,
+    scheduledFor: _date(json['effectiveAt'] ?? json['scheduledFor']),
+    downloadable: json['downloadable'] as bool?,
+    exportPartCount: (json['exportPartCount'] as num?)?.toInt(),
+  );
 }
 
 /// A blocked account, for the block list.
@@ -696,12 +830,12 @@ class BlockedAccount {
       : (handle != null ? '@$handle' : 'Someone');
 
   factory BlockedAccount.fromJson(Map<String, dynamic> json) => BlockedAccount(
-        userId: (json['userId'] ?? json['targetId'] ?? '') as String,
-        handle: json['handle'] as String?,
-        displayName: json['displayName'] as String?,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        blockedAt: _date(json['blockedAt'] ?? json['createdAt']),
-      );
+    userId: (json['userId'] ?? json['targetId'] ?? '') as String,
+    handle: json['handle'] as String?,
+    displayName: json['displayName'] as String?,
+    avatarMediaId: json['avatarMediaId'] as String?,
+    blockedAt: _date(json['blockedAt'] ?? json['createdAt']),
+  );
 }
 
 DateTime? _date(Object? value) =>

@@ -34,6 +34,8 @@ class Community {
     this.avatarMediaId,
     this.coverMediaId,
     this.createdAt,
+    this.quarantineNotice,
+    this.quarantineNoticeUnavailable = false,
   });
 
   final String id;
@@ -59,6 +61,8 @@ class Community {
   /// Whether this viewer may read the community's content. Server-decided.
   final bool canRead;
   final bool quarantined;
+  final CommunityQuarantineNotice? quarantineNotice;
+  final bool quarantineNoticeUnavailable;
   final String? avatarMediaId;
   final String? coverMediaId;
   final DateTime? createdAt;
@@ -69,35 +73,126 @@ class Community {
   /// Whether the viewer may act on other members. The ladder is strict: no role outranks itself, which
   /// is what stops two moderators evicting each other.
   bool get canModerate =>
-      viewerRole == 'OWNER' || viewerRole == 'ADMIN' || viewerRole == 'MODERATOR';
+      viewerRole == 'OWNER' ||
+      viewerRole == 'ADMIN' ||
+      viewerRole == 'MODERATOR';
 
   bool get canAdminister => viewerRole == 'OWNER' || viewerRole == 'ADMIN';
 
   /// Whether joining will produce a pending request rather than immediate membership.
   bool get joinNeedsApproval => approvalRequired || visibility != 'PUBLIC';
 
-  factory Community.fromJson(Map<String, dynamic> json) => Community(
-        id: json['id'] as String,
-        slug: json['slug'] as String? ?? '',
-        name: json['name'] as String? ?? '',
-        description: json['description'] as String?,
-        visibility: json['visibility'] as String? ?? 'PUBLIC',
-        category: json['category'] as String?,
-        memberCount: (json['memberCount'] as num?)?.toInt() ?? 0,
-        postCount: (json['postCount'] as num?)?.toInt() ?? 0,
-        ownerId: json['ownerId'] as String? ?? '',
-        viewerRole: json['viewerRole'] as String?,
-        viewerBanned: json['viewerBanned'] as bool? ?? false,
-        viewerRequestPending: json['viewerRequestPending'] as bool? ?? false,
-        approvalRequired: json['approvalRequired'] as bool? ?? false,
-        postApprovalRequired: json['postApprovalRequired'] as bool? ?? false,
-        memberInviteEnabled: json['memberInviteEnabled'] as bool? ?? false,
-        canRead: json['canRead'] as bool? ?? false,
-        quarantined: json['quarantined'] as bool? ?? false,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        coverMediaId: json['coverMediaId'] as String?,
-        createdAt: _date(json['createdAt']),
-      );
+  factory Community.fromJson(Map<String, dynamic> json) {
+    // Only an explicitly readable, active, nonbanned member may see the optional public notice.
+    final eligible =
+        json['quarantined'] == true &&
+        json['canRead'] == true &&
+        json['viewerBanned'] == false &&
+        const {'MEMBER', 'MODERATOR', 'OWNER'}.contains(json['viewerRole']);
+    CommunityQuarantineNotice? notice;
+    var unavailable = false;
+    if (eligible && json['quarantineNotice'] != null) {
+      try {
+        notice = CommunityQuarantineNotice.fromExact(json['quarantineNotice']);
+      } on FormatException {
+        unavailable = true;
+      }
+    }
+    return Community(
+      id: json['id'] as String,
+      slug: json['slug'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      description: json['description'] as String?,
+      visibility: json['visibility'] as String? ?? 'PUBLIC',
+      category: json['category'] as String?,
+      memberCount: (json['memberCount'] as num?)?.toInt() ?? 0,
+      postCount: (json['postCount'] as num?)?.toInt() ?? 0,
+      ownerId: json['ownerId'] as String? ?? '',
+      viewerRole: json['viewerRole'] as String?,
+      viewerBanned: json['viewerBanned'] as bool? ?? false,
+      viewerRequestPending: json['viewerRequestPending'] as bool? ?? false,
+      approvalRequired: json['approvalRequired'] as bool? ?? false,
+      postApprovalRequired: json['postApprovalRequired'] as bool? ?? false,
+      memberInviteEnabled: json['memberInviteEnabled'] as bool? ?? false,
+      canRead: json['canRead'] as bool? ?? false,
+      quarantined: json['quarantined'] as bool? ?? false,
+      avatarMediaId: json['avatarMediaId'] as String?,
+      coverMediaId: json['coverMediaId'] as String?,
+      createdAt: _date(json['createdAt']),
+      quarantineNotice: notice,
+      quarantineNoticeUnavailable: unavailable,
+    );
+  }
+}
+
+/// Member-readable public quarantine notice, not internal moderation rationale.
+class CommunityQuarantineNotice {
+  const CommunityQuarantineNotice({
+    required this.reasonCode,
+    required this.expiresAt,
+  });
+  final String reasonCode;
+  final DateTime expiresAt;
+  static const reasonCodes = {
+    'CHILD_SAFETY',
+    'TERRORISM_OR_VIOLENT_EXTREMISM',
+    'NON_CONSENSUAL_INTIMATE_IMAGERY',
+    'VIOLENT_THREAT',
+    'HUMAN_EXPLOITATION',
+    'SELF_HARM_OR_SUICIDE',
+    'UNDERAGE_USER',
+    'HATE_SPEECH',
+    'HARASSMENT_OR_BULLYING',
+    'GRAPHIC_VIOLENCE',
+    'SEXUAL_SOLICITATION',
+    'MALWARE_OR_PHISHING_LINK',
+    'SCAM_OR_FRAUD',
+    'PRIVACY_VIOLATION',
+    'ACCOUNT_COMPROMISED',
+    'COORDINATED_INAUTHENTIC_BEHAVIOUR',
+    'HARASSMENT_BRIGADING',
+    'HARASSMENT_BLOCK_EVASION',
+    'LEGAL_REMOVAL_REQUEST',
+    'ADULT_SEXUAL_CONTENT',
+    'REGULATED_GOODS',
+    'IMPERSONATION',
+    'ANIMAL_ABUSE',
+    'EATING_DISORDER_PROMOTION',
+    'MISINFORMATION_HARMFUL',
+    'CIVIC_INTEGRITY',
+    'PLATFORM_MANIPULATION',
+    'INTELLECTUAL_PROPERTY',
+    'SPAM',
+    'FAKE_ENGAGEMENT',
+    'SOMETHING_ELSE',
+    'OFF_TOPIC_OR_COMMUNITY_RULE',
+  };
+  static CommunityQuarantineNotice fromExact(Object? raw) {
+    if (raw is! Map<String, dynamic> ||
+        !reasonCodes.contains(raw['reasonCode']) ||
+        raw['expiresAt'] is! String) {
+      throw const FormatException('Unconfirmed community quarantine notice');
+    }
+    final time = raw['expiresAt'] as String;
+    if (RegExp(
+          r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$',
+        ).firstMatch(time)?.end !=
+        time.length) {
+      throw const FormatException('Unconfirmed quarantine expiry');
+    }
+    final parsed = DateTime.tryParse(time);
+    if (parsed == null ||
+        !parsed.isUtc ||
+        parsed.toIso8601String().substring(0, 19) != time.substring(0, 19)) {
+      throw const FormatException('Unconfirmed quarantine expiry');
+    }
+    return CommunityQuarantineNotice(
+      reasonCode: raw['reasonCode'] as String,
+      expiresAt: parsed,
+    );
+  }
+
+  bool activeAt(DateTime time) => expiresAt.isAfter(time.toUtc());
 }
 
 /// A member of a community.
@@ -124,7 +219,8 @@ class CommunityMember {
       ? displayName!
       : (handle != null ? '@$handle' : 'Someone');
 
-  factory CommunityMember.fromJson(Map<String, dynamic> json) => CommunityMember(
+  factory CommunityMember.fromJson(Map<String, dynamic> json) =>
+      CommunityMember(
         memberId: (json['memberId'] ?? json['id'] ?? '') as String,
         userId: json['userId'] as String? ?? '',
         handle: json['handle'] as String?,
@@ -151,11 +247,11 @@ class CommunityRule {
   final String? detail;
 
   factory CommunityRule.fromJson(Map<String, dynamic> json) => CommunityRule(
-        id: json['id'] as String? ?? '',
-        position: (json['position'] as num?)?.toInt() ?? 0,
-        title: json['title'] as String? ?? '',
-        detail: json['detail'] as String?,
-      );
+    id: json['id'] as String? ?? '',
+    position: (json['position'] as num?)?.toInt() ?? 0,
+    title: json['title'] as String? ?? '',
+    detail: json['detail'] as String?,
+  );
 }
 
 /// A pinned announcement. The only content surface a community had before community posts existed.
@@ -174,7 +270,8 @@ class CommunityAnnouncement {
   final String? authorDisplayName;
   final DateTime? createdAt;
 
-  factory CommunityAnnouncement.fromJson(Map<String, dynamic> json) => CommunityAnnouncement(
+  factory CommunityAnnouncement.fromJson(Map<String, dynamic> json) =>
+      CommunityAnnouncement(
         id: json['id'] as String? ?? '',
         body: json['body'] as String? ?? '',
         authorId: json['authorId'] as String?,
@@ -206,9 +303,12 @@ class CommunityInvite {
   final String? inviterHandle;
   final DateTime? createdAt;
 
-  bool get mayOpenPreview => communityVisibility == 'PUBLIC' || communityVisibility == 'RESTRICTED';
+  bool get mayOpenPreview =>
+      communityVisibility == 'PUBLIC' || communityVisibility == 'RESTRICTED';
 
-  static final _uuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+  );
 
   factory CommunityInvite.fromJson(Map<String, dynamic> json) {
     final id = json['id'];
@@ -216,11 +316,16 @@ class CommunityInvite {
     final name = json['communityName'];
     final visibility = json['communityVisibility'];
     final count = json['communityMemberCount'];
-    if (id is! String || !_uuid.hasMatch(id) ||
-        communityId is! String || !_uuid.hasMatch(communityId) ||
-        name is! String || name.trim().isEmpty ||
-        !const ['PUBLIC','RESTRICTED','PRIVATE'].contains(visibility) ||
-        count is! int || count < 0 || count > 9007199254740991 ||
+    if (id is! String ||
+        !_uuid.hasMatch(id) ||
+        communityId is! String ||
+        !_uuid.hasMatch(communityId) ||
+        name is! String ||
+        name.trim().isEmpty ||
+        !const ['PUBLIC', 'RESTRICTED', 'PRIVATE'].contains(visibility) ||
+        count is! int ||
+        count < 0 ||
+        count > 9007199254740991 ||
         json['state'] != 'PENDING') {
       throw const FormatException('Invalid pending community invitation.');
     }
@@ -265,7 +370,8 @@ class CommunityJoinRequest {
       ? displayName!
       : (handle != null ? '@$handle' : 'Someone');
 
-  factory CommunityJoinRequest.fromJson(Map<String, dynamic> json) => CommunityJoinRequest(
+  factory CommunityJoinRequest.fromJson(Map<String, dynamic> json) =>
+      CommunityJoinRequest(
         requestId: (json['requestId'] ?? json['id'] ?? '') as String,
         userId: json['userId'] as String? ?? '',
         handle: json['handle'] as String?,

@@ -18,6 +18,7 @@ import '../home/post_card.dart';
 import '../moderation/report_sheet.dart';
 import 'community_events_section.dart';
 import 'community_removal.dart';
+import 'community_quarantine_notice.dart';
 
 /// A community: its posts, its rules, and the controls for whoever is looking.
 ///
@@ -66,6 +67,8 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   int _generation = 0;
   bool _visible = true, _deferred = false;
   StreamSubscription<void>? _credentials;
+  Timer? _noticeExpiry;
+  bool _noticeExpired = false;
   ValueNotifier<bool> _retired = ValueNotifier(false);
   final List<ValueNotifier<bool>> _oldSignals = [];
 
@@ -150,6 +153,9 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   }
 
   void _clearProjection() {
+    _noticeExpiry?.cancel();
+    _noticeExpiry = null;
+    _noticeExpired = false;
     _community = null;
     _posts = const [];
     _pins = const [];
@@ -196,6 +202,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
   void dispose() {
     _services.session.removeListener(_sync);
     _credentials?.cancel();
+    _noticeExpiry?.cancel();
     _generation++;
     _owner = null;
     final signals = [_retired, ..._oldSignals];
@@ -234,6 +241,22 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
     return true;
   }
 
+  void _scheduleNotice(Community community, int generation) {
+    _noticeExpiry?.cancel();
+    final notice = community.quarantineNotice;
+    if (notice == null || !_selected(community, generation)) return;
+    final remaining = notice.expiresAt.difference(DateTime.now().toUtc());
+    if (remaining <= Duration.zero) {
+      setState(() => _noticeExpired = true);
+      return;
+    }
+    _noticeExpiry = Timer(remaining, () {
+      if (_selected(community, generation)) {
+        setState(() => _noticeExpired = true);
+      }
+    });
+  }
+
   Future<void> _load() async {
     if (!_ownsScope) {
       if (mounted) setState(() => _loading = false);
@@ -264,6 +287,7 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
       _loading = false;
       _sectionsLoading = true;
     });
+    _scheduleNotice(community, generation);
     try {
       final rules = await _services.communities.rulesExact(target);
       if (!_selected(community, generation)) return;
@@ -898,6 +922,15 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
                 ),
             ],
           ),
+          if (community.quarantined &&
+              community.isMember &&
+              community.canRead &&
+              !community.viewerBanned &&
+              (community.quarantineNotice != null ||
+                  community.quarantineNoticeUnavailable)) ...[
+            const SizedBox(height: Space.x12),
+            _quarantineNotice(context, community, generation),
+          ],
           const SizedBox(height: Space.x16),
           if (community.viewerBanned)
             Container(
@@ -1029,6 +1062,46 @@ class _CommunityDetailScreenState extends State<CommunityDetailScreen> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _quarantineNotice(
+    BuildContext context,
+    Community community,
+    int generation,
+  ) {
+    final l10n = L10n.of(context), notice = community.quarantineNotice;
+    if (!_selected(community, generation) ||
+        !community.canRead ||
+        !community.isMember ||
+        community.viewerBanned) {
+      return const SizedBox.shrink();
+    }
+    if (notice == null || _noticeExpired || !notice.activeAt(DateTime.now())) {
+      return NoticeBanner(
+        key: const Key('community-quarantine-unavailable'),
+        message: l10n.communityQuarantineNoticeUnavailable,
+        icon: Icons.info_outline,
+        tone: NoticeTone.warning,
+        onAction: _load,
+        actionLabel: l10n.actionRetry,
+      );
+    }
+    final local = notice.expiresAt.toLocal(),
+        material = MaterialLocalizations.of(context);
+    final date = material.formatFullDate(local),
+        time = material.formatTimeOfDay(
+          TimeOfDay.fromDateTime(local),
+          alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+        );
+    return NoticeBanner(
+      key: const Key('community-quarantine-public-notice'),
+      icon: Icons.warning_amber_outlined,
+      tone: NoticeTone.warning,
+      message: l10n.communityQuarantinePublicNotice(
+        communityQuarantineReasonLabel(l10n, notice.reasonCode),
+        '$date, $time',
       ),
     );
   }
