@@ -26,6 +26,7 @@ REQUIRED = {
     "com.nexora.auth.infrastructure.RecoveryProofLifecycleDbTest": 5,
     "com.nexora.auth.infrastructure.SessionStepUpReceiptDbTest": 1,
     "com.nexora.comments.domain.CommentErasureOrphanDbTest": 2,
+    "com.nexora.comments.domain.CommentErasurePostCounterDbTest": 6,
     "com.nexora.comments.domain.CommentGifDbTest": 4,
     "com.nexora.comments.domain.HiddenCommentReceiptDbTest": 1,
     "com.nexora.communities.domain.CommunityAdmissionAuthorityDbTest": 8,
