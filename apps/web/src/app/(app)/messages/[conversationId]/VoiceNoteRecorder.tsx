@@ -79,6 +79,7 @@ export function VoiceNoteRecorder({
   const [phase, setPhase] = useState<Phase>('idle');
   const [replayAvailable, setReplayAvailable] = useState(false);
   const replayRetired = useRef(false);
+  const capabilityRead = useRef(0);
   const [elapsed, setElapsed] = useState(0);
   const [recording, setRecording] = useState<{ blob: Blob; url: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -225,6 +226,18 @@ export function VoiceNoteRecorder({
     visit: number;
   } | null>(null);
   const busy = useRef(false);
+  const [operationPending, setOperationPending] = useState(false);
+
+  function beginOperation() {
+    busy.current = true;
+    setOperationPending(true);
+  }
+
+  function endOperation(submittedVisit: number) {
+    if (visit.current !== submittedVisit) return;
+    busy.current = false;
+    setOperationPending(false);
+  }
 
   function discard() {
     if (busy.current || attempted.current) return;
@@ -249,6 +262,7 @@ export function VoiceNoteRecorder({
         sendMs: Math.round(performance.now() - startedAt),
       });
     attempted.current = null;
+    capabilityRead.current += 1;
     replayRetired.current = false;
     uploadRef.current = null;
     setRecording(null);
@@ -257,16 +271,28 @@ export function VoiceNoteRecorder({
     onSent();
   }
 
-  async function rememberUnconfirmed(attempt: NonNullable<typeof attempted.current>) {
+  function refreshReplayAvailability(attempt: NonNullable<typeof attempted.current>) {
+    const read = ++capabilityRead.current;
+    setReplayAvailable(false);
+    // Optional capability discovery cannot hold the explicit read-only review unavailable.
+    void readKeyedMessageReplay(attempt.options.expectedViewerId)
+      .catch(() => false)
+      .then((enabled) => {
+        if (
+          capabilityRead.current === read &&
+          attempted.current === attempt &&
+          attempt.visit === visit.current &&
+          !replayRetired.current
+        )
+          setReplayAvailable(enabled);
+      });
+  }
+
+  function rememberUnconfirmed(attempt: NonNullable<typeof attempted.current>) {
     if (attempt.visit !== visit.current) return;
     setPhase('unconfirmed');
     replayRetired.current = false;
-    setReplayAvailable(false);
-    const enabled = await readKeyedMessageReplay(attempt.options.expectedViewerId).catch(
-      () => false,
-    );
-    if (attempted.current === attempt && attempt.visit === visit.current)
-      setReplayAvailable(enabled);
+    refreshReplayAvailability(attempt);
   }
 
   async function send() {
@@ -275,7 +301,7 @@ export function VoiceNoteRecorder({
       setError(t('messages.voiceTooLarge'));
       return;
     }
-    busy.current = true;
+    beginOperation();
     const submittedVisit = visit.current;
     setError(null);
     setPhase('sending');
@@ -323,42 +349,43 @@ export function VoiceNoteRecorder({
       };
       attempted.current = attempt;
       const sent = await sendMessage(conversationId, '', attempt.options);
+      if (visit.current !== submittedVisit || attempted.current !== attempt) return;
       if (sent.ok) {
         confirmed(attempt.startedAt, attempt.visit);
         return;
       }
       if (sent.code === 'MESSAGE_WRITE_UNCONFIRMED' || sent.code === 'DRAFT_SCOPE_CHANGED') {
-        await rememberUnconfirmed(attempt);
+        rememberUnconfirmed(attempt);
       } else {
         attempted.current = null;
         setError(sent.error ?? t('messages.voiceSendFailed'));
         setPhase('recorded');
       }
     } catch {
-      if (attempted.current) await rememberUnconfirmed(attempted.current);
+      if (visit.current !== submittedVisit) return;
+      if (attempted.current) rememberUnconfirmed(attempted.current);
       else {
         setError(t('messages.voiceSendFailed'));
         setPhase('recorded');
       }
     } finally {
-      busy.current = false;
+      endOperation(submittedVisit);
     }
   }
 
   async function check() {
     const attempt = attempted.current;
     if (!attempt || busy.current || attempt.visit !== visit.current) return;
-    busy.current = true;
+    beginOperation();
     try {
       const result = await checkSentMessage(conversationId, '', attempt.options);
-      if (result.ok && attempted.current === attempt)
-        confirmed(attempt.startedAt, attempt.visit, false);
-      else if (!replayRetired.current && attempted.current === attempt)
-        setReplayAvailable(await readKeyedMessageReplay(attempt.options.expectedViewerId));
+      if (visit.current !== attempt.visit || attempted.current !== attempt) return;
+      if (result.ok) confirmed(attempt.startedAt, attempt.visit, false);
+      else if (!replayRetired.current) refreshReplayAvailability(attempt);
     } catch {
       // No replay. Keep the recording and uploaded asset until a read proves the send.
     } finally {
-      busy.current = false;
+      endOperation(attempt.visit);
     }
   }
 
@@ -373,22 +400,23 @@ export function VoiceNoteRecorder({
       attempt.visit !== visit.current
     )
       return;
-    busy.current = true;
+    beginOperation();
     try {
       const result = await retryKeyedMessage(conversationId, '', attempt.options);
-      if (result.ok && attempted.current === attempt)
-        confirmed(attempt.startedAt, attempt.visit, false);
+      if (visit.current !== attempt.visit || attempted.current !== attempt) return;
+      if (result.ok) confirmed(attempt.startedAt, attempt.visit, false);
       else if (
         result.code === 'MESSAGE_REPLAY_CONFLICT' ||
         result.code?.startsWith('DRAFT_SCOPE_')
       ) {
         replayRetired.current = true;
+        capabilityRead.current += 1;
         setReplayAvailable(false);
       } else if (result.code === 'MESSAGE_REPLAY_UNAVAILABLE') setReplayAvailable(false);
     } catch {
       // No reupload and no automatic repetition.
     } finally {
-      busy.current = false;
+      endOperation(attempt.visit);
     }
   }
 
@@ -438,7 +466,7 @@ export function VoiceNoteRecorder({
           <button
             type="button"
             onClick={() => void send()}
-            disabled={phase !== 'recorded' || disabled}
+            disabled={operationPending || phase !== 'recorded' || disabled}
             className="nx-btn-primary px-12 text-xs"
           >
             <span aria-live="polite">
@@ -448,7 +476,7 @@ export function VoiceNoteRecorder({
           <button
             type="button"
             onClick={discard}
-            disabled={phase !== 'recorded'}
+            disabled={operationPending || phase !== 'recorded'}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('messages.voiceDiscard')}
@@ -459,7 +487,12 @@ export function VoiceNoteRecorder({
       {phase === 'unconfirmed' ? (
         <div role="alert" className="w-full space-y-4 text-xs text-text">
           <p>{t('messages.messageWriteUnconfirmed')}</p>
-          <button type="button" className="nx-btn-secondary" onClick={() => void check()}>
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            onClick={() => void check()}
+            disabled={operationPending}
+          >
             {t('messages.checkSentMessage')}
           </button>
           {replayAvailable && !replayRetired.current ? (
@@ -467,7 +500,7 @@ export function VoiceNoteRecorder({
               type="button"
               className="nx-btn-secondary"
               onClick={() => void retrySame()}
-              disabled={disabled}
+              disabled={operationPending || disabled}
             >
               {t('messages.retrySameMessage')}
             </button>
