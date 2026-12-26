@@ -93,6 +93,9 @@ public class ImageProcessor {
      *         the answer
      */
     public Probe probe(byte[] bytes, String contentType) {
+        if (SafeGifAnimation.claims(bytes)) {
+            return SafeGifAnimation.inspect(bytes).probe();
+        }
         try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             if (input == null) {
                 throw new UnsupportedImageException("UNDECODABLE", "No image stream for the supplied bytes");
@@ -112,6 +115,10 @@ public class ImageProcessor {
             ImageReader reader = readers.next();
             try {
                 reader.setInput(input, true, true);
+                if ("gif".equalsIgnoreCase(reader.getFormatName())) {
+                    // Do not fall back to a flattened still if the GIF envelope is not supported.
+                    return SafeGifAnimation.inspect(bytes).probe();
+                }
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
                 int frames = countFrames(reader);
@@ -136,7 +143,12 @@ public class ImageProcessor {
      * clients rely on its presence to render a grid and a missing entry becomes a layout special case.
      */
     public List<Rendition> deriveRenditions(byte[] originalBytes, Probe probe) {
-        BufferedImage source = decode(originalBytes);
+        SafeGifAnimation gif = SafeGifAnimation.claims(originalBytes)
+                ? SafeGifAnimation.inspect(originalBytes) : null;
+        if (gif == null && "gif".equalsIgnoreCase(probe.formatName())) {
+            throw new UnsupportedImageException("UNDECODABLE", "GIF envelope is invalid");
+        }
+        BufferedImage source = gif == null ? decode(originalBytes) : gif.firstFrame(originalBytes);
         try {
             boolean hasAlpha = source.getColorModel().hasAlpha();
             // PNG for anything with transparency, JPEG otherwise. Encoding a transparent PNG as JPEG turns
@@ -165,9 +177,9 @@ public class ImageProcessor {
 
             // ORIGINAL is re-encoded rather than copied. A byte-for-byte copy would carry through whatever
             // else was in the container, which is precisely what re-encoding removes.
-            byte[] normalisedOriginal = encode(source, formatName);
+            byte[] normalisedOriginal = gif == null ? encode(source, formatName) : gif.encode(originalBytes);
             renditions.add(new Rendition(MediaVariantEntity.Variant.ORIGINAL, normalisedOriginal,
-                    outputType, source.getWidth(), source.getHeight()));
+                    gif == null ? outputType : "image/gif", source.getWidth(), source.getHeight()));
 
             return List.copyOf(renditions);
         } finally {
@@ -187,7 +199,8 @@ public class ImageProcessor {
      * bytes of "roughly these colours, roughly here".
      */
     public String placeholder(byte[] originalBytes) {
-        BufferedImage source = decode(originalBytes);
+        BufferedImage source = SafeGifAnimation.claims(originalBytes)
+                ? SafeGifAnimation.inspect(originalBytes).firstFrame(originalBytes) : decode(originalBytes);
         try {
             BufferedImage tiny = scaleTo(source, PLACEHOLDER_W, PLACEHOLDER_H);
             byte[] rgb = new byte[PLACEHOLDER_W * PLACEHOLDER_H * 3];
@@ -307,11 +320,9 @@ public class ImageProcessor {
     }
 
     /**
-     * Frame count, so an animated GIF can be told from a still one.
+     * Frame count for other accepted formats. GIF uses the bounded envelope parser instead.
      *
-     * <p>Returns 1 when the reader cannot say. A GIF reported as one frame that is really animated renders as
-     * its first frame, which is a degraded result; guessing "many" and treating a still image as animated
-     * would produce a broken one.
+     * <p>Returns 1 when the reader cannot say; non-GIF animation continues to use the existing still path.
      */
     private static int countFrames(ImageReader reader) {
         try {
