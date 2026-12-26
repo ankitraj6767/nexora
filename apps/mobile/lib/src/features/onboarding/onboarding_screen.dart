@@ -11,13 +11,13 @@ import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/account_preferences.dart';
 import '../../models/app_config.dart';
-import '../../models/community.dart';
 import '../../models/search.dart';
 import '../../models/settings.dart';
 import '../../models/user_summary.dart';
 import '../../services/media_service.dart';
 import '../../services/onboarding_service.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -30,6 +30,7 @@ import '../profile/interests.dart';
 import '../settings/content_languages_editor.dart';
 import '../settings/notification_settings_screen.dart';
 import 'onboarding_flow.dart';
+import 'onboarding_communities_step.dart';
 
 /// Onboarding.
 ///
@@ -65,7 +66,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   late final int _ownerGeneration;
   late final String? _owner;
 
-  bool get _owns => mounted && _owner != null &&
+  bool get _owns =>
+      mounted &&
+      _owner != null &&
+      _services.api.hasSession &&
+      _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn &&
+      _services.session.me?.userId == _owner &&
       _services.session.profileCacheOwner == _owner &&
       _services.api.sessionGeneration == _ownerGeneration;
 
@@ -117,8 +124,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     super.dispose();
   }
 
-  void _record(String name) =>
-      NexoraScope.of(context).analytics.record(name, properties: _progress.stepProperties());
+  void _record(String name) {
+    if (_owns) {
+      _services.analytics.record(name, properties: _progress.stepProperties());
+    }
+  }
 
   /// The current step was done.
   Future<void> _next() => _decide(skipped: false);
@@ -127,7 +137,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   Future<void> _skip() => _decide(skipped: true);
 
   Future<void> _decide({required bool skipped}) async {
-    if (!_owns || _finished || _syncing || (skipped && !_progress.current.skippable)) return;
+    if (!_owns ||
+        _finished ||
+        _syncing ||
+        (skipped && !_progress.current.skippable)) {
+      return;
+    }
     final number = _progress.current.canonicalNumber;
     if (number == null) {
       _progress.complete();
@@ -156,7 +171,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         }
         _legacy = true;
       } catch (error) {
-        if (mounted && _owns) showMessage(context, describeError(error), isError: true);
+        if (mounted && _owns) {
+          showMessage(context, describeError(error), isError: true);
+        }
         return;
       } finally {
         if (_owns && !_finished) setState(() => _syncing = false);
@@ -189,7 +206,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       try {
         final receipt = await _onboarding.complete();
         if (!_owns || _finished) return;
-        if (receipt.state != 'COMPLETED') throw const FormatException('Onboarding completion was not confirmed.');
+        if (receipt.state != 'COMPLETED') {
+          throw const FormatException(
+            'Onboarding completion was not confirmed.',
+          );
+        }
         reportCompletion = receipt.newlyCompleted;
       } on ApiException catch (error) {
         if (!mounted || !_owns) return;
@@ -201,7 +222,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         // there is no claim of a server-side durable receipt.
         reportCompletion = true;
       } catch (error) {
-        if (mounted && _owns) showMessage(context, describeError(error), isError: true);
+        if (mounted && _owns) {
+          showMessage(context, describeError(error), isError: true);
+        }
         return;
       } finally {
         if (_owns && !_finished) setState(() => _syncing = false);
@@ -209,7 +232,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
     if (!_owns || _finished) return;
     if (reportCompletion) {
-      _services.analytics.record('onboarding_completed', properties: _progress.completedProperties());
+      _services.analytics.record(
+        'onboarding_completed',
+        properties: _progress.completedProperties(),
+      );
     }
     await _dismissCompleted();
   }
@@ -235,22 +261,42 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final notNow = _NotNow(onPressed: _skip);
     return switch (step) {
       OnboardingStep.welcome => _WelcomeStep(onNext: _next, onLeave: _leave),
-      OnboardingStep.displayName => _DisplayNameStep(onNext: _next, skip: notNow),
+      OnboardingStep.displayName => _DisplayNameStep(
+        onNext: _next,
+        skip: notNow,
+      ),
       OnboardingStep.photo => _PhotoStep(onNext: _next, onSkip: _skip),
       OnboardingStep.handle => _HandleStep(onNext: _next, onSkip: _skip),
       OnboardingStep.profile => _ProfileStep(onNext: _next),
-      OnboardingStep.interests => OnboardingInterestsStep(onNext: _next, skip: notNow),
+      OnboardingStep.interests => OnboardingInterestsStep(
+        onNext: _next,
+        skip: notNow,
+      ),
       OnboardingStep.languages => _LanguagesStep(onNext: _next, skip: notNow),
       OnboardingStep.people => _PeopleStep(
-          onNext: _next,
-          onFollowed: () => _progress.connectionsMade += 1,
-        ),
-      OnboardingStep.communities => _CommunitiesStep(
-          onNext: _next,
-          skip: notNow,
-          onJoined: () => _progress.communitiesJoined += 1,
-        ),
-      OnboardingStep.notifications => _NotificationsStep(onNext: _next, onSkip: _skip),
+        onNext: _next,
+        onFollowed: () => _progress.connectionsMade += 1,
+      ),
+      OnboardingStep.communities => OnboardingCommunitiesStep(
+        active: _progress.current == OnboardingStep.communities,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            _progress.current == OnboardingStep.communities,
+        onNext: _next,
+        skip: notNow,
+        onJoined: () {
+          if (_owns &&
+              !_finished &&
+              _progress.current == OnboardingStep.communities) {
+            _progress.communitiesJoined += 1;
+          }
+        },
+      ),
+      OnboardingStep.notifications => _NotificationsStep(
+        onNext: _next,
+        onSkip: _skip,
+      ),
       OnboardingStep.privacy => _PrivacyStep(onNext: _next),
       OnboardingStep.done => _DoneStep(onDone: _next),
     };
@@ -297,11 +343,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       body: Column(
         children: [
           if (_syncing) const LinearProgressIndicator(),
-          Expanded(child: PageView(
-            controller: _controller,
-            physics: const NeverScrollableScrollPhysics(),
-            children: [for (final step in steps) _stepFor(step)],
-          )),
+          Expanded(
+            child: PageView(
+              controller: _controller,
+              physics: const NeverScrollableScrollPhysics(),
+              children: [for (final step in steps) _stepFor(step)],
+            ),
+          ),
         ],
       ),
     );
@@ -327,9 +375,9 @@ class _WelcomeStep extends StatelessWidget {
           Text(
             Brand.name,
             style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: colors.accent,
-                ),
+              fontWeight: FontWeight.w700,
+              color: colors.accent,
+            ),
           ),
           const SizedBox(height: Space.x12),
           Text(
@@ -346,7 +394,10 @@ class _WelcomeStep extends StatelessWidget {
           const Spacer(),
           SizedBox(
             width: double.infinity,
-            child: FilledButton(onPressed: onNext, child: Text(l10n.actionNext)),
+            child: FilledButton(
+              onPressed: onNext,
+              child: Text(l10n.actionNext),
+            ),
           ),
           TextButton(
             key: const Key('onboarding-leave'),
@@ -374,8 +425,9 @@ class _DisplayNameStep extends StatefulWidget {
 }
 
 class _DisplayNameStepState extends State<_DisplayNameStep> {
-  late final TextEditingController _name =
-      TextEditingController(text: NexoraScope.of(context).session.me?.displayName ?? '');
+  late final TextEditingController _name = TextEditingController(
+    text: NexoraScope.of(context).session.me?.displayName ?? '',
+  );
   String? _error;
   bool _saving = false;
 
@@ -395,8 +447,8 @@ class _DisplayNameStepState extends State<_DisplayNameStep> {
     final problem = name.isEmpty
         ? l10n.editProfileDisplayNameBlank
         : name.runes.length > maxChars
-            ? l10n.editProfileDisplayNameTooLong(maxChars)
-            : null;
+        ? l10n.editProfileDisplayNameTooLong(maxChars)
+        : null;
     if (problem != null) {
       setState(() => _error = problem);
       return;
@@ -414,7 +466,9 @@ class _DisplayNameStepState extends State<_DisplayNameStep> {
       await services.session.refreshProfile();
       if (mounted) widget.onNext();
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.fieldMessage('displayName') ?? e.message);
+      if (mounted) {
+        setState(() => _error = e.fieldMessage('displayName') ?? e.message);
+      }
     } catch (error) {
       if (mounted) setState(() => _error = describeError(error));
     } finally {
@@ -433,9 +487,15 @@ class _DisplayNameStepState extends State<_DisplayNameStep> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
-          Text(l10n.onboardingNameTitle, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            l10n.onboardingNameTitle,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           const SizedBox(height: Space.x8),
-          Text(l10n.onboardingNameBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          Text(
+            l10n.onboardingNameBody,
+            style: TextStyle(color: colors.textMuted, height: 1.45),
+          ),
           const SizedBox(height: Space.x24),
           TextField(
             key: const Key('onboarding-display-name'),
@@ -460,7 +520,10 @@ class _DisplayNameStepState extends State<_DisplayNameStep> {
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : Text(l10n.actionNext),
           ),
@@ -521,8 +584,10 @@ class _LanguagesStepState extends State<_LanguagesStep> {
 
   Future<void> _load() async {
     final services = NexoraScope.of(context);
-    final device = (services.settings.locale ?? WidgetsBinding.instance.platformDispatcher.locale)
-        .toLanguageTag();
+    final device =
+        (services.settings.locale ??
+                WidgetsBinding.instance.platformDispatcher.locale)
+            .toLanguageTag();
     String? saved;
     var storedReading = const <String>[];
     try {
@@ -533,12 +598,17 @@ class _LanguagesStepState extends State<_LanguagesStep> {
       // Without the saved value the device's language is the default; saving still works.
     }
     if (!mounted) return;
-    final chosen = (saved == null ? null : _closest(saved)) ?? _closest(device) ?? accountLocales.first.$1;
+    final chosen =
+        (saved == null ? null : _closest(saved)) ??
+        _closest(device) ??
+        accountLocales.first.$1;
     setState(() {
       _saved = saved;
       _chosen = chosen;
       _storedReading = storedReading;
-      _reading = storedReading.isNotEmpty ? storedReading : normaliseContentLanguages([chosen]);
+      _reading = storedReading.isNotEmpty
+          ? storedReading
+          : normaliseContentLanguages([chosen]);
       _loading = false;
     });
   }
@@ -563,8 +633,12 @@ class _LanguagesStepState extends State<_LanguagesStep> {
         _storedReading = _reading;
       }
       final language = chosen.split('-').first;
-      final hasScreens = L10n.supportedLocales.any((locale) => locale.languageCode == language);
-      if (hasScreens && current.languageCode != language) await services.settings.setLocale(Locale(language));
+      final hasScreens = L10n.supportedLocales.any(
+        (locale) => locale.languageCode == language,
+      );
+      if (hasScreens && current.languageCode != language) {
+        await services.settings.setLocale(Locale(language));
+      }
       if (mounted) widget.onNext();
     } catch (error) {
       if (mounted) setState(() => _error = describeError(error));
@@ -583,9 +657,15 @@ class _LanguagesStepState extends State<_LanguagesStep> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
-          Text(l10n.onboardingLanguagesTitle, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            l10n.onboardingLanguagesTitle,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           const SizedBox(height: Space.x8),
-          Text(l10n.onboardingLanguagesBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          Text(
+            l10n.onboardingLanguagesBody,
+            style: TextStyle(color: colors.textMuted, height: 1.45),
+          ),
           const SizedBox(height: Space.x12),
           Expanded(
             child: _loading
@@ -621,7 +701,10 @@ class _LanguagesStepState extends State<_LanguagesStep> {
               padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
               child: Semantics(
                 liveRegion: true,
-                child: Text(_error!, style: TextStyle(color: colors.danger, fontSize: 13)),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: colors.danger, fontSize: 13),
+                ),
               ),
             ),
           FilledButton(
@@ -631,7 +714,10 @@ class _LanguagesStepState extends State<_LanguagesStep> {
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : Text(_error != null ? l10n.actionRetry : l10n.actionNext),
           ),
@@ -660,9 +746,15 @@ class _HandleStep extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
-          Text(l10n.onboardingHandleTitle, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            l10n.onboardingHandleTitle,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           const SizedBox(height: Space.x8),
-          Text(l10n.onboardingHandleBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          Text(
+            l10n.onboardingHandleBody,
+            style: TextStyle(color: colors.textMuted, height: 1.45),
+          ),
           const SizedBox(height: Space.x24),
           HandleEditor(onChanged: (_) => onNext()),
           const SizedBox(height: Space.x8),
@@ -731,7 +823,10 @@ class _ProfileStepState extends State<_ProfileStep> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
-          Text(l10n.onboardingProfileTitle, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            l10n.onboardingProfileTitle,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           const SizedBox(height: Space.x8),
           Text(
             l10n.onboardingProfileBody,
@@ -747,10 +842,18 @@ class _ProfileStepState extends State<_ProfileStep> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(me.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      Text(
+                        me.title,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
                       if (me.handle != null)
-                        Text('@${me.handle}',
-                            style: TextStyle(color: colors.textMuted, fontSize: 12)),
+                        Text(
+                          '@${me.handle}',
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -763,14 +866,20 @@ class _ProfileStepState extends State<_ProfileStep> {
             maxLength: config.bioMaxChars,
             enabled: !_saving,
             textCapitalization: TextCapitalization.sentences,
-            decoration: InputDecoration(labelText: l10n.editProfileBio, alignLabelWithHint: true),
+            decoration: InputDecoration(
+              labelText: l10n.editProfileBio,
+              alignLabelWithHint: true,
+            ),
           ),
           const SizedBox(height: Space.x12),
           TextField(
             controller: _location,
             maxLength: 100,
             enabled: !_saving,
-            decoration: InputDecoration(labelText: l10n.editProfileLocation, counterText: ''),
+            decoration: InputDecoration(
+              labelText: l10n.editProfileLocation,
+              counterText: '',
+            ),
           ),
           const Spacer(),
           FilledButton(
@@ -779,7 +888,10 @@ class _ProfileStepState extends State<_ProfileStep> {
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
                 : Text(l10n.actionNext),
           ),
@@ -821,9 +933,15 @@ class _PeopleStepState extends State<_PeopleStep> {
 
   Future<void> _load() async {
     final services = NexoraScope.of(context);
-    bool current() => mounted && _peopleOwner != null && _peopleOwner == services.session.profileCacheOwner && _peopleSession == services.api.sessionGeneration;
+    bool current() =>
+        mounted &&
+        _peopleOwner != null &&
+        _peopleOwner == services.session.profileCacheOwner &&
+        _peopleSession == services.api.sessionGeneration;
     if (!current()) return;
-    final people = await services.discovery.people(limit: 12).catchError((_) => <Recommendation>[]);
+    final people = await services.discovery
+        .people(limit: 12)
+        .catchError((_) => <Recommendation>[]);
     if (!current()) return;
     final profiles = people.isEmpty
         ? <String, UserSummary>{}
@@ -840,9 +958,14 @@ class _PeopleStepState extends State<_PeopleStep> {
   Future<void> _follow(Recommendation recommendation) async {
     final services = NexoraScope.of(context);
     final id = recommendation.candidateId;
-    bool current() => mounted && _peopleOwner != null &&
-        _peopleOwner == services.session.profileCacheOwner && _peopleSession == services.api.sessionGeneration;
-    if (!current() || !_people.contains(recommendation) || _followBusy.contains(id) ||
+    bool current() =>
+        mounted &&
+        _peopleOwner != null &&
+        _peopleOwner == services.session.profileCacheOwner &&
+        _peopleSession == services.api.sessionGeneration;
+    if (!current() ||
+        !_people.contains(recommendation) ||
+        _followBusy.contains(id) ||
         _followOutcomes.containsKey(id)) {
       return;
     }
@@ -853,18 +976,19 @@ class _PeopleStepState extends State<_PeopleStep> {
       setState(() => _followOutcomes[id] = outcome);
       if (outcome == FollowOutcome.following) {
         widget.onFollowed();
-        services.analytics.record('follow_created', properties: {
-          'targetUserId': id,
-          'source': 'onboarding',
-        });
+        services.analytics.record(
+          'follow_created',
+          properties: {'targetUserId': id, 'source': 'onboarding'},
+        );
       }
       // A failed ranking signal cannot undo an already confirmed follow.
-      await services.discovery.acceptRecommendation(
-        domain: recommendation.domain,
-        candidateId: id,
-      ).catchError((_) {});
+      await services.discovery
+          .acceptRecommendation(domain: recommendation.domain, candidateId: id)
+          .catchError((_) {});
     } catch (error) {
-      if (mounted && current()) showMessage(context, describeError(error), isError: true);
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (current()) setState(() => _followBusy.remove(id));
     }
@@ -879,11 +1003,19 @@ class _PeopleStepState extends State<_PeopleStep> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(Space.x24, Space.x16, Space.x24, 0),
+          padding: const EdgeInsetsDirectional.fromSTEB(
+            Space.x24,
+            Space.x16,
+            Space.x24,
+            0,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(l10n.onboardingPeopleTitle, style: Theme.of(context).textTheme.titleLarge),
+              Text(
+                l10n.onboardingPeopleTitle,
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
               const SizedBox(height: Space.x8),
               Text(
                 l10n.onboardingPeopleBody,
@@ -896,199 +1028,71 @@ class _PeopleStepState extends State<_PeopleStep> {
           child: _loading
               ? const LoadingState()
               : !hasSuggestions
-                  ? EmptyStateView(
-                      title: l10n.onboardingNothingToSuggest,
-                      message: l10n.onboardingNothingToSuggestBody(Brand.name),
-                      icon: Icons.person_search_outlined,
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.symmetric(vertical: Space.x16),
-                      children: [
-                        for (final recommendation in _people)
-                          if (_profiles[recommendation.candidateId] != null)
-                            ListTile(
-                              leading: Avatar(
-                                label: _profiles[recommendation.candidateId]!.title,
-                                seed: recommendation.candidateId,
-                              ),
-                              title: Text(
-                                _profiles[recommendation.candidateId]!.title,
-                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                              ),
-                              subtitle: Text(
-                                recommendation.reason ?? l10n.discoverSuggested,
-                                style: TextStyle(color: colors.textMuted, fontSize: 12),
-                              ),
-                              trailing: _followOutcomes[recommendation.candidateId] == FollowOutcome.following
-                                  ? Icon(Icons.check, color: colors.success)
-                                  : _followOutcomes[recommendation.candidateId] == FollowOutcome.pending
-                                      ? Text(l10n.actionRequested)
-                                      : OutlinedButton(
-                                      onPressed: _followBusy.contains(recommendation.candidateId)
-                                          ? null : () => _follow(recommendation),
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(0, 32),
-                                        padding: const EdgeInsets.symmetric(horizontal: Space.x12),
-                                        textStyle: const TextStyle(fontSize: 13),
-                                      ),
-                                      child: Text(l10n.actionFollow),
-                                    ),
+              ? EmptyStateView(
+                  title: l10n.onboardingNothingToSuggest,
+                  message: l10n.onboardingNothingToSuggestBody(Brand.name),
+                  icon: Icons.person_search_outlined,
+                )
+              : ListView(
+                  padding: const EdgeInsets.symmetric(vertical: Space.x16),
+                  children: [
+                    for (final recommendation in _people)
+                      if (_profiles[recommendation.candidateId] != null)
+                        ListTile(
+                          leading: Avatar(
+                            label: _profiles[recommendation.candidateId]!.title,
+                            seed: recommendation.candidateId,
+                          ),
+                          title: Text(
+                            _profiles[recommendation.candidateId]!.title,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
                             ),
-                      ],
-                    ),
+                          ),
+                          subtitle: Text(
+                            recommendation.reason ?? l10n.discoverSuggested,
+                            style: TextStyle(
+                              color: colors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                          trailing:
+                              _followOutcomes[recommendation.candidateId] ==
+                                  FollowOutcome.following
+                              ? Icon(Icons.check, color: colors.success)
+                              : _followOutcomes[recommendation.candidateId] ==
+                                    FollowOutcome.pending
+                              ? Text(l10n.actionRequested)
+                              : OutlinedButton(
+                                  onPressed:
+                                      _followBusy.contains(
+                                        recommendation.candidateId,
+                                      )
+                                      ? null
+                                      : () => _follow(recommendation),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 32),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: Space.x12,
+                                    ),
+                                    textStyle: const TextStyle(fontSize: 13),
+                                  ),
+                                  child: Text(l10n.actionFollow),
+                                ),
+                        ),
+                  ],
+                ),
         ),
         SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(Space.x24),
             child: SizedBox(
               width: double.infinity,
-              child: FilledButton(onPressed: widget.onNext, child: Text(l10n.actionNext)),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Suggested communities, their own step as on the web (`/onboarding/communities`): recommendations from
-/// `GET /recommendations/communities`, each hydrated with `GET /communities/{id}` (there is no batch
-/// endpoint), falling back to the directory when there are no recommendations yet. Nudged, never required.
-class _CommunitiesStep extends StatefulWidget {
-  const _CommunitiesStep({required this.onNext, required this.skip, required this.onJoined});
-
-  final VoidCallback onNext;
-  final Widget skip;
-
-  /// A join went through, for `onboarding_completed.communitiesJoined`.
-  final VoidCallback onJoined;
-
-  @override
-  State<_CommunitiesStep> createState() => _CommunitiesStepState();
-}
-
-class _CommunitiesStepState extends State<_CommunitiesStep> {
-  List<Community> _communities = const [];
-  final _joined = <String>{};
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    final services = NexoraScope.of(context);
-    final recommended =
-        await services.discovery.communities(limit: 6).catchError((_) => <Recommendation>[]);
-    final hydrated = <Community>[];
-    for (final recommendation in recommended) {
-      try {
-        hydrated.add(await services.communities.byId(recommendation.candidateId));
-      } catch (_) {
-        // A community that cannot be read (removed, private) is left out rather than shown blank.
-      }
-    }
-    final communities = hydrated.isNotEmpty
-        ? hydrated
-        : await services.communities
-            .discover(limit: 6)
-            .then((page) => page.items)
-            .catchError((_) => <Community>[]);
-    if (!mounted) return;
-    setState(() {
-      _communities = communities;
-      _loading = false;
-    });
-  }
-
-  Future<void> _join(Community community) async {
-    final services = NexoraScope.of(context);
-    setState(() => _joined.add(community.id));
-    try {
-      await services.communities.join(community.id);
-      widget.onJoined();
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _joined.remove(community.id));
-      showMessage(context, describeError(error), isError: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(Space.x24, Space.x16, Space.x24, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(l10n.onboardingCommunitiesTitle, style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: Space.x8),
-              Text(l10n.onboardingCommunitiesBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
-            ],
-          ),
-        ),
-        Expanded(
-          child: _loading
-              ? const LoadingState()
-              : _communities.isEmpty
-                  ? EmptyStateView(
-                      title: l10n.onboardingNothingToSuggest,
-                      message: l10n.onboardingCommunitiesEmpty,
-                      icon: Icons.groups_outlined,
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.symmetric(vertical: Space.x16),
-                      children: [
-                        for (final community in _communities)
-                          ListTile(
-                            leading: Container(
-                              width: 40,
-                              height: 40,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
-                              child: Icon(Icons.groups_outlined, size: 19, color: colors.textMuted),
-                            ),
-                            title: Text(
-                              community.name,
-                              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                            ),
-                            subtitle: Text(
-                              l10n.countMembers(community.memberCount),
-                              style: TextStyle(color: colors.textMuted, fontSize: 12),
-                            ),
-                            trailing: _joined.contains(community.id)
-                                ? Icon(Icons.check, color: colors.success, semanticLabel: l10n.onboardingJoined)
-                                : OutlinedButton(
-                                    onPressed: () => _join(community),
-                                    style: OutlinedButton.styleFrom(
-                                      minimumSize: const Size(0, kTapTarget),
-                                      padding: const EdgeInsets.symmetric(horizontal: Space.x12),
-                                      textStyle: const TextStyle(fontSize: 13),
-                                    ),
-                                    child: Text(l10n.actionJoin),
-                                  ),
-                          ),
-                      ],
-                    ),
-        ),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(Space.x24, Space.x8, Space.x24, Space.x8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                FilledButton(
-                  onPressed: _joined.isEmpty ? null : widget.onNext,
-                  child: Text(l10n.actionNext),
-                ),
-                widget.skip,
-              ],
+              child: FilledButton(
+                onPressed: widget.onNext,
+                child: Text(l10n.actionNext),
+              ),
             ),
           ),
         ),
@@ -1165,7 +1169,9 @@ class _PrivacyStepState extends State<_PrivacyStep> {
   StreamSubscription<void>? _scopeChanges;
   bool _retired = false;
 
-  bool get _ownsScope => !_retired && _owner != null &&
+  bool get _ownsScope =>
+      !_retired &&
+      _owner != null &&
       _owner == _services.session.profileCacheOwner &&
       _session == _services.api.sessionGeneration;
 
@@ -1176,7 +1182,9 @@ class _PrivacyStepState extends State<_PrivacyStep> {
     _owner = _services.session.profileCacheOwner;
     _session = _services.api.sessionGeneration;
     _services.session.addListener(_retireScope);
-    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _retireScope());
+    _scopeChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _retireScope(),
+    );
     _load();
   }
 
@@ -1203,7 +1211,8 @@ class _PrivacyStepState extends State<_PrivacyStep> {
     _audience = null;
     if (_setting != null) {
       for (final audience in Audience.values) {
-        if (audience != Audience.custom && audience.wire == _setting!.value &&
+        if (audience != Audience.custom &&
+            audience.wire == _setting!.value &&
             _setting!.options.contains(audience.wire)) {
           _audience = audience;
         }
@@ -1219,7 +1228,9 @@ class _PrivacyStepState extends State<_PrivacyStep> {
       if (!mounted || !_ownsScope) return;
       final setting = settings.byKey(_key);
       setState(() {
-        _adopt(setting?.lockedFor(minor: settings.minor) == true ? null : setting);
+        _adopt(
+          setting?.lockedFor(minor: settings.minor) == true ? null : setting,
+        );
         _loading = false;
       });
     } catch (_) {
@@ -1236,7 +1247,10 @@ class _PrivacyStepState extends State<_PrivacyStep> {
   Future<void> _save() async {
     final setting = _setting;
     final audience = _audience;
-    if (!_ownsScope || _saving || setting == null || audience == null ||
+    if (!_ownsScope ||
+        _saving ||
+        setting == null ||
+        audience == null ||
         !setting.options.contains(audience.wire)) {
       return;
     }
@@ -1247,17 +1261,24 @@ class _PrivacyStepState extends State<_PrivacyStep> {
     }
     setState(() => _saving = true);
     try {
-      final updated = await _services.account.updatePrivacy({_key: audience.wire});
+      final updated = await _services.account.updatePrivacy({
+        _key: audience.wire,
+      });
       if (!mounted || !_ownsScope) return;
       final actual = updated.byKey(_key);
-      if (actual == null || !actual.canEdit) throw const FormatException('Privacy change unconfirmed.');
+      if (actual == null || !actual.canEdit) {
+        throw const FormatException('Privacy change unconfirmed.');
+      }
       setState(() {
         _adopt(actual);
         _saving = false;
       });
       if (actual.value != audience.wire) {
         final words = L10n.of(context);
-        showMessage(context, words.privacyScreenFloored(audienceLabelOf(words, actual.value)));
+        showMessage(
+          context,
+          words.privacyScreenFloored(audienceLabelOf(words, actual.value)),
+        );
         return;
       }
       widget.onNext();
@@ -1280,42 +1301,72 @@ class _PrivacyStepState extends State<_PrivacyStep> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
-          Text(l10n.onboardingPrivacyTitle, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            l10n.onboardingPrivacyTitle,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           const SizedBox(height: Space.x8),
-          Text(l10n.onboardingPrivacyBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          Text(
+            l10n.onboardingPrivacyBody,
+            style: TextStyle(color: colors.textMuted, height: 1.45),
+          ),
           const SizedBox(height: Space.x20),
           Expanded(
             child: _loading
                 ? const LoadingState()
                 : setting == null
-                    ? EmptyStateView(
-                      title: l10n.privacyScreenUnavailableTitle,
-                      message: l10n.privacyScreenUnavailableBody,
-                      action: _ownsScope ? TextButton(onPressed: _load, child: Text(l10n.actionRetry)) : null,
-                    )
-                    : RadioGroup<Audience>(
-                      groupValue: _audience,
-                      onChanged: (next) {
-                        if (_saving || !_ownsScope || next == null || !setting.options.contains(next.wire)) return;
-                        setState(() => _audience = next);
-                      },
-                      child: ListView(children: [
+                ? EmptyStateView(
+                    title: l10n.privacyScreenUnavailableTitle,
+                    message: l10n.privacyScreenUnavailableBody,
+                    action: _ownsScope
+                        ? TextButton(
+                            onPressed: _load,
+                            child: Text(l10n.actionRetry),
+                          )
+                        : null,
+                  )
+                : RadioGroup<Audience>(
+                    groupValue: _audience,
+                    onChanged: (next) {
+                      if (_saving ||
+                          !_ownsScope ||
+                          next == null ||
+                          !setting.options.contains(next.wire)) {
+                        return;
+                      }
+                      setState(() => _audience = next);
+                    },
+                    child: ListView(
+                      children: [
                         for (final value in Audience.values)
-                          if (value != Audience.custom && setting.options.contains(value.wire))
+                          if (value != Audience.custom &&
+                              setting.options.contains(value.wire))
                             RadioListTile<Audience>(
-                              value:value,
+                              value: value,
                               enabled: !_saving && _ownsScope,
-                              title:Text(audienceLabelOf(l10n,value.wire)),
-                              subtitle:Text(audienceDescriptionOf(l10n,value)),
-                              contentPadding:EdgeInsets.zero,
+                              title: Text(audienceLabelOf(l10n, value.wire)),
+                              subtitle: Text(
+                                audienceDescriptionOf(l10n, value),
+                              ),
+                              contentPadding: EdgeInsets.zero,
                             ),
-                      ]),
+                      ],
                     ),
+                  ),
           ),
           FilledButton(
-            onPressed: !_ownsScope || _saving || _loading || _audience == null ? null : _save,
+            onPressed: !_ownsScope || _saving || _loading || _audience == null
+                ? null
+                : _save,
             child: _saving
-                ? const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2,color:Colors.white))
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
                 : Text(l10n.actionNext),
           ),
         ],
@@ -1331,10 +1382,10 @@ class _NotNow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TextButton(
-        onPressed: onPressed,
-        style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-        child: Text(L10n.of(context).onboardingNotNow),
-      );
+    onPressed: onPressed,
+    style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+    child: Text(L10n.of(context).onboardingNotNow),
+  );
 }
 
 /// A profile photo: pick, upload straight to storage, then `PATCH /users/me/profile {avatarMediaId}`.
@@ -1375,9 +1426,15 @@ class _PhotoStepState extends State<_PhotoStep> {
     try {
       // Resized on pick: an avatar is shown at 52 dp, and a 12-megapixel original is the upload budget
       // spent on pixels nobody will see. Re-encoding to JPEG is fine for a still profile photo.
-      file = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024);
+      file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        maxHeight: 1024,
+      );
     } catch (_) {
-      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      if (mounted) {
+        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      }
       return;
     }
     if (file == null || !mounted) return;
@@ -1389,8 +1446,13 @@ class _PhotoStepState extends State<_PhotoStep> {
       return;
     }
     if (bytes.length > config.maxImageBytes) {
-      showMessage(context, l10n.composerImageTooLarge((config.maxImageBytes / (1024 * 1024)).round()),
-          isError: true);
+      showMessage(
+        context,
+        l10n.composerImageTooLarge(
+          (config.maxImageBytes / (1024 * 1024)).round(),
+        ),
+        isError: true,
+      );
       return;
     }
     setState(() {
@@ -1412,25 +1474,31 @@ class _PhotoStepState extends State<_PhotoStep> {
       _error = null;
     });
     var applying = false;
-    _upload = services.media.upload(bytes: bytes, contentType: _contentType).listen((progress) async {
-      if (!mounted) return;
-      setState(() {
-        _phase = progress.phase;
-        _fraction = progress.fraction;
-        _error = progress.phase == UploadPhase.failed ? (progress.error ?? '') : null;
-      });
-      final uploaded = progress.phase == UploadPhase.processing || progress.phase == UploadPhase.ready;
-      final assetId = progress.assetId;
-      if (!uploaded || assetId == null || applying) return;
-      applying = true;
-      try {
-        await services.profiles.updateOwn(avatarMediaId: assetId);
-        await services.session.refreshProfile();
-        if (mounted) setState(() => _applied = true);
-      } catch (error) {
-        if (mounted) setState(() => _error = describeError(error));
-      }
-    });
+    _upload = services.media
+        .upload(bytes: bytes, contentType: _contentType)
+        .listen((progress) async {
+          if (!mounted) return;
+          setState(() {
+            _phase = progress.phase;
+            _fraction = progress.fraction;
+            _error = progress.phase == UploadPhase.failed
+                ? (progress.error ?? '')
+                : null;
+          });
+          final uploaded =
+              progress.phase == UploadPhase.processing ||
+              progress.phase == UploadPhase.ready;
+          final assetId = progress.assetId;
+          if (!uploaded || assetId == null || applying) return;
+          applying = true;
+          try {
+            await services.profiles.updateOwn(avatarMediaId: assetId);
+            await services.session.refreshProfile();
+            if (mounted) setState(() => _applied = true);
+          } catch (error) {
+            if (mounted) setState(() => _error = describeError(error));
+          }
+        });
   }
 
   @override
@@ -1447,18 +1515,31 @@ class _PhotoStepState extends State<_PhotoStep> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
-          Text(l10n.onboardingPhotoTitle, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            l10n.onboardingPhotoTitle,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           const SizedBox(height: Space.x8),
-          Text(l10n.onboardingPhotoBody, style: TextStyle(color: colors.textMuted, height: 1.45)),
+          Text(
+            l10n.onboardingPhotoBody,
+            style: TextStyle(color: colors.textMuted, height: 1.45),
+          ),
           const SizedBox(height: Space.x32),
           Center(
             child: Semantics(
               image: true,
-              label: bytes == null ? l10n.onboardingPhotoNone : l10n.onboardingPhotoChosen,
+              label: bytes == null
+                  ? l10n.onboardingPhotoNone
+                  : l10n.onboardingPhotoChosen,
               child: bytes == null
                   ? Avatar(label: me?.title ?? '', seed: me?.userId, size: 112)
                   : ClipOval(
-                      child: Image.memory(bytes, width: 112, height: 112, fit: BoxFit.cover),
+                      child: Image.memory(
+                        bytes,
+                        width: 112,
+                        height: 112,
+                        fit: BoxFit.cover,
+                      ),
                     ),
             ),
           ),
@@ -1467,20 +1548,30 @@ class _PhotoStepState extends State<_PhotoStep> {
             UploadProgressRow(
               label: _error != null
                   ? l10n.composerUploadFailed
-                  : phase == UploadPhase.processing || phase == UploadPhase.ready
-                      ? l10n.onboardingPhotoApplying
-                      : l10n.composerUploading,
+                  : phase == UploadPhase.processing ||
+                        phase == UploadPhase.ready
+                  ? l10n.onboardingPhotoApplying
+                  : l10n.composerUploading,
               fraction: _fraction,
-              error: _error == null ? null : (_error!.isEmpty ? l10n.composerUploadFailed : _error),
+              error: _error == null
+                  ? null
+                  : (_error!.isEmpty ? l10n.composerUploadFailed : _error),
               onRetry: _error != null ? _start : null,
             )
           else if (_applied)
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(Icons.check_circle_outline, color: colors.success, size: 18),
+                Icon(
+                  Icons.check_circle_outline,
+                  color: colors.success,
+                  size: 18,
+                ),
                 const SizedBox(width: Space.x6),
-                Text(l10n.onboardingPhotoSet, style: TextStyle(color: colors.success)),
+                Text(
+                  l10n.onboardingPhotoSet,
+                  style: TextStyle(color: colors.success),
+                ),
               ],
             ),
           const Spacer(),
@@ -1490,7 +1581,11 @@ class _PhotoStepState extends State<_PhotoStep> {
             FilledButton.icon(
               onPressed: _busy ? null : _choose,
               icon: const Icon(Icons.photo_library_outlined),
-              label: Text(bytes == null ? l10n.onboardingPhotoChoose : l10n.onboardingPhotoChooseAnother),
+              label: Text(
+                bytes == null
+                    ? l10n.onboardingPhotoChoose
+                    : l10n.onboardingPhotoChooseAnother,
+              ),
             ),
           if (!_applied) _NotNow(onPressed: widget.onSkip),
         ],
@@ -1530,7 +1625,9 @@ class _NotificationsStepState extends State<_NotificationsStep> {
   StreamSubscription<void>? _scopeChanges;
   bool _retired = false;
 
-  bool get _ownsScope => !_retired && _owner != null &&
+  bool get _ownsScope =>
+      !_retired &&
+      _owner != null &&
       _owner == _services.session.profileCacheOwner &&
       _session == _services.api.sessionGeneration;
 
@@ -1541,7 +1638,9 @@ class _NotificationsStepState extends State<_NotificationsStep> {
     _owner = _services.session.profileCacheOwner;
     _session = _services.api.sessionGeneration;
     _services.session.addListener(_retireScope);
-    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _retireScope());
+    _scopeChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _retireScope(),
+    );
     _load();
   }
 
@@ -1566,7 +1665,8 @@ class _NotificationsStepState extends State<_NotificationsStep> {
   Future<void> _load() async {
     if (!_ownsScope) return;
     try {
-      final preferences = await _services.account.notificationPreferencesForSettings();
+      final preferences = await _services.account
+          .notificationPreferencesForSettings();
       if (!mounted || !_ownsScope) return;
       setState(() {
         _preferences = preferences;
@@ -1583,7 +1683,8 @@ class _NotificationsStepState extends State<_NotificationsStep> {
     }
   }
 
-  bool get _pushPossible => Environment.pushConfigured && _preferences?.pushAvailable == true;
+  bool get _pushPossible =>
+      Environment.pushConfigured && _preferences?.pushAvailable == true;
 
   Future<void> _turnOn() async {
     if (!_ownsScope || _working) return;
@@ -1592,7 +1693,8 @@ class _NotificationsStepState extends State<_NotificationsStep> {
     setState(() => _working = true);
     try {
       if (_preferences != null && choices.isNotEmpty) {
-        final fresh = await _services.account.notificationPreferencesForSettings();
+        final fresh = await _services.account
+            .notificationPreferencesForSettings();
         if (!mounted || !_ownsScope) return;
         final canPromptPush = Environment.pushConfigured && fresh.pushAvailable;
         final changes = {
@@ -1600,19 +1702,30 @@ class _NotificationsStepState extends State<_NotificationsStep> {
             if (choices.containsKey(category.category))
               category.category: {
                 'inApp': choices[category.category]!,
-                'push': canPromptPush ? choices[category.category]! : category.push,
+                'push': canPromptPush
+                    ? choices[category.category]!
+                    : category.push,
                 'email': category.email,
               },
         };
         if (changes.isNotEmpty) {
-          final updated = await _services.account.updateNotificationPreferences(categories: changes);
+          final updated = await _services.account.updateNotificationPreferences(
+            categories: changes,
+          );
           if (!mounted || !_ownsScope) return;
-          final actual = {for (final category in updated.categories) category.category: category};
+          final actual = {
+            for (final category in updated.categories)
+              category.category: category,
+          };
           for (final entry in changes.entries) {
             final category = actual[entry.key];
-            if (category == null || category.inApp != entry.value['inApp'] ||
-                category.push != entry.value['push'] || category.email != entry.value['email']) {
-              throw const FormatException('Notification preferences unconfirmed.');
+            if (category == null ||
+                category.inApp != entry.value['inApp'] ||
+                category.push != entry.value['push'] ||
+                category.email != entry.value['email']) {
+              throw const FormatException(
+                'Notification preferences unconfirmed.',
+              );
             }
           }
           setState(() => _preferences = updated);
@@ -1631,11 +1744,18 @@ class _NotificationsStepState extends State<_NotificationsStep> {
     // Only after a current exact preference receipt and the explicit tap
     // may this build request optional OS permission.
     final canPrompt = _pushPossible;
-    final granted = canPrompt ? await _services.push.register(prompt: true) : false;
+    final granted = canPrompt
+        ? await _services.push.register(prompt: true)
+        : false;
     if (!mounted || !_ownsScope) return;
     setState(() => _working = false);
     if (canPrompt) {
-      showMessage(context, granted ? l10n.onboardingNotificationsOn : l10n.onboardingNotificationsDeclined);
+      showMessage(
+        context,
+        granted
+            ? l10n.onboardingNotificationsOn
+            : l10n.onboardingNotificationsDeclined,
+      );
     }
     widget.onNext();
   }
@@ -1650,10 +1770,15 @@ class _NotificationsStepState extends State<_NotificationsStep> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
-          Text(l10n.onboardingNotificationsTitle, style: Theme.of(context).textTheme.titleLarge),
+          Text(
+            l10n.onboardingNotificationsTitle,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           const SizedBox(height: Space.x8),
           Text(
-            _pushPossible ? l10n.onboardingNotificationsBody : l10n.onboardingNotificationsInAppOnly,
+            _pushPossible
+                ? l10n.onboardingNotificationsBody
+                : l10n.onboardingNotificationsInAppOnly,
             style: TextStyle(color: colors.textMuted, height: 1.45),
           ),
           const SizedBox(height: Space.x16),
@@ -1666,23 +1791,38 @@ class _NotificationsStepState extends State<_NotificationsStep> {
                         SwitchListTile(
                           value: entry.value,
                           contentPadding: EdgeInsets.zero,
-                          title: Text(notificationCategoryLabel(l10n, entry.key)),
+                          title: Text(
+                            notificationCategoryLabel(l10n, entry.key),
+                          ),
                           onChanged: !_ownsScope || _working
                               ? null
-                              : (value) => setState(() => _choices[entry.key] = value),
+                              : (value) =>
+                                    setState(() => _choices[entry.key] = value),
                         ),
                       if (_pushPossible)
                         Padding(
-                          padding: const EdgeInsetsDirectional.only(top: Space.x12),
+                          padding: const EdgeInsetsDirectional.only(
+                            top: Space.x12,
+                          ),
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.info_outline, size: 16, color: colors.textSubtle),
+                              Icon(
+                                Icons.info_outline,
+                                size: 16,
+                                color: colors.textSubtle,
+                              ),
                               const SizedBox(width: Space.x8),
                               Expanded(
                                 child: Text(
-                                  l10n.onboardingNotificationsPromptNext(Brand.name),
-                                  style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.4),
+                                  l10n.onboardingNotificationsPromptNext(
+                                    Brand.name,
+                                  ),
+                                  style: TextStyle(
+                                    color: colors.textSubtle,
+                                    fontSize: 12,
+                                    height: 1.4,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1697,9 +1837,16 @@ class _NotificationsStepState extends State<_NotificationsStep> {
                 ? const SizedBox(
                     width: 18,
                     height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
                   )
-                : Text(_pushPossible ? l10n.onboardingNotificationsTurnOn : l10n.actionNext),
+                : Text(
+                    _pushPossible
+                        ? l10n.onboardingNotificationsTurnOn
+                        : l10n.actionNext,
+                  ),
           ),
           _NotNow(onPressed: !_ownsScope || _working ? null : widget.onSkip),
         ],

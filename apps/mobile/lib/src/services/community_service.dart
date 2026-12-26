@@ -22,6 +22,50 @@ class CommunityService {
     return _page(json);
   }
 
+  /// Current directory fallback for onboarding. A failed suggestion read never triggers it.
+  Future<CursorPage<Community>> discoverExact({int limit = 6}) async {
+    if (limit < 1 || limit > 50) {
+      throw const FormatException('Invalid community directory window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities?limit=$limit',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeCommunityJson(headers),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed community directory');
+    }
+    final next = raw['nextCursor'];
+    if (next != null && (next is! String || next.trim().isEmpty)) {
+      throw const FormatException('Invalid community directory continuation');
+    }
+    final rows = <Community>[], ids = <String>{};
+    for (final entry in raw['items'] as List) {
+      if (entry is! Map<String, dynamic> ||
+          entry['id'] is! String ||
+          (entry['id'] as String).isEmpty ||
+          !ids.add(entry['id'] as String)) {
+        throw const FormatException('Unconfirmed community directory identity');
+      }
+      final row = _communityReceipt(entry, entry['id'] as String);
+      if (row.visibility == 'PRIVATE') {
+        throw const FormatException('Unconfirmed community directory standing');
+      }
+      rows.add(row);
+    }
+    return CursorPage<Community>(
+      items: List.unmodifiable(rows),
+      nextCursor: next as String?,
+    );
+  }
+
   Future<CursorPage<Community>> search(
     String query, {
     String? cursor,

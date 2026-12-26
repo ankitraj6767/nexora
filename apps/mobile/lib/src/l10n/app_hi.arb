@@ -2306,5 +2306,9 @@
   "communityMembershipAlreadyMember": "आप पहले से सदस्य हैं",
   "communityMembershipAlreadyRequested": "जुड़ने का अनुरोध पहले से लंबित है",
   "communityMembershipReviewBody": "अपनी वर्तमान स्थिति देखने के लिए समुदाय रीफ़्रेश करें। सदस्यता का बदलाव अपने आप फिर नहीं भेजा जाएगा।",
-  "communityMembershipPrivateLeft": "आपने यह निजी समुदाय छोड़ दिया। इसकी सामग्री अब नहीं दिखाई जाती।"
+  "communityMembershipPrivateLeft": "आपने यह निजी समुदाय छोड़ दिया। इसकी सामग्री अब नहीं दिखाई जाती।",
+  "onboardingCommunityReview": "समीक्षा करें",
+  "onboardingCommunityUnavailable": "समुदाय के वर्तमान सुझाव उपलब्ध नहीं हैं",
+  "onboardingCommunityMoreMayExist": "और समुदाय उपलब्ध हो सकते हैं। वर्तमान सुझाव रीफ़्रेश करें या अभी छोड़ें।",
+  "onboardingCommunityPartial": "कुछ वर्तमान सुझावों की पुष्टि नहीं हो सकी। रीफ़्रेश करें या दिखाए गए सुझावों के साथ जारी रखें।"
 }

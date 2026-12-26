@@ -4395,5 +4395,9 @@
   "communityMembershipAlreadyMember": "Already a member",
   "communityMembershipAlreadyRequested": "A join request is already pending",
   "communityMembershipReviewBody": "Refresh the current community to review your standing. No membership change will be resent automatically.",
-  "communityMembershipPrivateLeft": "You left this private community. Its content is no longer shown."
+  "communityMembershipPrivateLeft": "You left this private community. Its content is no longer shown.",
+  "onboardingCommunityReview": "Review",
+  "onboardingCommunityUnavailable": "Current community suggestions unavailable",
+  "onboardingCommunityMoreMayExist": "More communities may be available. Refresh the current suggestions or skip for now.",
+  "onboardingCommunityPartial": "Some current suggestions could not be checked. You can refresh or continue with those shown."
 }

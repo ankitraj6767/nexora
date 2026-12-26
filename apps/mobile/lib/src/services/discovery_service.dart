@@ -8,7 +8,13 @@ import '../models/post.dart';
 import '../models/search.dart';
 
 /// A clear only confirms the copies for which an actual operation succeeded.
-enum RecentSearchClearOutcome { confirmed, localOnly, serverOnly, unconfirmed, retired }
+enum RecentSearchClearOutcome {
+  confirmed,
+  localOnly,
+  serverOnly,
+  unconfirmed,
+  retired,
+}
 
 /// Search, trending and recommendations — everything on the Discover surface.
 class DiscoveryService {
@@ -22,7 +28,10 @@ class DiscoveryService {
 
   /// Universal search across people, posts, hashtags, communities, pages and events.
   Future<SearchResponse> search(String query, {int limit = 20}) async {
-    final json = await _api.get('/api/v1/search', query: {'q': query, 'limit': limit});
+    final json = await _api.get(
+      '/api/v1/search',
+      query: {'q': query, 'limit': limit},
+    );
     return SearchResponse.fromJson(json as Map<String, dynamic>);
   }
 
@@ -40,18 +49,32 @@ class DiscoveryService {
   /// People search with its envelope: `GET /search/users`, or `GET /search/creators` for creator and business
   /// accounts only. Same profile gate and `PROFILE_SEARCHABILITY` either way. One page by design: the response
   /// carries `hasMore` and no cursor.
-  Future<SearchResponse> searchPeople(String query,
-      {bool creatorsOnly = false, bool verifiedOnly = false, int limit = 20}) async {
+  Future<SearchResponse> searchPeople(
+    String query, {
+    bool creatorsOnly = false,
+    bool verifiedOnly = false,
+    int limit = 20,
+  }) async {
     final json = await _api.get(
       creatorsOnly ? '/api/v1/search/creators' : '/api/v1/search/users',
-      query: {'q': query, 'limit': limit, 'verified': verifiedOnly ? true : null},
+      query: {
+        'q': query,
+        'limit': limit,
+        'verified': verifiedOnly ? true : null,
+      },
     );
     return SearchResponse.fromJson(json as Map<String, dynamic>);
   }
 
   /// Hashtag search with its envelope, for the search screen's Hashtags tab. One page.
-  Future<SearchResponse> searchHashtagResults(String query, {int limit = 20}) async {
-    final json = await _api.get('/api/v1/search/hashtags', query: {'q': query, 'limit': limit});
+  Future<SearchResponse> searchHashtagResults(
+    String query, {
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/search/hashtags',
+      query: {'q': query, 'limit': limit},
+    );
     return SearchResponse.fromJson(json as Map<String, dynamic>);
   }
 
@@ -60,34 +83,65 @@ class DiscoveryService {
   ///
   /// Filtered server-side ([SearchPostFilters]) and cursor-paged. The cursor is bound to this account, the
   /// query and the filters, so it is only ever passed back with the same three.
-  Future<SearchResponse> searchPosts(String query,
-      {SearchPostFilters filters = SearchPostFilters.none, String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/search/posts',
-        query: {'q': query, 'limit': limit, 'cursor': cursor, ...filters.toQuery()});
+  Future<SearchResponse> searchPosts(
+    String query, {
+    SearchPostFilters filters = SearchPostFilters.none,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/search/posts',
+      query: {
+        'q': query,
+        'limit': limit,
+        'cursor': cursor,
+        ...filters.toQuery(),
+      },
+    );
     return SearchResponse.fromJson(json as Map<String, dynamic>);
   }
 
   /// Video search: `GET /search/videos` — posts carrying a video, including short videos through their
   /// companion post. `POST` hits whose `mediaKind` is `VIDEO` or `SHORT_VIDEO`; same gate as post search.
-  Future<SearchResponse> searchVideos(String query,
-      {SearchPostFilters filters = SearchPostFilters.none, String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/search/videos',
-        query: {'q': query, 'limit': limit, 'cursor': cursor, ...filters.toQuery(videos: true)});
+  Future<SearchResponse> searchVideos(
+    String query, {
+    SearchPostFilters filters = SearchPostFilters.none,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/search/videos',
+      query: {
+        'q': query,
+        'limit': limit,
+        'cursor': cursor,
+        ...filters.toQuery(videos: true),
+      },
+    );
     return SearchResponse.fromJson(json as Map<String, dynamic>);
   }
 
   /// Event search: `GET /events/search`, the events module's own search, gated per event (host audience,
   /// blocks, community membership, the invite list). [upcoming] (the default) is scheduled events that have
   /// not ended, soonest first; false includes past events, most recent first.
-  Future<CursorPage<Event>> searchEvents(String query,
-      {bool upcoming = true, String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/events/search', query: {
-      'q': query,
-      'limit': limit,
-      'cursor': cursor,
-      'upcoming': upcoming ? null : false,
-    });
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Event.fromJson);
+  Future<CursorPage<Event>> searchEvents(
+    String query, {
+    bool upcoming = true,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/events/search',
+      query: {
+        'q': query,
+        'limit': limit,
+        'cursor': cursor,
+        'upcoming': upcoming ? null : false,
+      },
+    );
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, Event.fromJson);
+    }
     return CursorPage.fromArray(json, Event.fromJson);
   }
 
@@ -96,7 +150,10 @@ class DiscoveryService {
   /// Computed from hashtag usage in public posts counted by distinct **author** — not from the search
   /// log, which is hashed and carries no actor. So this is not "what people searched for".
   Future<List<TrendingTerm>> trending({String? country, int limit = 10}) async {
-    final json = await _api.get('/api/v1/search/trending', query: {'country': country, 'limit': limit});
+    final json = await _api.get(
+      '/api/v1/search/trending',
+      query: {'country': country, 'limit': limit},
+    );
     if (json is Map<String, dynamic>) {
       return (json['terms'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
@@ -109,8 +166,8 @@ class DiscoveryService {
   // ---------------------------------------------------------- recent searches
 
   int _recentRevision = 0;
-  (String,int,int,Object)? _pendingRecentClear;
-  final Map<String,RecentSearchClearOutcome> _recentReviews = {};
+  (String, int, int, Object)? _pendingRecentClear;
+  final Map<String, RecentSearchClearOutcome> _recentReviews = {};
   final Set<String> _recentNoFallback = {};
 
   RecentSearchClearOutcome? get recentClearReview =>
@@ -121,34 +178,54 @@ class DiscoveryService {
   Future<List<String>> recentSearches({bool requireServer = false}) async {
     final viewer = _viewerId();
     if (viewer == null || !_api.hasSession) return const [];
-    final session = _api.sessionGeneration, epoch = _api.credentialEpoch,
-        generation = _store.privatePageGeneration, revision = _recentRevision;
-    bool current() => _api.hasSession && _viewerId() == viewer &&
-        _api.sessionGeneration == session && _api.credentialEpoch == epoch &&
-        _store.privatePageGeneration == generation && _recentRevision == revision;
+    final session = _api.sessionGeneration,
+        epoch = _api.credentialEpoch,
+        generation = _store.privatePageGeneration,
+        revision = _recentRevision;
+    bool current() =>
+        _api.hasSession &&
+        _viewerId() == viewer &&
+        _api.sessionGeneration == session &&
+        _api.credentialEpoch == epoch &&
+        _store.privatePageGeneration == generation &&
+        _recentRevision == revision;
     final clear = _pendingRecentClear;
-    if (clear != null && clear.$1 == viewer && clear.$2 == session && clear.$3 == epoch) {
+    if (clear != null &&
+        clear.$1 == viewer &&
+        clear.$2 == session &&
+        clear.$3 == epoch) {
       if (requireServer) throw StateError('History is being cleared');
       return const [];
     }
     if (!requireServer && _recentReviews.containsKey(viewer)) return const [];
     try {
       var whole = false;
-      final json = await _api.readExactSession('/api/v1/search/recent',
-          fresh:requireServer,onHeaders:(headers) {
-        final h = {for (final entry in headers.entries) entry.key.toLowerCase():entry.value};
-        whole = h['content-type']?.split(';').first.trim().toLowerCase()=='application/json' &&
-            !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
-      });
+      final json = await _api.readExactSession(
+        '/api/v1/search/recent',
+        fresh: requireServer,
+        onHeaders: (headers) {
+          final h = {
+            for (final entry in headers.entries)
+              entry.key.toLowerCase(): entry.value,
+          };
+          whole =
+              h['content-type']?.split(';').first.trim().toLowerCase() ==
+                  'application/json' &&
+              !h.containsKey('content-range') &&
+              !h.containsKey('x-next-cursor');
+        },
+      );
       if (!current()) return const [];
-      if (!whole || json is! List || json.length>20) {
+      if (!whole || json is! List || json.length > 20) {
         throw const FormatException('Unconfirmed search history');
       }
       final terms = <String>[];
       for (final row in json) {
-        if (row is! Map<String,dynamic> || row['query'] is! String ||
-            (row['query'] as String).isEmpty || row['searchedAt'] is! String ||
-            DateTime.tryParse(row['searchedAt'] as String)==null) {
+        if (row is! Map<String, dynamic> ||
+            row['query'] is! String ||
+            (row['query'] as String).isEmpty ||
+            row['searchedAt'] is! String ||
+            DateTime.tryParse(row['searchedAt'] as String) == null) {
           throw const FormatException('Invalid search history');
         }
         terms.add(row['query'] as String);
@@ -157,7 +234,11 @@ class DiscoveryService {
       // local mirror. A confirmed empty read may safely reconcile both copies.
       if (!_recentReviews.containsKey(viewer) || terms.isEmpty) {
         try {
-          await _store.writeRecentSearches(terms, viewerId: viewer, generation: generation);
+          await _store.writeRecentSearches(
+            terms,
+            viewerId: viewer,
+            generation: generation,
+          );
           if (current()) {
             _recentNoFallback.remove(viewer);
             if (terms.isEmpty) _recentReviews.remove(viewer);
@@ -170,7 +251,10 @@ class DiscoveryService {
     } catch (_) {
       if (!current()) return const [];
       if (requireServer) rethrow;
-      if (_recentReviews.containsKey(viewer) || _recentNoFallback.contains(viewer)) return const [];
+      if (_recentReviews.containsKey(viewer) ||
+          _recentNoFallback.contains(viewer)) {
+        return const [];
+      }
       final terms = await _store.readRecentSearches(viewerId: viewer);
       return current() ? terms : const [];
     }
@@ -178,49 +262,73 @@ class DiscoveryService {
 
   Future<RecentSearchClearOutcome> clearRecentSearches() async {
     final viewer = _viewerId();
-    if (viewer == null || !_api.hasSession) return RecentSearchClearOutcome.retired;
-    final session = _api.sessionGeneration, epoch = _api.credentialEpoch,
+    if (viewer == null || !_api.hasSession) {
+      return RecentSearchClearOutcome.retired;
+    }
+    final session = _api.sessionGeneration,
+        epoch = _api.credentialEpoch,
         generation = _store.privatePageGeneration;
     final existing = _pendingRecentClear;
-    if (existing != null && existing.$1 == viewer && existing.$2 == session && existing.$3 == epoch) {
+    if (existing != null &&
+        existing.$1 == viewer &&
+        existing.$2 == session &&
+        existing.$3 == epoch) {
       return RecentSearchClearOutcome.retired;
     }
     final revision = ++_recentRevision, token = Object();
-    _pendingRecentClear = (viewer,session,epoch,token);
-    bool current() => _api.hasSession && _viewerId() == viewer &&
-        _api.sessionGeneration == session && _api.credentialEpoch == epoch &&
-        _store.privatePageGeneration == generation && _recentRevision == revision;
+    _pendingRecentClear = (viewer, session, epoch, token);
+    bool current() =>
+        _api.hasSession &&
+        _viewerId() == viewer &&
+        _api.sessionGeneration == session &&
+        _api.credentialEpoch == epoch &&
+        _store.privatePageGeneration == generation &&
+        _recentRevision == revision;
     var local = false, remote = false;
     _recentNoFallback.add(viewer);
     try {
       try {
-        await _store.writeRecentSearches(const [], viewerId:viewer,generation:generation);
+        await _store.writeRecentSearches(
+          const [],
+          viewerId: viewer,
+          generation: generation,
+        );
         local = _store.privatePageGeneration == generation;
       } catch (_) {
         // Still attempt the independently requested server clear, if current.
       }
       if (current()) {
         try {
-          remote = await _api.deleteExactSessionNoContent('/api/v1/search/recent',requireEmptyBody:true);
+          remote = await _api.deleteExactSessionNoContent(
+            '/api/v1/search/recent',
+            requireEmptyBody: true,
+          );
         } catch (_) {
           // An ambiguous or rejected outcome is not a confirmed server clear.
         }
       }
-      final outcome = local && remote ? RecentSearchClearOutcome.confirmed :
-          local ? RecentSearchClearOutcome.localOnly :
-          remote ? RecentSearchClearOutcome.serverOnly : RecentSearchClearOutcome.unconfirmed;
+      final outcome = local && remote
+          ? RecentSearchClearOutcome.confirmed
+          : local
+          ? RecentSearchClearOutcome.localOnly
+          : remote
+          ? RecentSearchClearOutcome.serverOnly
+          : RecentSearchClearOutcome.unconfirmed;
       if (_recentRevision == revision) {
         if (current() && outcome == RecentSearchClearOutcome.confirmed) {
           _recentReviews.remove(viewer);
           _recentNoFallback.remove(viewer);
         } else {
-          _recentReviews[viewer] = current() ? outcome :
-              local ? RecentSearchClearOutcome.localOnly : RecentSearchClearOutcome.unconfirmed;
+          _recentReviews[viewer] = current()
+              ? outcome
+              : local
+              ? RecentSearchClearOutcome.localOnly
+              : RecentSearchClearOutcome.unconfirmed;
         }
       }
       return current() ? outcome : RecentSearchClearOutcome.retired;
     } finally {
-      if (identical(_pendingRecentClear?.$4,token)) _pendingRecentClear = null;
+      if (identical(_pendingRecentClear?.$4, token)) _pendingRecentClear = null;
     }
   }
 
@@ -238,37 +346,72 @@ class DiscoveryService {
   Future<List<Recommendation>> shortVideos({int limit = 10}) =>
       _recommendations('/api/v1/recommendations/short-videos', limit);
 
-  static final _recommendationId = RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$');
+  static final _recommendationId = RegExp(
+    r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+  );
   static const _recommendationDomains = {
-    'PEOPLE','COMMUNITIES','CREATORS','POSTS','SHORT_VIDEOS','TOPICS',
+    'PEOPLE',
+    'COMMUNITIES',
+    'CREATORS',
+    'POSTS',
+    'SHORT_VIDEOS',
+    'TOPICS',
   };
 
   /// The current privately filtered suggestion set. A fetch may record SHOWN
   /// on the server; do not use it as proof a prior dismissal was committed.
-  Future<List<Recommendation>> currentPeople({int limit = 10}) async {
-    final viewer = _viewerId(), session = _api.sessionGeneration, epoch = _api.credentialEpoch;
-    bool current() => viewer!=null && _api.hasSession && viewer==_viewerId() &&
-        session==_api.sessionGeneration && epoch==_api.credentialEpoch;
+  Future<List<Recommendation>> currentPeople({int limit = 10}) =>
+      _currentRecommendations('PEOPLE', 'people', limit);
+  Future<List<Recommendation>> currentCommunities({int limit = 6}) =>
+      _currentRecommendations('COMMUNITIES', 'communities', limit);
+
+  Future<List<Recommendation>> _currentRecommendations(
+    String domain,
+    String path,
+    int limit,
+  ) async {
+    final viewer = _viewerId(),
+        session = _api.sessionGeneration,
+        epoch = _api.credentialEpoch;
+    bool current() =>
+        viewer != null &&
+        _api.hasSession &&
+        viewer == _viewerId() &&
+        session == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
     if (!current()) throw StateError('Recommendation scope unavailable');
     var whole = false;
-    final json = await _api.readExactSession('/api/v1/recommendations/people?limit=$limit',
-        fresh:true,onHeaders:(headers) {
-      final h = {for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
-      whole = h['content-type']?.split(';').first.trim().toLowerCase()=='application/json' &&
-          !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
-    });
-    if (!current() || !whole || json is! List || json.length>limit) {
+    final json = await _api.readExactSession(
+      '/api/v1/recommendations/$path?limit=$limit',
+      fresh: true,
+      onHeaders: (headers) {
+        final h = {
+          for (final entry in headers.entries)
+            entry.key.toLowerCase(): entry.value,
+        };
+        whole =
+            h['content-type']?.split(';').first.trim().toLowerCase() ==
+                'application/json' &&
+            !h.containsKey('content-range') &&
+            !h.containsKey('x-next-cursor');
+      },
+    );
+    if (!current() || !whole || json is! List || json.length > limit) {
       throw const FormatException('Unconfirmed current suggestions');
     }
     final result = <Recommendation>[], ids = <String>{};
     for (final row in json) {
-      if (row is! Map<String,dynamic> || row['domain']!='PEOPLE' ||
-          row['candidateId'] is! String || !_recommendationId.hasMatch(row['candidateId'] as String) ||
-          !ids.add(row['candidateId'] as String) || row['score'] is! num ||
+      if (row is! Map<String, dynamic> ||
+          row['domain'] != domain ||
+          row['candidateId'] is! String ||
+          (row['candidateId'] as String).length != 36 ||
+          !_recommendationId.hasMatch(row['candidateId'] as String) ||
+          !ids.add(row['candidateId'] as String) ||
+          row['score'] is! num ||
           !(row['score'] as num).isFinite ||
-          (row['reasonCode']!=null && row['reasonCode'] is! String) ||
-          (row['reasonDetail']!=null && row['reasonDetail'] is! int) ||
-          (row['explainable']!=null && row['explainable'] is! bool)) {
+          (row['reasonCode'] != null && row['reasonCode'] is! String) ||
+          (row['reasonDetail'] != null && row['reasonDetail'] is! int) ||
+          (row['explainable'] != null && row['explainable'] is! bool)) {
         throw const FormatException('Invalid recommendation');
       }
       result.add(Recommendation.fromJson(row));
@@ -276,34 +419,54 @@ class DiscoveryService {
     return result;
   }
 
-  Future<void> _recommendationAction(String domain,String candidateId,String action) async {
-    final viewer=_viewerId(), session=_api.sessionGeneration, epoch=_api.credentialEpoch;
-    bool current()=>viewer!=null && viewer==_viewerId() && _api.hasSession &&
-        session==_api.sessionGeneration && epoch==_api.credentialEpoch;
-    if (!current() || !_recommendationDomains.contains(domain) ||
+  Future<void> _recommendationAction(
+    String domain,
+    String candidateId,
+    String action,
+  ) async {
+    final viewer = _viewerId(),
+        session = _api.sessionGeneration,
+        epoch = _api.credentialEpoch;
+    bool current() =>
+        viewer != null &&
+        viewer == _viewerId() &&
+        _api.hasSession &&
+        session == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() ||
+        !_recommendationDomains.contains(domain) ||
         !_recommendationId.hasMatch(candidateId)) {
       throw const FormatException('Recommendation target unavailable');
     }
-    final confirmed=await _api.postExactSessionNoContent(
-      '/api/v1/recommendations/${Uri.encodeComponent(domain)}/${Uri.encodeComponent(candidateId)}/$action');
+    final confirmed = await _api.postExactSessionNoContent(
+      '/api/v1/recommendations/${Uri.encodeComponent(domain)}/${Uri.encodeComponent(candidateId)}/$action',
+    );
     if (!confirmed || !current()) {
-      throw ApiException(status:409,code:'RECOMMENDATION_UNCONFIRMED',
-          message:'The recommendation change could not be confirmed.');
+      throw ApiException(
+        status: 409,
+        code: 'RECOMMENDATION_UNCONFIRMED',
+        message: 'The recommendation change could not be confirmed.',
+      );
     }
   }
 
   /// Suggestion bookkeeping is independent of an already confirmed action.
-  Future<void> acceptRecommendation({required String domain, required String candidateId}) async {
+  Future<void> acceptRecommendation({
+    required String domain,
+    required String candidateId,
+  }) async {
     try {
-      await _recommendationAction(domain,candidateId,'accept');
+      await _recommendationAction(domain, candidateId, 'accept');
     } catch (_) {
       // A confirmed follow remains confirmed; ranking feedback may be unavailable.
     }
   }
 
   /// Never adopt a local removal from broad HTTP success or an ambiguous outcome.
-  Future<void> dismissRecommendation({required String domain, required String candidateId}) =>
-      _recommendationAction(domain,candidateId,'dismiss');
+  Future<void> dismissRecommendation({
+    required String domain,
+    required String candidateId,
+  }) => _recommendationAction(domain, candidateId, 'dismiss');
 
   // ----------------------------------------------------------- feed signals
 
@@ -311,7 +474,11 @@ class DiscoveryService {
   ///
   /// These hard filters are applied server-side. Only an exact own 204
   /// confirms the write; ambiguity never removes a card optimistically.
-  Future<void> feedSignal(String signal, {String? postId, String? authorId}) async {
+  Future<void> feedSignal(
+    String signal, {
+    String? postId,
+    String? authorId,
+  }) async {
     if (!await _api.postExactSessionNoContent(
       '/api/v1/feed/signals/${Uri.encodeComponent(signal)}',
       body: {'postId': ?postId, 'authorId': ?authorId},
@@ -319,27 +486,42 @@ class DiscoveryService {
       throw ApiException(
         status: 409,
         code: 'FEED_ACTION_UNCONFIRMED',
-        message: 'The action could not be confirmed. Refresh the feed before retrying.',
+        message:
+            'The action could not be confirmed. Refresh the feed before retrying.',
       );
     }
   }
 
-  Future<List<SearchResult>> _results(String path, String query, int limit) async {
+  Future<List<SearchResult>> _results(
+    String path,
+    String query,
+    int limit,
+  ) async {
     final json = await _api.get(path, query: {'q': query, 'limit': limit});
     final items = json is List
         ? json
         : (json is Map<String, dynamic>
-            ? (json['results'] as List<dynamic>? ?? json['items'] as List<dynamic>? ?? const [])
-            : const []);
-    return items.whereType<Map<String, dynamic>>().map(SearchResult.fromJson).toList(growable: false);
+              ? (json['results'] as List<dynamic>? ??
+                    json['items'] as List<dynamic>? ??
+                    const [])
+              : const []);
+    return items
+        .whereType<Map<String, dynamic>>()
+        .map(SearchResult.fromJson)
+        .toList(growable: false);
   }
 
   Future<List<Recommendation>> _recommendations(String path, int limit) async {
     final json = await _api.get(path, query: {'limit': limit});
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().map(Recommendation.fromJson).toList(growable: false);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
+    return items
+        .whereType<Map<String, dynamic>>()
+        .map(Recommendation.fromJson)
+        .toList(growable: false);
   }
 }
 
@@ -349,54 +531,91 @@ class BookmarkService {
 
   final NexoraApiClient _api;
 
-  Future<CursorPage<Post>> list({String? collection, String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/bookmarks',
-        query: {'collection': collection, 'cursor': cursor, 'limit': limit});
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Post.fromJson);
+  Future<CursorPage<Post>> list({
+    String? collection,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/bookmarks',
+      query: {'collection': collection, 'cursor': cursor, 'limit': limit},
+    );
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, Post.fromJson);
+    }
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
   /// Exact own signed page. A concurrently unsaved row is explicitly not a
   /// saved item; filter only that known false state and keep the raw cursor.
-  Future<CursorPage<Post>> listExact({String? collection,String? cursor,int limit=20}) async {
-    var complete=false;
-    final path=Uri(path:'/api/v1/bookmarks',queryParameters:{
-      'limit':'$limit','collection':?collection,'cursor':?cursor,
-    }).toString();
-    final raw=await _api.readExactSession(path,onHeaders:(headers)=>complete=_completeCollectionsJson(headers));
-    if (!complete || raw is! Map<String,dynamic> || raw['items'] is! List ||
-        !raw.containsKey('nextCursor') || !raw.containsKey('totalCount') || raw['totalCount']!=null ||
-        (raw['items'] as List).length>limit) {
+  Future<CursorPage<Post>> listExact({
+    String? collection,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    var complete = false;
+    final path = Uri(
+      path: '/api/v1/bookmarks',
+      queryParameters: {
+        'limit': '$limit',
+        'collection': ?collection,
+        'cursor': ?cursor,
+      },
+    ).toString();
+    final raw = await _api.readExactSession(
+      path,
+      onHeaders: (headers) => complete = _completeCollectionsJson(headers),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null ||
+        (raw['items'] as List).length > limit) {
       throw _savedReadUnconfirmed();
     }
-    final next=raw['nextCursor'];
-    if (next!=null && (next is! String || next.isEmpty || next==cursor)) {
+    final next = raw['nextCursor'];
+    if (next != null && (next is! String || next.isEmpty || next == cursor)) {
       throw _savedReadUnconfirmed();
     }
-    final items=<Post>[];
-    final seen=<String>{};
-    for(final item in raw['items'] as List) {
-      if (item is! Map<String,dynamic> || item['id'] is! String ||
+    final items = <Post>[];
+    final seen = <String>{};
+    for (final item in raw['items'] as List) {
+      if (item is! Map<String, dynamic> ||
+          item['id'] is! String ||
           !_savedPostId.hasMatch(item['id'] as String) ||
-          !seen.add((item['id'] as String).toLowerCase()) || item['viewerBookmarked'] is! bool) {
+          !seen.add((item['id'] as String).toLowerCase()) ||
+          item['viewerBookmarked'] is! bool) {
         throw _savedReadUnconfirmed();
       }
-      if (item['viewerBookmarked']==false) continue;
-      try { items.add(Post.fromJson(item)); }
-      catch (_) { throw _savedReadUnconfirmed(); }
+      if (item['viewerBookmarked'] == false) continue;
+      try {
+        items.add(Post.fromJson(item));
+      } catch (_) {
+        throw _savedReadUnconfirmed();
+      }
     }
-    return CursorPage(items:items,nextCursor:next as String?);
+    return CursorPage(items: items, nextCursor: next as String?);
   }
 
-  static final _savedPostId=RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-  static ApiException _savedReadUnconfirmed()=>ApiException(status:409,code:'SAVED_PAGE_UNCONFIRMED',
-      message:'Could not confirm the current saved items.');
+  static final _savedPostId = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+  static ApiException _savedReadUnconfirmed() => ApiException(
+    status: 409,
+    code: 'SAVED_PAGE_UNCONFIRMED',
+    message: 'Could not confirm the current saved items.',
+  );
 
   /// The caller's collections with a count each, including the unlabelled default (name null).
   Future<List<BookmarkCollection>> collections() async {
     final json = await _api.get('/api/v1/bookmarks/collections');
     if (json is List) {
-      return json.whereType<Map<String, dynamic>>().map(BookmarkCollection.fromJson).toList(growable: false);
+      return json
+          .whereType<Map<String, dynamic>>()
+          .map(BookmarkCollection.fromJson)
+          .toList(growable: false);
     }
     return const [];
   }
@@ -406,16 +625,28 @@ class BookmarkService {
   /// There is no create or move route: a collection comes into existence by saving into it, and a move is
   /// a re-`PUT` with a different name. Null or blank files it under the default collection.
   Future<BookmarkWriteReceipt> saveTo(String postId, String? collection) async {
-    final label=collection?.trim();
-    final expected=label==null||label.isEmpty?null:label;
-    var complete=false;
-    final raw=await _api.putExactSession('/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
-      body:{'collection':expected}, onHeaders:(headers)=>complete=_completeCollectionsJson(headers));
-    final receipt=complete?BookmarkWriteReceipt.parseExact(raw,expectedPost:postId,
-        expectedCollection:expected,preserveExisting:false):null;
-    if (receipt==null) {
-      throw ApiException(status:409,code:'BOOKMARK_UNCONFIRMED',
-        message:'The collection change could not be confirmed.');
+    final label = collection?.trim();
+    final expected = label == null || label.isEmpty ? null : label;
+    var complete = false;
+    final raw = await _api.putExactSession(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
+      body: {'collection': expected},
+      onHeaders: (headers) => complete = _completeCollectionsJson(headers),
+    );
+    final receipt = complete
+        ? BookmarkWriteReceipt.parseExact(
+            raw,
+            expectedPost: postId,
+            expectedCollection: expected,
+            preserveExisting: false,
+          )
+        : null;
+    if (receipt == null) {
+      throw ApiException(
+        status: 409,
+        code: 'BOOKMARK_UNCONFIRMED',
+        message: 'The collection change could not be confirmed.',
+      );
     }
     return receipt;
   }
@@ -471,11 +702,7 @@ class BookmarkService {
           return null;
         }
         items.add(
-          BookmarkCollection(
-            name: name,
-            count: count,
-            isDefault: isDefault,
-          ),
+          BookmarkCollection(name: name, count: count, isDefault: isDefault),
         );
       }
       return items;
@@ -499,7 +726,9 @@ class BookmarkService {
       final json = await _api.get('/api/v1/bookmarks/count');
       // `saved` is the contract's name (BookmarkController.CountResponse).
       if (json is Map<String, dynamic>) {
-        return (json['saved'] as num?)?.toInt() ?? (json['count'] as num?)?.toInt() ?? 0;
+        return (json['saved'] as num?)?.toInt() ??
+            (json['count'] as num?)?.toInt() ??
+            0;
       }
     } catch (_) {
       // Non-fatal.
