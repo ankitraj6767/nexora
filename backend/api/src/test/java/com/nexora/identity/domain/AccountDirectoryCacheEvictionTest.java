@@ -61,6 +61,11 @@ class AccountDirectoryCacheEvictionTest {
             Mockito.mock(SignupClusterDetector.class), effectiveLimits,
             Mockito.mock(com.nexora.platform.event.DomainEventPublisher.class), cache);
 
+    AccountDirectoryCacheEvictionTest() {
+        org.springframework.test.util.ReflectionTestUtils.setField(directory, "entityManager",
+                Mockito.mock(jakarta.persistence.EntityManager.class));
+    }
+
     private UserEntity activeUser(String handle) {
         UserEntity user = UserEntity.register(Uuid7.generate(), handle, "Asha", LocalDate.of(1995, 1, 1), "IN", "IN",
                 "en-IN", "Asia/Kolkata", NOW.minus(Duration.ofDays(400)));

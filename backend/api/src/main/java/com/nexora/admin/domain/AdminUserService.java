@@ -139,17 +139,7 @@ public class AdminUserService {
     public AccountAdministration.AdminAccount changeState(NexoraPrincipal actor, UUID userId,
                                                           NexoraPrincipal.AccountState target,
                                                           String reason) {
-        if (target == NexoraPrincipal.AccountState.BANNED) {
-            AccountAdministration.AdminAccount current = accounts.adminView(userId)
-                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
-            if (current.state() != NexoraPrincipal.AccountState.BANNED) {
-                // A ban from the console is permanent and bypasses moderation's own two-person confirmation, so it
-                // takes a second person here too: request it at POST /api/v1/admin/approvals (ACCOUNT_BAN).
-                throw new NexoraException(ErrorCode.APPROVAL_REQUIRED,
-                        "Banning an account needs a second approver. Request it at /api/v1/admin/approvals.");
-            }
-        }
-        return transition(actor, userId, target, reason);
+        return transition(actor, userId, target, reason, false);
     }
 
     /**
@@ -158,19 +148,32 @@ public class AdminUserService {
      */
     @Transactional
     AccountAdministration.AdminAccount applyApprovedBan(NexoraPrincipal approver, UUID userId, String reason) {
-        return transition(approver, userId, NexoraPrincipal.AccountState.BANNED, reason);
+        return transition(approver, userId, NexoraPrincipal.AccountState.BANNED, reason, true);
     }
 
     private AccountAdministration.AdminAccount transition(NexoraPrincipal actor, UUID userId,
                                                           NexoraPrincipal.AccountState target,
-                                                          String reason) {
+                                                          String reason, boolean approvedBan) {
         if (!ADMINISTRABLE_STATES.contains(target)) {
             throw new NexoraException(ErrorCode.UNPROCESSABLE,
                     "That account state cannot be set from here.");
         }
 
+        // The authorization of a state decision, its before-state and audit must describe one current
+        // account row. Approval execution already owns its approval row before entering this method;
+        // a direct state write never acquires an approval row here.
+        var lockedState = directory.lockStateForSecurityChange(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
         AccountAdministration.AdminAccount before = accounts.adminView(userId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        if (before.state() != lockedState || !userId.equals(before.userId())) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        if (target == NexoraPrincipal.AccountState.BANNED && !approvedBan
+                && lockedState != NexoraPrincipal.AccountState.BANNED) {
+            throw new NexoraException(ErrorCode.APPROVAL_REQUIRED,
+                    "Banning an account needs a second approver. Request it at /api/v1/admin/approvals.");
+        }
 
         if (before.userId().equals(actor.userId())) {
             // Refused outright. An administrator banning themselves is either a mistake or an attempt to
@@ -214,7 +217,12 @@ public class AdminUserService {
         log.warn("Account {} moved {} -> {} by {} ({}); {} session(s) ended",
                 userId, before.state(), target, actor.userId(), reason, endedSessions);
 
-        return accounts.adminView(userId).orElse(before);
+        AccountAdministration.AdminAccount after = accounts.adminView(userId)
+                .orElseThrow(() -> new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE));
+        if (!userId.equals(after.userId()) || after.state() != target) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return after;
     }
 
     /** Ends one of the account's sessions. */

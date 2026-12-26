@@ -69,6 +69,8 @@ class PhoneFirstProvisioningTest {
             new HandlePolicy(Duration.ofDays(14), Duration.ofDays(30)), clusters, effectiveLimits, events);
 
     PhoneFirstProvisioningTest() {
+        org.springframework.test.util.ReflectionTestUtils.setField(directory, "entityManager",
+                Mockito.mock(jakarta.persistence.EntityManager.class));
         when(users.saveAndFlush(any(UserEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
@@ -124,7 +126,7 @@ class PhoneFirstProvisioningTest {
         UserEntity user = UserEntity.register(Uuid7.generate(), "someone", "Some One", LocalDate.of(1990, 1, 1),
                 "IN", "IN", "en-IN", "Asia/Kolkata", NOW);
         user.activate(NOW);
-        when(users.findById(user.getId())).thenReturn(Optional.of(user));
+        when(users.findByIdForUpdate(user.getId())).thenReturn(Optional.of(user));
 
         directory.transitionState(user.getId(), NexoraPrincipal.AccountState.DEACTIVATED, "owner: private words",
                 NOW);

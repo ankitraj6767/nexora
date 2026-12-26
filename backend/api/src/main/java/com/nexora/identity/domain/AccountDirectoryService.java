@@ -13,6 +13,9 @@ import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.security.PrincipalLoader;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -44,6 +47,8 @@ public class AccountDirectoryService implements AccountDirectory {
     private static final Set<String> VALID_REGIONS = Set.of("EU_UK", "IN", "US_STATE", "ROW");
 
     private final UserRepository users;
+    @PersistenceContext
+    private EntityManager entityManager;
     private final EmailRepository emails;
     private final UserRoleRepository roles;
     private final ReservedHandleRepository reservedHandles;
@@ -595,16 +600,19 @@ public class AccountDirectoryService implements AccountDirectory {
      * <p>Note that a moderation suspension does <em>not</em> come through here today. {@code moderation}
      * enforces a suspension with capability restrictions ({@code moderation_restriction}) rather than by moving
      * the account state, and that is a deliberate choice on its side: a restriction has an expiry the database
-     * enforces, so a temporary suspension ends on its own rather than needing a job to notice. The consequence
-     * is that {@code SUSPENDED} is currently a state nothing sets. It is left legal in the state machine
-     * because the transition is correct if and when moderation wants it, not because something reaches it.
+     * enforces, so a temporary suspension ends on its own rather than needing a job to notice. The admin
+     * console can explicitly set {@code SUSPENDED}; that state change uses this same transaction boundary.
      */
     @Override
     @Transactional
     public void transitionState(UUID userId, NexoraPrincipal.AccountState newState, String reason,
                                 Instant now) {
-        UserEntity user = users.findById(userId)
+        // The same row lock used by security credential/session operations. A caller such as login
+        // may already have loaded this entity before acquiring its own lock: refresh the managed row
+        // under the lock, rather than relying on a potentially earlier persistence-context snapshot.
+        UserEntity user = users.findByIdForUpdate(userId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
 
         NexoraPrincipal.AccountState current = user.getState();
         if (current == newState) {
