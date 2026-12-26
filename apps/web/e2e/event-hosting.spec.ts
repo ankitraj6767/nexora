@@ -62,7 +62,9 @@ test.describe('event hosting', () => {
 
     await page.waitForURL(`**/e/${eventId}`);
     await expect(page.getByRole('heading', { name: 'Renamed meetup', level: 1 })).toBeVisible();
-    await expect(page.getByText('New venue')).toBeVisible();
+    const venue = page.locator('main#main').getByText('New venue', { exact: true });
+    await expect(venue).toHaveCount(1);
+    await expect(venue).toBeVisible();
     const saved = await apiAs<{
       title: string;
       locationName: string;
