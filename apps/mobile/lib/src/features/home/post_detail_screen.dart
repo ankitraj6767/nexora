@@ -430,11 +430,11 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                         for (final queued in _outbox.pendingCommentsFor(
                           widget.postId,
                         ))
-                          _QueuedCommentTile(entry: queued),
+                          QueuedCommentTile(entry: queued),
                         for (final reviewed in _outbox.reviewedCommentsFor(
                           widget.postId,
                         ))
-                          _QueuedCommentTile(
+                          QueuedCommentTile(
                             entry: reviewed,
                             reviewed: true,
                             onDiscard: () => _discardReviewed(reviewed),
@@ -1043,8 +1043,9 @@ String commentSortLabel(L10n l10n, CommentSort sort) => switch (sort) {
 };
 
 /// A comment written offline, shown in the thread as waiting rather than missing.
-class _QueuedCommentTile extends StatelessWidget {
-  const _QueuedCommentTile({
+class QueuedCommentTile extends StatelessWidget {
+  const QueuedCommentTile({
+    super.key,
     required this.entry,
     this.reviewed = false,
     this.onDiscard,

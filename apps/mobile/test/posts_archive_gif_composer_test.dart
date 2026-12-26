@@ -474,17 +474,24 @@ void main() {
 
   testWidgets('reel comments sheet reads the companion post, pages by cursor, and posts to it', (tester) async {
     final harness = TestHarness();
+    var submitted=false;
+    final created={...comment('22222222-2222-4222-8222-222222222222',body:'Nice reel'),
+      'authorId':'u-me','isOwn':true,'collapsed':false};
     harness.backend
-      ..on('GET', '/api/v1/posts/p1', (_) => post('p1'))
+      ..on('GET', '/api/v1/posts/p1', (_) => {...post('p1'),'commentCount':submitted?7:4})
       ..on('GET', '/api/v1/posts/p1/comments', (request) {
         final first = request.url.queryParameters['cursor'] == null;
         return http.Response(
-          jsonEncode([comment(first ? 'c1' : 'c2', body: first ? 'First page' : 'Second page')]),
+          jsonEncode([if (submitted&&first) created, comment(first ? 'c1' : 'c2', body: first ? 'First page' : 'Second page')]),
           200,
           headers: {'content-type': 'application/json', if (first) 'x-next-cursor': 'cur-2'},
         );
       })
-      ..on('POST', '/api/v1/posts/p1/comments', (_) => comment('mine', body: 'Nice reel'));
+      ..on('POST', '/api/v1/posts/p1/comments', (request) {
+        expect(request.headers['Idempotency-Key'],isNotEmpty);
+        submitted=true;
+        return FakeBackend.json(created,201);
+      });
     await harness.boot();
 
     await pumpScreen(tester, harness, const Scaffold(body: ReelCommentsSheet(postId: 'p1')));

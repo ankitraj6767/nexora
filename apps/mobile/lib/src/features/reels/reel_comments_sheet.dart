@@ -5,18 +5,23 @@ import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/comment.dart';
+import '../../models/cursor_page.dart';
+import '../../models/post.dart';
+import '../../services/outbox.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
-import '../home/post_detail_screen.dart' show CommentTile, commentSortLabel;
+import '../home/post_detail_screen.dart'
+    show CommentTile, QueuedCommentTile, commentSortLabel;
 
 /// Opens a reel's comments over the player, as a draggable bottom sheet.
 ///
 /// A reel's comments are its companion post's ([postId] — `ShortVideoView.postId`): the same endpoint, sort and
 /// cursor as the post screen, and the same [CommentTile] rows, so a comment written here is the comment on the
 /// post with the same holds, blocks and muted-word collapsing applied by the server. Nothing is a reel-specific
-/// copy. [onCountChanged] reports comments added here so the overlay's count can follow.
+/// copy. [onCountChanged] reports only a fresh exact current total, never a local increment.
 Future<void> showReelCommentsSheet(
   BuildContext context, {
   required String postId,
@@ -69,17 +74,27 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
   late final String? _owner;
   late final int _session;
   StreamSubscription<void>? _credentials;
+  StreamSubscription<CommentQueueReceipt>? _commentReceipts;
+  late final Outbox _outbox;
   bool _retired = false;
   bool get _current =>
       mounted &&
       !_retired &&
       _owner != null &&
+      _services.api.hasSession &&
+      _services.session.status == AuthStatus.signedIn &&
       _owner == _services.session.profileCacheOwner &&
       _session == _services.api.sessionGeneration;
 
   void _scopeChanged() {
     if (_retired || _current) return;
     _retired = true;
+    _seq++;
+    _composer.clear();
+    _focus.unfocus();
+    _comments = const [];
+    _replyTo = null;
+    _canComment = null;
     if (mounted) setState(() {});
   }
 
@@ -89,11 +104,24 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     _services = NexoraScope.of(context);
     _owner = _services.session.profileCacheOwner;
     _session = _services.api.sessionGeneration;
+    _outbox = _services.outbox;
+    _outbox.addListener(_outboxChanged);
+    _commentReceipts = _outbox.commentReceipts.listen((receipt) {
+      if (_current &&
+          !_sending &&
+          receipt.owner == _owner &&
+          receipt.epoch == _services.api.credentialEpoch &&
+          receipt.comment.postId == widget.postId) {
+        unawaited(_reloadAfterReceipt());
+      }
+    });
     _services.session.addListener(_scopeChanged);
     _credentials = _services.api.credentialEpochChanges.listen(
       (_) => _scopeChanged(),
     );
-    _composer.addListener(() => setState(() {}));
+    _composer.addListener(() {
+      if (_current) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadFirst();
     });
@@ -104,9 +132,34 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     _retired = true;
     _services.session.removeListener(_scopeChanged);
     _credentials?.cancel();
+    _commentReceipts?.cancel();
+    _outbox.removeListener(_outboxChanged);
     _composer.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  void _outboxChanged() {
+    if (_current) setState(() {});
+  }
+
+  Future<void> _reloadAfterReceipt() async {
+    if (!_current) return;
+    final postId = widget.postId;
+    final epoch = _services.api.credentialEpoch;
+    await _loadFirst();
+    if (!_current ||
+        widget.postId != postId ||
+        _services.api.credentialEpoch != epoch) {
+      return;
+    }
+    final count = await _services.posts.readCommentCount(postId);
+    if (_current &&
+        widget.postId == postId &&
+        _services.api.credentialEpoch == epoch &&
+        count != null) {
+      widget.onCountChanged?.call(count);
+    }
   }
 
   Future<void> _loadFirst() async {
@@ -120,24 +173,26 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       _moreError = null;
     });
     try {
-      // Both in flight at once; the post is read once, for canReply, which a later page cannot change.
-      final pageRead = services.comments.threadPage(widget.postId, sort: _sort);
-      final postRead = _canComment == null
-          ? services.posts.byId(widget.postId)
-          : null;
-      final page = await pageRead;
-      final post = postRead == null ? null : await postRead;
-      if (!mounted || !_current || seq != _seq) return;
+      final id = widget.postId;
+      final results = await Future.wait([
+        services.comments.threadPage(id, sort: _sort),
+        services.posts.byId(id),
+      ]);
+      if (!mounted || !_current || seq != _seq || widget.postId != id) return;
+      final page = results[0] as CursorPage<Comment>;
+      final post = results[1] as Post;
+      if (post.id != id) throw StateError('Unexpected companion post receipt');
       setState(() {
         _comments = List<Comment>.of(page.items);
         _nextCursor = page.nextCursor;
-        if (post != null) _canComment = post.canReply;
+        _canComment = post.canReply;
         _loading = false;
       });
     } catch (error) {
       if (!mounted || !_current || seq != _seq) return;
       setState(() {
         _error = error;
+        _canComment = null;
         _loading = false;
       });
     }
@@ -186,44 +241,128 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
   }
 
   void _startReply(Comment comment) {
-    if (!mounted || !_current) return;
+    if (!mounted || !_current || _sending || !comment.canReply) return;
     setState(() => _replyTo = comment);
     _focus.requestFocus();
   }
 
   Future<void> _send() async {
-    if (!mounted || !_current || _canComment != true) return;
+    if (!_current || _canComment != true || _loading || _sending) return;
     final text = _composer.text.trim();
-    if (text.isEmpty || _sending) return;
-    final services = NexoraScope.of(context);
+    if (text.isEmpty) return;
+    final postId = widget.postId;
+    final parentId = _replyTo?.id;
+    final epoch = _services.api.credentialEpoch;
     final l10n = L10n.of(context);
+    bool current() =>
+        _current &&
+        widget.postId == postId &&
+        _services.api.credentialEpoch == epoch;
+    final offlineBeforeDispatch =
+        _services.network.deviceOffline || !_services.session.isValidated;
+    OutboxEntry? review;
     setState(() => _sending = true);
+    void clearCompose() {
+      if (_composer.text.trim() == text && _replyTo?.id == parentId) {
+        _composer.clear();
+        setState(() => _replyTo = null);
+      }
+    }
+
     try {
-      final created = await services.comments.create(
-        widget.postId,
+      if (offlineBeforeDispatch) {
+        await _outbox.enqueueComment(
+          postId: postId,
+          body: text,
+          parentCommentId: parentId,
+          expectedOwner: _owner!,
+        );
+        if (!mounted || !current()) return;
+        clearCompose();
+        showMessage(context, l10n.commentQueuedOffline);
+        return;
+      }
+      review = await _outbox.rememberCommentForReview(
+        postId: postId,
         body: text,
-        parentCommentId: _replyTo?.id,
+        parentCommentId: parentId,
+        expectedOwner: _owner!,
       );
-      if (!mounted || !_current) return;
-      _composer.clear();
-      setState(() {
-        _sending = false;
-        _replyTo = null;
-      });
-      widget.onCountChanged?.call(1);
-      // A held comment is created and labelled, never dropped: say so, and show it with its label.
-      if (created.pendingReview) showMessage(context, l10n.postCommentHeld);
-      if (created.parentCommentId == null) {
-        setState(() => _comments = [created, ..._comments]);
-      } else {
-        // Replies nest under their root; the server's tree is the simplest way to put it in the right place.
-        await _loadFirst();
+      if (!current() || !_outbox.mayDispatchComment(review)) return;
+      final created = await _services.comments.createExact(
+        postId,
+        body: text,
+        parentCommentId: parentId,
+        owner: _owner,
+        idempotencyKey: review.key,
+      );
+      if (!current()) return;
+      if (!await _outbox.completeComment(review, created)) {
+        throw StateError('Comment receipt not current');
+      }
+      if (!mounted || !current()) return;
+      clearCompose();
+      _services.analytics.record(
+        'comment_created',
+        properties: {
+          'postId': postId,
+          'commentId': created.id,
+          'isReply': parentId != null,
+          'bodyLength': text.runes.length,
+          'heldForReview': created.pendingReview,
+        },
+      );
+      await _reloadAfterReceipt();
+      if (created.pendingReview && mounted && current()) {
+        showMessage(context, l10n.postCommentHeld);
       }
     } catch (error) {
-      if (!mounted || !_current) return;
-      // The words stay in the box: nothing a person wrote is cleared by a failure.
-      setState(() => _sending = false);
-      showMessage(context, describeError(error), isError: true);
+      if (!current()) return;
+      final refused = reactionDefiniteRefusal(error);
+      if (review != null) {
+        if (refused) {
+          try {
+            await _outbox.refuseComment(review);
+          } catch (_) {}
+        } else {
+          await _outbox.retainCommentFailure(review, error);
+        }
+      }
+      if (!mounted || !current()) return;
+      if (review != null && !refused) clearCompose();
+      showMessage(
+        context,
+        refused ? describeError(error) : l10n.commentCreateUnconfirmed,
+        isError: true,
+      );
+    } finally {
+      if (review != null) _outbox.finishCommentAttempt(review);
+      if (mounted && _current) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _discardReview(OutboxEntry entry) async {
+    if (!_current ||
+        !_outbox.reviewedCommentsFor(widget.postId).contains(entry)) {
+      return;
+    }
+    final l10n = L10n.of(context);
+    final epoch = _services.api.credentialEpoch;
+    final confirmed = await confirmDestructive(
+      context,
+      title: l10n.commentDiscardReviewTitle,
+      message: l10n.commentDiscardReviewBody,
+      confirmLabel: l10n.composerDiscard,
+    );
+    if (!confirmed || !_current || _services.api.credentialEpoch != epoch) {
+      return;
+    }
+    try {
+      await _outbox.discardReviewedComment(entry);
+    } catch (error) {
+      if (mounted && _current) {
+        showMessage(context, describeError(error), isError: true);
+      }
     }
   }
 
@@ -300,6 +439,17 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
 
   Widget _thread(BuildContext context, ScrollController scrollController) {
     final l10n = L10n.of(context);
+    final queued = [
+      for (final entry in _outbox.pendingCommentsFor(widget.postId))
+        QueuedCommentTile(entry: entry),
+      for (final entry in _outbox.reviewedCommentsFor(widget.postId))
+        QueuedCommentTile(
+          entry: entry,
+          reviewed: true,
+          onDiscard: () => _discardReview(entry),
+        ),
+    ];
+
     if (_loading) {
       return Semantics(
         label: l10n.reelCommentsLoading,
@@ -310,10 +460,13 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     if (error != null) {
       return ListView(
         controller: scrollController,
-        children: [ErrorStateView(error: error, onRetry: _loadFirst)],
+        children: [
+          ...queued,
+          ErrorStateView(error: error, onRetry: _loadFirst),
+        ],
       );
     }
-    if (_comments.isEmpty) {
+    if (_comments.isEmpty && queued.isEmpty) {
       return ListView(
         controller: scrollController,
         children: [
@@ -330,9 +483,11 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     return ListView.builder(
       key: const Key('reel-comments-list'),
       controller: scrollController,
-      itemCount: _comments.length + 1,
+      itemCount: queued.length + _comments.length + 1,
       itemBuilder: (context, index) {
-        if (index == _comments.length) {
+        if (index < queued.length) return queued[index];
+        final commentIndex = index - queued.length;
+        if (commentIndex == _comments.length) {
           if (_nextCursor != null && !_loadingMore && _moreError == null) {
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: Space.x12),
@@ -355,7 +510,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
             hasMore: _nextCursor != null,
           );
         }
-        final comment = _comments[index];
+        final comment = _comments[commentIndex];
         return CommentTile(
           key: ValueKey(comment.id),
           comment: comment,
@@ -404,7 +559,9 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                     ),
                   ),
                   IconButton(
-                    onPressed: () => setState(() => _replyTo = null),
+                    onPressed: _sending
+                        ? null
+                        : () => setState(() => _replyTo = null),
                     icon: const Icon(Icons.close, size: 18),
                     tooltip: l10n.commentCancelReply,
                   ),
@@ -416,6 +573,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                   child: TextField(
                     key: const Key('reel-comments-field'),
                     controller: _composer,
+                    enabled: !_sending,
                     focusNode: _focus,
                     minLines: 1,
                     maxLines: 4,
@@ -430,7 +588,8 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                 ),
                 IconButton(
                   key: const Key('reel-comments-send'),
-                  onPressed: _sending || _composer.text.trim().isEmpty
+                  onPressed:
+                      _sending || _loading || _composer.text.trim().isEmpty
                       ? null
                       : _send,
                   icon: _sending

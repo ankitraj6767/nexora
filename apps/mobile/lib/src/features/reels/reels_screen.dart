@@ -850,15 +850,17 @@ class _ReelPageState extends State<_ReelPage> {
                         semanticLabel: l10n.postCommentsTitle,
                         // The post's own comment thread, in a sheet over the player — one thread, not a
                         // reel-specific copy (see reel_comments_sheet.dart).
-                        onTap: () => showReelCommentsSheet(
-                          context,
-                          postId: _video.postId,
-                          onCountChanged: (added) {
-                            if (_current) {
-                              setState(() => _video.commentCount += added);
-                            }
-                          },
-                        ),
+                        onTap: () {
+                          if (!_current) return;
+                          final video=_video;
+                          final epoch=_services.api.credentialEpoch;
+                          showReelCommentsSheet(context,postId:video.postId,
+                            onCountChanged:(count) {
+                              if (_current && _video==video && _services.api.credentialEpoch==epoch) {
+                                setState(()=>video.commentCount=count);
+                              }
+                            });
+                        },
                       ),
                       _OverlayAction(
                         icon: _video.viewerBookmarked
