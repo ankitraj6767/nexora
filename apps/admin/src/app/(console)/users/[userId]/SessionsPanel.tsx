@@ -8,6 +8,7 @@ import type { AdminSession } from '@/lib/types';
 import { Empty } from '../../Panel';
 import { ConfirmButton, Feedback } from '../../Confirm';
 import { endAllSessions, endSession, reloadSessions, type SessionActionResult } from './actions';
+import { useAccountSessionRead, type AccountSessionSnapshot } from './AccountSessionRead';
 
 /**
  * The account's live sessions, with revoke-one and revoke-all.
@@ -34,13 +35,21 @@ export function SessionsPanel({
 }) {
   const [result, setResult] = useState<ActionResult | null>(null);
   const [reason, setReason] = useState('');
+  const accountRead = useAccountSessionRead();
+  const accountSnapshot = accountRead?.snapshot?.userId === userId ? accountRead.snapshot : null;
+  const source = accountSnapshot ?? sessions;
   const [reviewed, setReviewed] = useState<{
-    source: AdminSession[];
+    source: AdminSession[] | AccountSessionSnapshot;
     value: AdminSession[];
   } | null>(null);
-  // A new server render (for example after a confirmed account-state change) carries a fresh list.
-  // Keep the explicit direct read only while the original server snapshot is still mounted.
-  const current = reviewed?.source === sessions ? reviewed.value : sessions;
+  // A direct post-state read wins over the old RSC list, even if the route refresh never arrives.
+  // A later direct panel read or a later exact account read replaces it, never an inferred count.
+  const current =
+    reviewed?.source === source
+      ? reviewed.value
+      : accountSnapshot
+        ? accountSnapshot.value
+        : sessions;
   const [blocked, setBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<ActionResult | null>(null);
@@ -54,7 +63,7 @@ export function SessionsPanel({
         setReview({ error: fresh.error ?? 'The current sessions could not be read.' });
         return false;
       }
-      setReviewed({ source: sessions, value: fresh.sessions });
+      setReviewed({ source, value: fresh.sessions });
       if (
         expectedAbsent.current &&
         fresh.sessions.some((session) => session.sessionId === expectedAbsent.current)
@@ -95,7 +104,7 @@ export function SessionsPanel({
     clearReason = false,
     endedSessionId?: string,
   ) => {
-    if (inFlight.current || locked.current) return;
+    if (inFlight.current || locked.current || current === null) return;
     inFlight.current = true;
     setBusy(true);
     setReview(null);
@@ -138,7 +147,7 @@ export function SessionsPanel({
           <Feedback result={review} />
         </div>
       ) : null}
-      {blocked ? (
+      {blocked || current === null ? (
         <button
           type="button"
           className="nx-btn-secondary mx-16 mt-12"
@@ -148,7 +157,11 @@ export function SessionsPanel({
           Read current sessions
         </button>
       ) : null}
-      {current.length === 0 ? (
+      {current === null ? (
+        <p role="alert" className="p-16 text-sm text-text-muted">
+          The current live sessions could not be confirmed. Read the current sessions before acting.
+        </p>
+      ) : current.length === 0 ? (
         <Empty>No live sessions.</Empty>
       ) : (
         <table className="nx-table">
@@ -231,9 +244,11 @@ export function SessionsPanel({
         <div>
           <h3 className="text-sm font-semibold text-text">End every session</h3>
           <p className="mt-2 text-xs text-text-muted">
-            {current.length === 0
-              ? 'No live sessions right now.'
-              : `${current.length} live session(s). Use this when the account may be compromised — it ends all of them, including the owner's.`}
+            {current === null
+              ? 'The current session count could not be confirmed.'
+              : current.length === 0
+                ? 'No live sessions right now.'
+                : `${current.length} live session(s). Use this when the account may be compromised — it ends all of them, including the owner's.`}
           </p>
         </div>
         <div>
@@ -256,7 +271,7 @@ export function SessionsPanel({
           confirmLabel="End all sessions"
           pendingLabel="Ending…"
           tone="danger"
-          disabled={blocked || busy || reason.trim().length < JUSTIFICATION_MIN}
+          disabled={current === null || blocked || busy || reason.trim().length < JUSTIFICATION_MIN}
           onConfirm={() => run(() => endAllSessions(userId, reason), true)}
         >
           <p>

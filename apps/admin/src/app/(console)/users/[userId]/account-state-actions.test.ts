@@ -96,3 +96,27 @@ it('no state mutation when same state or invalid terminal transition displayed',
   expect((await changeAccountState(user, 'DELETED', 'ACTIVE', reason)).error).toBeDefined();
   expect(api).not.toHaveBeenCalled();
 });
+
+it('independent account read carries exact sanitized sessions, not write-inferred absence', async () => {
+  const session = {
+    sessionId: other,
+    createdAt: '2026-12-25T00:00:00Z',
+    lastSeenAt: '2026-12-25T00:01:00Z',
+    authMethods: ['pwd'],
+  };
+  vi.mocked(api).mockResolvedValueOnce({
+    account: { userId: user, state: 'SUSPENDED' },
+    sessions: [{ ...session, token: 'never-return' }],
+  });
+  const result = await reloadAccountState(user);
+  expect(result.currentSessions).toEqual([session]);
+  expect(JSON.stringify(result)).not.toContain('never-return');
+  expect(api).toHaveBeenCalledExactlyOnceWith(path, read);
+});
+it('independent exact zero session receipt differs from malformed current sessions', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ account: active, sessions: [] })
+    .mockResolvedValueOnce({ account: active, sessions: [{}] });
+  expect((await reloadAccountState(user)).currentSessions).toEqual([]);
+  expect((await reloadAccountState(user)).currentSessions).toBeNull();
+});

@@ -9,6 +9,7 @@ import type { AccountState } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../../Confirm';
 import { useStepUp } from '../../StepUp';
 import { changeAccountState, reloadAccountState } from './actions';
+import { useAccountSessionRead } from './AccountSessionRead';
 
 /**
  * The states an administrator may set.
@@ -83,6 +84,7 @@ export function AccountStateForm({
   const [result, setResult] = useState<ActionResult | null>(null);
   const { guard, prompt } = useStepUp();
   const router = useRouter();
+  const sessionRead = useAccountSessionRead();
   const [reviewed, setReviewed] = useState<{ source: AccountState; state: AccountState } | null>(
     null,
   );
@@ -93,12 +95,14 @@ export function AccountStateForm({
   const inFlight = useRef(false);
   const locked = useRef(false);
   const readCurrent = async () => {
+    sessionRead?.publish({ userId, value: null });
     try {
       const response = await reloadAccountState(userId);
-      if (!response.currentAccountState) {
+      if (response.currentAccountState?.userId !== userId) {
         setReview({ error: response.error ?? 'The current account state could not be read.' });
         return;
       }
+      sessionRead?.publish({ userId, value: response.currentSessions ?? null });
       setReviewed({ source: currentState, state: response.currentAccountState.state });
       locked.current = false;
       setBlocked(false);
@@ -235,6 +239,7 @@ export function AccountStateForm({
                 ) {
                   locked.current = true;
                   setBlocked(true);
+                  sessionRead?.publish({ userId, value: null });
                 }
                 if (
                   outcome.success &&
@@ -251,6 +256,7 @@ export function AccountStateForm({
               } catch {
                 locked.current = true;
                 setBlocked(true);
+                sessionRead?.publish({ userId, value: null });
                 setResult({
                   error:
                     'The account state change could not be confirmed. Read the current account before another decision.',

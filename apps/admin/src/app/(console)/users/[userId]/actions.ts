@@ -69,6 +69,7 @@ const ACCOUNT_STATES: readonly AccountState[] = [
 type StateResult = ActionResult & {
   accountStateUnconfirmed?: true;
   currentAccountState?: { userId: string; state: AccountState };
+  currentSessions?: AdminSession[] | null;
 };
 function accountStateView(
   raw: unknown,
@@ -110,7 +111,9 @@ export async function reloadAccountState(userId: string): Promise<StateResult> {
       { method: 'GET', cache: 'no-store', expectedStatus: 200 },
     );
     const current = accountStateView(raw?.account, userId);
-    return current ? { currentAccountState: current } : uncertainState(false);
+    return current
+      ? { currentAccountState: current, currentSessions: liveSessions(raw, userId) }
+      : uncertainState(false);
   } catch (error) {
     return describeFailure(error, 'admin:user:read');
   }

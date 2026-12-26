@@ -5,6 +5,7 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { AdminSession } from '@/lib/types';
+import type { AccountSessionSnapshot } from './AccountSessionRead';
 type Props = {
   children?: ReactNode;
   label?: string;
@@ -48,6 +49,7 @@ function elements(node: ReactNode): ReactElement<Props>[] {
 }
 function fixture() {
   let sessions = [session];
+  let snapshot: AccountSessionSnapshot | null = null;
   const hooks: unknown[] = [];
   let at = 0;
   const deps: Record<string, unknown> = {
@@ -60,6 +62,7 @@ function fixture() {
     '../../Panel': { Empty: 'fixture-empty' },
     '../../Confirm': { ConfirmButton: 'fixture-confirm', Feedback: 'fixture-feedback' },
     './actions': { endSession: one, endAllSessions: all, reloadSessions: read },
+    './AccountSessionRead': { useAccountSessionRead: () => ({ snapshot }) },
     react: {
       useRef: (value: unknown) => {
         const i = at++;
@@ -84,6 +87,9 @@ function fixture() {
     return deps[name];
   });
   return {
+    replaceAccountRead: (next: AccountSessionSnapshot) => {
+      snapshot = next;
+    },
     replaceServerSessions: (fresh: AdminSession[]) => {
       sessions = fresh;
     },
@@ -97,6 +103,11 @@ function fixture() {
           ?.props,
         reason: nodes.find((n) => n.props.id === 'session-reason')?.props,
         empty: nodes.some((n) => n.type === 'fixture-empty'),
+        unknown: nodes.some(
+          (n) =>
+            n.props.children ===
+            'The current live sessions could not be confirmed. Read the current sessions before acting.',
+        ),
       };
     },
   };
@@ -162,6 +173,34 @@ it('a subsequent server refresh from another account operation replaces the earl
   await f.render().confirm('End')?.onConfirm?.();
   expect(f.render().empty).toBe(true);
   f.replaceServerSessions([{ ...session, sessionId: '00000000-0000-4000-8000-000000000003' }]);
+  expect(f.render().empty).toBe(false);
+  expect(f.render().confirm('End')).toBeDefined();
+});
+
+it('confirmed account-state independent session read replaces stale server list, not inferred count', () => {
+  const f = fixture();
+  expect(f.render().empty).toBe(false);
+  f.replaceAccountRead({ userId, value: [] });
+  expect(f.render().empty).toBe(true);
+  expect(f.render().confirm('End')).toBeUndefined();
+});
+it('unconfirmed post-state session read hides stale count and enables exact read-only recovery', async () => {
+  const f = fixture();
+  f.replaceAccountRead({ userId, value: null });
+  expect(f.render().unknown).toBe(true);
+  expect(f.render().empty).toBe(false);
+  expect(f.render().confirm('End')).toBeUndefined();
+  expect(f.render().confirm('End all sessions')?.disabled).toBe(true);
+  read.mockResolvedValue({ sessions: [] });
+  f.render().read?.onClick?.();
+  await vi.waitFor(() => expect(f.render().empty).toBe(true));
+  expect(read).toHaveBeenCalledExactlyOnceWith(userId);
+  expect(one).not.toHaveBeenCalled();
+  expect(all).not.toHaveBeenCalled();
+});
+it('different account read cannot overwrite this target sessions', () => {
+  const f = fixture();
+  f.replaceAccountRead({ userId: '00000000-0000-4000-8000-000000000003', value: [] });
   expect(f.render().empty).toBe(false);
   expect(f.render().confirm('End')).toBeDefined();
 });

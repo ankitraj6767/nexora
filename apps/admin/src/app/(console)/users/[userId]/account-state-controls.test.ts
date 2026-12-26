@@ -44,6 +44,7 @@ function elements(node: ReactNode): ReactElement<Props>[] {
 function fixture() {
   const hooks: unknown[] = [];
   let at = 0;
+  const publish = vi.fn();
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     '@/lib/format': { humanise: (value: string) => value },
@@ -52,6 +53,7 @@ function fixture() {
     '../../StepUp': { useStepUp: () => ({ guard, prompt: null }) },
     'next/navigation': { useRouter: () => ({ refresh }) },
     './actions': { changeAccountState: change, reloadAccountState: read },
+    './AccountSessionRead': { useAccountSessionRead: () => ({ publish }) },
     react: {
       useRef: (value: unknown) => {
         const i = at++;
@@ -76,6 +78,7 @@ function fixture() {
     return deps[name];
   });
   return {
+    publish,
     render: () => {
       at = 0;
       const nodes = elements(
@@ -112,6 +115,7 @@ it('ambiguous receipt preserves reason and exact displayed state; only read unlo
   expect(change).toHaveBeenCalledExactlyOnceWith(userId, 'ACTIVE', 'SUSPENDED', reason);
   expect(f.render().confirm?.disabled).toBe(true);
   expect(f.render().reason?.value).toBe(reason);
+  expect(f.publish).toHaveBeenCalledExactlyOnceWith({ userId, value: null });
   read.mockResolvedValue({ currentAccountState: { userId, state: 'ACTIVE' } });
   f.render().read?.onClick?.();
   await vi.waitFor(() => expect(f.render().confirm?.disabled).toBe(false));
@@ -131,7 +135,10 @@ it('native step-up guard retries only same confirmed input; successful receipt t
     expect(first.needsStepUp).toBe(true);
     return action();
   });
-  read.mockResolvedValue({ currentAccountState: { userId, state: 'SUSPENDED' } });
+  read.mockResolvedValue({
+    currentAccountState: { userId, state: 'SUSPENDED' },
+    currentSessions: [],
+  });
   await f.render().confirm?.onConfirm?.();
   expect(change.mock.calls).toEqual([
     [userId, 'ACTIVE', 'SUSPENDED', reason],
@@ -139,6 +146,7 @@ it('native step-up guard retries only same confirmed input; successful receipt t
   ]);
   expect(read).toHaveBeenCalledExactlyOnceWith(userId);
   expect(f.render().radio('ACTIVE')).toBeDefined();
+  expect(f.publish.mock.calls).toEqual([[{ userId, value: null }], [{ userId, value: [] }]]);
   expect(f.render().reason?.value).toBe('');
 });
 it('confirmed receipt with failed independent read does not enable another transition', async () => {
@@ -152,6 +160,7 @@ it('confirmed receipt with failed independent read does not enable another trans
   await f.render().confirm?.onConfirm?.();
   expect(f.render().confirm?.disabled).toBe(true);
   expect(f.render().read).toBeDefined();
+  expect(f.publish).toHaveBeenCalledExactlyOnceWith({ userId, value: null });
   expect(change).toHaveBeenCalledTimes(1);
 });
 
@@ -166,4 +175,5 @@ it('generic guarded transport uncertainty locks account actions without clearing
   expect(f.render().confirm?.disabled).toBe(true);
   expect(f.render().reason?.value).toBe(reason);
   expect(f.render().read).toBeDefined();
+  expect(f.publish).toHaveBeenCalledExactlyOnceWith({ userId, value: null });
 });

@@ -16,6 +16,7 @@ import { Panel, NoAccess, Empty, ErrorState, CursorPager, ReadFailure } from '..
 import { StaffAccessControls } from '../../staff/StaffAccessControls';
 import { activeStaffRoles } from '../../staff/standing';
 import { AccountStateForm } from './AccountStateForm';
+import { AccountSessionRead } from './AccountSessionRead';
 import { ContactReveal } from './ContactReveal';
 import { RolesPanel } from './RolesPanel';
 import { SessionsPanel } from './SessionsPanel';
@@ -119,7 +120,11 @@ export default async function AccountPage({
   );
 
   return (
-    <>
+    <AccountSessionRead
+      key={account.userId}
+      userId={account.userId}
+      serverSessions={detail.sessions}
+    >
       <div className="mb-16 flex flex-wrap items-center gap-12">
         <h1 className="text-xl">@{account.handle}</h1>
         <span className={accountStatePill(account.state)}>{humanise(account.state)}</span>
@@ -397,7 +402,7 @@ export default async function AccountPage({
           />
         </div>
       </div>
-    </>
+    </AccountSessionRead>
   );
 }
 
