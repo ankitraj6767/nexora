@@ -42,7 +42,7 @@ test('comment author edits exact text with reply preserved; a committed lost re-
   });
   await signIn(page, writer);
   await page.goto(`/p/${post.id}`);
-  const main = page.getByRole('main');
+  const main = page.locator('main#main');
   const row = main.getByRole('article').filter({ hasText: original });
   await row.getByRole('button', { name: 'Edit comment', exact: true }).click();
   const edited = 'Revised synthetic author comment';
@@ -50,6 +50,17 @@ test('comment author edits exact text with reply preserved; a committed lost re-
   await editor.fill(edited);
   await row.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(main.getByText(edited, { exact: true })).toBeVisible();
+  // A fresh visible body is insufficient: the normal first action must settle its exact receipt
+  // and close the editor before a second legitimate mutation is attempted.
+  await expect(main.getByRole('textbox', { name: 'Edit comment text', exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    main
+      .getByRole('article')
+      .filter({ hasText: edited })
+      .getByRole('button', { name: 'Edit comment', exact: true }),
+  ).toBeEnabled();
   await expect(main.getByText('Synthetic reply that must survive', { exact: true })).toBeVisible();
   const thread = () =>
     apiAs<CommentView[]>(writerToken, 'GET', `/api/v1/posts/${post.id}/comments?sort=OLDEST`);

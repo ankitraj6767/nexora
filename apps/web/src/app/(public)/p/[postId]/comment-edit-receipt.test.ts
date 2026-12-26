@@ -88,7 +88,7 @@ it('exact native PATCH200 author receipt verifies body, post/parent and nanoseco
     rejectRedirect: true,
     noRetry: true,
   });
-  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith(`/p/${post}`);
+  expect(revalidatePath).not.toHaveBeenCalled();
 });
 it('re-screened held receipt is truthful; a silently held published projection does not expose policy', () => {
   expect(

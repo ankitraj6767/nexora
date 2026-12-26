@@ -372,7 +372,9 @@ export async function editComment(
       noRetry: true,
     });
     if (!confirmedCommentEdit(updated, scope, body)) return COMMENT_UNKNOWN;
-    revalidatePath(`/p/${scope.postId}`);
+    // This is already an exact committed author receipt. Let the current row reconcile only those
+    // fields locally; a competing Flight revalidation can lose the result or replace the active draft.
+    // Subsequent thread reads are no-store, and genuinely uncertain writes remain review-only.
     return { ok: true, comment: updated };
   } catch (error) {
     return commentWriteFailure(error, 'We could not edit that comment.');
