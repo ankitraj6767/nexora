@@ -4339,5 +4339,13 @@
   "communityDetailBoundedPosts": "Recent visible posts. This is a limited window, not the complete history.",
   "communityDetailEmptyWindow": "No visible posts in this window",
   "communityEventsBoundedEmpty": "No upcoming events in this visible window.",
-  "@communityDetailSectionUnavailable": {"placeholders": {"section": {"type": "String"}}}
+  "@communityDetailSectionUnavailable": {"placeholders": {"section": {"type": "String"}}},
+  "pageRolesTransferOwnership": "Transfer ownership",
+  "pageRolesTransferTitle": "Transfer page ownership to {name}?",
+  "pageRolesTransferBody": "This person will become the page owner and control its ownership. You will remain an admin, but only the new owner can transfer ownership again.",
+  "pageRolesTransferType": "Type {handle} to confirm",
+  "pageRolesTransferConfirmed": "Page ownership transferred to {name}. You remain an admin.",
+  "@pageRolesTransferTitle": {"placeholders": {"name": {"type": "String"}}},
+  "@pageRolesTransferType": {"placeholders": {"handle": {"type": "String"}}},
+  "@pageRolesTransferConfirmed": {"placeholders": {"name": {"type": "String"}}}
 }

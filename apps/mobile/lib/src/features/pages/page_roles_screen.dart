@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../core/api_exception.dart';
 import '../../services/session_controller.dart';
@@ -67,6 +68,17 @@ class _PageRolesScreenState extends State<PageRolesScreen> {
   bool _eligible(PageProfile page, String userId) =>
       userId.isNotEmpty && userId != _owner && userId != page.ownerUserId;
 
+  bool _canTransfer(PageProfile page, PageMember member) =>
+      page.ownerUserId == _owner &&
+      page.isAdmin &&
+      _eligible(page, member.userId) &&
+      member.role == 'ADMIN' &&
+      member.handle != null &&
+      RegExp(r'^[A-Za-z0-9_.-]{1,64}$').hasMatch(member.handle!) &&
+      RegExp(
+        r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+      ).hasMatch(member.userId);
+
   @override
   void initState() {
     super.initState();
@@ -101,9 +113,19 @@ class _PageRolesScreenState extends State<PageRolesScreen> {
 
   void _retireProjection() {
     _generation++;
-    _retired.value = true;
-    _oldSignals.add(_retired);
+    final old = _retired;
+    _oldSignals.add(old);
     _retired = ValueNotifier(false);
+    // Invalidate the selected action synchronously, but notify a separate overlay after
+    // this route's build so its retirement cannot trigger a Flutter build assertion.
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _oldSignals.contains(old)) old.value = true;
+      });
+    } else {
+      old.value = true;
+    }
   }
 
   void _sync() {
@@ -140,10 +162,22 @@ class _PageRolesScreenState extends State<PageRolesScreen> {
   void dispose() {
     _services.session.removeListener(_sync);
     _credentials?.cancel();
-    _retired.value = true;
-    _retired.dispose();
-    for (final signal in _oldSignals) {
-      signal.dispose();
+    _generation++;
+    _owner = null;
+    final signals = [_retired, ..._oldSignals];
+    _oldSignals.clear();
+    void retireAndDispose() {
+      for (final signal in signals) {
+        signal.value = true;
+        signal.dispose();
+      }
+    }
+
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => retireAndDispose());
+    } else {
+      retireAndDispose();
     }
     super.dispose();
   }
@@ -433,6 +467,86 @@ class _PageRolesScreenState extends State<PageRolesScreen> {
         false;
   }
 
+  Future<void> _transfer(
+    PageProfile page,
+    int generation,
+    PageMember member,
+  ) async {
+    if (!_selected(page, generation) || _busy || !_canTransfer(page, member)) {
+      return;
+    }
+    final l10n = L10n.of(context),
+        signal = _retired,
+        handle = '@${member.handle!}',
+        owner = _owner!;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: signal,
+        builder: (context, retired, _) =>
+            retired || !_selected(page, generation)
+            ? AlertDialog(
+                title: Text(l10n.pageRolesAdminOnly),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(l10n.actionCancel),
+                  ),
+                ],
+              )
+            : _OwnershipConfirmation(
+                member: member,
+                handle: handle,
+                scopeCurrent: () =>
+                    _selected(page, generation) && _canTransfer(page, member),
+              ),
+      ),
+    );
+    if (ok != true ||
+        !_selected(page, generation) ||
+        !_canTransfer(page, member)) {
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final fresh = await _services.pages.byIdExact(page.id);
+      if (!_selected(page, generation)) return;
+      if (!fresh.isAdmin) {
+        _uncertain(generation, page.id, denied: true);
+        return;
+      }
+      if (fresh.ownerUserId != owner || !_canTransfer(fresh, member)) {
+        _uncertain(generation, page.id);
+        return;
+      }
+      final roster = await _services.pages.members(page.id);
+      if (!_selected(page, generation)) return;
+      final candidate = _find(roster, member.userId);
+      if (candidate == null ||
+          !_sameMember(member, candidate) ||
+          !_canTransfer(fresh, candidate)) {
+        _uncertain(generation, page.id);
+        return;
+      }
+      final receipt = await _services.pages.transferOwnership(
+        fresh,
+        currentOwner: owner,
+        target: candidate,
+      );
+      if (!mounted || !_selected(page, generation)) return;
+      // Ownership receipt and later roster read are distinct; do not infer success from a missing row.
+      showMessage(context, l10n.pageRolesTransferConfirmed(candidate.title));
+      setState(() {
+        _page = receipt;
+        _members = roster;
+        _busy = false;
+      });
+      await _load();
+    } catch (_) {
+      if (_selected(page, generation)) _uncertain(generation, page.id);
+    }
+  }
+
   Future<void> _manage(
     PageProfile page,
     int generation,
@@ -465,6 +579,13 @@ class _PageRolesScreenState extends State<PageRolesScreen> {
                       title: Text(l10n.pageRolesChange),
                       onTap: () => Navigator.of(context).pop('change'),
                     ),
+                    if (_canTransfer(page, member))
+                      ListTile(
+                        key: const Key('page-transfer-ownership'),
+                        leading: const Icon(Icons.vpn_key_outlined),
+                        title: Text(l10n.pageRolesTransferOwnership),
+                        onTap: () => Navigator.of(context).pop('transfer'),
+                      ),
                     ListTile(
                       leading: const Icon(Icons.person_remove_outlined),
                       title: Text(l10n.pageRolesRemove),
@@ -477,6 +598,10 @@ class _PageRolesScreenState extends State<PageRolesScreen> {
       ),
     );
     if (action == null || !_selected(page, generation)) return;
+    if (action == 'transfer') {
+      await _transfer(page, generation, member);
+      return;
+    }
     if (action == 'change') {
       final role = await _chooseRole(
         page,
@@ -622,6 +747,71 @@ class _PageRolesScreenState extends State<PageRolesScreen> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+class _OwnershipConfirmation extends StatefulWidget {
+  const _OwnershipConfirmation({
+    required this.member,
+    required this.handle,
+    required this.scopeCurrent,
+  });
+  final PageMember member;
+  final String handle;
+  final bool Function() scopeCurrent;
+  @override
+  State<_OwnershipConfirmation> createState() => _OwnershipConfirmationState();
+}
+
+class _OwnershipConfirmationState extends State<_OwnershipConfirmation> {
+  final _typed = TextEditingController();
+  @override
+  void dispose() {
+    _typed.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final ready = widget.scopeCurrent() && _typed.text.trim() == widget.handle;
+    return AlertDialog(
+      scrollable: true,
+      title: Text(l10n.pageRolesTransferTitle(widget.member.title)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(l10n.pageRolesTransferBody),
+          const SizedBox(height: Space.x12),
+          TextField(
+            key: const Key('page-transfer-handle'),
+            controller: _typed,
+            autocorrect: false,
+            enableSuggestions: false,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: l10n.pageRolesTransferType(widget.handle),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: Text(l10n.actionCancel),
+        ),
+        TextButton(
+          key: const Key('page-transfer-confirm'),
+          onPressed: ready
+              ? () => Navigator.of(context).pop(
+                  widget.scopeCurrent() && _typed.text.trim() == widget.handle,
+                )
+              : null,
+          child: Text(l10n.pageRolesTransferOwnership),
+        ),
+      ],
     );
   }
 }

@@ -306,6 +306,40 @@ class PageService {
     }
   }
 
+  /// Current owner deliberately transfers to an existing admin. The old-owner
+  /// projection remains ADMIN; only an exact selected new owner confirms transfer.
+  Future<PageProfile> transferOwnership(
+    PageProfile baseline, {
+    required String currentOwner,
+    required PageMember target,
+  }) async {
+    if (!baseline.isAdmin ||
+        baseline.ownerUserId != currentOwner ||
+        currentOwner.isEmpty ||
+        target.role != 'ADMIN' ||
+        target.userId == currentOwner ||
+        !RegExp(
+          r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+        ).hasMatch(target.userId)) {
+      throw const FormatException('Invalid page ownership transfer');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(baseline.id)}/owner',
+      expectedStatus: 200,
+      body: {'newOwnerId': target.userId},
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) {
+      throw const FormatException('Unconfirmed page ownership transfer');
+    }
+    final page = _pageReceipt(raw, baseline.id);
+    if (!page.isAdmin || page.ownerUserId != target.userId) {
+      throw const FormatException('Unconfirmed selected page owner');
+    }
+    return page;
+  }
+
   /// Exact pending request receipt, separate from the verified badge.
   Future<PageVerificationRequest> requestVerification(
     String pageId, {

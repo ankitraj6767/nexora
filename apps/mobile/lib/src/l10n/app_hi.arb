@@ -2254,5 +2254,10 @@
   "communityDetailPinsUnavailable": "पिन की गई पोस्ट",
   "communityDetailBoundedPosts": "हाल की दिखाई देने वाली पोस्ट। यह सीमित सूची है, पूरा इतिहास नहीं।",
   "communityDetailEmptyWindow": "इस सूची में कोई दिखाई देने वाली पोस्ट नहीं है",
-  "communityEventsBoundedEmpty": "इस दिखाई देने वाली सूची में कोई आगामी इवेंट नहीं है।"
+  "communityEventsBoundedEmpty": "इस दिखाई देने वाली सूची में कोई आगामी इवेंट नहीं है।",
+  "pageRolesTransferOwnership": "स्वामित्व सौंपें",
+  "pageRolesTransferTitle": "पेज का स्वामित्व {name} को सौंपें?",
+  "pageRolesTransferBody": "यह व्यक्ति पेज का मालिक बन जाएगा और स्वामित्व नियंत्रित करेगा। आप एडमिन बने रहेंगे, लेकिन केवल नया मालिक फिर स्वामित्व सौंप सकता है।",
+  "pageRolesTransferType": "पुष्टि के लिए {handle} टाइप करें",
+  "pageRolesTransferConfirmed": "पेज का स्वामित्व {name} को सौंप दिया गया है। आप एडमिन बने रहेंगे।"
 }

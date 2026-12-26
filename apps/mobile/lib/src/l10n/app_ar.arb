@@ -2253,5 +2253,10 @@
   "communityDetailPinsUnavailable": "المنشورات المثبتة",
   "communityDetailBoundedPosts": "أحدث المنشورات المرئية. هذه نافذة محدودة وليست السجل الكامل.",
   "communityDetailEmptyWindow": "لا منشورات مرئية في هذه النافذة",
-  "communityEventsBoundedEmpty": "لا فعاليات قادمة في هذه النافذة المرئية."
+  "communityEventsBoundedEmpty": "لا فعاليات قادمة في هذه النافذة المرئية.",
+  "pageRolesTransferOwnership": "نقل الملكية",
+  "pageRolesTransferTitle": "نقل ملكية الصفحة إلى {name}؟",
+  "pageRolesTransferBody": "سيصبح هذا الشخص مالك الصفحة وسيتحكم في ملكيتها. ستظل مشرفًا، لكن المالك الجديد وحده يمكنه نقل الملكية مجددًا.",
+  "pageRolesTransferType": "اكتب {handle} للتأكيد",
+  "pageRolesTransferConfirmed": "نُقلت ملكية الصفحة إلى {name}. ستظل مشرفًا."
 }
