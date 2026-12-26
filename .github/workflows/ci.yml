@@ -2025,7 +2025,7 @@ jobs:
           merge-multiple: true
 
       - name: Validate synthetic account fixtures
-        run: node --experimental-strip-types --test apps/web/e2e/helpers/account-fixture-check.mjs
+        run: node --experimental-strip-types --test apps/web/e2e/helpers/account-fixture-check.mjs scripts/test-e2e-console-fixture.mjs
 
       - name: Start private browser test object storage
         run: bash scripts/start-browser-e2e-storage.sh
@@ -2623,6 +2623,9 @@ jobs:
         # The suite's playwright.config.ts owns how the studio is started (as the admin
         # config does: a production build over plain HTTP with Secure cookies off).
         if: steps.probe.outputs.found == 'true'
+        env:
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
+          NEXORA_REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: bash scripts/ci-playwright-evidence.sh creator
 
       - name: Upload the Playwright report

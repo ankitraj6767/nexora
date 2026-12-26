@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import {
+  isLocalFixtureHttpOrigin,
+  openConsoleFixture,
+} from '../../../../scripts/e2e-console-fixture';
 import { createHmac } from 'node:crypto';
 import type { Page } from '@playwright/test';
 
@@ -42,81 +45,28 @@ export interface StaffAccount {
 
 // ---------------------------------------------------------------- infrastructure
 
-/**
- * Runs SQL against the development database.
- *
- * Prefers a local `psql` and falls back to `docker exec`, mirroring `scripts/lib/nexora-lib.sh`. That
- * fallback is what makes the suite runnable both on a laptop with no Postgres client and in CI, where
- * the service container has a generated name and `psql` is installed on the runner.
- */
+let fixture: ReturnType<typeof openConsoleFixture> | undefined;
+const freshAccountIds = new Set<string>();
+const FIXTURE_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function consoleFixture() {
+  const result = (fixture ??= openConsoleFixture(process.env, API_URL));
+  result.assertTarget();
+  return result;
+}
+
+/** SQL may execute only in the pinned disposable test database. */
 function sql(statement: string): string {
-  const host = process.env.NEXORA_PG_HOST ?? 'localhost';
-  const port = process.env.NEXORA_PG_PORT ?? process.env.POSTGRES_PORT ?? '55432';
-  const user = process.env.NEXORA_PG_USER ?? 'nexora';
-  const database = process.env.NEXORA_PG_DB ?? 'nexora';
-  const password = process.env.NEXORA_PG_PASSWORD ?? 'nexora_local_only';
-  const container = process.env.NEXORA_PG_CONTAINER ?? 'nexora-postgres';
-
-  try {
-    return execFileSync(
-      'psql',
-      ['-h', host, '-p', port, '-U', user, '-d', database, '-tAc', statement],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, PGPASSWORD: password },
-        timeout: 15_000,
-      },
-    ).trim();
-  } catch {
-    // No local psql, or it could not connect. Fall through to the container.
-  }
-
-  return execFileSync(
-    'docker',
-    ['exec', '-i', container, 'psql', '-U', user, '-d', database, '-tAc', statement],
-    { encoding: 'utf8', timeout: 20_000 },
-  ).trim();
+  return consoleFixture().sql(statement);
 }
 
 export function clearRateLimits(): void {
-  const host = process.env.NEXORA_REDIS_HOST ?? 'localhost';
-  const port = process.env.NEXORA_REDIS_PORT ?? '56379';
-  try {
-    execFileSync(
-      'sh',
-      [
-        '-c',
-        `redis-cli -h ${host} -p ${port} --scan --pattern 'nexora:v1:rl:*' | xargs -r redis-cli -h ${host} -p ${port} del`,
-      ],
-      { stdio: 'ignore', timeout: 10_000 },
-    );
-  } catch {
-    // Best effort. A suite that cannot reach Redis fails its own assertions more clearly.
-  }
+  consoleFixture().clearRateLimits();
 }
 
-/**
- * Clears the cached principal, so a freshly granted role applies immediately.
- *
- * Roles are cached for 30 seconds. Waiting it out would add half a minute per test; the API itself
- * invalidates this key on a role change made through the admin endpoints, and this is the equivalent
- * for a grant made directly in the database.
- */
-function clearPrincipalCache(): void {
-  const host = process.env.NEXORA_REDIS_HOST ?? 'localhost';
-  const port = process.env.NEXORA_REDIS_PORT ?? '56379';
-  try {
-    execFileSync(
-      'sh',
-      [
-        '-c',
-        `redis-cli -h ${host} -p ${port} --scan --pattern 'nexora:v1:principal:*' | xargs -r redis-cli -h ${host} -p ${port} del`,
-      ],
-      { stdio: 'ignore', timeout: 10_000 },
-    );
-  } catch {
-    // As above.
-  }
+function clearPrincipalCache(userId: string): void {
+  if (!freshAccountIds.has(userId)) throw new Error('Expected a freshly created synthetic account');
+  consoleFixture().clearPrincipal(userId);
 }
 
 // ---------------------------------------------------------------- TOTP
@@ -252,11 +202,15 @@ const MAILPIT_URL = process.env.NEXORA_MAILPIT_URL ?? 'http://localhost:8025';
 
 /** The newest message to `email` in Mailpit as plain text, or null (including when Mailpit is absent). */
 async function readMailpitText(email: string): Promise<string | null> {
+  consoleFixture();
+  if (!isLocalFixtureHttpOrigin(MAILPIT_URL))
+    throw new Error('Mailpit fixture must be loopback HTTP');
   try {
     const query = encodeURIComponent(`to:"${email}"`);
     const found = (await (
       await fetch(`${MAILPIT_URL}/api/v1/search?query=${query}&limit=1`, {
         signal: AbortSignal.timeout(2000),
+        redirect: 'error',
       })
     ).json()) as { messages?: { ID: string }[] };
     const id = found.messages?.[0]?.ID;
@@ -264,7 +218,10 @@ async function readMailpitText(email: string): Promise<string | null> {
       return null;
     }
     const message = (await (
-      await fetch(`${MAILPIT_URL}/api/v1/message/${id}`, { signal: AbortSignal.timeout(2000) })
+      await fetch(`${MAILPIT_URL}/api/v1/message/${id}`, {
+        signal: AbortSignal.timeout(2000),
+        redirect: 'error',
+      })
     ).json()) as { Text?: string };
     return message.Text ?? null;
   } catch {
@@ -276,12 +233,14 @@ async function call(
   path: string,
   init: { method?: string; body?: unknown; token?: string } = {},
 ): Promise<{ status: number; json: unknown }> {
+  consoleFixture();
   const headers = { ...CLIENT_HEADERS };
   if (init.token) {
     headers.Authorization = `Bearer ${init.token}`;
   }
   const response = await fetch(`${API_URL}${path}`, {
     method: init.method ?? 'GET',
+    redirect: 'error',
     headers,
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
   });
@@ -295,6 +254,7 @@ export async function createAccount(
 ): Promise<{ account: StaffAccount; accessToken: string }> {
   clearRateLimits();
 
+  if (!/^[a-z0-9]+$/.test(prefix)) throw new Error('Expected a lowercase synthetic fixture prefix');
   const handle = unique(prefix).slice(0, 24);
   const account: StaffAccount = {
     userId: '',
@@ -339,10 +299,11 @@ export async function createAccount(
   }
 
   account.userId = sql(`SELECT id FROM identity_user WHERE handle = '${account.handle}'`);
-  if (account.userId.length !== 36) {
+  if (!FIXTURE_UUID.test(account.userId)) {
     throw new Error(`could not resolve the user id for ${account.handle}`);
   }
 
+  freshAccountIds.add(account.userId);
   return { account, accessToken };
 }
 
@@ -377,12 +338,15 @@ export async function enrolTotp(account: StaffAccount, accessToken: string): Pro
 
 /** Grants a role directly. See the file comment for why this cannot go through the API. */
 export function grantRole(account: StaffAccount, role: string): void {
+  if (!freshAccountIds.has(account.userId) || !/^[A-Z][A-Z_]*$/.test(role)) {
+    throw new Error('Expected a freshly created synthetic account and fixture role');
+  }
   sql(
     `INSERT INTO identity_user_role (id, user_id, role, granted_at, granted_by)
      VALUES (gen_random_uuid(), '${account.userId}', '${role}', now(), '${account.userId}')
      ON CONFLICT DO NOTHING`,
   );
-  clearPrincipalCache();
+  clearPrincipalCache(account.userId);
 }
 
 /**
