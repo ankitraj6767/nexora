@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { apiOrForbidden, ApiError } from '@/lib/api';
-import { PageHeader, StatTile, AccessNotice } from '@/components/ui';
+import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
+import { PageHeader, StatTile, AccessNotice, ErrorNote } from '@/components/ui';
+import { checkedPageInsights, validPageIdentity, PAGE_INSIGHTS_DAYS } from './insights-receipt';
 import { DailyBars } from '@/components/DailyBars';
 import type { PageInsights } from '@/lib/types';
 
@@ -25,23 +26,38 @@ export default async function PageInsightsPage({
 }) {
   const { pageId } = await params;
 
-  let insights: PageInsights | null;
+  if (!validPageIdentity(pageId)) notFound();
+  let insights: PageInsights | null = null;
+  let denied = false;
   try {
-    insights = await apiOrForbidden<PageInsights>(
-      `/api/v1/pages/${encodeURIComponent(pageId)}/insights?days=30`,
+    insights = checkedPageInsights(
+      await api<unknown>(
+        `/api/v1/pages/${encodeURIComponent(pageId)}/insights?days=${PAGE_INSIGHTS_DAYS}`,
+        {
+          expectedStatus: 200,
+          cache: 'no-store',
+        },
+      ),
+      pageId,
     );
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
-      notFound();
-    }
-    throw error;
+    if (error instanceof ApiError) {
+      if (error.status === 404) notFound();
+      if (error.isUnauthenticated) await redirectUnauthenticated();
+      if (error.isForbidden) denied = true;
+      else throw error;
+    } else throw error;
   }
 
   if (insights === null) {
     return (
       <>
         <PageHeader title="Page insights" />
-        <AccessNotice what="this page's insights" />
+        {denied ? (
+          <AccessNotice what="this page's insights" />
+        ) : (
+          <ErrorNote message="This page's follower insights could not be confirmed." />
+        )}
       </>
     );
   }
@@ -68,18 +84,14 @@ export default async function PageInsightsPage({
           label="New followers"
           hint="in the last 30 days"
         />
-        <StatTile
-          value={insights.netGrowthOnly ? 'Gross' : 'Net'}
-          label="Measurement"
-          hint={insights.netGrowthOnly ? 'unfollows are not counted' : undefined}
-        />
+        <StatTile value="Gross" label="Measurement" hint="unfollows are not counted" />
       </div>
 
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Daily new followers
       </h2>
 
-      {series.length === 0 || peak === 0 ? (
+      {peak === 0 ? (
         <p className="text-sm text-text-muted">
           No new followers recorded in this window yet. New follows will appear here as a daily bar.
         </p>
@@ -89,7 +101,7 @@ export default async function PageInsightsPage({
          * the same visually-hidden table a screen reader reads instead of the bars.
          */
         <DailyBars
-          label={`New followers per day, last 30 days${insights.netGrowthOnly ? ' (gross additions)' : ''}`}
+          label="New followers per day, last 30 days (gross additions)"
           points={series.map((point) => ({ date: point.date, value: point.gained }))}
         />
       )}
