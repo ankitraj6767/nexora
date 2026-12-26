@@ -31,9 +31,11 @@ export function HandleEditor({ userId, currentHandle }: { userId: string; curren
   const [locked, setLocked] = useState(false);
   const pending = useRef(false);
   const generation = useRef(0);
-  const mounted = useRef(true);
+  const mounted = useRef(false);
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     mounted.current = true;
+    setReady(true);
     return () => {
       mounted.current = false;
     };
@@ -45,13 +47,14 @@ export function HandleEditor({ userId, currentHandle }: { userId: string; curren
     checked?.base === current && checked.receipt.handle === wanted ? checked.receipt : null;
   const valid = handleShape.test(wanted) && wanted !== current;
   const cooldown = receipt?.nextChangeAt && Date.parse(receipt.nextChangeAt) > Date.now();
-  const canChange = valid && receipt?.available && !cooldown && !busy && !locked;
+  const canChange = ready && valid && receipt?.available && !cooldown && !busy && !locked;
   const date = (instant: string) =>
     new Intl.DateTimeFormat(formatLocale, { dateStyle: 'medium', timeStyle: 'short' }).format(
       new Date(instant),
     );
 
   function edit(value: string) {
+    if (!mounted.current) return;
     generation.current++;
     setDraft(value);
     setChecked(null);
@@ -59,7 +62,7 @@ export function HandleEditor({ userId, currentHandle }: { userId: string; curren
   }
 
   async function check() {
-    if (pending.current || !valid || locked) return;
+    if (!mounted.current || pending.current || !valid || locked) return;
     pending.current = true;
     const version = ++generation.current;
     setBusy('check');
@@ -82,7 +85,7 @@ export function HandleEditor({ userId, currentHandle }: { userId: string; curren
   }
 
   async function save() {
-    if (pending.current || !canChange) return;
+    if (!mounted.current || pending.current || !canChange) return;
     pending.current = true;
     const version = ++generation.current;
     setBusy('change');
@@ -127,7 +130,7 @@ export function HandleEditor({ userId, currentHandle }: { userId: string; curren
         className="nx-input"
         value={draft}
         onChange={(event) => edit(event.currentTarget.value)}
-        disabled={busy === 'change' || locked}
+        disabled={!ready || busy === 'change' || locked}
         maxLength={25}
         autoComplete="off"
         autoCapitalize="none"
@@ -139,7 +142,7 @@ export function HandleEditor({ userId, currentHandle }: { userId: string; curren
         <button
           type="button"
           className="nx-btn-secondary"
-          disabled={!valid || Boolean(busy) || locked}
+          disabled={!ready || !valid || Boolean(busy) || locked}
           onClick={check}
         >
           {busy === 'check'
