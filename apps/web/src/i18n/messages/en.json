@@ -1114,6 +1114,7 @@
     "communitiesLead": "Communities are groups around a shared interest. Joining one puts its posts in reach.",
     "communitiesEmpty": "No suggestions yet. You can browse all communities later.",
     "communitiesError": "We could not load suggestions.",
+    "suggestionsPartial": "Some suggestions couldn’t be loaded. You can continue or try again.",
     "join": "Join",
     "joined": "Joined",
     "requested": "Requested",

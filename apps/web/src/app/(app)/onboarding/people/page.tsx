@@ -1,9 +1,8 @@
 import Link from 'next/link';
 import { OnboardingAdvance } from '../OnboardingAdvance';
 import type { Metadata } from 'next';
-import { api } from '@/lib/api';
-import type { RecommendationView } from '@/lib/types';
-import { hydratePeople } from '@/lib/people';
+import { ownListScope } from '../../settings/own-list-scope';
+import { readPeopleTray } from '../recommendation-trays';
 import { ONBOARDING_PEOPLE_ORIGIN, searchPath } from '@/lib/search-origin';
 import { getT } from '@/i18n/server';
 import { OnboardingShell } from '../OnboardingShell';
@@ -23,12 +22,8 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 export default async function OnboardingPeople() {
   const t = await getT();
-  const picks =
-    (await api<RecommendationView[]>('/api/v1/recommendations/people?limit=8').catch(() => null)) ??
-    [];
-  const summaries = await hydratePeople(picks.map((pick) => pick.candidateId));
-
-  const renderable = picks.filter((pick) => summaries.has(pick.candidateId));
+  const owner = await ownListScope();
+  const tray = owner ? await readPeopleTray(owner) : { state: 'error' as const };
 
   return (
     <OnboardingShell
@@ -37,17 +32,25 @@ export default async function OnboardingPeople() {
       title={t('onboarding.peopleTitle')}
       description={t('onboarding.peopleLead')}
     >
-      {renderable.length > 0 ? (
+      {tray.state === 'error' ? (
+        <div role="alert" className="nx-card p-24 text-center">
+          <p className="text-sm text-text">{t('onboarding.communitiesError')}</p>
+          <Link href="/onboarding/people" className="nx-btn-secondary mt-16">
+            {t('common.retry')}
+          </Link>
+        </div>
+      ) : tray.state === 'rows' && owner ? (
         <ul className="nx-card divide-y divide-border">
-          {renderable.map((pick) => {
-            const person = summaries.get(pick.candidateId);
-            if (!person) return null;
-            return (
-              <li key={pick.candidateId}>
-                <PersonSuggestion recommendation={pick} person={person} domain="PEOPLE" />
-              </li>
-            );
-          })}
+          {tray.rows.map(({ pick, person }) => (
+            <li key={pick.candidateId}>
+              <PersonSuggestion
+                key={owner.userId + ':' + owner.binding + ':' + pick.candidateId}
+                recommendation={pick}
+                person={person}
+                domain="PEOPLE"
+              />
+            </li>
+          ))}
         </ul>
       ) : (
         <div className="nx-card p-24 text-center">
@@ -67,12 +70,18 @@ export default async function OnboardingPeople() {
 
       <div className="mt-16 flex items-center justify-between gap-8">
         <OnboardingAdvance
+          owner={owner}
           step="people"
           skipped
           label={t('common.skip')}
           className="nx-btn-ghost px-12"
         />
-        <OnboardingAdvance step="people" label={t('common.continue')} className="nx-btn-primary" />
+        <OnboardingAdvance
+          owner={owner}
+          step="people"
+          label={t('common.continue')}
+          className="nx-btn-primary"
+        />
       </div>
     </OnboardingShell>
   );
