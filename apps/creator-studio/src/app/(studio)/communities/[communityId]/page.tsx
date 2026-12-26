@@ -1,15 +1,12 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { api, apiOrForbidden, ApiError } from '@/lib/api';
 import { exactCount, relativeTime, shortDate } from '@/lib/format';
-import { AccessNotice, PageHeader, StatTile } from '@/components/ui';
-import type { CommunityView, JoinRequestView, Page, PostView } from '@/lib/types';
+import { AccessNotice, ErrorNote, PageHeader, StatTile } from '@/components/ui';
 import { JoinRequestControls, PendingPostControls } from './ModerationControls';
+import { readCommunity, QUEUE_LIMIT } from './community-read';
 
 export const metadata: Metadata = { title: 'Community' };
-
-const QUEUE_LIMIT = 50;
 
 /**
  * One community's moderation queues: who is waiting to join, and which posts are waiting to publish.
@@ -29,29 +26,34 @@ const QUEUE_LIMIT = 50;
  */
 export default async function CommunityModerationPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ communityId: string }>;
+  searchParams?: Promise<{ joinCursor?: string | string[] }>;
 }) {
   const { communityId } = await params;
 
-  let community: CommunityView;
-  try {
-    community = await api<CommunityView>(`/api/v1/communities/${encodeURIComponent(communityId)}`);
-  } catch (error) {
-    if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
-      notFound();
-    }
-    throw error;
-  }
-
-  const [requests, pending] = await Promise.all([
-    apiOrForbidden<Page<JoinRequestView>>(
-      `/api/v1/communities/${encodeURIComponent(communityId)}/join-requests?limit=${QUEUE_LIMIT}`,
-    ),
-    apiOrForbidden<PostView[]>(
-      `/api/v1/posts/community/${encodeURIComponent(communityId)}/pending?limit=${QUEUE_LIMIT}`,
-    ),
-  ]);
+  const { joinCursor } = (await searchParams) ?? {};
+  const result = await readCommunity(communityId, joinCursor);
+  if (result.status === 'missing') notFound();
+  if (result.status !== 'ready')
+    return (
+      <>
+        <PageHeader title="Community" />
+        {result.status === 'denied' ? (
+          <AccessNotice what="community moderation" />
+        ) : (
+          <ErrorNote message="This community could not be confirmed. Try again." />
+        )}
+        <Link href="/communities" className="nx-btn-secondary">
+          All communities
+        </Link>
+      </>
+    );
+  const { community } = result;
+  const requests = result.requests.status === 'ready' ? result.requests.value : null;
+  const first = `/communities/${encodeURIComponent(community.id)}`;
+  const pending = result.pending.status === 'ready' ? result.pending.value : null;
 
   return (
     <>
@@ -89,13 +91,20 @@ export default async function CommunityModerationPage({
           </span>
         ) : null}
       </h2>
-      {requests === null ? (
+      {result.requests.status === 'unavailable' ? (
+        <div className="space-y-8">
+          <ErrorNote message="This community’s join requests could not be confirmed." />
+          <Link href={first} className="nx-btn-secondary">
+            {joinCursor != null ? 'Back to the first page' : 'Try again'}
+          </Link>
+        </div>
+      ) : requests === null ? (
         <AccessNotice what="this community's join requests (moderators and the owner only)" />
       ) : requests.items.length === 0 ? (
         <p className="nx-card mb-24 p-16 text-sm text-text-muted">
-          {community.approvalRequired
-            ? 'Nobody is waiting to join.'
-            : 'This community is open to join, so there are no requests to review.'}
+          {requests.nextCursor
+            ? 'No join requests are available on this page. More may be available on the next page.'
+            : 'No join requests are available to review.'}
         </p>
       ) : (
         <ul className="nx-card mb-24 divide-y divide-border">
@@ -134,6 +143,24 @@ export default async function CommunityModerationPage({
         </ul>
       )}
 
+      {requests && (joinCursor != null || requests.nextCursor) ? (
+        <nav aria-label="Join request pages" className="mb-24 flex gap-8">
+          {joinCursor != null ? (
+            <Link href={first} className="nx-btn-secondary">
+              Back to the first page
+            </Link>
+          ) : null}
+          {requests.nextCursor ? (
+            <Link
+              href={`${first}?joinCursor=${encodeURIComponent(requests.nextCursor)}`}
+              className="nx-btn-secondary"
+            >
+              Later requests
+            </Link>
+          ) : null}
+        </nav>
+      ) : null}
+
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Held posts
         {pending && pending.length > 0 ? (
@@ -143,13 +170,13 @@ export default async function CommunityModerationPage({
           </span>
         ) : null}
       </h2>
-      {pending === null ? (
+      {result.pending.status === 'unavailable' ? (
+        <ErrorNote message="This community’s held posts could not be confirmed." />
+      ) : pending === null ? (
         <AccessNotice what="this community's held posts (moderators and the owner only)" />
       ) : pending.length === 0 ? (
         <p className="nx-card p-16 text-sm text-text-muted">
-          {community.postApprovalRequired
-            ? 'No posts are waiting for approval.'
-            : 'Posts publish directly in this community, so nothing is held.'}
+          No held posts are available to review.
         </p>
       ) : (
         <ul className="nx-card divide-y divide-border">
@@ -157,7 +184,7 @@ export default async function CommunityModerationPage({
             <li key={post.id} className="space-y-8 p-16">
               <div className="flex flex-wrap items-baseline gap-8">
                 <span className="font-medium text-text">
-                  {post.authorPage?.name ?? post.authorDisplayName ?? 'Unknown author'}
+                  {post.authorDisplayName ?? 'Unknown author'}
                 </span>
                 {post.authorHandle ? (
                   <span className="text-sm text-text-muted">@{post.authorHandle}</span>
