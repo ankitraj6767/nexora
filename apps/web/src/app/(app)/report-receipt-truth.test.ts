@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import type { ActionResult } from './actions';
 import type { fileReport } from './report-actions';
+import { reportReasonLabel } from '@/lib/report-reason-label';
 
 type Dialog = typeof import('./ReportDialog').ReportDialog;
 type Props = {
@@ -28,6 +29,7 @@ const output = ts.transpileModule(
   },
 ).outputText;
 const fixtureId = '11111111-1111-4111-8111-111111111111';
+const fixtureViewer = '22222222-2222-4222-8222-222222222222';
 const sources = { POST: 'POST_DETAIL', PROFILE: 'PROFILE' } as const;
 
 function elements(node: ReactNode): ReactElement<Props>[] {
@@ -38,8 +40,7 @@ function elements(node: ReactNode): ReactElement<Props>[] {
 function mount(targetType: keyof typeof sources, haveReasons = true) {
   const slots: unknown[] = [];
   let index = 0;
-  let pending = false;
-  let completion: Promise<void> | undefined;
+  let viewer: string | undefined = fixtureViewer;
   const report = vi.fn<typeof fileReport>();
   const deps: Record<string, unknown> = {
     react: {
@@ -54,18 +55,15 @@ function mount(targetType: keyof typeof sources, haveReasons = true) {
         if (!(at in slots)) slots[at] = { current: initial };
         return slots[at];
       },
-      useEffect: () => undefined,
-      useTransition: () => [
-        pending,
-        (run: () => Promise<void>) => {
-          pending = true;
-          completion = run().finally(() => (pending = false));
-        },
-      ],
+      useEffect: (effect: () => void | (() => void)) => {
+        effect();
+      },
     },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     '@nexora/design-tokens': { brand: { name: 'Fixture' } },
     '@/i18n/client': { useT: () => (key: string) => key },
+    '@/app/_post/reactions': { useReactionViewer: () => viewer },
+    '@/lib/report-reason-label': { reportReasonLabel },
     './report-actions': { fileReport: report },
   };
   const exports = {} as { ReportDialog: Dialog };
@@ -83,6 +81,7 @@ function mount(targetType: keyof typeof sources, haveReasons = true) {
     return exports.ReportDialog({
       targetType,
       targetId: fixtureId,
+      expectedViewerId: fixtureViewer,
       targetLabel: 'Fixture target',
       sourceSurface: sources[targetType],
       reasons: haveReasons ? [{ reason: 'SPAM', isCatchAll: false }] : [],
@@ -106,7 +105,17 @@ function mount(targetType: keyof typeof sources, haveReasons = true) {
         .find((node) => node.type === 'input' && node.props.type === 'checkbox')
         ?.props.onChange?.({ target: { checked: true } }),
     submit: () => button('report.send')?.props.onClick?.(),
-    completed: () => completion,
+    completed: async () => {
+      for (let i = 0; i < 12; i += 1) await Promise.resolve();
+    },
+    fillDetail: (value: string) =>
+      elements(render())
+        .find((node) => node.type === 'textarea')
+        ?.props.onChange?.({ target: { value } }),
+    retireViewer: () => {
+      viewer = '33333333-3333-4333-8333-333333333333';
+      render();
+    },
     report,
   };
 }
@@ -142,6 +151,7 @@ it.each(['POST', 'PROFILE'] as const)(
       '',
       false,
       sources[target],
+      fixtureViewer,
     );
   },
 );
@@ -163,6 +173,7 @@ it('does not show or submit the unsupported block choice, and leaves refusal as 
     '',
     false,
     sources.POST,
+    fixtureViewer,
   );
 });
 
@@ -172,4 +183,41 @@ it('preserves the existing unavailable reasons guard without sending anything', 
   expect(dialog.html()).toContain('report.reasonsError');
   expect(dialog.button('report.send')).toBeUndefined();
   expect(dialog.report).not.toHaveBeenCalled();
+});
+
+it('keeps an uncertain draft and locks resubmission with a read-only review link', async () => {
+  const dialog = mount('POST');
+  dialog.open();
+  dialog.choose();
+  dialog.fillDetail('Synthetic report detail, retained');
+  const action = deferred();
+  dialog.report.mockReturnValueOnce(action.result);
+  dialog.submit();
+  dialog.submit();
+  expect(dialog.report).toHaveBeenCalledTimes(1);
+  action.finish({ ok: false, code: 'REPORT_WRITE_UNCONFIRMED' });
+  await dialog.completed();
+  expect(dialog.html()).toContain('Synthetic report detail, retained');
+  expect(dialog.html()).toContain('reportHistory.unconfirmed');
+  expect(dialog.html()).toContain('href="/settings/reports"');
+  expect(dialog.button('report.send')?.props.disabled).toBe(true);
+  dialog.submit();
+  expect(dialog.report).toHaveBeenCalledTimes(1);
+  expect(dialog.html()).not.toContain('report.sentTitle');
+});
+
+it('retiring the owner hides the previous account draft and ignores a late success', async () => {
+  const dialog = mount('PROFILE');
+  dialog.open();
+  dialog.choose();
+  dialog.fillDetail('Previous private draft');
+  const action = deferred();
+  dialog.report.mockReturnValueOnce(action.result);
+  dialog.submit();
+  dialog.retireViewer();
+  action.finish({ ok: true });
+  await dialog.completed();
+  expect(dialog.html()).not.toContain('Previous private draft');
+  expect(dialog.html()).not.toContain('report.sentTitle');
+  expect(dialog.report).toHaveBeenCalledTimes(1);
 });

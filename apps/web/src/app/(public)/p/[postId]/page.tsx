@@ -418,13 +418,17 @@ export default async function PostPage({
                       <span aria-hidden="true">···</span>
                     </summary>
                     <div className="absolute end-0 z-popover mt-4 w-56 rounded-lg border border-border bg-surface-raised p-4 shadow-lg">
-                      <ReportDialog
-                        targetType="POST"
-                        targetId={post.id}
-                        targetLabel={t('post.reportTarget')}
-                        sourceSurface="POST_DETAIL"
-                        reasons={reasons}
-                      />
+                      {ownerId ? (
+                        <ReportDialog
+                          key={`${ownerId}:${post.id}`}
+                          expectedViewerId={ownerId}
+                          targetType="POST"
+                          targetId={post.id}
+                          targetLabel={t('post.reportTarget')}
+                          sourceSurface="POST_DETAIL"
+                          reasons={reasons}
+                        />
+                      ) : null}
                     </div>
                   </details>
                 )}

@@ -3556,6 +3556,22 @@
       "signOutOthers": "Sign out everywhere else"
     }
   },
+  "reportHistory": {
+    "title": "Your reports",
+    "description": "Review the reports you have submitted.",
+    "lead": "See up to your 50 most recent reports. The status shows whether a report has been reviewed, not the outcome of any action on another account. This list cannot confirm an individual submission if its receipt was lost.",
+    "empty": "There are no reports in this history.",
+    "loadError": "We could not load your report history.",
+    "received": "Received",
+    "underReview": "Under review",
+    "reviewed": "Reviewed",
+    "withdrawn": "Withdrawn",
+    "post": "Post",
+    "profile": "Profile",
+    "otherTarget": "Other item",
+    "unconfirmed": "We couldn’t confirm whether your report was received. Your draft is still here. Review your reports before filing another.",
+    "review": "Review your reports"
+  },
   "report": {
     "open": "Report",
     "title": "Report {name}",

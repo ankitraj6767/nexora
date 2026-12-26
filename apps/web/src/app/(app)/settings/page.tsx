@@ -49,6 +49,11 @@ const SECTIONS: { href: string; label: MessageKey; description: MessageKey }[] =
     description: 'settings.dataSaverDesc',
   },
   { href: '/settings/standing', label: 'settings.standing', description: 'settings.standingDesc' },
+  {
+    href: '/settings/reports',
+    label: 'reportHistory.title',
+    description: 'reportHistory.description',
+  },
   { href: '/settings/invites', label: 'settings.invites', description: 'settings.invitesDesc' },
   {
     href: '/settings/muted-words',

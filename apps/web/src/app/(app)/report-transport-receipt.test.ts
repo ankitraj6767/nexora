@@ -10,6 +10,7 @@ vi.mock('@/lib/session', () => ({
 }));
 
 const target = '10000000-0000-4000-8000-000000000001';
+const viewer = '20000000-0000-4000-8000-000000000001';
 const receipt = {
   reportId: '10000000-0000-4000-8000-000000000002',
   caseId: '10000000-0000-4000-8000-000000000003',
@@ -19,6 +20,7 @@ const receipt = {
 };
 const unconfirmed = {
   ok: false,
+  code: 'REPORT_WRITE_UNCONFIRMED',
   error: 'We could not confirm whether your report was received.',
 };
 const fetchMock = vi.fn<typeof fetch>();
@@ -27,17 +29,26 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
-const file = () => fileReport('POST', target, 'SPAM', ' private fixture text ', false, 'POST');
+const file = () => {
+  // A fresh exact owner GET is a prerequisite, not a replay of the report mutation.
+  return fileReport('POST', target, 'SPAM', ' private fixture text ', false, 'POST', viewer);
+};
 
 it('confirms only the submission, without exposing receipt or moderation fields', async () => {
-  fetchMock.mockResolvedValueOnce(
+  fetchMock.mockResolvedValueOnce(Response.json({ userId: viewer })).mockResolvedValueOnce(
     Response.json(receipt, {
       status: 201,
       headers: { 'content-type': 'application/json; charset=utf-8' },
     }),
   );
   expect(await file()).toEqual({ ok: true });
-  expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+  expect(fetchMock).toHaveBeenNthCalledWith(
+    1,
+    expect.stringContaining('/api/v1/users/me'),
+    expect.objectContaining({ method: 'GET' }),
+  );
+  expect(fetchMock).toHaveBeenNthCalledWith(
+    2,
     expect.stringContaining('/api/v1/reports'),
     expect.objectContaining({
       method: 'POST',
@@ -64,9 +75,11 @@ const wrongResponses: ResponseInit[] = [
   { status: 201, headers: { 'content-range': 'bytes 0-5/18' } },
 ];
 it.each(wrongResponses)('does not confirm ambiguous status or headers: %o', async (init) => {
-  fetchMock.mockResolvedValueOnce(Response.json(receipt, init));
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ userId: viewer }))
+    .mockResolvedValueOnce(Response.json(receipt, init));
   expect(await file()).toEqual(unconfirmed);
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it.each([
@@ -80,36 +93,52 @@ it.each([
   { ...receipt, escalated: 'false' },
   { ...receipt, contentLimited: null },
 ])('does not confirm malformed receipt: %o', async (body) => {
-  fetchMock.mockResolvedValueOnce(Response.json(body, { status: 201 }));
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ userId: viewer }))
+    .mockResolvedValueOnce(Response.json(body, { status: 201 }));
   expect(await file()).toEqual(unconfirmed);
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it.each([401, 409, 429])('does not refresh or replay a refused POST (%s)', async (status) => {
-  fetchMock.mockResolvedValueOnce(
-    Response.json(
-      { error: { code: 'REFUSED', message: 'Could not file this report.' } },
-      { status },
-    ),
-  );
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ userId: viewer }))
+    .mockResolvedValueOnce(
+      Response.json(
+        { error: { code: 'REFUSED', message: 'Could not file this report.' } },
+        { status },
+      ),
+    );
   expect(await file()).toEqual({
     ok: false,
     error: 'Could not file this report.',
     code: 'REFUSED',
   });
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it('leaves an interrupted request unconfirmed, with a single call', async () => {
-  fetchMock.mockRejectedValueOnce(new TypeError('interrupted'));
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ userId: viewer }))
+    .mockRejectedValueOnce(new TypeError('interrupted'));
   expect(await file()).toEqual(unconfirmed);
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it('does not send a report with no reason', async () => {
-  expect(await fileReport('POST', target, ' ', '', false, 'POST')).toEqual({
+  expect(await fileReport('POST', target, ' ', '', false, 'POST', viewer)).toEqual({
     ok: false,
     error: 'Choose a reason so we know what to look for.',
   });
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('a report draft from a different current viewer cannot file or expose a receipt', async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ userId: target }));
+  expect(await file()).toEqual({ ok: false, code: 'REPORT_SCOPE_CHANGED' });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock).toHaveBeenCalledWith(
+    expect.stringContaining('/api/v1/users/me'),
+    expect.objectContaining({ method: 'GET' }),
+  );
 });

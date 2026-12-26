@@ -49,6 +49,7 @@ import { useT } from '@/i18n/client';
 
 export function ProfileActions({
   targetId,
+  viewerId,
   handle,
   displayName,
   relationshipLabel,
@@ -63,6 +64,7 @@ export function ProfileActions({
   reasons,
 }: {
   targetId: string;
+  viewerId?: string;
   handle: string;
   displayName: string;
   /** `SELF`, `FRIENDS`, `MUTUAL`, `FOLLOWING`, `FOLLOWS_YOU`, `REQUESTED` or `NONE`. */
@@ -577,13 +579,17 @@ export function ProfileActions({
               </>
             )}
 
-            <ReportDialog
-              targetType="PROFILE"
-              targetId={targetId}
-              targetLabel={displayName}
-              sourceSurface="PROFILE"
-              reasons={reasons}
-            />
+            {viewerId ? (
+              <ReportDialog
+                key={`${viewerId}:${targetId}`}
+                expectedViewerId={viewerId}
+                targetType="PROFILE"
+                targetId={targetId}
+                targetLabel={displayName}
+                sourceSurface="PROFILE"
+                reasons={reasons}
+              />
+            ) : null}
 
             <button
               type="button"

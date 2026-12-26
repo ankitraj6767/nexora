@@ -324,6 +324,7 @@ export default async function ProfilePage({
                   userId,
                 )}
                 targetId={userId}
+                viewerId={viewer.kind === 'signed-in' ? viewer.me.userId : undefined}
                 relationshipAvailable={
                   viewer.kind === 'signed-in' &&
                   typeof viewer.me.userId === 'string' &&

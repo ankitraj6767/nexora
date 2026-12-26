@@ -1,7 +1,7 @@
 'use server';
 
 import { api, ApiError } from '@/lib/api';
-import type { ReasonOption } from '@/lib/types';
+import type { ProfileView, ReasonOption } from '@/lib/types';
 import type { ActionResult } from './actions';
 
 /**
@@ -26,7 +26,12 @@ import type { ActionResult } from './actions';
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UNCONFIRMED = 'We could not confirm whether your report was received.';
+const UNCONFIRMED = {
+  ok: false,
+  code: 'REPORT_WRITE_UNCONFIRMED',
+  error: 'We could not confirm whether your report was received.',
+} as const;
+const SCOPE_CHANGED = { ok: false, code: 'REPORT_SCOPE_CHANGED' } as const;
 
 function confirmsReceipt(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
@@ -73,11 +78,33 @@ export async function fileReport(
   detail: string,
   alsoBlock: boolean,
   sourceSurface: string,
+  expectedViewerId: string,
 ): Promise<ActionResult> {
-  if (reason.trim() === '') {
+  if (typeof reason !== 'string' || reason.trim() === '') {
     return { ok: false, error: 'Choose a reason so we know what to look for.' };
   }
 
+  if (
+    (targetType !== 'POST' && targetType !== 'PROFILE') ||
+    typeof targetId !== 'string' ||
+    !UUID.test(targetId) ||
+    typeof expectedViewerId !== 'string' ||
+    !UUID.test(expectedViewerId) ||
+    typeof detail !== 'string' ||
+    Array.from(detail).length > 2000 ||
+    typeof sourceSurface !== 'string' ||
+    !sourceSurface.trim()
+  )
+    return SCOPE_CHANGED;
+  try {
+    const viewer = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (viewer?.userId !== expectedViewerId) return SCOPE_CHANGED;
+  } catch {
+    return SCOPE_CHANGED;
+  }
   try {
     let completeJson = false;
     const receipt = await api<unknown>('/api/v1/reports', {
@@ -101,12 +128,12 @@ export async function fileReport(
         sourceSurface,
       },
     });
-    if (!completeJson || !confirmsReceipt(receipt)) return { ok: false, error: UNCONFIRMED };
+    if (!completeJson || !confirmsReceipt(receipt)) return UNCONFIRMED;
   } catch (error) {
     if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
       return { ok: false, error: error.message, code: error.code };
     }
-    return { ok: false, error: UNCONFIRMED };
+    return UNCONFIRMED;
   }
 
   // No revalidation. Reporting changes nothing the reporter can see — that is the point of the

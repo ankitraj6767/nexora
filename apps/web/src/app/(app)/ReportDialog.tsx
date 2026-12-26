@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, useTransition } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReasonOption } from '@/lib/types';
 import { useT } from '@/i18n/client';
-import type { MessageKey, Translator } from '@/i18n/translate';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { reportReasonLabel } from '@/lib/report-reason-label';
 import { fileReport } from './report-actions';
 
 /**
@@ -29,68 +30,19 @@ import { fileReport } from './report-actions';
  * "Reason, combo box" rather than as 32 separate controls.
  */
 
-/**
- * Human copy for the reasons the server currently defines.
- *
- * Transcribed from `ReportReason` and verified against a live `GET /reports/reasons`. Deliberately
- * plain and non-clinical: somebody reaching this form is often upset, and "Intimate images shared
- * without consent" is findable in a way that "NCII" is not.
- */
-const KNOWN_REASONS = new Set([
-  'CHILD_SAFETY',
-  'TERRORISM_OR_VIOLENT_EXTREMISM',
-  'NON_CONSENSUAL_INTIMATE_IMAGERY',
-  'VIOLENT_THREAT',
-  'HUMAN_EXPLOITATION',
-  'SELF_HARM_OR_SUICIDE',
-  'UNDERAGE_USER',
-  'HATE_SPEECH',
-  'HARASSMENT_OR_BULLYING',
-  'HARASSMENT_BRIGADING',
-  'HARASSMENT_BLOCK_EVASION',
-  'GRAPHIC_VIOLENCE',
-  'SEXUAL_SOLICITATION',
-  'ADULT_SEXUAL_CONTENT',
-  'MALWARE_OR_PHISHING_LINK',
-  'SCAM_OR_FRAUD',
-  'PRIVACY_VIOLATION',
-  'ACCOUNT_COMPROMISED',
-  'COORDINATED_INAUTHENTIC_BEHAVIOUR',
-  'PLATFORM_MANIPULATION',
-  'FAKE_ENGAGEMENT',
-  'LEGAL_REMOVAL_REQUEST',
-  'REGULATED_GOODS',
-  'IMPERSONATION',
-  'ANIMAL_ABUSE',
-  'EATING_DISORDER_PROMOTION',
-  'MISINFORMATION_HARMFUL',
-  'CIVIC_INTEGRITY',
-  'INTELLECTUAL_PROPERTY',
-  'SPAM',
-  'OFF_TOPIC_OR_COMMUNITY_RULE',
-  'SOMETHING_ELSE',
-]);
-
-/** Sentence-cases an unknown enum value so a newly added server reason is still readable. */
-function reasonLabel(t: Translator, reason: string): string {
-  if (KNOWN_REASONS.has(reason)) {
-    return t(`report.reasons.${reason}` as MessageKey);
-  }
-  const words = reason.toLowerCase().replace(/_/g, ' ');
-  return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 const MAX_DETAIL = 2000;
 
 export function ReportDialog({
   targetType,
   targetId,
+  expectedViewerId,
   targetLabel,
   sourceSurface,
   reasons,
 }: {
   targetType: 'POST' | 'PROFILE';
   targetId: string;
+  expectedViewerId: string;
   targetLabel: string;
   sourceSurface: string;
   reasons: ReasonOption[];
@@ -102,7 +54,28 @@ export function ReportDialog({
   const [detail, setDetail] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
-  const [isPending, startTransition] = useTransition();
+  const [isPending, setIsPending] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const lock = useRef(false);
+  const activeViewer = useReactionViewer();
+  const initialScope = useRef({ expectedViewerId, targetType, targetId });
+  const retired = useRef(false);
+  if (
+    activeViewer !== expectedViewerId ||
+    initialScope.current.expectedViewerId !== expectedViewerId ||
+    initialScope.current.targetType !== targetType ||
+    initialScope.current.targetId !== targetId
+  )
+    retired.current = true;
+  const ownerMatches = activeViewer === expectedViewerId && !retired.current;
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const formId = useId();
 
   // The dialog is driven from state rather than by calling showModal() in the click handler, so React
@@ -125,24 +98,57 @@ export function ReportDialog({
     if (a.isCatchAll !== b.isCatchAll) {
       return Number(a.isCatchAll) - Number(b.isCatchAll);
     }
-    return reasonLabel(t, a.reason).localeCompare(reasonLabel(t, b.reason));
+    return reportReasonLabel(t, a.reason).localeCompare(reportReasonLabel(t, b.reason));
   });
 
   const detailLength = Array.from(detail).length;
   const detailOver = detailLength > MAX_DETAIL;
 
   function submit() {
+    if (
+      !ownerMatches ||
+      lock.current ||
+      unconfirmed ||
+      sent ||
+      detailOver ||
+      !ordered.some((option) => option.reason === reason)
+    )
+      return;
+    lock.current = true;
+    setIsPending(true);
     setError(null);
-    startTransition(async () => {
-      // Filing a report does not block the account; blocking remains a separate profile action.
-      const result = await fileReport(targetType, targetId, reason, detail, false, sourceSurface);
-      if (result.ok) {
-        setSent(true);
-      } else {
+    void (async () => {
+      try {
+        // Reporting does not block the account. The exact viewer scope is checked again on the server.
+        const result = await fileReport(
+          targetType,
+          targetId,
+          reason,
+          detail,
+          false,
+          sourceSurface,
+          expectedViewerId,
+        );
+        if (!mounted.current || retired.current) return;
+        if (result.ok) {
+          setSent(true);
+          return;
+        }
+        if (result.code === 'REPORT_WRITE_UNCONFIRMED' || result.code === 'REPORT_SCOPE_CHANGED') {
+          setUnconfirmed(true);
+          return;
+        }
         setError(result.error ?? t('report.sendFailed'));
+        lock.current = false;
+      } catch {
+        if (mounted.current && !retired.current) setUnconfirmed(true);
+      } finally {
+        if (mounted.current && !retired.current) setIsPending(false);
       }
-    });
+    })();
   }
+
+  if (!ownerMatches) return null;
 
   return (
     <>
@@ -221,6 +227,7 @@ export function ReportDialog({
                       value={reason}
                       onChange={(event) => setReason(event.target.value)}
                       className="nx-input"
+                      disabled={isPending || unconfirmed}
                     >
                       {/* An empty default rather than a preselected first reason: preselecting
                           "Adult sexual content" because it sorts first would attach a serious
@@ -228,7 +235,7 @@ export function ReportDialog({
                       <option value="">{t('report.chooseReason')}</option>
                       {ordered.map((option) => (
                         <option key={option.reason} value={option.reason}>
-                          {reasonLabel(t, option.reason)}
+                          {reportReasonLabel(t, option.reason)}
                         </option>
                       ))}
                     </select>
@@ -244,6 +251,7 @@ export function ReportDialog({
                       value={detail}
                       onChange={(event) => setDetail(event.target.value)}
                       rows={3}
+                      disabled={isPending || unconfirmed}
                       className="nx-input resize-y"
                       // Free text on purpose: a taxonomy is always incomplete, and the thing that
                       // happened may not fit one.
@@ -259,6 +267,16 @@ export function ReportDialog({
                     ) : null}
                   </div>
 
+                  {unconfirmed ? (
+                    <div className="mt-16 space-y-8">
+                      <p role="alert" className="text-sm text-danger">
+                        {t('reportHistory.unconfirmed')}
+                      </p>
+                      <a href="/settings/reports" className="nx-focusable text-sm underline">
+                        {t('reportHistory.review')}
+                      </a>
+                    </div>
+                  ) : null}
                   {error ? (
                     <p role="alert" className="mt-16 text-sm text-danger">
                       {error}
@@ -276,7 +294,7 @@ export function ReportDialog({
                     <button
                       type="button"
                       onClick={submit}
-                      disabled={isPending || reason === '' || detailOver}
+                      disabled={isPending || unconfirmed || reason === '' || detailOver}
                       className="nx-btn-primary"
                     >
                       <span aria-live="polite">
