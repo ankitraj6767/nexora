@@ -118,7 +118,9 @@ public class AppealService {
         }
 
         Instant now = clock.instant();
-        if (decision.getCreatedAt().plus(APPEAL_WINDOW).isBefore(now)) {
+        Instant appealStart = decision.isCommunityQuarantineV1() && decision.isConfirmed()
+                ? decision.getConfirmedAt() : decision.getCreatedAt();
+        if (appealStart.plus(APPEAL_WINDOW).isBefore(now)) {
             throw new NexoraException(ErrorCode.GONE,
                     "The window for appealing this has closed.");
         }
@@ -187,10 +189,13 @@ public class AppealService {
             boolean independent = original != null
                     && appeal.getAppellantId().equals(original.getSubjectUserId())
                     && !reviewer.userId().equals(appeal.getAppellantId())
-                    && !reviewer.userId().equals(original.getDecidedBy());
+                    && !reviewer.userId().equals(original.getDecidedBy())
+                    && !(Short.valueOf((short) 1).equals(original.getCommunityEnforcementVersion())
+                        && reviewer.userId().equals(original.getConfirmedBy()));
             boolean canAssign = independent && canAssignAppeals && appeal.getStatus() == AppealEntity.Status.RECEIVED;
             boolean canDecide = independent && canDecideAppeals
-                    && (!DecisionEntity.Action.valueOf(original.getAction()).requiresSeniorApproval()
+                    && (!(DecisionEntity.Action.valueOf(original.getAction()).requiresSeniorApproval()
+                          || Short.valueOf((short) 1).equals(original.getCommunityEnforcementVersion()))
                         || reviewer.hasPermission(Permission.APPEALS_APPEAL_DECIDE_SEVERE));
 
             OriginalDecisionContext context = canDecide
@@ -271,7 +276,7 @@ public class AppealService {
 
         // Severe originals need the severe appeal permission. Otherwise a reviewer who cannot issue a permanent
         // ban could uphold one, which is the same power exercised from the other direction.
-        if (decision.getAction().requiresSeniorApproval()
+        if (decision.requiresConfirmation()
                 && !reviewer.hasPermission(Permission.APPEALS_APPEAL_DECIDE_SEVERE)) {
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
@@ -350,7 +355,8 @@ public class AppealService {
 
     private static void requireDifferentDecider(NexoraPrincipal reviewer, AppealEntity appeal,
                                                 DecisionEntity decision) {
-        if (reviewer.userId().equals(decision.getDecidedBy())) {
+        if (reviewer.userId().equals(decision.getDecidedBy())
+                || (decision.isCommunityQuarantineV1() && reviewer.userId().equals(decision.getConfirmedBy()))) {
             log.info("Reviewer {} refused their own decision's appeal {}", reviewer.userId(), appeal.getId());
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }

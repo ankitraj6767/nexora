@@ -195,6 +195,7 @@ public final class Permission {
     public static final String COMMUNITIES_COMMUNITY_READ = "communities:community:read";
     public static final String COMMUNITIES_COMMUNITY_UPDATE_OWNER = "communities:community:update:owner";
     public static final String COMMUNITIES_COMMUNITY_DELETE_OWNER = "communities:community:delete:owner";
+    public static final String COMMUNITIES_COMMUNITY_QUARANTINE_ANY = "communities:community:quarantine:any";
     public static final String COMMUNITIES_MEMBERSHIP_JOIN = "communities:membership:join";
     public static final String COMMUNITIES_MEMBERSHIP_LEAVE = "communities:membership:leave";
     public static final String COMMUNITIES_MEMBERSHIP_APPROVE_MODERATOR =

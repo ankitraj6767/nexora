@@ -275,7 +275,7 @@ public class ModerationQueryStore {
                                        DecisionFilter f, Instant cursorAt, UUID cursorId, int fetch) {
         StringBuilder sql = new StringBuilder("""
                 SELECT d.id, d.case_id, d.action, d.subject_user_id, d.decided_by, d.policy_rule, d.policy_version,
-                       d.created_at, d.reversed_at, d.confirmed_at, c.reason AS case_reason,
+                       d.created_at, d.reversed_at, d.confirmed_at, d.community_enforcement_version, c.reason AS case_reason,
                        a.id AS appeal_id, a.status AS appeal_status, a.outcome AS appeal_outcome
                   FROM moderation_decision d
                   JOIN moderation_case c ON c.id = d.case_id
@@ -324,6 +324,7 @@ public class ModerationQueryStore {
                 instant(rs, "created_at"),
                 instant(rs, "reversed_at"),
                 instant(rs, "confirmed_at"),
+                rs.getObject("community_enforcement_version", Short.class),
                 rs.getObject("appeal_id", UUID.class),
                 rs.getString("appeal_status"),
                 rs.getString("appeal_outcome")), args.toArray());
@@ -450,7 +451,7 @@ public class ModerationQueryStore {
 
     public record DecisionRow(UUID id, UUID caseId, String action, UUID subjectUserId, UUID decidedBy,
                               String policyRule, int policyVersion, String caseReason, Instant createdAt,
-                              Instant reversedAt, Instant confirmedAt, UUID appealId, String appealStatus,
+                              Instant reversedAt, Instant confirmedAt, Short communityEnforcementVersion, UUID appealId, String appealStatus,
                               String appealOutcome) {
     }
 

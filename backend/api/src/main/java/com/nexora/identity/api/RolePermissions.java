@@ -300,6 +300,7 @@ public final class RolePermissions {
         Set<String> tsa = new HashSet<>(seniorModerator);
         tsa.addAll(Set.of(
                 Permission.MODERATION_POLICY_WRITE,
+                Permission.COMMUNITIES_COMMUNITY_QUARANTINE_ANY,
                 Permission.ADMIN_USER_CONTACT_READ_CASE,
                 Permission.ADMIN_USER_STATE_WRITE,
                 Permission.ADMIN_DATA_REQUEST_EXECUTE,

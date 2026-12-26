@@ -140,6 +140,9 @@ public class DecisionEntity {
     @Column(name = "duration_seconds", updatable = false)
     private Integer durationSeconds;
 
+    @Column(name = "community_enforcement_version", updatable = false)
+    private Short communityEnforcementVersion;
+
     @Column(name = "strike_delta", nullable = false, updatable = false)
     private short strikeDelta;
 
@@ -197,6 +200,28 @@ public class DecisionEntity {
         this.subjectUserId = subjectUserId;
         this.supersedesDecisionId = supersedesDecisionId;
         this.createdAt = now;
+    }
+
+    /** Marks only a newly validated quarantine decision, before its first persistence. */
+    void markCommunityQuarantineV1() {
+        if (getAction() != Action.COMMUNITY_QUARANTINE || communityEnforcementVersion != null
+                || subjectUserId == null || strikeDelta != 0
+                || !(Integer.valueOf(86400).equals(durationSeconds) || Integer.valueOf(604800).equals(durationSeconds))) {
+            throw new IllegalStateException("Invalid community quarantine decision");
+        }
+        communityEnforcementVersion = 1;
+    }
+
+    public boolean isCommunityQuarantineV1() {
+        return getAction() == Action.COMMUNITY_QUARANTINE && Short.valueOf((short) 1).equals(communityEnforcementVersion);
+    }
+
+    public boolean requiresConfirmation() {
+        return getAction().requiresSeniorApproval() || isCommunityQuarantineV1();
+    }
+
+    public Instant getConfirmedAt() {
+        return confirmedAt;
     }
 
     /**

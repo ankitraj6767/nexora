@@ -31,7 +31,8 @@ public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> 
     @Query("""
             SELECT d.id AS decisionId, d.caseId AS caseId, d.subjectUserId AS subjectUserId,
                    d.decidedBy AS decidedBy, d.action AS action, d.policyRule AS policyRule,
-                   d.durationSeconds AS durationSeconds
+                   d.durationSeconds AS durationSeconds, d.communityEnforcementVersion AS communityEnforcementVersion,
+                   d.confirmedBy AS confirmedBy
             FROM DecisionEntity d WHERE d.id IN :decisionIds
             """)
     List<AppealReviewRow> findAppealReviewRows(@Param("decisionIds") Collection<UUID> decisionIds);
@@ -44,6 +45,8 @@ public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> 
         String getAction();
         String getPolicyRule();
         Integer getDurationSeconds();
+        Short getCommunityEnforcementVersion();
+        UUID getConfirmedBy();
     }
 
     /**
@@ -103,11 +106,12 @@ public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> 
     @Query("""
             SELECT d FROM DecisionEntity d
             WHERE d.confirmedAt IS NULL
-              AND d.action IN ('PERMANENT_BAN', 'LAW_ENFORCEMENT_REFERRAL')
+              AND (d.action IN ('PERMANENT_BAN', 'LAW_ENFORCEMENT_REFERRAL')
+                   OR (:allowCommunity = true AND d.action = 'COMMUNITY_QUARANTINE' AND d.communityEnforcementVersion = 1))
               AND d.reversedAt IS NULL
             ORDER BY d.createdAt
             """)
-    List<DecisionEntity> findAwaitingConfirmation(Limit limit);
+    List<DecisionEntity> findAwaitingConfirmation(@Param("allowCommunity") boolean allowCommunity, Limit limit);
 
     @Query("""
             SELECT COUNT(d) FROM DecisionEntity d

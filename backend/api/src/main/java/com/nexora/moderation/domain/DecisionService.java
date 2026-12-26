@@ -78,17 +78,23 @@ public class DecisionService {
     private final EnforcementService enforcement;
     private final ModerationAuditPort audit;
     private final Clock clock;
+    private final com.nexora.moderation.api.CommunityQuarantineCapability quarantine;
+    private final com.nexora.communities.api.CommunityAccess communities;
 
     public DecisionService(CaseRepository cases,
                            DecisionRepository decisions,
                            EnforcementService enforcement,
                            ModerationAuditPort audit,
-                           Clock clock) {
+                           Clock clock,
+                           com.nexora.moderation.api.CommunityQuarantineCapability quarantine,
+                           com.nexora.communities.api.CommunityAccess communities) {
         this.cases = cases;
         this.decisions = decisions;
         this.enforcement = enforcement;
         this.audit = audit;
         this.clock = clock;
+        this.quarantine = quarantine;
+        this.communities = communities;
     }
 
     /**
@@ -135,7 +141,12 @@ public class DecisionService {
         DecisionEntity.Action action = parseAction(command.action());
         String policyRule = requirePolicyRule(command.policyRule());
         requirePermissionFor(reviewer, action);
-        EnforcementService.requireSupportedTargetAction(action, moderationCase.getTargetType());
+        boolean communityQuarantine = action == DecisionEntity.Action.COMMUNITY_QUARANTINE;
+        if (communityQuarantine) {
+            requireQuarantineIssue(reviewer, moderationCase, command.durationSeconds(), command.strikeDelta());
+        } else {
+            EnforcementService.requireSupportedTargetAction(action, moderationCase.getTargetType());
+        }
         Integer durationSeconds = requireDurationIfNeeded(action, command.durationSeconds());
 
         int strikeDelta = command.strikeDelta() == null
@@ -203,6 +214,9 @@ public class DecisionService {
                 moderationCase.getSubjectUserId(),
                 supersedesDecisionId,
                 now);
+        if (communityQuarantine) {
+            decision.markCommunityQuarantineV1();
+        }
         decisions.save(decision);
 
         // The two-person control, enforced rather than recorded.
@@ -216,7 +230,7 @@ public class DecisionService {
         // consequence waits for confirm(). There is no safety gap in the interval: containment already withholds
         // the content of an immediate-escalation case before review, and every lesser action — removal, reach
         // restriction, suspension — still applies at once. What waits is only the permanent, unappealable part.
-        boolean deferred = action.requiresSeniorApproval();
+        boolean deferred = decision.requiresConfirmation();
         EnforcementService.Applied applied = deferred
                 ? null
                 : enforcement.apply(decision, moderationCase.getReason(), moderationCase);
@@ -304,8 +318,12 @@ public class DecisionService {
         }
         // Community-specific actions previously had no concrete enforcement, even if a stale
         // browser or old decision record attempts to confirm one.
-        EnforcementService.requireSupportedTargetAction(decision.getAction(), null);
-        if (!decision.getAction().requiresSeniorApproval()) {
+        if (decision.isCommunityQuarantineV1()) {
+            requireQuarantineAuthority(confirmer);
+        } else {
+            EnforcementService.requireSupportedTargetAction(decision.getAction(), null);
+        }
+        if (!decision.requiresConfirmation()) {
             throw new NexoraException(ErrorCode.CONFLICT, "This decision does not require confirmation.");
         }
         if (decision.isConfirmed()) {
@@ -318,9 +336,21 @@ public class DecisionService {
         // decision's confirmation receipt, so an unsupported action cannot be confirmed or audited.
         CaseEntity moderationCase = cases.findById(decision.getCaseId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
-        EnforcementService.requireSupportedTargetAction(decision.getAction(), moderationCase.getTargetType());
+        if (decision.isCommunityQuarantineV1()) {
+            requireQuarantineIssue(confirmer, moderationCase, decision.getDurationSeconds(), decision.getStrikeDelta());
+            CaseService.requireCurrentQueueAccess(confirmer, moderationCase.getQueueName());
+            if (cases.hasReporterConflict(moderationCase.getId(), confirmer.userId())) {
+                throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+            }
+        } else {
+            EnforcementService.requireSupportedTargetAction(decision.getAction(), moderationCase.getTargetType());
+        }
 
-        decision.confirm(confirmer.userId(), clock.instant());
+        Instant confirmedAt = clock.instant();
+        if (decision.isCommunityQuarantineV1()) {
+            confirmedAt = confirmedAt.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        }
+        decision.confirm(confirmer.userId(), confirmedAt);
         decisions.save(decision);
         EnforcementService.Applied applied =
                 enforcement.apply(decision, moderationCase.getReason(), moderationCase);
@@ -332,10 +362,47 @@ public class DecisionService {
                 applied.labels(), applied.restrictions());
     }
 
+    private static boolean hasQuarantineAuthority(NexoraPrincipal actor) {
+        return actor.accountState().canWrite() && actor.hasRole(Role.TRUST_SAFETY_ADMIN)
+                && actor.permissions().contains(Permission.COMMUNITIES_COMMUNITY_QUARANTINE_ANY)
+                && actor.hasPermission(Permission.MODERATION_DECISION_CREATE_SEVERE);
+    }
+
+    private void requireQuarantineAuthority(NexoraPrincipal actor) {
+        if (!hasQuarantineAuthority(actor)) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    private void requireQuarantineIssue(NexoraPrincipal actor, CaseEntity moderationCase,
+                                        Integer duration, Integer strikes) {
+        if (!quarantine.available()) {
+            throw NexoraException.notImplemented("community quarantine");
+        }
+        requireQuarantineAuthority(actor);
+        if (!"COMMUNITY".equals(moderationCase.getTargetType()) || moderationCase.getTargetId() == null
+                || moderationCase.getSubjectUserId() == null
+                || moderationCase.getReason() == com.nexora.moderation.api.ReportReason.LEGAL_REMOVAL_REQUEST) {
+            throw NexoraException.validation("action", "UNSUPPORTED_TARGET", "Choose an appealable community case.");
+        }
+        if (!(Integer.valueOf(86400).equals(duration) || Integer.valueOf(604800).equals(duration))) {
+            throw NexoraException.validation("durationSeconds", "UNSUPPORTED", "Choose 24 hours or 7 days.");
+        }
+        if (strikes != null && strikes != 0) {
+            throw NexoraException.validation("strikeDelta", "UNSUPPORTED", "Community quarantine carries no account strike.");
+        }
+        var community = communities.summary(moderationCase.getTargetId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
+        if (!moderationCase.getSubjectUserId().equals(community.ownerId())) {
+            throw new NexoraException(ErrorCode.CONFLICT, "The community owner has changed. Review the case again.");
+        }
+    }
+
     /** Severe decisions still waiting for a second approver. */
     @Transactional(readOnly = true)
-    public List<Pending> awaitingConfirmation(int limit) {
-        return decisions.findAwaitingConfirmation(Limit.of(Math.max(1, Math.min(limit, 100)))).stream()
+    public List<Pending> awaitingConfirmation(NexoraPrincipal reviewer, int limit) {
+        return decisions.findAwaitingConfirmation(hasQuarantineAuthority(reviewer),
+                Limit.of(Math.max(1, Math.min(limit, 100)))).stream()
                 .map(decision -> new Pending(
                         decision.getId(),
                         decision.getCaseId(),

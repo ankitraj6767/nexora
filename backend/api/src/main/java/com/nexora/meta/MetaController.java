@@ -60,6 +60,7 @@ public class MetaController {
     private final com.nexora.platform.config.EffectiveLimits effectiveLimits;
     private final KeyedMessageReplayCapability keyedMessageReplay;
     private final com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate;
+    private final com.nexora.moderation.api.CommunityQuarantineCapability communityQuarantine;
 
     public MetaController(com.nexora.platform.config.EffectiveLimits effectiveLimits,
                           NexoraProperties properties,
@@ -76,12 +77,14 @@ public class MetaController {
                           org.springframework.beans.factory.ObjectProvider<
                                   com.nexora.translation.domain.TranslationService> translation,
                           KeyedMessageReplayCapability keyedMessageReplay,
-                          com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate) {
+                          com.nexora.posts.api.KeyedTextPostCreateCapability keyedTextPostCreate,
+                          com.nexora.moderation.api.CommunityQuarantineCapability communityQuarantine) {
         this.search = search;
         this.gifs = gifs;
         this.translation = translation;
         this.keyedMessageReplay = keyedMessageReplay;
         this.keyedTextPostCreate = keyedTextPostCreate;
+        this.communityQuarantine = communityQuarantine;
         this.effectiveLimits = effectiveLimits;
         this.attachments = attachments;
         this.properties = properties;
@@ -217,7 +220,7 @@ public class MetaController {
                         // client can tell a server that has POST /auth/webauthn/login from one that predates it.
                         properties.webauthn() != null && properties.webauthn().configured(),
                         translationProvider() != null, keyedMessageReplay.available(),
-                        keyedTextPostCreate.available()),
+                        keyedTextPostCreate.available(), communityQuarantine.available()),
                 new AttachmentConfig(
                         attachments.maxPerMessage(),
                         attachments.allowedAudioTypes(),
@@ -406,7 +409,8 @@ public class MetaController {
                                boolean passkeySignIn,
                                boolean translation,
                                boolean keyedMessageReplay,
-                               boolean keyedTextPostCreate) {
+                               boolean keyedTextPostCreate,
+                               boolean communityQuarantine) {
     }
 
     public record ReactionType(String key, String iconKey, int sortOrder) {

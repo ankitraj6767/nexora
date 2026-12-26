@@ -6904,6 +6904,7 @@ export interface components {
         readonly Capabilities: {
             readonly appleSignIn?: boolean;
             readonly automatedContentClassification?: boolean;
+            readonly communityQuarantine?: boolean;
             readonly endToEndEncryptedMessaging?: boolean;
             readonly gifSearch?: boolean;
             readonly googleSignIn?: boolean;

@@ -205,7 +205,7 @@ class ModerationBrowseServiceTest {
         void appealAndConfirmation() {
             ModerationQueryStore.DecisionRow banned = new ModerationQueryStore.DecisionRow(Uuid7.generate(),
                     Uuid7.generate(), "PERMANENT_BAN", Uuid7.generate(), COLLEAGUE, "violence.threats", 1,
-                    "VIOLENT_THREAT", NOW, null, null, Uuid7.generate(), "RECEIVED", null);
+                    "VIOLENT_THREAT", NOW, null, null, null, Uuid7.generate(), "RECEIVED", null);
             when(store.decisions(any(), any(), any(), any(), any(), anyInt())).thenReturn(List.of(banned));
 
             ModerationBrowseService.DecisionView view =
@@ -323,7 +323,7 @@ class ModerationBrowseServiceTest {
     private static ModerationQueryStore.DecisionRow decision(UUID decidedBy) {
         return new ModerationQueryStore.DecisionRow(Uuid7.generate(), Uuid7.generate(), "WARNING",
                 Uuid7.generate(), decidedBy, "harassment.targeted-abuse", 1, "HARASSMENT_OR_BULLYING", NOW, null,
-                null, null, null, null);
+                null, null, null, null, null);
     }
 
     private static NexoraPrincipal moderator() {

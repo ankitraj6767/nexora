@@ -411,7 +411,9 @@ public class ModerationBrowseService {
                 row.createdAt(),
                 row.reversedAt() != null,
                 row.reversedAt(),
-                action.requiresSeniorApproval(),
+                action.requiresSeniorApproval()
+                        || (action == DecisionEntity.Action.COMMUNITY_QUARANTINE
+                            && Short.valueOf((short) 1).equals(row.communityEnforcementVersion())),
                 row.confirmedAt() != null,
                 row.appealId() == null ? null
                         : new AppealState(row.appealId(), row.appealStatus(), row.appealOutcome()));

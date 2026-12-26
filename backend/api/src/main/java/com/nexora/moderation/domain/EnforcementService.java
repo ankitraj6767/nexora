@@ -91,6 +91,9 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
      */
     private final com.nexora.platform.event.DomainEventPublisher events;
     private final Clock clock;
+    private final com.nexora.communities.api.CommunityQuarantine quarantine;
+    private final com.nexora.moderation.api.CommunityQuarantineCapability quarantineCapability;
+    private final com.nexora.moderation.infrastructure.CaseRepository cases;
     /**
      * {@code CONTENT_REACH_LIMIT}, keyed by content. The enforcement used to leave nothing behind but a
      * {@code moderation_decision} row, so no feed could look it up and the action had no effect on anything.
@@ -108,7 +111,10 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
                               Clock clock,
                               com.nexora.moderation.infrastructure.ReachLimitRepository reachLimits,
                               org.springframework.beans.factory.ObjectProvider<
-                                      com.nexora.platform.security.signal.SecuritySignals> signals) {
+                                      com.nexora.platform.security.signal.SecuritySignals> signals,
+                              com.nexora.communities.api.CommunityQuarantine quarantine,
+                              com.nexora.moderation.api.CommunityQuarantineCapability quarantineCapability,
+                              com.nexora.moderation.infrastructure.CaseRepository cases) {
         this.signals = signals;
         this.reachLimits = reachLimits;
         this.labels = labels;
@@ -117,6 +123,9 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
         this.enforcements = enforcements;
         this.events = events;
         this.clock = clock;
+        this.quarantine = quarantine;
+        this.quarantineCapability = quarantineCapability;
+        this.cases = cases;
     }
 
     /**
@@ -157,10 +166,32 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
      */
     @Transactional
     public Applied apply(DecisionEntity decision, ReportReason reason, CaseEntity moderationCase) {
-        Instant now = clock.instant();
+        Instant now = decision.isCommunityQuarantineV1() && decision.isConfirmed()
+                ? decision.getConfirmedAt() : clock.instant();
         DecisionEntity.Action action = decision.getAction();
         // Backstop for every caller, including a stale decision reaching enforcement.
-        requireSupportedTargetAction(action, moderationCase.getTargetType());
+        if (decision.isCommunityQuarantineV1()) {
+            if (!quarantineCapability.available()) {
+                throw NexoraException.notImplemented("community quarantine");
+            }
+            if (!decision.isConfirmed() || decision.isReversed()
+                    || decision.getConfirmedBy() == null || decision.getConfirmedBy().equals(decision.getDecidedBy())
+                    || decision.getConfirmedBy().equals(decision.getSubjectUserId())
+                    || !decision.getCaseId().equals(moderationCase.getId())
+                    || !"COMMUNITY".equals(moderationCase.getTargetType())
+                    || !decision.getSubjectUserId().equals(moderationCase.getSubjectUserId())
+                    || moderationCase.getReason() == ReportReason.LEGAL_REMOVAL_REQUEST) {
+                throw NexoraException.conflict(ErrorCode.CONFLICT);
+            }
+            // The exact confirmation time defines the duration, including the persisted receipt and notice.
+            boolean applied = quarantine.apply(moderationCase.getTargetId(), decision.getSubjectUserId(),
+                    moderationCase.getId(), decision.getId(), now, now.plusSeconds(decision.getDurationSeconds()));
+            if (!applied) {
+                throw new NexoraException(ErrorCode.CONFLICT, "This quarantine was already applied.");
+            }
+        } else {
+            requireSupportedTargetAction(action, moderationCase.getTargetType());
+        }
 
         List<String> appliedLabels = new ArrayList<>();
         List<String> appliedRestrictions = new ArrayList<>();
@@ -320,6 +351,17 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
     @Transactional
     public void reverse(DecisionEntity decision, UUID actorId, String note) {
         Instant now = clock.instant();
+        UUID quarantineTarget = null;
+        if (decision.isCommunityQuarantineV1()) {
+            var originalCase = cases.findById(decision.getCaseId())
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+            if (!"COMMUNITY".equals(originalCase.getTargetType())) {
+                throw NexoraException.conflict(ErrorCode.CONFLICT);
+            }
+            quarantineTarget = originalCase.getTargetId();
+            // Redress is independent of the feature flag and only reverses this exact decision.
+            quarantine.reverse(quarantineTarget, originalCase.getId(), decision.getId(), now);
+        }
 
         boolean strikeExpunged = false;
         for (StrikeEntity strike : strikes.findByDecision(decision.getId())) {
@@ -369,8 +411,10 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
                     decision.getId(),
                     decision.getAction().name(),
                     strikeExpunged,
-                    liftedTarget[0] == null ? null : liftedTarget[0].getContentType().name(),
-                    liftedTarget[0] == null ? null : liftedTarget[0].getContentId(),
+                    quarantineTarget != null ? "COMMUNITY"
+                            : liftedTarget[0] == null ? null : liftedTarget[0].getContentType().name(),
+                    quarantineTarget != null ? quarantineTarget
+                            : liftedTarget[0] == null ? null : liftedTarget[0].getContentId(),
                     now));
         }
 

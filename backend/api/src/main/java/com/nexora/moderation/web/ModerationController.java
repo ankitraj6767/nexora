@@ -185,7 +185,7 @@ public class ModerationController {
     @RequiresPermission(Permission.MODERATION_CASE_READ)
     public List<DecisionService.Pending> awaitingConfirmation(
             @RequestParam(name = "limit", defaultValue = "50") int limit) {
-        return decisions.awaitingConfirmation(limit);
+        return decisions.awaitingConfirmation(CurrentPrincipal.require(), limit);
     }
 
     /**
