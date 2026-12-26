@@ -1,10 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
-import { AccessNotice, EmptyState, PageHeader } from '@/components/ui';
-import type { MediaLibraryItem, Page } from '@/lib/types';
+import { AccessNotice, EmptyState, ErrorNote, PageHeader } from '@/components/ui';
+import type { MediaLibraryItem } from '@/lib/types';
 import { MediaLibraryCard } from './MediaLibraryCard';
 import { LibraryUploader } from './LibraryUploader';
+import { readLibrary } from './library-read';
 
 export const metadata: Metadata = { title: 'Media library' };
 
@@ -55,13 +55,8 @@ export default async function LibraryPage({
   searchParams: Promise<{ cursor?: string }>;
 }) {
   const { cursor } = await searchParams;
-  const query = new URLSearchParams({ limit: '24' });
-  if (cursor) {
-    query.set('cursor', cursor);
-  }
-  const page = await apiOrForbidden<Page<MediaLibraryItem>>(
-    `/api/v1/media/mine?${query.toString()}`,
-  );
+  const result = await readLibrary(cursor);
+  const page = result.status === 'ready' ? result.page : null;
 
   return (
     <>
@@ -71,18 +66,42 @@ export default async function LibraryPage({
       />
 
       {page !== null && !cursor ? <LibraryUploader /> : null}
-      {page === null ? (
+      {result.status === 'denied' ? (
         <AccessNotice what="your media library" />
+      ) : page === null ? (
+        <div className="space-y-8">
+          <ErrorNote
+            message={
+              result.status === 'unavailable'
+                ? result.error
+                : 'Your media library could not be confirmed.'
+            }
+          />
+          <Link href="/library" className="nx-btn-secondary">
+            {cursor ? 'Back to the newest' : 'Try again'}
+          </Link>
+        </div>
       ) : page.items.length === 0 ? (
         <EmptyState
-          title={cursor ? 'No more files' : 'No uploads yet'}
+          title={
+            page.nextCursor ? 'No files on this page' : cursor ? 'No more files' : 'No uploads yet'
+          }
           body={
-            cursor
-              ? 'You have reached the end of your library.'
-              : 'Upload media here, or find files from your posts, stories and profile.'
+            page.nextCursor
+              ? 'More files are available on the next page.'
+              : cursor
+                ? 'You have reached the end of your library.'
+                : 'Upload media here, or find files from your posts, stories and profile.'
           }
           action={
-            cursor ? (
+            page.nextCursor ? (
+              <Link
+                href={`/library?cursor=${encodeURIComponent(page.nextCursor)}`}
+                className="nx-btn-secondary"
+              >
+                Older files
+              </Link>
+            ) : cursor ? (
               <Link href="/library" className="nx-btn-secondary">
                 Back to the newest
               </Link>

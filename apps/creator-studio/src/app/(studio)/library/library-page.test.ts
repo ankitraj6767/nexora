@@ -1,0 +1,109 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { createElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { expect, it, vi } from 'vitest';
+import type { LibraryRead } from './library-read';
+type Page = typeof import('./page').default;
+const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
+  fileName: 'page.tsx',
+  compilerOptions: {
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX,
+  },
+}).outputText;
+const load = compileFunction(source, ['exports', 'require']) as (
+  out: { default: Page },
+  dep: (name: string) => unknown,
+) => void;
+async function render(result: LibraryRead, cursor?: string) {
+  const read = vi.fn().mockResolvedValue(result);
+  const deps: Record<string, unknown> = {
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
+    'next/link': {
+      default: ({ href, children }: { href: string; children: ReactNode }) =>
+        createElement('a', { href }, children),
+    },
+    './library-read': { readLibrary: read },
+    '@/components/ui': {
+      PageHeader: ({ title, action }: { title: string; action?: ReactNode }) =>
+        createElement(Fragment, null, createElement('h1', null, title), action),
+      EmptyState: ({ title, body, action }: { title: string; body: string; action?: ReactNode }) =>
+        createElement(Fragment, null, createElement('p', null, title, body), action),
+      ErrorNote: ({ message }: { message: string }) =>
+        createElement('p', { role: 'alert' }, message),
+      AccessNotice: ({ what }: { what: string }) => createElement('p', null, `Denied: ${what}`),
+    },
+    './LibraryUploader': { LibraryUploader: () => createElement('button', null, 'Upload fixture') },
+    './MediaLibraryCard': {
+      MediaLibraryCard: ({
+        item,
+        where,
+      }: {
+        item: { media: { id: string } };
+        where: { label: string; href?: string };
+      }) => createElement('li', { 'data-id': item.media.id }, where.label, where.href ?? ''),
+    },
+  };
+  const out = {} as { default: Page };
+  load(out, (n) => {
+    if (!(n in deps)) throw Error(n);
+    return deps[n];
+  });
+  return {
+    read,
+    html: renderToStaticMarkup(await out.default({ searchParams: Promise.resolve({ cursor }) })),
+  };
+}
+
+it('valid own library assets retain upload and attachment link; free assets remain shown', async () => {
+  const id = '00000000-0000-4000-8000-000000000002';
+  const item = {
+    media: { id, kind: 'IMAGE', status: 'READY', renditions: [] },
+    createdAt: '2026-12-26T00:00:00Z',
+  };
+  const result = await render({
+    status: 'ready',
+    page: {
+      items: [
+        { ...item, attachedToType: 'POST', attachedToId: id },
+        { ...item, media: { ...item.media, id: '00000000-0000-4000-8000-000000000003' } },
+      ],
+      nextCursor: 'older_cursor',
+    },
+  });
+  expect(result.html).toContain('Upload fixture');
+  expect(result.html).toContain('A post');
+  expect(result.html).toContain('/content/' + id);
+  expect(result.html).toContain('Not used anywhere');
+  expect(result.html).toContain('Older files');
+});
+it('native denied or unavailable never shows uploader, empty success, or controls', async () => {
+  for (const state of [
+    { status: 'denied', error: 'Denied' },
+    { status: 'unavailable', error: 'Unavailable' },
+  ] as const) {
+    const result = await render(state, 'stale_cursor');
+    expect(result.read).toHaveBeenCalledExactlyOnceWith('stale_cursor');
+    expect(result.html).not.toContain('Upload fixture');
+    expect(result.html).not.toContain('No uploads yet');
+    expect(result.html).not.toContain('data-id');
+    expect(result.html).toContain(
+      state.status === 'denied' ? 'Denied: your media library' : 'Back to the newest',
+    );
+  }
+});
+it('genuine empty and filtered empty with continuation do not conflate', async () => {
+  const empty = await render({ status: 'ready', page: { items: [], nextCursor: null } });
+  expect(empty.html).toContain('No uploads yet');
+  const filtered = await render({
+    status: 'ready',
+    page: { items: [], nextCursor: 'older_cursor' },
+  });
+  expect(filtered.html).toContain('No files on this page');
+  expect(filtered.html).toContain('Older files');
+  expect(filtered.html).not.toContain('No uploads yet');
+});
