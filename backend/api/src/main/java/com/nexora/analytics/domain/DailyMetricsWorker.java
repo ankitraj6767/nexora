@@ -334,8 +334,10 @@ public class DailyMetricsWorker {
                 ratio(BigDecimal.valueOf(feed.feedOpens()), BigDecimal.valueOf(feed.impressions()),
                         BigDecimal.ONE), feed.actors());
 
-        // Time spent, per actor who ended a session. Context only (PRD §8.3). No client sends session_ended
-        // yet (EVENT_SCHEMA.md §6), so this writes zeros over an empty input until one does.
+        // Reported foreground duration per contributing distinct account. Context only (PRD §8.3).
+        // Current consented web producer measures focused/visible document intervals, not complete session time.
+        // Malformed events or durations above twelve hours are excluded; overlapping tabs/devices are not deduplicated.
+        // The empty input writes a zero with zero sample size, withheld by the aggregate reader.
         AnalyticsMetricStore.SessionTime sessions = metrics.sessionTime(from, to);
         metrics.writeMetric(day, MetricKey.TIME_SPENT_MINUTES_PER_ACTOR, "all",
                 ratio(BigDecimal.valueOf(sessions.totalMs()),

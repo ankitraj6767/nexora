@@ -214,8 +214,11 @@ public class AdminDashboardSeriesService {
                             + "not split by feed.");
             case TIME_SPENT_MINUTES_PER_ACTOR -> List.of(shared,
                     "Context, never a goal (PRD 8.3): read it beside hide, report and block rate, never alone.",
-                    "From session_ended.durationMs; sessions over 12 hours or without a duration are excluded. "
-                            + "Zero until a client sends session_ended.");
+                    "Valid non-negative integer session_ended.durationMs events are summed (up to 12 hours "
+                            + "per event) and divided by distinct reporting accounts, not all active accounts.",
+                    "Current consented web instrumentation measures focused, visible document intervals only. "
+                            + "Coverage is incomplete; overlapping tabs and devices are not deduplicated. "
+                            + "No valid sample or a sample below the minimum is withheld, not shown as universal time spent.");
             case FEED_COMPOSITION_FOLLOWED_SHARE, FEED_COMPOSITION_FOLLOW_SHARE, FEED_COMPOSITION_FRIEND_SHARE,
                  FEED_COMPOSITION_COMMUNITY_SHARE, FEED_COMPOSITION_PAGE_SHARE,
                  FEED_COMPOSITION_RECOMMENDATION_SHARE -> List.of(shared,

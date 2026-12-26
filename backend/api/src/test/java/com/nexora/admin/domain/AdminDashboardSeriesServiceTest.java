@@ -77,8 +77,13 @@ class AdminDashboardSeriesServiceTest {
 
         when(metrics.series(MetricKey.TIME_SPENT_MINUTES_PER_ACTOR, TODAY.minusDays(29), TODAY))
                 .thenReturn(List.of());
-        assertThat(service.series(staff(Permission.ANALYTICS_DASHBOARD_READ), "time_spent_minutes_per_actor", null)
-                .caveats()).anyMatch(c -> c.contains("never a goal"));
+        var duration = service.series(staff(Permission.ANALYTICS_DASHBOARD_READ), "time_spent_minutes_per_actor", null);
+        assertThat(duration.points()).isEmpty();
+        assertThat(duration.caveats()).anyMatch(c -> c.contains("never a goal"))
+                .anyMatch(c -> c.contains("12 hours") && c.contains("distinct reporting accounts"))
+                .anyMatch(c -> c.contains("focused, visible") && c.contains("not deduplicated")
+                        && c.contains("withheld") && c.contains("not shown as universal time spent"))
+                .noneMatch(c -> c.contains("Zero until"));
 
         when(metrics.series(MetricKey.FEED_CTR, TODAY.minusDays(29), TODAY)).thenReturn(List.of());
         assertThat(service.series(staff(Permission.ANALYTICS_DASHBOARD_READ), "feed_ctr", null).source())
