@@ -45,6 +45,7 @@ async function render(
   recent: unknown,
   pages: unknown = { items: [] },
   insights: Record<string, unknown> = {},
+  engagement: unknown = { status: 'denied' },
 ) {
   const api = vi.fn((path: string, _options: unknown) => {
     let result: unknown;
@@ -73,7 +74,10 @@ async function render(
     '@/lib/audience-summary': summary,
     './overview-receipt': receipts,
     './pages/[pageId]/insights/insights-receipt': { checkedPageInsights },
-    '@/components/EngagementPanel': { EngagementPanel: () => null },
+    '@/components/EngagementPanel': {
+      EngagementPanel: () => createElement('p', null, 'Verified daily engagement chart'),
+    },
+    '@/lib/engagement-receipt': { readEngagementSeries: () => Promise.resolve(engagement) },
     '@/components/DailyBars': {
       DailyBars: ({ label, points }: { label: string; points: { value: number }[] }) =>
         createElement('p', null, `${label}; first count: ${points[0]?.value}`),
@@ -137,4 +141,14 @@ it('malformed duplicated managed page list issues no page insights, no false pag
   expect(result.html).toContain('The listed pages could not be confirmed.');
   expect(result.html).toContain('Pages listed: —');
   expect(result.api.mock.calls.some(([path]) => path.includes('/insights?'))).toBe(false);
+});
+
+it('overview preserves verified chart and distinguishes forbidden from unavailable engagement', async () => {
+  const denied = await render([]);
+  expect(denied.html).toContain('Daily engagement insights are not available to this account.');
+  const unavailable = await render([], undefined, {}, { status: 'unavailable' });
+  expect(unavailable.html).toContain('Daily engagement could not be confirmed right now.');
+  expect(unavailable.html).not.toContain('Verified daily engagement chart');
+  const ready = await render([], undefined, {}, { status: 'ready', series: { days: [] } });
+  expect(ready.html).toContain('Verified daily engagement chart');
 });

@@ -92,6 +92,9 @@ it('offers the existing Content screen an explicit private archive link without 
       },
       '@/components/ui': ui,
       '@/components/EngagementPanel': { EngagementPanel: () => null },
+      '@/lib/engagement-receipt': {
+        readEngagementSeries: () => Promise.resolve({ status: 'denied' }),
+      },
       '@/lib/format': format,
       '@/lib/api': {
         api: (endpoint: string) => {
@@ -250,3 +253,50 @@ it('offers explicit exact-page retry for failure and malformed response, preserv
   const signIn = fixture(new Error(noScope));
   await expect(signIn.render()).rejects.toThrow(noScope);
 });
+
+it.each([
+  { status: 'denied' },
+  { status: 'unavailable' },
+  { status: 'ready', series: { days: [] } },
+])(
+  'Content daily engagement renders each confirmed/denied/unknown state, archive link remains %j',
+  async (engagement) => {
+    const { default: Route } = component<{ default: Content }>(
+      new URL('../page.tsx', import.meta.url),
+      {
+        'next/link': {
+          default: ({ href, children }: LinkProps) => createElement('a', { href }, children),
+        },
+        '@/components/ui': ui,
+        '@/components/EngagementPanel': {
+          EngagementPanel: () => createElement('p', null, 'Verified details chart'),
+        },
+        '@/lib/engagement-receipt': { readEngagementSeries: () => Promise.resolve(engagement) },
+        '@/lib/format': format,
+        '@/lib/api': {
+          api: (path: string) =>
+            Promise.resolve(
+              path.endsWith('/meta/config')
+                ? { postBodyMaxChars: 300 }
+                : { canSchedulePosts: true },
+            ),
+          apiOrForbidden: (path: string) =>
+            Promise.resolve(path.includes('/posts/mine') ? [] : null),
+        },
+        './Composer': { Composer: () => null },
+        './PostRow': { CreatorPostRow: () => null },
+      },
+    );
+    const html = renderToStaticMarkup(await Route());
+    expect(html).toContain('Archived posts');
+    if (engagement.status === 'ready') expect(html).toContain('Verified details chart');
+    else {
+      expect(html).not.toContain('Verified details chart');
+      expect(html).toContain(
+        engagement.status === 'denied'
+          ? 'Daily engagement insights are not available to this account.'
+          : 'Daily engagement could not be confirmed right now.',
+      );
+    }
+  },
+);

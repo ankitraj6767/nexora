@@ -1,18 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
-import { PageHeader, EmptyState } from '@/components/ui';
+import { PageHeader, EmptyState, ErrorNote } from '@/components/ui';
 import { Composer, type PublishablePage } from './Composer';
 import { CreatorPostRow } from './PostRow';
 import { relativeTime } from '@/lib/format';
 import { EngagementPanel } from '@/components/EngagementPanel';
-import type {
-  CreatorDashboard,
-  CreatorEngagementSeries,
-  MetaConfig,
-  OwnProfileView,
-  PostView,
-} from '@/lib/types';
+import { readEngagementSeries } from '@/lib/engagement-receipt';
+import type { CreatorDashboard, MetaConfig, OwnProfileView, PostView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
 
@@ -53,9 +48,8 @@ export default async function ContentPage() {
   const canSchedule = me.canSchedulePosts === true;
 
   // Daily engagement across these posts, counted on the day it happened. Absent (403) for a personal account.
-  const engagementSeries = await apiOrForbidden<CreatorEngagementSeries>(
-    '/api/v1/creators/me/engagement/series?days=30',
-  );
+  const engagement = await readEngagementSeries();
+  const engagementSeries = engagement.status === 'ready' ? engagement.series : null;
 
   return (
     <>
@@ -98,7 +92,15 @@ export default async function ContentPage() {
         </section>
       ) : null}
 
-      {engagementSeries ? <EngagementPanel series={engagementSeries} compact /> : null}
+      {engagementSeries ? (
+        <EngagementPanel series={engagementSeries} compact />
+      ) : engagement.status === 'unavailable' ? (
+        <ErrorNote message="Daily engagement could not be confirmed right now." />
+      ) : (
+        <p className="mb-24 text-sm text-text-muted">
+          Daily engagement insights are not available to this account.
+        </p>
+      )}
 
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
         Your posts

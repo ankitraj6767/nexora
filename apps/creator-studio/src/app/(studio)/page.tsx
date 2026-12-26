@@ -8,7 +8,8 @@ import { MANAGED_PAGE_LIMIT } from '@/lib/audience-summary';
 import { AccessNotice, ErrorNote, PageHeader, StatTile, VerifiedBadge } from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
 import { EngagementPanel } from '@/components/EngagementPanel';
-import type { CreatorDashboard, CreatorEngagementSeries, ProfileView } from '@/lib/types';
+import { readEngagementSeries } from '@/lib/engagement-receipt';
+import type { CreatorDashboard, ProfileView } from '@/lib/types';
 
 /** The windows the page-engagement comparison reads. Each is a real total from the server. */
 const WINDOWS = [7, 30, 90] as const;
@@ -80,9 +81,8 @@ export default async function OverviewPage() {
 
   // Daily engagement on the account's own posts. `null` for an account without the creator permission, which
   // then simply has no chart rather than a refusal in the middle of its overview.
-  const engagementSeries = await apiOrForbidden<CreatorEngagementSeries>(
-    '/api/v1/creators/me/engagement/series?days=30',
-  );
+  const engagement = await readEngagementSeries();
+  const engagementSeries = engagement.status === 'ready' ? engagement.series : null;
 
   // Page engagement at three windows. `null` when the account holds no creator permission, which is
   // the same answer for every window, so the section is omitted rather than shown three times refused.
@@ -190,7 +190,15 @@ export default async function OverviewPage() {
         .
       </p>
 
-      {engagementSeries ? <EngagementPanel series={engagementSeries} /> : null}
+      {engagementSeries ? (
+        <EngagementPanel series={engagementSeries} />
+      ) : engagement.status === 'unavailable' ? (
+        <ErrorNote message="Daily engagement could not be confirmed right now." />
+      ) : (
+        <p className="mb-24 text-sm text-text-muted">
+          Daily engagement insights are not available to this account.
+        </p>
+      )}
 
       {hasDashboard ? (
         <>
