@@ -840,34 +840,96 @@ class PostService {
   );
 
   // ------------------------------------------------------- event discussion
-  /// One page of an event's discussion thread, newest first (`GET /events/{id}/discussion`). `404` when the
-  /// viewer cannot see the event, exactly like the event itself. `nextCursor` is the only end signal.
-  Future<CursorPage<Post>> eventDiscussion(
-    String eventId, {
-    String? cursor,
-    int limit = 20,
-  }) => _page(
-    '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
-    cursor: cursor,
-    limit: limit,
-  );
-
-  /// Posts to an event's discussion. `403` for somebody with no stake in the event (see `Event.canDiscuss`).
-  Future<Post> postToEventDiscussion(String eventId, String body) async {
-    final json = await _api.post(
-      '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
-      body: {'body': body},
-    );
-    return Post.fromJson(json as Map<String, dynamic>);
+  static bool _wholeDiscussionJson(Map<String,String> headers) {
+    final h={for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
+    return _wholeScheduledJson(h) && !h.containsKey('x-next-cursor');
   }
 
-  /// A host or co-host removes somebody's entry. Authors delete their own through [delete].
-  Future<void> removeFromEventDiscussion(
-    String eventId,
-    String postId,
-  ) => _api.delete(
-    '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion/${Uri.encodeComponent(postId)}',
-  );
+  static const _discussionAudiences={'PUBLIC','FOLLOWERS','FRIENDS','CLOSE_FRIENDS','PRIVATE'};
+  static Post _discussionEntry(Object? raw) {
+    if (raw is! Map<String,dynamic> || raw['id'] is! String ||
+        !_scheduledId.hasMatch(raw['id'] as String) || raw['authorId'] is! String ||
+        (raw['authorId'] as String).isEmpty || raw['authorPage']!=null ||
+        raw['communityId']!=null || raw['kind']!='POST' || raw['state']!='PUBLISHED' ||
+        raw['pendingApproval']!=false || raw['allowReshare']!=false ||
+        raw['isOwn'] is! bool || raw['viewerBookmarked'] is! bool || raw['canReply'] is! bool ||
+        !_discussionAudiences.contains(raw['audience']) ||
+        raw['createdAt'] is! String || !_scheduledInstant.hasMatch(raw['createdAt'] as String) ||
+        DateTime.tryParse(raw['createdAt'] as String)==null || raw['media'] is! List ||
+        (raw['body']!=null && raw['body'] is! String) ||
+        const ['reactionCount','commentCount','shareCount'].any((key)=>raw[key] is! int || (raw[key] as int)<0)) {
+      throw const FormatException('Unconfirmed event discussion entry');
+    }
+    return Post.fromJson(raw);
+  }
+
+  /// Exact signed current scoped thread. An empty page may still have more;
+  /// a missing/null continuation is the only end, never a guessed timestamp.
+  Future<CursorPage<Post>> eventDiscussion(String eventId,{String? cursor,int limit=20}) async {
+    final query=Uri(queryParameters:{'limit':'$limit','cursor':?cursor}).query;
+    var complete=false;
+    final raw=await _api.readExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion?$query',
+        fresh:true,onHeaders:(headers)=>complete=_wholeDiscussionJson(headers));
+    if (!complete || raw is! Map<String,dynamic> || raw['items'] is! List ||
+        (raw['items'] as List).length>limit) {
+      throw const FormatException('Unconfirmed event discussion');
+    }
+    final next=raw['nextCursor'],total=raw['totalCount'];
+    if (next!=null && (next is! String || next.trim().isEmpty || next==cursor) ||
+        total!=null && (total is! int || total<0)) {
+      throw const FormatException('Invalid discussion continuation');
+    }
+    final items=<Post>[],ids=<String>{};
+    for(final row in raw['items'] as List) {
+      final post=_discussionEntry(row);
+      if (!ids.add(post.id)) throw const FormatException('Duplicate discussion entry');
+      items.add(post);
+    }
+    return CursorPage(items:items,nextCursor:next as String?,totalCount:total as int?);
+  }
+
+  static String _discussionBody(String body) {
+    // Java String.strip uses Character.isWhitespace (not Dart's wider
+    // trim set). Compare the actual submitted string's canonical receipt.
+    const whitespace=r'[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]';
+    return body.replaceFirst(RegExp('^$whitespace+'),'')
+        .replaceFirst(RegExp('$whitespace+\$'),'')
+        .replaceAll(RegExp(r'\n{3,}'),'\n\n');
+  }
+
+  static bool validDiscussionBody(String body)=>body.length<=5000 && _discussionBody(body).isNotEmpty;
+
+  /// One exact 201 scoped to the selected event route. PostView has no
+  /// eventId field, so independently assert own identity/body/standing
+  /// without inventing a separate event pairing proof.
+  Future<Post> postToEventDiscussion(String eventId,String body,{required String owner}) async {
+    final expected=_discussionBody(body);
+    if (owner.isEmpty || expected.isEmpty || body.length>5000) throw const FormatException('Invalid discussion body');
+    var complete=false;
+    final raw=await _api.postExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
+        expectedStatus:201,body:{'body':body,'mediaAssetIds':<String>[]},
+        onHeaders:(headers)=>complete=_wholeDiscussionJson(headers));
+    if (!complete || raw is! Map<String,dynamic> || raw['media'] is! List ||
+        (raw['media'] as List).isNotEmpty || raw['originalPost']!=null || raw['poll']!=null ||
+        raw['scheduledFor']!=null || raw['archivedAt']!=null) {
+      throw const FormatException('Unconfirmed discussion creation');
+    }
+    final post=_discussionEntry(raw);
+    if (!post.isOwn || post.authorId!=owner || post.body!=expected || post.media.isNotEmpty) {
+      throw const FormatException('Unconfirmed discussion creation');
+    }
+    return post;
+  }
+
+  /// Host/cohost removal requires its exact empty 204. A missing/repeated
+  /// entry is not an acknowledgement of this particular request.
+  Future<void> removeFromEventDiscussion(String eventId,String postId) async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion/${Uri.encodeComponent(postId)}',
+      requireEmptyBody:true)) {
+      throw const FormatException('Unconfirmed discussion removal');
+    }
+  }
 
   // ----------------------------------------------------------- community pins
   /// A community's pinned posts, most recently pinned first. A bare array — at most a handful.
