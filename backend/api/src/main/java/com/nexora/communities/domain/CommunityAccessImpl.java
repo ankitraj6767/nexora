@@ -116,6 +116,12 @@ public class CommunityAccessImpl implements CommunityAccess {
     }
 
     @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void requireGrowthOpenForUpdate(UUID communityId) {
+        CommunityAuthority.requireGrowthOpen(communities, communityId, clock.instant());
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public Set<UUID> activeMembersAmong(UUID communityId, Collection<UUID> candidateIds) {
         if (candidateIds == null || candidateIds.isEmpty()) {

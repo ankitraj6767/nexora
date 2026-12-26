@@ -454,11 +454,14 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             if (communities.isBanned(communityId, author.userId())) {
                 throw new NexoraException(ErrorCode.FORBIDDEN);
             }
-            // Read from the community now rather than trusted from an earlier page render, so turning approval
-            // on takes effect for the next post rather than for the next page load.
-            heldForApproval = communities.summary(communityId)
-                    .map(com.nexora.communities.api.CommunityAccess.Summary::postApprovalRequired)
-                    .orElse(false);
+            // Read the community now, not a projection from an earlier page. Quarantine stops new posts;
+            // a missing live container cannot turn a held post into ordinary publication.
+            var community = communities.summary(communityId)
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
+            if (community.quarantined()) {
+                throw new NexoraException(ErrorCode.FORBIDDEN);
+            }
+            heldForApproval = community.postApprovalRequired();
         }
 
         UUID postId = Uuid7.generate();
@@ -578,27 +581,6 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             persistCustomAudience(postId, author, command.customAudienceUserIds());
         }
 
-        log.info("{} post {} by {}{} with audience {}{} ({} entit(ies), {} mention(s) to notify, "
-                        + "{} media asset(s))",
-                publishAt != null ? "Scheduled for " + publishAt + ":"
-                        : heldForApproval ? "Held for approval:" : "Published",
-                postId, author.userId(),
-                // Logged, unlike in the projection, and deliberately both: the operator is what an incident
-                // review needs and the page is what makes the log line legible. Neither is user content.
-                authorPageId == null ? "" : " as page " + authorPageId,
-                effective,
-                communityId == null ? "" : " in community " + communityId,
-                extraction.spans().size(), extraction.notifiable().size(), attachedMedia.size());
-        if (heldForApproval) {
-            // Detected at submission: a held post nobody can decide. The returned view tells the author when the
-            // blocks are their own; otherwise this line is the only trace (CommunityModerationRouter).
-            CommunityModerationRouter.Route route = communityReviewRoute(post);
-            if (route.stuck()) {
-                log.info("Held post {} in community {} has no moderator outside a block with its author ({})",
-                        postId, communityId, route);
-            }
-        }
-
         /*
          * Appended to the outbox in this transaction, so the post and the intent to fan it out commit together.
          * Fan-out then happens after the drain worker picks the row up, which is why creating a post is fast
@@ -631,6 +613,34 @@ public class PostService implements com.nexora.posts.api.PostComposition,
             // is here", because it is not here yet — approving it is what increments.
             if (communityId != null) {
                 communities.adjustPostCount(communityId, 1);
+            }
+        }
+
+        if (communityId != null) {
+            // The same transaction, after the post/media/counter writes. For a published post the
+            // counter already acquired the community row; held submissions also take the current lock.
+            posts.flush();
+            communities.requireGrowthOpenForUpdate(communityId);
+        }
+
+        log.info("{} post {} by {}{} with audience {}{} ({} entit(ies), {} mention(s) to notify, "
+                        + "{} media asset(s))",
+                publishAt != null ? "Scheduled for " + publishAt + ":"
+                        : heldForApproval ? "Held for approval:" : "Published",
+                postId, author.userId(),
+                // Logged, unlike in the projection, and deliberately both: the operator is what an incident
+                // review needs and the page is what makes the log line legible. Neither is user content.
+                authorPageId == null ? "" : " as page " + authorPageId,
+                effective,
+                communityId == null ? "" : " in community " + communityId,
+                extraction.spans().size(), extraction.notifiable().size(), attachedMedia.size());
+        if (heldForApproval) {
+            // Detected at submission: a held post nobody can decide. The returned view tells the author when the
+            // blocks are their own; otherwise this line is the only trace (CommunityModerationRouter).
+            CommunityModerationRouter.Route route = communityReviewRoute(post);
+            if (route.stuck()) {
+                log.info("Held post {} in community {} has no moderator outside a block with its author ({})",
+                        postId, communityId, route);
             }
         }
 
@@ -777,6 +787,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 Uuid7.generate(), postId, post.getAuthorId(), post.getAudience(), notifiable,
                 communityId, null, post.getCreatedAt(), clock.instant()));
         communities.adjustPostCount(communityId, 1);
+        posts.flush();
+        communities.requireGrowthOpenForUpdate(communityId);
 
         log.info("Post {} in community {} approved by {}", postId, communityId, moderator.userId());
     }

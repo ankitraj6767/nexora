@@ -145,6 +145,9 @@ public class JoinRequestService {
     @Transactional
     public void approve(NexoraPrincipal actor, UUID communityId, UUID requestId) {
         CommunityAuthority.Resolved resolved = authority.requireModerator(actor, communityId);
+        if (resolved.quarantined()) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
         JoinRequestEntity request = requirePendingInCommunity(communityId, requestId);
         refuseIfBlocked(actor, request.getUserId());
 

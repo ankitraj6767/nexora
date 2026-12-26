@@ -393,6 +393,10 @@ public class MembershipService {
                     ? MembershipEntity.member(community.getId(), userId, now)
                     : MembershipEntity.invited(community.getId(), userId, inviterId, now));
         }
+        // Preserve membership/request/invitation row -> community row lock order. Quarantine wins if
+        // it committed before this current check; this entire admission then rolls back.
+        memberships.flush();
+        authority.requireGrowthOpenForUpdate(community.getId());
         communities.adjustMemberCount(community.getId(), 1);
 
         events.publish(new CommunityEvents.MemberJoined(
@@ -418,6 +422,8 @@ public class MembershipService {
         JoinRequestEntity request = JoinRequestEntity.pending(Uuid7.generate(), community.getId(),
                 userId, cleaned == null || cleaned.isEmpty() ? null : cleaned, now);
         joinRequests.save(request);
+        joinRequests.flush();
+        authority.requireGrowthOpenForUpdate(community.getId());
 
         List<UUID> moderatorIds = memberships
                 .findModerators(community.getId(), Limit.of(MODERATORS_NOTIFIED))

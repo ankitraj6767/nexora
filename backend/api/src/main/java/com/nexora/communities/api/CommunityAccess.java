@@ -72,6 +72,13 @@ public interface CommunityAccess {
     boolean canReadContent(UUID communityId, UUID viewerId);
 
     /**
+     * Locks current community growth standing in the caller's transaction, after its own mutation rows
+     * are acquired. Refuses deleted or currently quarantined communities; no authority is granted by this
+     * method. Callers must separately check membership, visibility and posting permissions.
+     */
+    void requireGrowthOpenForUpdate(UUID communityId);
+
+    /**
      * The subset of {@code candidateIds} that are active members.
      *
      * <p>One query whatever the size. Exists so a caller can filter a candidate set — a feed page, a mention

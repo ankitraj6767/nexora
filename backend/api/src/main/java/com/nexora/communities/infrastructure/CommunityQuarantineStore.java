@@ -125,7 +125,7 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
                       FROM communities_community
                      WHERE quarantine_decision_id IS NOT NULL AND quarantine_expires_at IS NOT NULL
                        AND quarantine_expires_at <= ?
-                     ORDER BY quarantine_expires_at, id LIMIT ? FOR UPDATE SKIP LOCKED
+                     ORDER BY quarantine_expires_at, id LIMIT ? FOR NO KEY UPDATE SKIP LOCKED
                 ), ended AS (
                     UPDATE communities_quarantine_receipt r SET ended_at=r.expires_at, end_reason='EXPIRED'
                       FROM due WHERE r.decision_id=due.quarantine_decision_id AND r.community_id=due.id
@@ -143,7 +143,7 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
         return jdbc.query("""
                 SELECT owner_id, deleted_at IS NOT NULL AS deleted, quarantined_at, quarantine_case_id,
                        quarantine_decision_id, quarantine_expires_at
-                  FROM communities_community WHERE id=? FOR UPDATE
+                  FROM communities_community WHERE id=? FOR NO KEY UPDATE
                 """, (rs, row) -> new Current(rs.getObject("owner_id", UUID.class),
                         rs.getBoolean("deleted"), instant(rs.getTimestamp("quarantined_at")),
                         rs.getObject("quarantine_case_id", UUID.class),

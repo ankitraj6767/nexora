@@ -181,6 +181,24 @@ public class CommunityAuthority {
         return resolved;
     }
 
+    /**
+     * Final current-state gate for growth writes (membership, requests, invitations, new posts). Call
+     * after the operation's existing mutation rows have been acquired/flushed, in the same transaction.
+     * A concurrent quarantine either commits first and rolls the operation back, or waits for it.
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void requireGrowthOpenForUpdate(UUID communityId) {
+        requireGrowthOpen(communities, communityId, clock.instant());
+    }
+
+    static void requireGrowthOpen(CommunityRepository communities, UUID communityId, java.time.Instant now) {
+        boolean open = communities.lockGrowthOpen(communityId, now)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
+        if (!open) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
+    }
+
     // ------------------------------------------------------------------ bans
 
     /**

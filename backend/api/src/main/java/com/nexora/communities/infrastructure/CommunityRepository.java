@@ -35,6 +35,14 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
     @Query("SELECT c FROM CommunityEntity c WHERE c.id IN :ids AND c.deletedAt IS NULL")
     List<CommunityEntity> findAllActiveByIdIn(@Param("ids") Collection<UUID> ids);
 
+    /** Current primary growth standing, locked after the caller's existing mutation rows. */
+    @Query(value = """
+            SELECT (quarantined_at IS NULL OR
+                    (quarantine_expires_at IS NOT NULL AND quarantine_expires_at <= :now))
+              FROM communities_community WHERE id=:id AND deleted_at IS NULL FOR NO KEY UPDATE
+            """, nativeQuery = true)
+    Optional<Boolean> lockGrowthOpen(@Param("id") UUID communityId, @Param("now") Instant now);
+
     // ------------------------------------------------------------------ discovery
     //
     // Four queries rather than two with `(:cursor IS NULL OR …)` and `(:category IS NULL OR …)`.
