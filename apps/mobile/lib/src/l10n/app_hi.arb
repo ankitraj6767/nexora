@@ -2170,5 +2170,6 @@
   "externalLinkCall": "कॉल करें",
   "externalLinkEmail": "ईमेल भेजें",
   "externalLinkFailed": "इसे इस डिवाइस पर नहीं खोला जा सका। आप इसे कॉपी कर सकते हैं।",
-  "externalLinkOpenHint": "किसी दूसरे ऐप में खुलता है"
+  "externalLinkOpenHint": "किसी दूसरे ऐप में खुलता है",
+  "postRepostUnconfirmed": "रीपोस्ट की पुष्टि नहीं हो सकी। फिर कोशिश करने से पहले अपनी पोस्ट देखें।"
 }

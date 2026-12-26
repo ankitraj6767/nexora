@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -128,6 +131,7 @@ class _PostCardState extends State<PostCard> {
   bool _busy = false;
   bool _ownerMutationBusy = false;
   bool _ownerMutationUnconfirmed = false;
+  bool _repostReview = false;
 
   /// The server's answer to an edit, until the parent hands down a newer post.
   Post? _edited;
@@ -136,25 +140,34 @@ class _PostCardState extends State<PostCard> {
 
   Services get _services => NexoraScope.of(context);
 
-  bool get _privateCurrent => mounted && (widget.privateScopeCurrent?.call() ?? true);
+  bool get _privateCurrent =>
+      mounted && (widget.privateScopeCurrent?.call() ?? true);
 
   String? _currentOwner() {
     final services = _services;
-    if (!services.api.hasSession || !services.session.isValidated ||
+    if (!services.api.hasSession ||
+        !services.session.isValidated ||
         services.session.status != AuthStatus.signedIn) {
       return null;
     }
     return services.session.profileCacheOwner;
   }
 
-  bool _ownedBy(Post post, String owner) => post.isOwn &&
-      (post.authorPage == null ? post.authorId == owner :
-      post.authorId.isEmpty && post.authorPage!.pageId.isNotEmpty);
+  bool _ownedBy(Post post, String owner) =>
+      post.isOwn &&
+      (post.authorPage == null
+          ? post.authorId == owner
+          : post.authorId.isEmpty && post.authorPage!.pageId.isNotEmpty);
 
   bool _ownActionCurrent(Post post, String? owner, int epoch) =>
-      _privateCurrent && owner != null && owner == _currentOwner() &&
-      _services.api.credentialEpoch == epoch && _ownedBy(post, owner) &&
-      _post.id == post.id && _post.authorId == post.authorId && _post.authorPage?.pageId == post.authorPage?.pageId;
+      _privateCurrent &&
+      owner != null &&
+      owner == _currentOwner() &&
+      _services.api.credentialEpoch == epoch &&
+      _ownedBy(post, owner) &&
+      _post.id == post.id &&
+      _post.authorId == post.authorId &&
+      _post.authorPage?.pageId == post.authorPage?.pageId;
 
   Widget _privateModal(BuildContext context, Widget child) {
     final signal = widget.privateScopeRetired;
@@ -164,17 +177,28 @@ class _PostCardState extends State<PostCard> {
       builder: (context, retired, _) {
         if (!retired) return child;
         final l10n = L10n.of(context);
-        return SafeArea(child: Padding(padding: const EdgeInsets.all(Space.x16),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Text(l10n.deleteAccountScreenSessionChanged),
-          TextButton(onPressed: () => Navigator.of(context).pop(), child: Text(l10n.actionClose)),
-        ])));
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(Space.x16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(l10n.deleteAccountScreenSessionChanged),
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(l10n.actionClose),
+                ),
+              ],
+            ),
+          ),
+        );
       },
     );
   }
 
   /// Unique per card *instance*, so the same post alive in two tabs cannot produce two heroes with one tag.
-  late final String _heroPrefix = 'post-${widget.post.id}-${identityHashCode(this)}';
+  late final String _heroPrefix =
+      'post-${widget.post.id}-${identityHashCode(this)}';
 
   @override
   void didUpdateWidget(covariant PostCard oldWidget) {
@@ -182,6 +206,7 @@ class _PostCardState extends State<PostCard> {
     if (!identical(oldWidget.post, widget.post)) {
       _edited = null;
       _ownerMutationUnconfirmed = false;
+      _repostReview = false;
     }
   }
 
@@ -209,7 +234,11 @@ class _PostCardState extends State<PostCard> {
     HapticFeedback.mediumImpact();
     final types = await _services.reactions.types();
     if (!mounted) return;
-    final chosen = await showReactionPicker(context, types: types, current: _post.viewerReaction);
+    final chosen = await showReactionPicker(
+      context,
+      types: types,
+      current: _post.viewerReaction,
+    );
     // null means the sheet was dismissed; empty string means "remove", which is a decision.
     if (chosen == null) return;
     await _applyReaction(chosen.isEmpty ? null : chosen);
@@ -236,26 +265,38 @@ class _PostCardState extends State<PostCard> {
 
     try {
       if (next == null) {
-        await _services.reactions.unreact(targetType: 'POST', targetId: _post.id);
+        await _services.reactions.unreact(
+          targetType: 'POST',
+          targetId: _post.id,
+        );
       } else {
-        await _services.reactions
-            .react(targetType: 'POST', targetId: _post.id, reactionType: next);
+        await _services.reactions.react(
+          targetType: 'POST',
+          targetId: _post.id,
+          reactionType: next,
+        );
       }
       // Removing a reaction is not `reaction_added`.
       if (next != null) {
-        _services.analytics.record('reaction_added', properties: {
-          'targetType': 'POST',
-          'targetId': _post.id,
-          'reactionType': next,
-          'previousType': previous,
-        });
+        _services.analytics.record(
+          'reaction_added',
+          properties: {
+            'targetType': 'POST',
+            'targetId': _post.id,
+            'reactionType': next,
+            'previousType': previous,
+          },
+        );
       }
     } on ApiException catch (error) {
       if (error.isNetwork) {
         // Kept, and queued. The outbox replaces any earlier queued reaction on this post, so only the
         // final state is sent when the connection returns.
-        await _services.outbox
-            .enqueueReaction(targetType: 'POST', targetId: _post.id, reactionType: next);
+        await _services.outbox.enqueueReaction(
+          targetType: 'POST',
+          targetId: _post.id,
+          reactionType: next,
+        );
         if (mounted) showMessage(context, l10n.postReactionQueued);
         return;
       }
@@ -341,55 +382,74 @@ class _PostCardState extends State<PostCard> {
   void _openMedia(int index) {
     context.push(
       '/media-viewer',
-      extra: MediaViewerArgs(media: _post.media, initialIndex: index, heroTagPrefix: _heroPrefix),
+      extra: MediaViewerArgs(
+        media: _post.media,
+        initialIndex: index,
+        heroTagPrefix: _heroPrefix,
+      ),
     );
   }
 
   Future<void> _share(BuildContext anchor) async {
+    if (!_privateCurrent) return;
+    final selected = _post;
+    final owner = _currentOwner();
+    final epoch = _services.api.credentialEpoch;
+    bool current() =>
+        _privateCurrent &&
+        _post.id == selected.id &&
+        _currentOwner() == owner &&
+        _services.api.credentialEpoch == epoch;
     final l10n = L10n.of(context);
     final action = await showModalBottomSheet<String>(
       context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (_post.allowReshare) ...[
+      builder: (context) => _privateModal(
+        context,
+        SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (selected.allowReshare) ...[
+                ListTile(
+                  leading: const Icon(Icons.repeat),
+                  title: Text(l10n.postRepost),
+                  subtitle: Text(l10n.postRepostBody),
+                  enabled: !_repostReview,
+                  onTap: _repostReview
+                      ? null
+                      : () => Navigator.of(context).pop('repost'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.format_quote),
+                  title: Text(l10n.postQuote),
+                  subtitle: Text(l10n.postQuoteBody),
+                  onTap: () => Navigator.of(context).pop('quote'),
+                ),
+              ] else
+                ListTile(
+                  leading: const Icon(Icons.repeat),
+                  // Stated rather than silently absent: the author turned resharing off, and that is
+                  // information, not a missing feature.
+                  title: Text(l10n.postReshareOff),
+                  subtitle: Text(l10n.postReshareOffBody),
+                  enabled: false,
+                ),
               ListTile(
-                leading: const Icon(Icons.repeat),
-                title: Text(l10n.postRepost),
-                subtitle: Text(l10n.postRepostBody),
-                onTap: () => Navigator.of(context).pop('repost'),
+                leading: const Icon(Icons.ios_share),
+                title: Text(l10n.postShareVia),
+                onTap: () => Navigator.of(context).pop('system'),
               ),
               ListTile(
-                leading: const Icon(Icons.format_quote),
-                title: Text(l10n.postQuote),
-                subtitle: Text(l10n.postQuoteBody),
-                onTap: () => Navigator.of(context).pop('quote'),
+                leading: const Icon(Icons.link),
+                title: Text(l10n.actionCopyLink),
+                onTap: () => Navigator.of(context).pop('copy'),
               ),
-            ] else
-              ListTile(
-                leading: const Icon(Icons.repeat),
-                // Stated rather than silently absent: the author turned resharing off, and that is
-                // information, not a missing feature.
-                title: Text(l10n.postReshareOff),
-                subtitle: Text(l10n.postReshareOffBody),
-                enabled: false,
-              ),
-            ListTile(
-              leading: const Icon(Icons.ios_share),
-              title: Text(l10n.postShareVia),
-              onTap: () => Navigator.of(context).pop('system'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.link),
-              title: Text(l10n.actionCopyLink),
-              onTap: () => Navigator.of(context).pop('copy'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
-    if (action == null || !mounted || !_privateCurrent) return;
+    if (action == null || !mounted || !current()) return;
 
     switch (action) {
       case 'copy':
@@ -397,10 +457,14 @@ class _PostCardState extends State<PostCard> {
       case 'system':
         if (anchor.mounted) await _systemShare(anchor);
       case 'repost':
-        await _repost();
+        if (owner != null && selected.allowReshare) {
+          await _repost(selected, owner, epoch);
+        }
       case 'quote':
-        if (!mounted) return;
-        context.push('/compose', extra: {'quotePostId': _post.id});
+        if (!mounted || owner == null || !selected.allowReshare || !current()) {
+          return;
+        }
+        context.push('/compose', extra: {'quotePostId': selected.id});
     }
   }
 
@@ -409,37 +473,118 @@ class _PostCardState extends State<PostCard> {
   Future<void> _systemShare(BuildContext anchor) async {
     final origin = SystemShare.originOf(anchor);
     try {
-      await SystemShare.shareUri(postWebUri(_post.id), subject: _authorTitle, origin: origin);
-      _services.analytics.record('share_created', properties: {'postId': _post.id, 'channel': 'external'});
+      await SystemShare.shareUri(
+        postWebUri(_post.id),
+        subject: _authorTitle,
+        origin: origin,
+      );
+      _services.analytics.record(
+        'share_created',
+        properties: {'postId': _post.id, 'channel': 'external'},
+      );
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
     }
   }
 
-  Future<void> _repost() async {
+  Future<void> _repost(Post selected, String owner, int epoch) async {
+    bool current() =>
+        _privateCurrent &&
+        _currentOwner() == owner &&
+        _services.api.credentialEpoch == epoch &&
+        _post.id == selected.id;
+    if (!current() || _busy || _repostReview || !selected.allowReshare) return;
     final l10n = L10n.of(context);
-    setState(() {
-      _busy = true;
-      _post.shareCount += 1;
-    });
+    final root = selected.kind == 'REPOST'
+        ? selected.originalPost?.id
+        : selected.id;
+    if (root == null || root.isEmpty) {
+      showMessage(context, l10n.postUnavailableTitle, isError: true);
+      return;
+    }
+    final services = _services;
+    final generation = services.store.privatePageGeneration;
+    final fingerprint = sha256
+        .convert(utf8.encode('plain-repost:$root'))
+        .toString();
+    final key =
+        'repost-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1 << 32).toRadixString(36)}';
+    Future<void> clearReview() => services.store.clearPostCreateReview(
+      fingerprint,
+      key,
+      viewerId: owner,
+      generation: generation,
+    );
+    void review() {
+      if (!mounted || !current()) return;
+      setState(() => _repostReview = true);
+      showMessage(context, l10n.postRepostUnconfirmed, isError: true);
+    }
+
+    setState(() => _busy = true);
     try {
-      await _services.posts.share(_post.id);
-      _services.analytics.record('share_created', properties: {'postId': _post.id, 'channel': 'repost'});
-      if (mounted) showMessage(context, l10n.postReposted);
+      final reserved = await services.store.reservePostCreateReview(
+        fingerprint,
+        key,
+        viewerId: owner,
+        generation: generation,
+      );
+      if (!reserved || !current()) {
+        review();
+        return;
+      }
+      await services.posts.repostExact(
+        selected.id,
+        expectedRoot: root,
+        owner: owner,
+        idempotencyKey: key,
+      );
+      if (!current()) return;
+      await clearReview();
+      if (!current()) return;
+      // A receipt describes the own repost, not the displayed post's count.
+      // Read back the displayed post only, since a repost-of-repost acts on
+      // the root but the selected wrapper still has its own separate count.
+      final count = await services.posts.readShareCount(selected.id);
+      if (!mounted || !current()) return;
+      if (count != null) setState(() => _post.shareCount = count);
+      showMessage(context, l10n.postReposted);
       widget.onChanged?.call();
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _post.shareCount = (_post.shareCount - 1).clamp(0, 1 << 31));
-      showMessage(context, describeError(error), isError: true);
+    } on ApiException catch (error) {
+      if (!mounted || !current()) return;
+      final refused =
+          error.status >= 400 &&
+          error.status < 500 &&
+          !const [408, 409, 425, 429].contains(error.status);
+      if (!refused) {
+        review();
+        return;
+      }
+      try {
+        await clearReview();
+      } catch (_) {
+        review();
+        return;
+      }
+      if (mounted && current()) {
+        showMessage(context, describeError(error), isError: true);
+      }
+    } catch (_) {
+      review();
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && current()) setState(() => _busy = false);
     }
   }
 
   Future<void> _copyLink() async {
     final l10n = L10n.of(context);
-    await Clipboard.setData(ClipboardData(text: postWebUri(_post.id).toString()));
-    _services.analytics.record('share_created', properties: {'postId': _post.id, 'channel': 'copy_link'});
+    await Clipboard.setData(
+      ClipboardData(text: postWebUri(_post.id).toString()),
+    );
+    _services.analytics.record(
+      'share_created',
+      properties: {'postId': _post.id, 'channel': 'copy_link'},
+    );
     if (mounted) showMessage(context, l10n.postLinkCopied);
   }
 
@@ -451,7 +596,11 @@ class _PostCardState extends State<PostCard> {
     if (_post.isScheduled) return true;
     final window = _services.config.config.postEditWindowSeconds;
     if (window <= 0) return true;
-    return DateTime.now().toUtc().difference(_post.createdAt.toUtc()).inSeconds < window;
+    return DateTime.now()
+            .toUtc()
+            .difference(_post.createdAt.toUtc())
+            .inSeconds <
+        window;
   }
 
   Future<void> _edit() async {
@@ -465,21 +614,31 @@ class _PostCardState extends State<PostCard> {
       isScrollControlled: true,
       builder: (context) => EditPostSheet(post: post),
     );
-    if (updated == null || !mounted || !_ownActionCurrent(post, owner, epoch)) return;
+    if (updated == null || !mounted || !_ownActionCurrent(post, owner, epoch)) {
+      return;
+    }
     _adopt(updated);
     showMessage(context, l10n.postEditSaved);
   }
 
-  bool _ambiguousOwnMutation(Object error) => error is! ApiException ||
-      error.isNetwork || error.isNotFound || error.status == 409 ||
-      error.status == 408 || error.status >= 500 ||
+  bool _ambiguousOwnMutation(Object error) =>
+      error is! ApiException ||
+      error.isNetwork ||
+      error.isNotFound ||
+      error.status == 409 ||
+      error.status == 408 ||
+      error.status >= 500 ||
       (error.status >= 200 && error.status < 300);
 
   Future<void> _delete() async {
     final post = _post;
     final owner = _currentOwner();
     final epoch = _services.api.credentialEpoch;
-    if (_ownerMutationBusy || _ownerMutationUnconfirmed || !_ownActionCurrent(post, owner, epoch)) return;
+    if (_ownerMutationBusy ||
+        _ownerMutationUnconfirmed ||
+        !_ownActionCurrent(post, owner, epoch)) {
+      return;
+    }
     final l10n = L10n.of(context);
     setState(() => _ownerMutationBusy = true);
     try {
@@ -489,18 +648,24 @@ class _PostCardState extends State<PostCard> {
         message: l10n.postDeleteBody,
         confirmLabel: l10n.actionDelete,
       );
-      if (!confirmed || !mounted || !_ownActionCurrent(post, owner, epoch)) return;
+      if (!confirmed || !mounted || !_ownActionCurrent(post, owner, epoch)) {
+        return;
+      }
       await _services.posts.delete(post.id);
       if (!mounted || !_ownActionCurrent(post, owner, epoch)) return;
       showMessage(context, l10n.postDeleted);
       widget.onRemoved?.call();
     } catch (error) {
       if (mounted && _ownActionCurrent(post, owner, epoch)) {
-        if (_ambiguousOwnMutation(error)) setState(() => _ownerMutationUnconfirmed = true);
+        if (_ambiguousOwnMutation(error)) {
+          setState(() => _ownerMutationUnconfirmed = true);
+        }
         showMessage(context, describeError(error), isError: true);
       }
     } finally {
-      if (mounted && _ownActionCurrent(post, owner, epoch)) setState(() => _ownerMutationBusy = false);
+      if (mounted && _ownActionCurrent(post, owner, epoch)) {
+        setState(() => _ownerMutationBusy = false);
+      }
     }
   }
 
@@ -510,15 +675,30 @@ class _PostCardState extends State<PostCard> {
     final post = _post;
     final owner = _currentOwner();
     final epoch = _services.api.credentialEpoch;
-    if (_ownerMutationBusy || _ownerMutationUnconfirmed || !_ownActionCurrent(post, owner, epoch)) return;
+    if (_ownerMutationBusy ||
+        _ownerMutationUnconfirmed ||
+        !_ownActionCurrent(post, owner, epoch)) {
+      return;
+    }
     final l10n = L10n.of(context);
     setState(() => _ownerMutationBusy = true);
     try {
       final updated = archived
-          ? await _services.posts.archive(post.id, expectedAuthor: post.authorId, expectedAuthorPage: post.authorPage?.pageId)
-          : await _services.posts.unarchive(post.id, expectedAuthor: post.authorId, expectedAuthorPage: post.authorPage?.pageId);
+          ? await _services.posts.archive(
+              post.id,
+              expectedAuthor: post.authorId,
+              expectedAuthorPage: post.authorPage?.pageId,
+            )
+          : await _services.posts.unarchive(
+              post.id,
+              expectedAuthor: post.authorId,
+              expectedAuthorPage: post.authorPage?.pageId,
+            );
       if (!mounted || !_ownActionCurrent(post, owner, epoch)) return;
-      showMessage(context, archived ? l10n.postArchivedDone : l10n.postUnarchivedDone);
+      showMessage(
+        context,
+        archived ? l10n.postArchivedDone : l10n.postUnarchivedDone,
+      );
       if (widget.isDetail || widget.onRemoved == null) {
         _adopt(updated);
       } else {
@@ -526,11 +706,15 @@ class _PostCardState extends State<PostCard> {
       }
     } catch (error) {
       if (mounted && _ownActionCurrent(post, owner, epoch)) {
-        if (_ambiguousOwnMutation(error)) setState(() => _ownerMutationUnconfirmed = true);
+        if (_ambiguousOwnMutation(error)) {
+          setState(() => _ownerMutationUnconfirmed = true);
+        }
         showMessage(context, describeError(error), isError: true);
       }
     } finally {
-      if (mounted && _ownActionCurrent(post, owner, epoch)) setState(() => _ownerMutationBusy = false);
+      if (mounted && _ownActionCurrent(post, owner, epoch)) {
+        setState(() => _ownerMutationBusy = false);
+      }
     }
   }
 
@@ -549,12 +733,17 @@ class _PostCardState extends State<PostCard> {
             children: [
               Padding(
                 padding: const EdgeInsets.all(Space.x16),
-                child: Text(l10n.postAudienceExplainer, style: const TextStyle(fontSize: 13)),
+                child: Text(
+                  l10n.postAudienceExplainer,
+                  style: const TextStyle(fontSize: 13),
+                ),
               ),
               for (final value in postAudiences)
                 ListTile(
                   title: Text(audienceLabelOf(l10n, value)),
-                  trailing: _post.audience == value ? const Icon(Icons.check) : null,
+                  trailing: _post.audience == value
+                      ? const Icon(Icons.check)
+                      : null,
                   onTap: () => Navigator.of(context).pop(value),
                 ),
             ],
@@ -562,7 +751,12 @@ class _PostCardState extends State<PostCard> {
         ),
       ),
     );
-    if (chosen == null || chosen == post.audience || !mounted || !_ownActionCurrent(post, owner, epoch)) return;
+    if (chosen == null ||
+        chosen == post.audience ||
+        !mounted ||
+        !_ownActionCurrent(post, owner, epoch)) {
+      return;
+    }
     try {
       // The server's answer is adopted rather than the requested value: an account-level ceiling may
       // narrow it further than asked.
@@ -573,10 +767,14 @@ class _PostCardState extends State<PostCard> {
         context,
         updated.audience == chosen
             ? l10n.postAudienceUpdated
-            : l10n.postAudienceNarrowed(audienceLabelOf(l10n, updated.audience)),
+            : l10n.postAudienceNarrowed(
+                audienceLabelOf(l10n, updated.audience),
+              ),
       );
     } catch (error) {
-      if (mounted && _ownActionCurrent(post, owner, epoch)) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownActionCurrent(post, owner, epoch)) {
+        showMessage(context, describeError(error), isError: true);
+      }
     }
   }
 
@@ -653,119 +851,150 @@ class _PostCardState extends State<PostCard> {
     final hasVideo = isOwn && _post.media.any((asset) => asset.isVideo);
     final action = await showModalBottomSheet<String>(
       context: context,
-      builder: (context) => _privateModal(context, SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: Icon(_post.viewerBookmarked ? Icons.bookmark : Icons.bookmark_border),
-                title: Text(_post.viewerBookmarked ? l10n.actionUnsaveItem : l10n.actionSaveItem),
-                onTap: () => Navigator.of(context).pop('bookmark'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.collections_bookmark_outlined),
-                title: Text(l10n.savedSaveToCollection),
-                onTap: () => Navigator.of(context).pop('collection'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.link),
-                title: Text(l10n.actionCopyLink),
-                onTap: () => Navigator.of(context).pop('copy'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.ios_share),
-                title: Text(l10n.postShareVia),
-                onTap: () => Navigator.of(context).pop('system'),
-              ),
-              for (var i = 0; i < widget.extraActions.length; i++)
+      builder: (context) => _privateModal(
+        context,
+        SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 ListTile(
-                  key: widget.extraActions[i].key,
-                  leading: Icon(widget.extraActions[i].icon),
+                  leading: Icon(
+                    _post.viewerBookmarked
+                        ? Icons.bookmark
+                        : Icons.bookmark_border,
+                  ),
                   title: Text(
-                    widget.extraActions[i].label,
-                    semanticsLabel: widget.extraActions[i].semanticsLabel,
+                    _post.viewerBookmarked
+                        ? l10n.actionUnsaveItem
+                        : l10n.actionSaveItem,
                   ),
-                  enabled: widget.extraActions[i].enabled,
-                  onTap: () => Navigator.of(context).pop('$_extraPrefix$i'),
-                ),
-              if (isOwn) ...[
-                if (canEdit)
-                  ListTile(
-                    leading: const Icon(Icons.edit_outlined),
-                    title: Text(l10n.postMenuEdit),
-                    onTap: () => Navigator.of(context).pop('edit'),
-                  ),
-                ListTile(
-                  leading: const Icon(Icons.visibility_outlined),
-                  title: Text(l10n.postMenuChangeAudience),
-                  onTap: () => Navigator.of(context).pop('audience'),
+                  onTap: () => Navigator.of(context).pop('bookmark'),
                 ),
                 ListTile(
-                  key: const Key('post-menu-insights'),
-                  leading: const Icon(Icons.insights_outlined),
-                  title: Text(l10n.postMenuInsights),
-                  onTap: () => Navigator.of(context).pop('insights'),
+                  leading: const Icon(Icons.collections_bookmark_outlined),
+                  title: Text(l10n.savedSaveToCollection),
+                  onTap: () => Navigator.of(context).pop('collection'),
                 ),
-                if (hasVideo)
+                ListTile(
+                  leading: const Icon(Icons.link),
+                  title: Text(l10n.actionCopyLink),
+                  onTap: () => Navigator.of(context).pop('copy'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.ios_share),
+                  title: Text(l10n.postShareVia),
+                  onTap: () => Navigator.of(context).pop('system'),
+                ),
+                for (var i = 0; i < widget.extraActions.length; i++)
                   ListTile(
-                    key: const Key('post-menu-captions'),
-                    leading: const Icon(Icons.closed_caption_outlined),
-                    title: Text(l10n.postMenuCaptions),
-                    onTap: () => Navigator.of(context).pop('captions'),
+                    key: widget.extraActions[i].key,
+                    leading: Icon(widget.extraActions[i].icon),
+                    title: Text(
+                      widget.extraActions[i].label,
+                      semanticsLabel: widget.extraActions[i].semanticsLabel,
+                    ),
+                    enabled: widget.extraActions[i].enabled,
+                    onTap: () => Navigator.of(context).pop('$_extraPrefix$i'),
                   ),
-                // Only a published post can be archived: a scheduled or held one is already visible to
-                // nobody but its author, and the server refuses it (409).
-                // A post its community's moderators removed (V1078) is archived too, but not the author's to
-                // restore — the server refuses the unarchive — so the toggle is not offered for it.
-                if (!_post.isRemovedByCommunity &&
-                    (_post.isArchived || (!_post.isScheduled && !_post.pendingApproval)))
+                if (isOwn) ...[
+                  if (canEdit)
+                    ListTile(
+                      leading: const Icon(Icons.edit_outlined),
+                      title: Text(l10n.postMenuEdit),
+                      onTap: () => Navigator.of(context).pop('edit'),
+                    ),
                   ListTile(
-                    key: const Key('post-menu-archive'),
-                    leading: Icon(_post.isArchived ? Icons.unarchive_outlined : Icons.archive_outlined),
-                    title: Text(_post.isArchived ? l10n.postMenuUnarchive : l10n.postMenuArchive),
-                    subtitle: Text(_post.isArchived ? l10n.postMenuUnarchiveBody : l10n.postMenuArchiveBody),
+                    leading: const Icon(Icons.visibility_outlined),
+                    title: Text(l10n.postMenuChangeAudience),
+                    onTap: () => Navigator.of(context).pop('audience'),
+                  ),
+                  ListTile(
+                    key: const Key('post-menu-insights'),
+                    leading: const Icon(Icons.insights_outlined),
+                    title: Text(l10n.postMenuInsights),
+                    onTap: () => Navigator.of(context).pop('insights'),
+                  ),
+                  if (hasVideo)
+                    ListTile(
+                      key: const Key('post-menu-captions'),
+                      leading: const Icon(Icons.closed_caption_outlined),
+                      title: Text(l10n.postMenuCaptions),
+                      onTap: () => Navigator.of(context).pop('captions'),
+                    ),
+                  // Only a published post can be archived: a scheduled or held one is already visible to
+                  // nobody but its author, and the server refuses it (409).
+                  // A post its community's moderators removed (V1078) is archived too, but not the author's to
+                  // restore — the server refuses the unarchive — so the toggle is not offered for it.
+                  if (!_post.isRemovedByCommunity &&
+                      (_post.isArchived ||
+                          (!_post.isScheduled && !_post.pendingApproval)))
+                    ListTile(
+                      key: const Key('post-menu-archive'),
+                      leading: Icon(
+                        _post.isArchived
+                            ? Icons.unarchive_outlined
+                            : Icons.archive_outlined,
+                      ),
+                      title: Text(
+                        _post.isArchived
+                            ? l10n.postMenuUnarchive
+                            : l10n.postMenuArchive,
+                      ),
+                      subtitle: Text(
+                        _post.isArchived
+                            ? l10n.postMenuUnarchiveBody
+                            : l10n.postMenuArchiveBody,
+                      ),
+                      enabled:
+                          !_ownerMutationBusy && !_ownerMutationUnconfirmed,
+                      onTap: _ownerMutationBusy || _ownerMutationUnconfirmed
+                          ? null
+                          : () => Navigator.of(
+                              context,
+                            ).pop(_post.isArchived ? 'unarchive' : 'archive'),
+                    ),
+                  ListTile(
+                    leading: const Icon(Icons.delete_outline),
+                    title: Text(l10n.actionDelete),
                     enabled: !_ownerMutationBusy && !_ownerMutationUnconfirmed,
-                    onTap: _ownerMutationBusy || _ownerMutationUnconfirmed ? null : () => Navigator.of(context).pop(_post.isArchived ? 'unarchive' : 'archive'),
+                    onTap: _ownerMutationBusy || _ownerMutationUnconfirmed
+                        ? null
+                        : () => Navigator.of(context).pop('delete'),
                   ),
-                ListTile(
-                  leading: const Icon(Icons.delete_outline),
-                  title: Text(l10n.actionDelete),
-                  enabled: !_ownerMutationBusy && !_ownerMutationUnconfirmed,
-                  onTap: _ownerMutationBusy || _ownerMutationUnconfirmed ? null : () => Navigator.of(context).pop('delete'),
-                ),
-              ] else ...[
-                ListTile(
-                  leading: const Icon(Icons.thumb_down_outlined),
-                  title: Text(l10n.postMenuNotInterested),
-                  onTap: () => Navigator.of(context).pop('notInterested'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.visibility_off_outlined),
-                  title: Text(l10n.postMenuHide),
-                  onTap: () => Navigator.of(context).pop('hide'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.volume_off_outlined),
-                  title: Text(l10n.postMenuMute(_authorTitle)),
-                  subtitle: Text(l10n.postMenuMuteBody),
-                  onTap: () => Navigator.of(context).pop('mute'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.block),
-                  title: Text(l10n.postMenuBlock(_authorTitle)),
-                  onTap: () => Navigator.of(context).pop('block'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.flag_outlined),
-                  title: Text(l10n.actionReport),
-                  onTap: () => Navigator.of(context).pop('report'),
-                ),
+                ] else ...[
+                  ListTile(
+                    leading: const Icon(Icons.thumb_down_outlined),
+                    title: Text(l10n.postMenuNotInterested),
+                    onTap: () => Navigator.of(context).pop('notInterested'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.visibility_off_outlined),
+                    title: Text(l10n.postMenuHide),
+                    onTap: () => Navigator.of(context).pop('hide'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.volume_off_outlined),
+                    title: Text(l10n.postMenuMute(_authorTitle)),
+                    subtitle: Text(l10n.postMenuMuteBody),
+                    onTap: () => Navigator.of(context).pop('mute'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.block),
+                    title: Text(l10n.postMenuBlock(_authorTitle)),
+                    onTap: () => Navigator.of(context).pop('block'),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.flag_outlined),
+                    title: Text(l10n.actionReport),
+                    onTap: () => Navigator.of(context).pop('report'),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
-      )),
+      ),
     );
     if (action == null || !mounted) return;
 
@@ -829,7 +1058,12 @@ class _PostCardState extends State<PostCard> {
         color: colors.surface,
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
-      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x16, Space.x8, Space.x4),
+      padding: const EdgeInsetsDirectional.fromSTEB(
+        Space.x16,
+        Space.x16,
+        Space.x8,
+        Space.x4,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -880,7 +1114,10 @@ class _PostCardState extends State<PostCard> {
             const SizedBox(height: Space.x12),
             Padding(
               padding: const EdgeInsetsDirectional.only(end: Space.x8),
-              child: LinkPreviewCard(preview: _post.linkPreview!, onOpen: _copyExternal),
+              child: LinkPreviewCard(
+                preview: _post.linkPreview!,
+                onOpen: _copyExternal,
+              ),
             ),
           ],
           if (_post.originalPost != null) ...[
@@ -910,7 +1147,10 @@ class _PostCardState extends State<PostCard> {
                 onPressed: _openReactions,
                 style: TextButton.styleFrom(
                   minimumSize: const Size(48, 36),
-                  padding: const EdgeInsetsDirectional.only(start: 0, end: Space.x8),
+                  padding: const EdgeInsetsDirectional.only(
+                    start: 0,
+                    end: Space.x8,
+                  ),
                   foregroundColor: colors.textMuted,
                   textStyle: const TextStyle(fontSize: 12),
                 ),
@@ -965,7 +1205,11 @@ class _PostCardState extends State<PostCard> {
                       // and verification is exactly the kind of claim a non-sighted reader needs to hear.
                       Semantics(
                         label: l10n.postVerifiedPage,
-                        child: Icon(Icons.verified, size: 14, color: colors.accent),
+                        child: Icon(
+                          Icons.verified,
+                          size: 14,
+                          color: colors.accent,
+                        ),
                       ),
                     ],
                     const SizedBox(width: Space.x6),
@@ -977,7 +1221,10 @@ class _PostCardState extends State<PostCard> {
                       const SizedBox(width: Space.x4),
                       Text(
                         '· ${l10n.postEditedSuffix}',
-                        style: TextStyle(color: colors.textSubtle, fontSize: 12),
+                        style: TextStyle(
+                          color: colors.textSubtle,
+                          fontSize: 12,
+                        ),
                       ),
                     ],
                   ],
@@ -991,11 +1238,9 @@ class _PostCardState extends State<PostCard> {
                     _post.isRemovedByCommunity
                         ? l10n.postRemovedByCommunityBadge
                         : _post.isArchived
-                            ? l10n.postArchivedBadge
-                            : audienceLabelOf(l10n, _post.audience),
-                  ]
-                      .whereType<String>()
-                      .join(' · '),
+                        ? l10n.postArchivedBadge
+                        : audienceLabelOf(l10n, _post.audience),
+                  ].whereType<String>().join(' · '),
                   style: TextStyle(color: colors.textMuted, fontSize: 12),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1005,7 +1250,9 @@ class _PostCardState extends State<PostCard> {
         ),
         if (_post.isScheduled && _post.scheduledFor != null)
           Semantics(
-            label: l10n.postScheduledFor(dateTimeOf(context, _post.scheduledFor!)),
+            label: l10n.postScheduledFor(
+              dateTimeOf(context, _post.scheduledFor!),
+            ),
             excludeSemantics: true,
             child: Pill(
               label: l10n.postScheduledPill,
@@ -1025,11 +1272,15 @@ class _PostCardState extends State<PostCard> {
         if (_post.isRemovedByCommunity)
           Semantics(
             label: l10n.postRemovedByCommunity(
-                communityRemovalReasonLabel(l10n, _post.communityRemovalReason!)),
+              communityRemovalReasonLabel(l10n, _post.communityRemovalReason!),
+            ),
             excludeSemantics: true,
             child: Pill(
               key: const Key('post-removed-by-community'),
-              label: communityRemovalReasonLabel(l10n, _post.communityRemovalReason!),
+              label: communityRemovalReasonLabel(
+                l10n,
+                _post.communityRemovalReason!,
+              ),
               icon: Icons.gavel_outlined,
               color: colors.warning,
               background: colors.warningSubtle,
@@ -1054,10 +1305,14 @@ class _PostCardState extends State<PostCard> {
     return Row(
       children: [
         ActionButton(
-          icon: reacted ? ReactionVisuals.icon(reactionKey!) : Icons.thumb_up_alt_outlined,
+          icon: reacted
+              ? ReactionVisuals.icon(reactionKey!)
+              : Icons.thumb_up_alt_outlined,
           label: compactCount(_post.reactionCount),
           active: reacted,
-          activeColor: reacted ? ReactionVisuals.colour(context, reactionKey!) : null,
+          activeColor: reacted
+              ? ReactionVisuals.colour(context, reactionKey!)
+              : null,
           onTap: _busy ? null : _toggleDefaultReaction,
           onLongPress: _busy ? null : _openReactionPicker,
           semanticLabel: reacted
@@ -1084,14 +1339,20 @@ class _PostCardState extends State<PostCard> {
           label: '',
           active: _post.viewerBookmarked,
           onTap: _busy ? null : _toggleBookmark,
-          semanticLabel: _post.viewerBookmarked ? l10n.actionUnsaveItem : l10n.actionSaveItem,
+          semanticLabel: _post.viewerBookmarked
+              ? l10n.actionUnsaveItem
+              : l10n.actionSaveItem,
         ),
         if (_post.hasPendingMedia)
           Padding(
             padding: const EdgeInsetsDirectional.only(end: Space.x8),
             child: Tooltip(
               message: l10n.postMediaProcessing,
-              child: Icon(Icons.hourglass_top, size: 14, color: colors.textSubtle),
+              child: Icon(
+                Icons.hourglass_top,
+                size: 14,
+                color: colors.textSubtle,
+              ),
             ),
           ),
       ],
@@ -1124,7 +1385,9 @@ class EditPostSheet extends StatefulWidget {
 }
 
 class _EditPostSheetState extends State<EditPostSheet> {
-  late final TextEditingController _body = TextEditingController(text: widget.post.body);
+  late final TextEditingController _body = TextEditingController(
+    text: widget.post.body,
+  );
   late String? _feeling = widget.post.feeling;
   late String? _place = widget.post.placeName;
   bool _saving = false;
@@ -1135,13 +1398,20 @@ class _EditPostSheetState extends State<EditPostSheet> {
   final _retired = ValueNotifier(false);
   StreamSubscription<void>? _credentials;
 
-  bool get _current => mounted && !_retired.value && _owner != null &&
-      _services.api.hasSession && _services.session.isValidated &&
+  bool get _current =>
+      mounted &&
+      !_retired.value &&
+      _owner != null &&
+      _services.api.hasSession &&
+      _services.session.isValidated &&
       _services.session.status == AuthStatus.signedIn &&
       _services.session.profileCacheOwner == _owner &&
-      _services.api.credentialEpoch == _epoch && widget.post.isOwn &&
-      (widget.post.authorPage == null ? widget.post.authorId == _owner :
-      widget.post.authorId.isEmpty && widget.post.authorPage!.pageId.isNotEmpty);
+      _services.api.credentialEpoch == _epoch &&
+      widget.post.isOwn &&
+      (widget.post.authorPage == null
+          ? widget.post.authorId == _owner
+          : widget.post.authorId.isEmpty &&
+                widget.post.authorPage!.pageId.isNotEmpty);
 
   void _scopeChanged() {
     if (!mounted || _retired.value || _current) return;
@@ -1162,7 +1432,9 @@ class _EditPostSheetState extends State<EditPostSheet> {
     _owner = _services.session.profileCacheOwner;
     _epoch = _services.api.credentialEpoch;
     _services.session.addListener(_scopeChanged);
-    _credentials = _services.api.credentialEpochChanges.listen((_) => _scopeChanged());
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
     if (!_current) _scopeChanged();
   }
 
@@ -1177,14 +1449,24 @@ class _EditPostSheetState extends State<EditPostSheet> {
 
   Future<void> _chooseFeeling() async {
     if (!_current) return;
-    final choice = await showFeelingPicker(context, current: _feeling, retired: _retired);
+    final choice = await showFeelingPicker(
+      context,
+      current: _feeling,
+      retired: _retired,
+    );
     if (choice != null && _current) setState(() => _feeling = choice.key);
   }
 
   Future<void> _choosePlace() async {
     if (!_current) return;
-    final name = await showPlaceDialog(context, current: _place, retired: _retired);
-    if (name != null && _current) setState(() => _place = name.isEmpty ? null : name);
+    final name = await showPlaceDialog(
+      context,
+      current: _place,
+      retired: _retired,
+    );
+    if (name != null && _current) {
+      setState(() => _place = name.isEmpty ? null : name);
+    }
   }
 
   Future<void> _save() async {
@@ -1210,15 +1492,19 @@ class _EditPostSheetState extends State<EditPostSheet> {
     });
     try {
       final updated = await NexoraScope.of(context).posts.edit(
-            post.id,
-            body: bodyChanged ? text : null,
-            feeling: feelingChanged ? _feeling : null,
-            clearFeeling: feelingChanged && _feeling == null,
-            location: placeChanged && _place != null ? PostLocation(name: _place) : null,
-            clearLocation: placeChanged && _place == null,
-          );
+        post.id,
+        body: bodyChanged ? text : null,
+        feeling: feelingChanged ? _feeling : null,
+        clearFeeling: feelingChanged && _feeling == null,
+        location: placeChanged && _place != null
+            ? PostLocation(name: _place)
+            : null,
+        clearLocation: placeChanged && _place == null,
+      );
       if (!mounted || !_current) return;
-      if (updated.id != post.id || updated.authorId != post.authorId || !updated.isOwn ||
+      if (updated.id != post.id ||
+          updated.authorId != post.authorId ||
+          !updated.isOwn ||
           updated.authorPage?.pageId != post.authorPage?.pageId) {
         throw StateError("Unconfirmed edit");
       }
@@ -1236,8 +1522,12 @@ class _EditPostSheetState extends State<EditPostSheet> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     if (!_current) {
-      return SafeArea(child: Padding(padding: const EdgeInsets.all(Space.x16),
-        child: Text(l10n.deleteAccountScreenSessionChanged)));
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(Space.x16),
+          child: Text(l10n.deleteAccountScreenSessionChanged),
+        ),
+      );
     }
     final colors = context.colors;
     final max = NexoraScope.of(context).config.config.postBodyMaxChars;
@@ -1258,10 +1548,16 @@ class _EditPostSheetState extends State<EditPostSheet> {
             children: [
               Semantics(
                 header: true,
-                child: Text(l10n.postEditTitle, style: Theme.of(context).textTheme.titleLarge),
+                child: Text(
+                  l10n.postEditTitle,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
               ),
               const SizedBox(height: Space.x8),
-              Text(l10n.postEditNote, style: TextStyle(color: colors.textMuted, fontSize: 13)),
+              Text(
+                l10n.postEditNote,
+                style: TextStyle(color: colors.textMuted, fontSize: 13),
+              ),
               const SizedBox(height: Space.x12),
               TextField(
                 key: const Key('edit-post-body'),
@@ -1283,7 +1579,9 @@ class _EditPostSheetState extends State<EditPostSheet> {
                       leading: Text(feelingEmoji[feeling] ?? ''),
                       label: l10n.postFeelingLine(feelingLabel(l10n, feeling)),
                       onTap: _saving ? null : _chooseFeeling,
-                      onRemove: _saving ? null : () => setState(() => _feeling = null),
+                      onRemove: _saving
+                          ? null
+                          : () => setState(() => _feeling = null),
                       removeLabel: l10n.composerFeelingRemove,
                     )
                   else
@@ -1300,13 +1598,18 @@ class _EditPostSheetState extends State<EditPostSheet> {
                       leading: const Icon(Icons.place_outlined, size: 18),
                       label: place,
                       onTap: _saving ? null : _choosePlace,
-                      onRemove: _saving ? null : () => setState(() => _place = null),
+                      onRemove: _saving
+                          ? null
+                          : () => setState(() => _place = null),
                       removeLabel: l10n.composerLocationRemove,
                     )
                   else
                     ActionChip(
                       key: const Key('edit-place'),
-                      avatar: const Icon(Icons.add_location_alt_outlined, size: 18),
+                      avatar: const Icon(
+                        Icons.add_location_alt_outlined,
+                        size: 18,
+                      ),
                       label: Text(l10n.composerLocationAdd),
                       onPressed: _saving ? null : _choosePlace,
                       materialTapTargetSize: MaterialTapTargetSize.padded,
@@ -1319,12 +1622,17 @@ class _EditPostSheetState extends State<EditPostSheet> {
                   padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
                   child: Semantics(
                     liveRegion: true,
-                    child: Text(_error!, style: TextStyle(color: colors.danger)),
+                    child: Text(
+                      _error!,
+                      style: TextStyle(color: colors.danger),
+                    ),
                   ),
                 ),
               FilledButton(
                 onPressed: _saving ? null : _save,
-                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                ),
                 child: _saving
                     ? const SizedBox(
                         width: 18,
@@ -1373,7 +1681,10 @@ class _QuotedPost extends StatelessWidget {
                 Flexible(
                   child: Text(
                     title,
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -1397,7 +1708,11 @@ class _QuotedPost extends StatelessWidget {
               const SizedBox(height: Space.x8),
               Row(
                 children: [
-                  Icon(Icons.image_outlined, size: 13, color: colors.textSubtle),
+                  Icon(
+                    Icons.image_outlined,
+                    size: 13,
+                    color: colors.textSubtle,
+                  ),
                   const SizedBox(width: Space.x4),
                   Text(
                     l10n.postPhotoCount(post.media.length),

@@ -2170,5 +2170,6 @@
   "externalLinkCall": "اتصال",
   "externalLinkEmail": "إرسال بريد إلكتروني",
   "externalLinkFailed": "تعذّر فتح ذلك على هذا الجهاز. يمكنك نسخه بدلًا من ذلك.",
-  "externalLinkOpenHint": "يفتح في تطبيق آخر"
+  "externalLinkOpenHint": "يفتح في تطبيق آخر",
+  "postRepostUnconfirmed": "تعذّر تأكيد إعادة النشر. راجع منشوراتك قبل المحاولة مرة أخرى."
 }

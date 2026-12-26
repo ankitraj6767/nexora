@@ -82,46 +82,63 @@ class PostService {
     final observed = attachmentObservation == null
         ? null
         : PostResponseObservation();
-    final payload = <String,Object?>{
-        'body': body,
-        // A page post is always PUBLIC and the server refuses any other audience rather than reconciling
-        // it, so the caller's audience is not sent when publishing as a page. Sending it would turn "post
-        // as my page" into a validation failure whenever the composer's selector was not on Public.
-        if (authorPageId == null) 'audience': audience,
-        'authorPageId': ?authorPageId,
-        if (mediaAssetIds != null && mediaAssetIds.isNotEmpty)
-          'mediaAssetIds': mediaAssetIds,
-        'communityId': ?communityId,
-        'replySettings': ?replySettings,
-        'allowReshare': ?allowReshare,
-        'language': ?language,
-        if (customAudienceUserIds != null && customAudienceUserIds.isNotEmpty)
-          'customAudienceUserIds': customAudienceUserIds,
-        'poll': ?poll,
-        if (location != null && !location.isEmpty)
-          'location': location.toJson(),
-        'feeling': ?feeling,
-        // Refused with 403 for accounts without the creator scheduling permission, and with a field error
-        // for page, community and poll posts; the composer reports either rather than guessing.
-        if (scheduledFor != null)
-          'scheduledFor': scheduledFor.toUtc().toIso8601String(),
+    final payload = <String, Object?>{
+      'body': body,
+      // A page post is always PUBLIC and the server refuses any other audience rather than reconciling
+      // it, so the caller's audience is not sent when publishing as a page. Sending it would turn "post
+      // as my page" into a validation failure whenever the composer's selector was not on Public.
+      if (authorPageId == null) 'audience': audience,
+      'authorPageId': ?authorPageId,
+      if (mediaAssetIds != null && mediaAssetIds.isNotEmpty)
+        'mediaAssetIds': mediaAssetIds,
+      'communityId': ?communityId,
+      'replySettings': ?replySettings,
+      'allowReshare': ?allowReshare,
+      'language': ?language,
+      if (customAudienceUserIds != null && customAudienceUserIds.isNotEmpty)
+        'customAudienceUserIds': customAudienceUserIds,
+      'poll': ?poll,
+      if (location != null && !location.isEmpty) 'location': location.toJson(),
+      'feeling': ?feeling,
+      // Refused with 403 for accounts without the creator scheduling permission, and with a field error
+      // for page, community and poll posts; the composer reports either rather than guessing.
+      if (scheduledFor != null)
+        'scheduledFor': scheduledFor.toUtc().toIso8601String(),
     };
     final Object? json;
     if (exactOwner == null) {
-      json = await _api.post('/api/v1/posts', idempotencyKey: idempotencyKey,
-          observation: observed, body: payload);
+      json = await _api.post(
+        '/api/v1/posts',
+        idempotencyKey: idempotencyKey,
+        observation: observed,
+        body: payload,
+      );
     } else {
       var complete = false;
       try {
-        json = await _api.postExactSession('/api/v1/posts', expectedStatus: 201,
-            idempotencyKey: idempotencyKey, observation: observed,
-            onHeaders: (h) => complete = _wholeScheduledJson(h), body: payload);
+        json = await _api.postExactSession(
+          '/api/v1/posts',
+          expectedStatus: 201,
+          idempotencyKey: idempotencyKey,
+          observation: observed,
+          onHeaders: (h) => complete = _wholeScheduledJson(h),
+          body: payload,
+        );
       } on ApiException {
         rethrow;
       } catch (_) {
         throw _unconfirmedCreate();
       }
-      if (!_exactCreateReceipt(json, complete, exactOwner, authorPageId, communityId, scheduledFor, audience, body)) {
+      if (!_exactCreateReceipt(
+        json,
+        complete,
+        exactOwner,
+        authorPageId,
+        communityId,
+        scheduledFor,
+        audience,
+        body,
+      )) {
         throw _unconfirmedCreate();
       }
     }
@@ -140,50 +157,83 @@ class PostService {
   }
 
   static ApiException _unconfirmedCreate() => ApiException(
-    status: 0, code: 'POST_CREATE_UNCONFIRMED',
+    status: 0,
+    code: 'POST_CREATE_UNCONFIRMED',
     message: 'Post creation could not be confirmed.',
   );
 
   /// The controller returns one 201 PostView. A page post intentionally
   /// withholds its underlying operator UUID; match the opaque page instead.
-  static bool _exactCreateReceipt(Object? raw, bool complete, String owner,
-      String? pageId, String? communityId, DateTime? scheduledFor, String requestedAudience, String requestedBody) {
-    if (!complete || raw is! Map<String,dynamic> || raw['id'] is! String ||
-        !_scheduledId.hasMatch(raw['id'] as String) || raw['isOwn'] != true ||
-        raw['communityId'] != communityId || raw['pendingApproval'] is! bool ||
+  static bool _exactCreateReceipt(
+    Object? raw,
+    bool complete,
+    String owner,
+    String? pageId,
+    String? communityId,
+    DateTime? scheduledFor,
+    String requestedAudience,
+    String requestedBody,
+  ) {
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_scheduledId.hasMatch(raw['id'] as String) ||
+        raw['isOwn'] != true ||
+        raw['communityId'] != communityId ||
+        raw['pendingApproval'] is! bool ||
         raw['archivedAt'] != null) {
       return false;
     }
     final actualBody = raw['body'];
-    final expectedBody = requestedBody.trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
-    if (actualBody != expectedBody && !(expectedBody.isEmpty && actualBody == null)) return false;
+    final expectedBody = requestedBody.trim().replaceAll(
+      RegExp(r'\n{3,}'),
+      '\n\n',
+    );
+    if (actualBody != expectedBody &&
+        !(expectedBody.isEmpty && actualBody == null)) {
+      return false;
+    }
     final page = raw['authorPage'];
     if (pageId == null) {
       if (raw['authorId'] != owner || page != null) return false;
-    } else if (raw['authorId'] != null || page is! Map<String,dynamic> || page['pageId'] != pageId) {
+    } else if (raw['authorId'] != null ||
+        page is! Map<String, dynamic> ||
+        page['pageId'] != pageId) {
       return false;
     }
     final actualAudience = raw['audience'];
     // The server may narrow the audience to account ceilings. Never confirm
     // a broader or unknown audience as the requested own publication.
-    const order = ['PRIVATE','CLOSE_FRIENDS','FRIENDS','FOLLOWERS','PUBLIC'];
+    const order = [
+      'PRIVATE',
+      'CLOSE_FRIENDS',
+      'FRIENDS',
+      'FOLLOWERS',
+      'PUBLIC',
+    ];
     if (pageId != null) {
       if (actualAudience != 'PUBLIC') return false;
     } else if (requestedAudience == 'CUSTOM') {
       if (actualAudience != 'CUSTOM') return false;
-    } else if (actualAudience is! String || !order.contains(actualAudience) ||
-        !order.contains(requestedAudience) || order.indexOf(actualAudience) > order.indexOf(requestedAudience)) {
+    } else if (actualAudience is! String ||
+        !order.contains(actualAudience) ||
+        !order.contains(requestedAudience) ||
+        order.indexOf(actualAudience) > order.indexOf(requestedAudience)) {
       return false;
     }
     final pending = raw['pendingApproval'] as bool;
     final time = raw['scheduledFor'];
     if (scheduledFor != null) {
-      return !pending && raw['state'] == 'SCHEDULED' && time is String &&
-          _scheduledInstant.hasMatch(time) && DateTime.tryParse(time) == scheduledFor.toUtc();
+      return !pending &&
+          raw['state'] == 'SCHEDULED' &&
+          time is String &&
+          _scheduledInstant.hasMatch(time) &&
+          DateTime.tryParse(time) == scheduledFor.toUtc();
     }
-    return time == null && (pending
-        ? communityId != null && raw['state'] == 'PENDING_APPROVAL'
-        : raw['state'] == 'PUBLISHED');
+    return time == null &&
+        (pending
+            ? communityId != null && raw['state'] == 'PENDING_APPROVAL'
+            : raw['state'] == 'PUBLISHED');
   }
 
   static PostAttachmentReceipt _postAttachmentReceipt(
@@ -350,28 +400,44 @@ class PostService {
 
   static bool _wholeScheduledJson(Map<String, String> headers) {
     final type = headers['content-type'];
-    return !headers.containsKey('content-range') && type != null &&
-        !type.contains(',') && type.split(';').first.trim().toLowerCase() == 'application/json';
+    return !headers.containsKey('content-range') &&
+        type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json';
   }
 
   static ApiException _unconfirmedSchedule() => ApiException(
-    status: 0, code: 'SCHEDULED_MUTATION_UNCONFIRMED',
+    status: 0,
+    code: 'SCHEDULED_MUTATION_UNCONFIRMED',
     message: 'The scheduled post change could not be confirmed.',
   );
 
-  static Post _scheduledMutationReceipt(Object? raw, bool complete, String id,
-      String owner, {DateTime? scheduledFor}) {
-    if (!complete || raw is! Map<String, dynamic> ||
-        raw['id'] != id || raw['authorId'] != owner || raw['isOwn'] != true ||
-        raw['pendingApproval'] != false || raw['archivedAt'] != null) {
+  static Post _scheduledMutationReceipt(
+    Object? raw,
+    bool complete,
+    String id,
+    String owner, {
+    DateTime? scheduledFor,
+  }) {
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] != id ||
+        raw['authorId'] != owner ||
+        raw['isOwn'] != true ||
+        raw['pendingApproval'] != false ||
+        raw['archivedAt'] != null) {
       throw _unconfirmedSchedule();
     }
     final time = raw['scheduledFor'];
     if (scheduledFor == null) {
-      if (raw['state'] != 'PUBLISHED' || time != null) throw _unconfirmedSchedule();
+      if (raw['state'] != 'PUBLISHED' || time != null) {
+        throw _unconfirmedSchedule();
+      }
     } else {
-      if (raw['state'] != 'SCHEDULED' || time is! String ||
-          !_scheduledInstant.hasMatch(time) || DateTime.tryParse(time) != scheduledFor.toUtc()) {
+      if (raw['state'] != 'SCHEDULED' ||
+          time is! String ||
+          !_scheduledInstant.hasMatch(time) ||
+          DateTime.tryParse(time) != scheduledFor.toUtc()) {
         throw _unconfirmedSchedule();
       }
     }
@@ -380,7 +446,11 @@ class PostService {
 
   /// Moves a scheduled post. Exactly one authenticated mutation with a
   /// matching own post, state and scheduled time in the HTTP 200 receipt.
-  Future<Post> reschedule(String postId, DateTime scheduledFor, {required String owner}) async {
+  Future<Post> reschedule(
+    String postId,
+    DateTime scheduledFor, {
+    required String owner,
+  }) async {
     try {
       var complete = false;
       final json = await _api.patchExactSession(
@@ -388,7 +458,13 @@ class PostService {
         body: {'scheduledFor': scheduledFor.toUtc().toIso8601String()},
         onHeaders: (h) => complete = _wholeScheduledJson(h),
       );
-      return _scheduledMutationReceipt(json, complete, postId, owner, scheduledFor: scheduledFor);
+      return _scheduledMutationReceipt(
+        json,
+        complete,
+        postId,
+        owner,
+        scheduledFor: scheduledFor,
+      );
     } on ApiException {
       rethrow;
     } catch (_) {
@@ -417,7 +493,8 @@ class PostService {
   /// or refresh/replay a mutation carrying a retired credential.
   Future<void> cancelScheduled(String postId) async {
     if (!await _api.deleteExactSessionNoContent(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule', requireEmptyBody: true,
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/schedule',
+      requireEmptyBody: true,
     )) {
       throw _unconfirmedSchedule();
     }
@@ -483,54 +560,97 @@ class PostService {
 
   Future<void> delete(String postId) async {
     if (!await _api.deleteExactSessionNoContent(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}', requireEmptyBody: true,
+      '/api/v1/posts/${Uri.encodeComponent(postId)}',
+      requireEmptyBody: true,
     )) {
-      throw ApiException(status: 0, code: 'POST_DELETE_UNCONFIRMED', message: 'Post deletion could not be confirmed.');
+      throw ApiException(
+        status: 0,
+        code: 'POST_DELETE_UNCONFIRMED',
+        message: 'Post deletion could not be confirmed.',
+      );
     }
   }
 
   // ---------------------------------------------------------- archive
 
-  Future<Post> _archiveMutation(String postId, String expectedAuthor, bool archived, {String? expectedAuthorPage}) async {
+  Future<Post> _archiveMutation(
+    String postId,
+    String expectedAuthor,
+    bool archived, {
+    String? expectedAuthorPage,
+  }) async {
     var complete = false;
     try {
       final path = '/api/v1/posts/${Uri.encodeComponent(postId)}/archive';
       void headers(Map<String, String> h) => complete = _wholeScheduledJson(h);
-      final raw = archived ? await _api.putExactSession(path, onHeaders: headers) :
-          await _api.deleteExactSessionJson(path, onHeaders: headers);
-      if (!complete || raw is! Map<String,dynamic> ||
-          raw['id'] != postId || raw['isOwn'] != true ||
-          raw['state'] != 'PUBLISHED' || raw['pendingApproval'] != false || raw['scheduledFor'] != null) {
+      final raw = archived
+          ? await _api.putExactSession(path, onHeaders: headers)
+          : await _api.deleteExactSessionJson(path, onHeaders: headers);
+      if (!complete ||
+          raw is! Map<String, dynamic> ||
+          raw['id'] != postId ||
+          raw['isOwn'] != true ||
+          raw['state'] != 'PUBLISHED' ||
+          raw['pendingApproval'] != false ||
+          raw['scheduledFor'] != null) {
         throw const FormatException();
       }
       final authorPage = raw['authorPage'];
       if (expectedAuthorPage == null) {
-        if (expectedAuthor.isEmpty || raw['authorId'] != expectedAuthor || authorPage != null) {
+        if (expectedAuthor.isEmpty ||
+            raw['authorId'] != expectedAuthor ||
+            authorPage != null) {
           throw const FormatException();
         }
-      } else if (expectedAuthorPage.isEmpty || raw['authorId'] != null ||
-          authorPage is! Map<String,dynamic> || authorPage['pageId'] != expectedAuthorPage) {
+      } else if (expectedAuthorPage.isEmpty ||
+          raw['authorId'] != null ||
+          authorPage is! Map<String, dynamic> ||
+          authorPage['pageId'] != expectedAuthorPage) {
         throw const FormatException();
       }
       final time = raw['archivedAt'];
-      if (archived ? (time is! String || !_scheduledInstant.hasMatch(time) || DateTime.tryParse(time) == null) : time != null) {
+      if (archived
+          ? (time is! String ||
+                !_scheduledInstant.hasMatch(time) ||
+                DateTime.tryParse(time) == null)
+          : time != null) {
         throw const FormatException();
       }
       return Post.fromJson(raw);
     } on ApiException {
       rethrow;
     } catch (_) {
-      throw ApiException(status: 0, code: 'POST_ARCHIVE_UNCONFIRMED', message: 'Archived post change could not be confirmed.');
+      throw ApiException(
+        status: 0,
+        code: 'POST_ARCHIVE_UNCONFIRMED',
+        message: 'Archived post change could not be confirmed.',
+      );
     }
   }
 
   /// Archives one of the caller's own published posts after exact 200 receipt.
-  Future<Post> archive(String postId, {required String expectedAuthor, String? expectedAuthorPage}) =>
-      _archiveMutation(postId, expectedAuthor, true, expectedAuthorPage: expectedAuthorPage);
+  Future<Post> archive(
+    String postId, {
+    required String expectedAuthor,
+    String? expectedAuthorPage,
+  }) => _archiveMutation(
+    postId,
+    expectedAuthor,
+    true,
+    expectedAuthorPage: expectedAuthorPage,
+  );
 
   /// Restores the caller's archived post, never treating another 2xx as success.
-  Future<Post> unarchive(String postId, {required String expectedAuthor, String? expectedAuthorPage}) =>
-      _archiveMutation(postId, expectedAuthor, false, expectedAuthorPage: expectedAuthorPage);
+  Future<Post> unarchive(
+    String postId, {
+    required String expectedAuthor,
+    String? expectedAuthorPage,
+  }) => _archiveMutation(
+    postId,
+    expectedAuthor,
+    false,
+    expectedAuthorPage: expectedAuthorPage,
+  );
 
   /// The caller's own archive, most recently archived first: `GET /posts/archived`, a cursor `Page`.
   Future<CursorPage<Post>> archived({String? cursor, int limit = 20}) =>
@@ -865,23 +985,43 @@ class PostService {
   /// Reposts, optionally as a quote when [comment] is given.
   /// A quote is a new own PostView tied to the selected immediate original.
   /// An uncertain receipt is not a successful ordinary post or a reason to retry.
-  Future<Post> quoteExact(String postId, {required String body,
-    required String audience, required String owner, required String idempotencyKey}) async {
+  Future<Post> quoteExact(
+    String postId, {
+    required String body,
+    required String audience,
+    required String owner,
+    required String idempotencyKey,
+  }) async {
     if (body.trim().isEmpty || body.length > 5000 || audience == 'CUSTOM') {
-      throw ApiException(status: 400, code: 'QUOTE_INVALID', message: 'A quote requires text and a supported audience.');
+      throw ApiException(
+        status: 400,
+        code: 'QUOTE_INVALID',
+        message: 'A quote requires text and a supported audience.',
+      );
     }
     var complete = false;
     try {
       final raw = await _api.postExactSession(
         '/api/v1/posts/${Uri.encodeComponent(postId)}/share',
-        expectedStatus: 201, idempotencyKey: idempotencyKey,
+        expectedStatus: 201,
+        idempotencyKey: idempotencyKey,
         body: {'body': body, 'audience': audience},
         onHeaders: (headers) => complete = _wholeScheduledJson(headers),
       );
-      if (!_exactCreateReceipt(raw, complete, owner, null, null, null, audience, body) ||
-          raw is! Map<String,dynamic> || raw['kind'] != 'QUOTE' ||
-          raw['originalPost'] is! Map<String,dynamic> ||
-          (raw['originalPost'] as Map<String,dynamic>)['id'] != postId) {
+      if (!_exactCreateReceipt(
+            raw,
+            complete,
+            owner,
+            null,
+            null,
+            null,
+            audience,
+            body,
+          ) ||
+          raw is! Map<String, dynamic> ||
+          raw['kind'] != 'QUOTE' ||
+          raw['originalPost'] is! Map<String, dynamic> ||
+          (raw['originalPost'] as Map<String, dynamic>)['id'] != postId) {
         throw _unconfirmedCreate();
       }
       return Post.fromJson(raw);
@@ -889,6 +1029,78 @@ class PostService {
       rethrow;
     } catch (_) {
       throw _unconfirmedCreate();
+    }
+  }
+
+  /// A plain repost may return an existing own repost (still 201), so the
+  /// receipt confirms the requested state but not a new insertion or root count.
+  Future<Post> repostExact(
+    String postId, {
+    required String expectedRoot,
+    required String owner,
+    required String idempotencyKey,
+  }) async {
+    var complete = false;
+    try {
+      final raw = await _api.postExactSession(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}/share',
+        expectedStatus: 201,
+        idempotencyKey: idempotencyKey,
+        onHeaders: (headers) => complete = _wholeScheduledJson(headers),
+      );
+      if (!complete ||
+          raw is! Map<String, dynamic> ||
+          raw['id'] is! String ||
+          !_scheduledId.hasMatch(raw['id'] as String) ||
+          raw['isOwn'] != true ||
+          raw['authorId'] != owner ||
+          raw['kind'] != 'REPOST' ||
+          raw['state'] != 'PUBLISHED' ||
+          raw['pendingApproval'] != false ||
+          raw['authorPage'] != null ||
+          raw['communityId'] != null ||
+          raw['scheduledFor'] != null ||
+          raw['archivedAt'] != null ||
+          raw['body'] != null ||
+          !const [
+            'PUBLIC',
+            'FOLLOWERS',
+            'FRIENDS',
+            'CLOSE_FRIENDS',
+            'PRIVATE',
+            'CUSTOM',
+          ].contains(raw['audience']) ||
+          raw['originalPost'] is! Map<String, dynamic> ||
+          (raw['originalPost'] as Map<String, dynamic>)['id'] != expectedRoot) {
+        throw _unconfirmedCreate();
+      }
+      return Post.fromJson(raw);
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw _unconfirmedCreate();
+    }
+  }
+
+  /// The share count belongs to this exact visible post, not the newly
+  /// returned repost wrapper. Unknown is not zero.
+  Future<int?> readShareCount(String postId) async {
+    var complete = false;
+    try {
+      final raw = await _api.readExactSession(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}',
+        onHeaders: (headers) => complete = _wholeScheduledJson(headers),
+      );
+      if (!complete ||
+          raw is! Map<String, dynamic> ||
+          raw['id'] != postId ||
+          raw['shareCount'] is! int ||
+          (raw['shareCount'] as int) < 0) {
+        return null;
+      }
+      return raw['shareCount'] as int;
+    } catch (_) {
+      return null;
     }
   }
 
