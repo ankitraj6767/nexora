@@ -197,8 +197,28 @@ export interface AuditEntry {
 export interface ChainBreak {
   shardKey: number;
   sequenceNo: number;
-  eventId: string;
-  occurredAt: string;
+  /** Seal findings have no corresponding event row or timestamp. */
+  eventId?: string;
+  occurredAt?: string;
+  detail: string;
+}
+
+export type SealStatus =
+  | 'OK'
+  | 'UNSEALED'
+  | 'TRUNCATED'
+  | 'REWRITTEN'
+  | 'LEDGER_BROKEN'
+  | 'ARCHIVE_MISMATCH';
+export interface SealCheck {
+  shardKey: number;
+  status: SealStatus;
+  sealsChecked: number;
+  lastSealIndex: number;
+  lastSealedSeq: number;
+  dbTipSeq: number;
+  unsealedRows: number;
+  archiveChecked: boolean;
   detail: string;
 }
 
@@ -207,12 +227,11 @@ export interface ChainVerification {
   rowsChecked: number;
   shardsChecked: number;
   breaks: ChainBreak[];
-  /**
-   * False, always, and rendered rather than hidden. The chain has no head known independently of the
-   * database being checked, so verification cannot detect rows removed from the end of a shard. A
-   * console that showed only `intact: true` would be reporting a stronger claim than the server made.
-   */
+  /** True for independently cross-checked sealed tips, not unsealed rows beyond the latest seal. */
   headProtected: boolean;
+  archiveEnabled: boolean;
+  archiveCrossChecked: boolean;
+  seals: SealCheck[];
 }
 
 // ---------------------------------------------------------------- moderation

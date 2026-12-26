@@ -1,6 +1,7 @@
 'use server';
 
 import { api, ApiError } from '@/lib/api';
+import { checkedVerification } from './audit-receipt';
 import type { ChainVerification } from '@/lib/types';
 
 /**
@@ -15,14 +16,26 @@ export async function verifyChain(): Promise<
   { verification: ChainVerification } | { error: string }
 > {
   try {
-    const verification = await api<ChainVerification>('/api/v1/admin/audit/verify', {
-      method: 'POST',
-    });
-    return { verification };
+    const verification = checkedVerification(
+      await api<unknown>('/api/v1/admin/audit/verify', {
+        method: 'POST',
+        cache: 'no-store',
+        expectedStatus: 200,
+        noRetry: true,
+      }),
+    );
+    return verification
+      ? { verification }
+      : {
+          error:
+            'Audit verification response could not be confirmed. No integrity conclusion can be made.',
+        };
   } catch (error) {
     if (error instanceof ApiError) {
       return { error: error.message };
     }
-    return { error: 'We could not reach the API. Try again.' };
+    return {
+      error: 'Audit verification could not be confirmed. No integrity conclusion can be made.',
+    };
   }
 }

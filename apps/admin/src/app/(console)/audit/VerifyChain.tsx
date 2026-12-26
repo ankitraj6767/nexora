@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState } from 'react';
 import { shortId, timestamp } from '@/lib/format';
 import type { ChainVerification } from '@/lib/types';
 import { verifyChain } from './actions';
@@ -12,14 +12,12 @@ import { verifyChain } from './actions';
  * every shard and recomputes a SHA-256 per row, so running it on every page view would make the audit
  * screen expensive to open — and the server exposes it as a `POST` for exactly that reason.
  *
- * <h2>`headProtected` is rendered even on a pass</h2>
- * A green result proves no row was altered or removed *in place* without rewriting every later row in its
- * shard. It does not prove rows were not removed from the *end* of a shard, because the chain has no head
- * known independently of the database being checked. Showing "intact" alone would report a stronger claim
- * than the server made, which on a tamper-evidence surface is the one mistake worth avoiding.
+ * The independently checked sealed prefix and unsealed tail are reported separately. A chain
+ * with no examined rows is not a pass, and a ledger-only check is not independent archive evidence.
  */
 export function VerifyChain() {
-  const [pending, startTransition] = useTransition();
+  const gate = useRef(false);
+  const [pending, setPending] = useState(false);
   const [result, setResult] = useState<ChainVerification | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,16 +28,25 @@ export function VerifyChain() {
         className="nx-btn-secondary"
         disabled={pending}
         onClick={() => {
+          if (gate.current) return;
+          gate.current = true;
+          setPending(true);
           setError(null);
           setResult(null);
-          startTransition(async () => {
-            const outcome = await verifyChain();
-            if ('error' in outcome) {
-              setError(outcome.error);
-            } else {
-              setResult(outcome.verification);
+          void (async () => {
+            try {
+              const outcome = await verifyChain();
+              if ('error' in outcome) setError(outcome.error);
+              else setResult(outcome.verification);
+            } catch {
+              setError(
+                'Audit verification could not be confirmed. No integrity conclusion can be made.',
+              );
+            } finally {
+              gate.current = false;
+              setPending(false);
             }
-          });
+          })();
         }}
       >
         {pending ? 'Verifying…' : 'Verify the chain'}
@@ -63,31 +70,64 @@ export function VerifyChain() {
         <div className="mt-16 space-y-12" aria-live="polite">
           <p
             className={
-              result.intact
-                ? 'rounded-md bg-success-subtle px-12 py-8 text-sm text-success'
-                : 'rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger'
+              result.intact && result.rowsChecked === 0
+                ? 'rounded-md bg-warning-subtle px-12 py-8 text-sm text-warning'
+                : result.intact
+                  ? 'rounded-md bg-success-subtle px-12 py-8 text-sm text-success'
+                  : 'rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger'
             }
           >
-            {result.intact
-              ? `No tampering detected. ${result.rowsChecked} row(s) across ${result.shardsChecked} shard(s) chain correctly.`
-              : `The chain is broken in ${result.breaks.length} place(s). This is either tampering or a defect in the audit writer — escalate it.`}
+            {result.intact && result.rowsChecked === 0
+              ? 'No audit rows were checked. No row-integrity conclusion can be made.'
+              : result.intact
+                ? `No tampering detected. ${result.rowsChecked} row(s) across ${result.shardsChecked} shard(s) chain correctly.`
+                : `The chain is broken in ${result.breaks.length} place(s). This is either tampering or a defect in the audit writer — escalate it.`}
           </p>
-
-          {/*
-            A verification that checked nothing is not a pass, and it looks exactly like one. Called out
-            because an empty window is easy to produce by accident.
-          */}
-          {result.rowsChecked === 0 ? (
-            <p className="rounded-md bg-warning-subtle px-12 py-8 text-sm text-warning">
-              Nothing was checked, so this result means nothing. There are no audit rows in range.
-            </p>
-          ) : null}
 
           <p className="rounded-md border border-border bg-surface-sunken px-12 py-8 text-xs text-text-muted">
             {result.headProtected
-              ? 'The chain head is anchored outside this database, so truncation would be detected.'
-              : 'The chain head is not anchored outside this database, so rows removed from the end of a shard would not be detected. That needs the off-account archive, which does not exist yet.'}
+              ? 'The chain head is anchored outside this database up to its independently cross-checked sealed tips. Rows after the latest seal are not protected against end-truncation.'
+              : result.archiveEnabled
+                ? result.archiveCrossChecked
+                  ? 'The chain head is not anchored outside this database by this verification. The archive was cross-checked, but complete sealed-tip protection was not established.'
+                  : 'The chain head is not anchored outside this database by this verification. An archive is configured, but not every shard was independently cross-checked. The seal ledger alone cannot prove end-truncation protection.'
+                : 'The chain head is not anchored outside this database. The archive is not configured here. This verification cannot establish independently anchored end-truncation protection.'}
           </p>
+
+          {result.seals.length > 0 ? (
+            <section aria-label="Archive seal evidence" className="space-y-8">
+              <h3 className="text-sm font-semibold">Archive seal evidence</h3>
+              <table className="nx-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Shard</th>
+                    <th scope="col">Seal status</th>
+                    <th scope="col">Checked seals</th>
+                    <th scope="col">Last sealed sequence</th>
+                    <th scope="col">Database tip</th>
+                    <th scope="col">Unsealed rows</th>
+                    <th scope="col">Archive compared</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.seals.map((seal) => (
+                    <tr key={seal.shardKey}>
+                      <td className="nx-num">{seal.shardKey}</td>
+                      <td>
+                        {seal.status}
+                        <p className="text-xs text-text-muted">{seal.detail}</p>
+                      </td>
+                      <td className="nx-num">{seal.sealsChecked}</td>
+                      <td className="nx-num">{seal.lastSealedSeq}</td>
+                      <td className="nx-num">{seal.dbTipSeq}</td>
+                      <td className="nx-num">{seal.unsealedRows}</td>
+                      <td>{seal.archiveChecked ? 'Compared' : 'Not compared'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          ) : null}
 
           {result.breaks.length > 0 ? (
             <table className="nx-table">
@@ -101,14 +141,14 @@ export function VerifyChain() {
                 </tr>
               </thead>
               <tbody>
-                {result.breaks.map((entry) => (
-                  <tr key={`${entry.shardKey}-${entry.sequenceNo}`}>
+                {result.breaks.map((entry, index) => (
+                  <tr key={`${entry.shardKey}-${entry.sequenceNo}-${index}`}>
                     <td className="nx-num">{entry.shardKey}</td>
                     <td className="nx-num">{entry.sequenceNo}</td>
                     <td title={entry.eventId} className="nx-num">
-                      {shortId(entry.eventId)}
+                      {entry.eventId ? shortId(entry.eventId) : 'Seal finding'}
                     </td>
-                    <td>{timestamp(entry.occurredAt)}</td>
+                    <td>{entry.occurredAt ? timestamp(entry.occurredAt) : 'Not an event'}</td>
                     <td>{entry.detail}</td>
                   </tr>
                 ))}
