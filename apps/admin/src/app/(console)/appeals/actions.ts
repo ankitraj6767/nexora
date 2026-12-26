@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import type { AppealDecided, AppealOutcome } from '@/lib/types';
@@ -21,7 +20,12 @@ const UNCONFIRMED =
   'We could not confirm the appeal update. Reload the queue and check its status before trying again.';
 
 function appealFailure(error: unknown, permission: string): AppealActionResult {
-  if (!(error instanceof ApiError) || error.status >= 500) {
+  if (
+    !(error instanceof ApiError) ||
+    error.status >= 500 ||
+    (error.status >= 200 && error.status < 300) ||
+    error.status === 408
+  ) {
     return { error: UNCONFIRMED, reloadRequired: true };
   }
   return {
@@ -41,13 +45,17 @@ export async function assignAppeal(appealId: string): Promise<AppealActionResult
     return { error: 'That is not a valid appeal id.' };
   }
   try {
-    await api<void>(`/api/v1/moderation/appeals/${encodeURIComponent(appealId)}/assign`, {
-      method: 'POST',
-    });
+    const receipt = await api<void>(
+      `/api/v1/moderation/appeals/${encodeURIComponent(appealId)}/assign`,
+      {
+        method: 'POST',
+        expectedStatus: 204,
+      },
+    );
+    if (receipt !== undefined) throw new ApiError(204, undefined, 'Unexpected receipt');
   } catch (error) {
     return appealFailure(error, 'appeals:appeal:assign');
   }
-  revalidatePath('/appeals');
   return { success: 'Assigned to you. The appeal is now in review.' };
 }
 
@@ -88,7 +96,11 @@ export async function decideAppeal(
   try {
     receipt = await api<unknown>(
       `/api/v1/moderation/appeals/${encodeURIComponent(appealId)}/decision`,
-      { method: 'POST', body: { outcome, ...(trimmed ? { note: trimmed } : {}) } },
+      {
+        method: 'POST',
+        expectedStatus: 200,
+        body: { outcome, ...(trimmed ? { note: trimmed } : {}) },
+      },
     );
   } catch (error) {
     return appealFailure(error, 'appeals:appeal:decide');

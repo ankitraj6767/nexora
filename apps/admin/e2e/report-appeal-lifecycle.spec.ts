@@ -42,6 +42,7 @@ async function staff(prefix: string, role: string) {
 
 interface QueueRow {
   appealId: string;
+  status: string;
   canAssign: boolean;
   canDecide: boolean;
   originalDecision?: { caseId: string; action: string; policyRule: string } | null;
@@ -191,6 +192,21 @@ test('a real report, warning and appeal require an independent authorized review
     );
 
     await card.getByText('Review this appeal', { exact: true }).click();
+    await card.getByRole('button', { name: 'Assign to me', exact: true }).click();
+    const assignment = reviewPage.getByRole('dialog', { name: 'Take this appeal into review?' });
+    await assignment.getByRole('button', { name: 'Assign to me', exact: true }).click();
+    await expect(card.getByRole('status')).toContainText('Assigned to you');
+    expect(await queueRow(reviewerToken, appealId)).toMatchObject({
+      status: 'IN_REVIEW',
+      canAssign: false,
+      canDecide: true,
+    });
+    const subjectAppeals = await call(subject.accessToken, '/appeals');
+    expect(subjectAppeals.status).toBe(200);
+    expect(await subjectAppeals.json()).toContainEqual(
+      expect.objectContaining({ appealId, status: 'IN_REVIEW' }),
+    );
+    await expect(card.getByRole('button', { name: 'Assign to me', exact: true })).toHaveCount(0);
     await card.getByRole('radio', { name: /Overturn/ }).check();
     const overturn = card.getByRole('button', { name: 'Overturn appeal' });
     await expect(overturn).toBeDisabled();

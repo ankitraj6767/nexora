@@ -74,6 +74,7 @@ describe('appeal action receipts', () => {
     const result = await decideAppeal(appealId, 'OVERTURNED', ' Synthetic correction. ');
     expect(api).toHaveBeenCalledExactlyOnceWith(`${queuePath}/decision`, {
       method: 'POST',
+      expectedStatus: 200,
       body: { outcome: 'OVERTURNED', note: 'Synthetic correction.' },
     });
     expect(result.decided).toEqual(receipt);
@@ -102,27 +103,32 @@ describe('appeal action receipts', () => {
     expect(api).not.toHaveBeenCalled();
   });
 
-  it('assigns only after the accepted API response and refreshes the queue', async () => {
+  it('assigns only after exact 204 and leaves queue refresh explicit', async () => {
     vi.mocked(api).mockResolvedValueOnce(undefined);
     expect((await assignAppeal(appealId)).success).toContain('Assigned to you');
-    expect(api).toHaveBeenCalledExactlyOnceWith(`${queuePath}/assign`, { method: 'POST' });
-    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/appeals');
+    expect(api).toHaveBeenCalledExactlyOnceWith(`${queuePath}/assign`, {
+      method: 'POST',
+      expectedStatus: 204,
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
-  it.each([new TypeError('offline'), new ApiError(503, undefined, 'Unavailable')])(
-    'requires a fresh queue after an uncertain assignment or decision (%s)',
-    async (error) => {
-      vi.mocked(api).mockRejectedValueOnce(error).mockRejectedValueOnce(error);
-      const assignment = await assignAppeal(appealId);
-      const decision = await decideAppeal(appealId, 'UPHELD', '');
-      expect(assignment.reloadRequired).toBe(true);
-      expect(decision.reloadRequired).toBe(true);
-      expect(assignment.success).toBeUndefined();
-      expect(decision.decided).toBeUndefined();
-      expect(api).toHaveBeenCalledTimes(2);
-      expect(revalidatePath).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    new TypeError('offline'),
+    new ApiError(503, undefined, 'Unavailable'),
+    new ApiError(202, undefined, 'Unexpected success'),
+    new ApiError(408, undefined, 'Uncertain timeout'),
+  ])('requires a fresh queue after an uncertain assignment or decision (%s)', async (error) => {
+    vi.mocked(api).mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+    const assignment = await assignAppeal(appealId);
+    const decision = await decideAppeal(appealId, 'UPHELD', '');
+    expect(assignment.reloadRequired).toBe(true);
+    expect(decision.reloadRequired).toBe(true);
+    expect(assignment.success).toBeUndefined();
+    expect(decision.decided).toBeUndefined();
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
 
   it('preserves a definite permission refusal but blocks stale assignment and repeat decision', async () => {
     vi.mocked(api)
@@ -135,5 +141,12 @@ describe('appeal action receipts', () => {
     expect((await assignAppeal(appealId)).reloadRequired).toBe(true);
     expect((await decideAppeal(appealId, 'UPHELD', '')).reloadRequired).toBe(true);
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+  it('does not confirm a contradictory nonempty assignment receipt', async () => {
+    vi.mocked(api).mockResolvedValueOnce({ unexpected: true });
+    const result = await assignAppeal(appealId);
+    expect(result.reloadRequired).toBe(true);
+    expect(result.success).toBeUndefined();
+    expect(api).toHaveBeenCalledOnce();
   });
 });

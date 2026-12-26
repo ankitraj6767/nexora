@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { exactCount, humanise } from '@/lib/format';
 import type { AppealOutcome, OriginalAppealDecision } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../Confirm';
@@ -57,6 +57,14 @@ export function AppealReview({
   const [note, setNote] = useState('');
   const [result, setResult] = useState<AppealActionResult | null>(null);
   const [done, setDone] = useState(false);
+  const [assigned, setAssigned] = useState(false);
+  const [pending, setPending] = useState(false);
+  const writing = useRef(false);
+  const uncertain = () => ({
+    error:
+      'We could not confirm the appeal update. Reload the queue and check its status before trying again.',
+    reloadRequired: true as const,
+  });
   const chosen = OUTCOMES.find((option) => option.value === outcome);
   const needsNote = outcome !== '' && reversesOriginal(outcome);
   const groupName = `outcome-${appealId}`;
@@ -69,6 +77,11 @@ export function AppealReview({
           <a href="/queues" className="nx-btn-secondary">
             Continue to moderation queues
           </a>
+        ) : null}
+        {result?.reloadRequired && note ? (
+          <p className="whitespace-pre-wrap rounded-md bg-surface-sunken p-8 text-xs">
+            Your note to the appellant: {note}
+          </p>
         ) : null}
         {result?.reloadRequired ? (
           <button
@@ -86,16 +99,40 @@ export function AppealReview({
   return (
     <div className="space-y-12">
       <Feedback result={result} />
-      {canAssign ? (
+      {assigned ? (
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={pending}
+          onClick={() => window.location.reload()}
+        >
+          Refresh appeal queue
+        </button>
+      ) : null}
+      {canAssign && !assigned ? (
         <ConfirmButton
           label="Assign to me"
           tone="secondary"
           title="Take this appeal into review?"
           confirmLabel="Assign to me"
           pendingLabel="Assigning…"
+          disabled={pending}
           onConfirm={async () => {
+            if (writing.current) return;
+            writing.current = true;
+            setPending(true);
             setResult(null);
-            setResult(await assignAppeal(appealId));
+            try {
+              const receipt = await assignAppeal(appealId);
+              if (!receipt.success && !receipt.error) throw new Error('Missing assignment receipt');
+              setResult(receipt);
+              if (receipt.success) setAssigned(true);
+              if (!receipt.reloadRequired) writing.current = false;
+            } catch {
+              setResult(uncertain());
+            } finally {
+              setPending(false);
+            }
           }}
         >
           <p>
@@ -118,6 +155,7 @@ export function AppealReview({
                     value={option.value}
                     className="nx-focusable mt-4"
                     checked={outcome === option.value}
+                    disabled={pending}
                     onChange={() => setOutcome(option.value)}
                   />
                   <span>
@@ -141,6 +179,7 @@ export function AppealReview({
               rows={3}
               maxLength={2000}
               value={note}
+              disabled={pending}
               onChange={(event) => setNote(event.target.value)}
             />
             <p className="mt-4 text-xs text-text-subtle">
@@ -153,16 +192,24 @@ export function AppealReview({
             title={chosen ? `${chosen.label} this appeal?` : 'Decide this appeal?'}
             confirmLabel={chosen ? chosen.label : 'Decide'}
             pendingLabel="Recording…"
-            disabled={outcome === '' || (needsNote && note.trim().length === 0)}
+            disabled={pending || outcome === '' || (needsNote && note.trim().length === 0)}
             onConfirm={async () => {
-              if (outcome === '') {
+              if (outcome === '' || writing.current) {
                 return;
               }
+              writing.current = true;
+              setPending(true);
               setResult(null);
-              const decided = await decideAppeal(appealId, outcome, note);
-              setResult(decided);
-              if (decided.decided) {
-                setDone(true);
+              try {
+                const decided = await decideAppeal(appealId, outcome, note);
+                if (!decided.decided && !decided.error) throw new Error('Missing decision receipt');
+                setResult(decided);
+                if (decided.decided) setDone(true);
+                else if (!decided.reloadRequired) writing.current = false;
+              } catch {
+                setResult(uncertain());
+              } finally {
+                setPending(false);
               }
             }}
           >
