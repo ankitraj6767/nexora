@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
+import { useAnalytics } from '@/app/_analytics/AnalyticsProvider';
 import type { MessageKey } from '@/i18n/translate';
 import { updatePrivacySettings } from '../settings-actions';
 import { verifyCurrentStepUpScope } from '../security/step-up-actions';
@@ -199,6 +200,7 @@ export function PrivacyForm({
   minor?: boolean;
 }) {
   const t = useT();
+  const { withdrawAnalytics } = useAnalytics();
   const [draft, setDraft] = useState(() => new Map<string, Pick<SettingValue, 'kind' | 'value'>>());
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -253,6 +255,9 @@ export function PrivacyForm({
         kind === 'BOOLEAN' ? value === 'true' : value,
       ]),
     );
+    // The person deliberately chose to stop analytics. Stop this document's queue now,
+    // even if the save receipt is lost; authoritative consent is read in a fresh document.
+    if (changed['privacy.data.analytics_telemetry'] === false) withdrawAnalytics();
     active.current = true;
     const href = window.location.href;
     const alive = () => mounted.current && window.location.href === href;

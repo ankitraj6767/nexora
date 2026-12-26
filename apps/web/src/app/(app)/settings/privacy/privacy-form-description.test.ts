@@ -34,6 +34,7 @@ const dependencies: Record<string, unknown> = {
   react: { useEffect, useId, useMemo, useRef, useState, useTransition },
   'react/jsx-runtime': { Fragment: jsxFragment, jsx, jsxs },
   '@/i18n/client': { useT: () => translate },
+  '@/app/_analytics/AnalyticsProvider': { useAnalytics: () => ({ withdrawAnalytics: vi.fn() }) },
   '../settings-actions': { updatePrivacySettings },
   '../security/step-up-actions': { verifyCurrentStepUpScope: vi.fn() },
 };

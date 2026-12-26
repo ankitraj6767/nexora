@@ -74,6 +74,7 @@ function mount(actionImpl?: typeof saveSettingsAction, deferMount = false) {
   let pending: Promise<void> | undefined;
   let cleanup: (() => void) | undefined;
   let hydrateEffect: (() => () => void) | undefined;
+  const withdrawAnalytics = vi.fn();
   const updatePrivacySettings = vi.fn<
     (
       userId: string,
@@ -120,6 +121,7 @@ function mount(actionImpl?: typeof saveSettingsAction, deferMount = false) {
     },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     '@/i18n/client': { useT: () => (key: string) => key },
+    '@/app/_analytics/AnalyticsProvider': { useAnalytics: () => ({ withdrawAnalytics }) },
     '../settings-actions': { updatePrivacySettings },
     '../security/step-up-actions': {
       verifyCurrentStepUpScope: () => Promise.resolve({ ok: true }),
@@ -136,6 +138,7 @@ function mount(actionImpl?: typeof saveSettingsAction, deferMount = false) {
   );
   return {
     updatePrivacySettings,
+    withdrawAnalytics,
     detach: () => cleanup?.(),
     hydrate: () => {
       cleanup ??= hydrateEffect?.();
@@ -451,4 +454,34 @@ it('retains uncertain draft for review but cannot replay until a fresh page', as
   expect(latest.current(suggestions)).toBe('false');
   expect(latest.canSave).toBe(false);
   expect(form.updatePrivacySettings).toHaveBeenCalledOnce();
+});
+
+it('a deliberate analytics opt-out stops the local queue before the action receipt, even when ambiguous', async () => {
+  const form = mount();
+  form.updatePrivacySettings.mockImplementationOnce(() => {
+    expect(form.withdrawAnalytics).toHaveBeenCalledTimes(1);
+    return Promise.resolve({ ok: false, code: 'PRIVACY_SAVE_UNCONFIRMED' });
+  });
+  const current = [bool(analytics, true), level(search, 'FRIENDS')];
+  form.render(current).edit(analytics, 'false');
+  expect(form.withdrawAnalytics).not.toHaveBeenCalled();
+  await form.render(current).submit();
+  expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith(
+    'fixture-owner',
+    'fixture-binding',
+    { [analytics]: false },
+  );
+  expect(form.withdrawAnalytics).toHaveBeenCalledTimes(1);
+  expect(form.render(current).canSave).toBe(false);
+});
+it('unrelated privacy change or deliberate regrant does not withdraw analytics locally', async () => {
+  const form = mount();
+  const current = [bool(analytics, false), level(search, 'FRIENDS')];
+  form.render(current).edit(search, 'NO_ONE');
+  await form.render(current).submit();
+  expect(form.withdrawAnalytics).not.toHaveBeenCalled();
+  const refreshed = [bool(analytics, false), level(search, 'NO_ONE')];
+  form.render(refreshed).edit(analytics, 'true');
+  await form.render(refreshed).submit();
+  expect(form.withdrawAnalytics).not.toHaveBeenCalled();
 });
