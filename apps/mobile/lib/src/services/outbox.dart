@@ -62,6 +62,8 @@ class OutboxEntry {
     this.postNeverAttempted = false,
     this.reactionOwner,
     this.reactionNeverAttempted = false,
+    this.commentOwner,
+    this.commentNeverAttempted = false,
   });
 
   /// The idempotency key. Generated once, when the entry is queued, and **never regenerated** — that is
@@ -115,6 +117,8 @@ class OutboxEntry {
   final bool postNeverAttempted;
   final String? reactionOwner;
   final bool reactionNeverAttempted;
+  final String? commentOwner;
+  final bool commentNeverAttempted;
 
   OutboxEntry withAttempt({String? error, bool? replayEligible, bool increment = true}) => OutboxEntry(
         key: key,
@@ -140,6 +144,7 @@ class OutboxEntry {
         messageReplayEligible: replayEligible ?? messageReplayEligible,
         postOwner: postOwner,
         reactionOwner: reactionOwner,
+        commentOwner: commentOwner,
       );
 
   Map<String, Object?> toJson() => {
@@ -169,6 +174,8 @@ class OutboxEntry {
         if (kind == OutboxKind.post) 'postNeverAttempted': postNeverAttempted,
         if (kind == OutboxKind.reaction) 'reactionOwner': reactionOwner,
         if (kind == OutboxKind.reaction) 'reactionNeverAttempted': reactionNeverAttempted,
+        if (kind == OutboxKind.comment) 'commentOwner': commentOwner,
+        if (kind == OutboxKind.comment) 'commentNeverAttempted': commentNeverAttempted,
       };
 
   static OutboxEntry? tryFromJson(Map<String, dynamic> json) {
@@ -203,6 +210,8 @@ class OutboxEntry {
       mediaAssetId: json['mediaAssetId'] as String?,
       messageReviewVersion: json['messageReviewVersion'] is int && json['messageReviewVersion'] == 1 ? 1 : 0,
       messageReplayEligible: json['messageReplayEligible'] == true,
+      commentOwner: json['commentOwner'] is String ? json['commentOwner'] as String : null,
+      commentNeverAttempted: json['commentNeverAttempted'] == true && json['commentOwner'] is String && (json['commentOwner'] as String).isNotEmpty && json['attempts'] == 0,
       reactionOwner: json['reactionOwner'] is String ? json['reactionOwner'] as String : null,
       reactionNeverAttempted: json['reactionNeverAttempted'] == true && json['reactionOwner'] is String && (json['reactionOwner'] as String).isNotEmpty && json['attempts'] == 0,
       postOwner: json['postOwner'] is String ? json['postOwner'] as String : null,
@@ -280,11 +289,13 @@ class Outbox extends ChangeNotifier {
   bool _ownedReaction(OutboxEntry e) => e.kind == OutboxKind.reaction &&
       e.reactionOwner != null && e.reactionOwner!.isNotEmpty &&
       e.reactionOwner == _messageOwner?.call();
+  bool _ownedComment(OutboxEntry e) => e.kind == OutboxKind.comment &&
+      e.commentOwner != null && e.commentOwner!.isNotEmpty && e.commentOwner == _messageOwner?.call();
   bool _dispatchable(OutboxEntry e) => switch (e.kind) {
     OutboxKind.message => _ownedMessage(e) && e.messageNeverAttempted,
     OutboxKind.post => _ownedPost(e) && e.postNeverAttempted,
     OutboxKind.reaction => _ownedReaction(e) && e.reactionNeverAttempted,
-    _ => true,
+    OutboxKind.comment => _ownedComment(e) && e.commentNeverAttempted,
   };
   final _random = Random();
 
@@ -295,6 +306,8 @@ class Outbox extends ChangeNotifier {
   Stream<Message> get sentMessages => _sentMessages.stream;
   final _reactionReceipts = StreamController<ReactionQueueReceipt>.broadcast();
   Stream<ReactionQueueReceipt> get reactionReceipts => _reactionReceipts.stream;
+  final _commentReceipts = StreamController<CommentQueueReceipt>.broadcast();
+  Stream<CommentQueueReceipt> get commentReceipts => _commentReceipts.stream;
 
   List<OutboxEntry> _entries = const [];
   bool _draining = false;
@@ -303,11 +316,12 @@ class Outbox extends ChangeNotifier {
   final _manualReplays = <String, Object>{};
   final _postInFlight = <String>{};
   final _reactionInFlight = <String>{};
+  final _commentInFlight = <String>{};
 
   /// Everything waiting to be sent, oldest first.
   List<OutboxEntry> get entries => List.unmodifiable(_entries.where(_dispatchable));
 
-  int get pendingCount => _entries.where((entry) => _dispatchable(entry) || (_ownedPost(entry) && _postInFlight.contains(entry.key))).length;
+  int get pendingCount => _entries.where((entry) => _dispatchable(entry) || (_ownedPost(entry) && _postInFlight.contains(entry.key)) || (_ownedComment(entry) && _commentInFlight.contains(entry.key))).length;
 
   /// Queued posts only — what the feed's "waiting to send" notice counts.
   int get pendingPostCount => _entries.where((entry) => _ownedPost(entry) && (entry.postNeverAttempted || _postInFlight.contains(entry.key))).length;
@@ -326,8 +340,19 @@ class Outbox extends ChangeNotifier {
 
   /// Comments queued against one post, so the thread can show them as pending rather than missing.
   List<OutboxEntry> pendingCommentsFor(String postId) => _entries
-      .where((entry) => entry.kind == OutboxKind.comment && entry.targetId == postId)
+      .where((entry) => _ownedComment(entry) && entry.commentNeverAttempted && entry.targetId == postId)
       .toList(growable: false);
+
+  List<OutboxEntry> reviewedCommentsFor(String postId) =>
+      _entries.where((entry)=>_ownedComment(entry) && !entry.commentNeverAttempted &&
+          !_commentInFlight.contains(entry.key) && entry.targetId==postId).toList(growable:false);
+
+  Future<void> discardReviewedComment(OutboxEntry entry) async {
+    if (_currentComment(entry) && !entry.commentNeverAttempted &&
+        !_commentInFlight.contains(entry.key)) {
+      await remove(entry.key);
+    }
+  }
 
   /// The reaction queued for a target, if any. `reactionType == null` on the result means "remove".
   OutboxEntry? pendingReactionFor(String targetType, String targetId) => _entries
@@ -403,22 +428,93 @@ class Outbox extends ChangeNotifier {
       ));
   }
 
-  /// Queues a comment on [postId].
+  /// Queues only a never-dispatched own comment and retains its immutable payload.
   Future<OutboxEntry> enqueueComment({
-    required String postId,
-    required String body,
-    String? parentCommentId,
-  }) =>
-      _add(OutboxEntry(
-        key: _newKey('comment'),
-        kind: OutboxKind.comment,
-        body: body,
-        audience: 'PUBLIC',
-        createdAt: DateTime.now().toUtc(),
-        targetType: 'POST',
-        targetId: postId,
-        parentCommentId: parentCommentId,
-      ));
+    required String postId, required String body, String? parentCommentId,
+    String? expectedOwner,
+  }) => _rememberComment(postId:postId,body:body,parentCommentId:parentCommentId,
+      expectedOwner:expectedOwner,neverAttempted:true);
+
+  Future<OutboxEntry> rememberCommentForReview({
+    required String postId, required String body, String? parentCommentId,
+    required String expectedOwner,
+  }) => _rememberComment(postId:postId,body:body,parentCommentId:parentCommentId,
+      expectedOwner:expectedOwner,neverAttempted:false);
+
+  Future<OutboxEntry> _rememberComment({
+    required String postId, required String body, required String? parentCommentId,
+    required String? expectedOwner, required bool neverAttempted,
+  }) async {
+    final owner = _messageOwner?.call();
+    if (owner == null || owner.isEmpty || (expectedOwner != null && owner != expectedOwner)) {
+      throw StateError('No current comment owner');
+    }
+    final normalized = body.trim().replaceAll(RegExp(r'\n{3,}'),'\n\n');
+    if (_entries.any((e)=>_ownedComment(e) && !e.commentNeverAttempted &&
+        e.targetId==postId && e.parentCommentId==parentCommentId &&
+        e.body.trim().replaceAll(RegExp(r'\n{3,}'),'\n\n')==normalized)) {
+      throw StateError('Identical comment needs review before another send');
+    }
+    final entry=OutboxEntry(key:_newKey('comment'),kind:OutboxKind.comment,
+      body:body,audience:'PUBLIC',createdAt:DateTime.now().toUtc(),targetType:'POST',
+      targetId:postId,parentCommentId:parentCommentId,commentOwner:owner,
+      commentNeverAttempted:neverAttempted);
+    final generation=_generation, session=_sessionGeneration?.call(), epoch=_credentialEpoch?.call();
+    if (!neverAttempted) _commentInFlight.add(entry.key);
+    try {
+      await _add(entry);
+      if (generation!=_generation || session!=_sessionGeneration?.call() ||
+          epoch!=_credentialEpoch?.call() || !_currentComment(entry)) {
+        throw StateError('Comment owner retired');
+      }
+      return entry;
+    } catch (_) {
+      if (generation==_generation) _commentInFlight.remove(entry.key);
+      rethrow;
+    }
+  }
+
+  bool _currentComment(OutboxEntry e) => _ownedComment(e) && _entries.any((candidate)=>identical(e,candidate));
+
+  bool mayDispatchComment(OutboxEntry e) => _currentComment(e) && !e.commentNeverAttempted &&
+      _commentInFlight.contains(e.key) && _messageCanDispatch?.call()!=false;
+
+  void finishCommentAttempt(OutboxEntry e) {
+    if (_commentInFlight.remove(e.key)) notifyListeners();
+  }
+
+  Future<bool> completeComment(OutboxEntry e,Comment result) async {
+    if (!_currentComment(e) || e.commentNeverAttempted || result.authorId!=e.commentOwner ||
+        !result.isOwn || result.postId!=e.targetId || result.parentCommentId!=e.parentCommentId ||
+        result.body!=e.body.trim().replaceAll(RegExp(r'\n{3,}'),'\n\n')) {
+      return false;
+    }
+    final generation=_generation, session=_sessionGeneration?.call(), epoch=_credentialEpoch?.call();
+    await remove(e.key);
+    if (generation!=_generation || session!=_sessionGeneration?.call() ||
+        epoch!=_credentialEpoch?.call() || !_ownedComment(e)) {
+      return false;
+    }
+    if (!_commentReceipts.isClosed) {
+      _commentReceipts.add(CommentQueueReceipt(owner:e.commentOwner!,epoch:epoch,comment:result));
+    }
+    return true;
+  }
+
+  /// A known rejection can leave the editor text recoverable after the original
+  /// UI hands off; automatic retry is never a safe response.
+  Future<void> retainCommentFailure(OutboxEntry entry,Object error) async {
+    if (!_currentComment(entry) || entry.commentNeverAttempted) return;
+    final replacement=entry.withAttempt(increment:false,
+      error:error is ApiException?error.message:null);
+    _entries=_entries.map((e)=>identical(e,entry)?replacement:e).toList(growable:false);
+    try { await _persist(); } catch (_) {}
+    notifyListeners();
+  }
+
+  Future<void> refuseComment(OutboxEntry entry) async {
+    if (_currentComment(entry) && !entry.commentNeverAttempted) await remove(entry.key);
+  }
 
   /// Queues the viewer's reaction on a target, replacing any reaction already queued for it.
   ///
@@ -675,7 +771,7 @@ class Outbox extends ChangeNotifier {
   /// is unchanged, so this is still safe against a duplicate.
   Future<void> retryFailed(String key) async {
     final entry = failed.where((candidate) => candidate.key == key).firstOrNull;
-    if (entry == null || entry.kind == OutboxKind.message || entry.kind == OutboxKind.post || entry.kind == OutboxKind.reaction) return;
+    if (entry == null || entry.kind == OutboxKind.message || entry.kind == OutboxKind.post || entry.kind == OutboxKind.reaction || entry.kind == OutboxKind.comment) return;
     failed.remove(entry);
     await _add(OutboxEntry(
       key: entry.key,
@@ -737,6 +833,27 @@ class Outbox extends ChangeNotifier {
         // The queue may have changed since the snapshot was taken, even when
         // the account did not. Never dispatch a removed or replaced entry.
         if (!_entries.any((candidate) => identical(candidate, entry)) || !_dispatchable(entry)) continue;
+        if (entry.kind == OutboxKind.comment) {
+          if (_comments==null || _messageCanDispatch?.call()==false) continue;
+          final reviewed=entry.withAttempt();
+          _commentInFlight.add(reviewed.key);
+          _entries=_entries.map((e)=>identical(e,entry)?reviewed:e).toList(growable:false);
+          try {
+            await _persist();
+            if (retired() || !_currentComment(reviewed) || _messageCanDispatch?.call()==false) return;
+            final result=await _comments.createExact(reviewed.targetId!,body:reviewed.body,
+                parentCommentId:reviewed.parentCommentId,owner:reviewed.commentOwner!,idempotencyKey:reviewed.key);
+            if (retired() || !_currentComment(reviewed)) return;
+            if (!await completeComment(reviewed,result)) return;
+          } catch (error) {
+            if (retired() || !_currentComment(reviewed)) return;
+            await retainCommentFailure(reviewed,error);
+            break;
+          } finally {
+            if (generation==_generation) _commentInFlight.remove(reviewed.key);
+          }
+          continue;
+        }
         if (entry.kind == OutboxKind.reaction) {
           if (_reactions == null || _messageCanDispatch?.call() == false) continue;
           final reviewed = entry.withAttempt();
@@ -874,15 +991,7 @@ class Outbox extends ChangeNotifier {
         );
         return true;
       case OutboxKind.comment:
-        final comments = _comments;
-        if (comments == null) return false;
-        await comments.create(
-          entry.targetId!,
-          body: entry.body,
-          parentCommentId: entry.parentCommentId,
-          idempotencyKey: entry.key,
-        );
-        return true;
+        return false; // Handled by the exact current-owner dispatch lane.
       case OutboxKind.reaction:
         return false; // Handled by the exact owner-bound lane in drain.
       case OutboxKind.message:
@@ -930,6 +1039,7 @@ class Outbox extends ChangeNotifier {
     _manualReplays.clear();
     _postInFlight.clear();
     _reactionInFlight.clear();
+    _commentInFlight.clear();
     failed.clear();
     await _persist();
     notifyListeners();
@@ -939,6 +1049,7 @@ class Outbox extends ChangeNotifier {
   void dispose() {
     _sentMessages.close();
     _reactionReceipts.close();
+    _commentReceipts.close();
     super.dispose();
   }
 }
@@ -957,3 +1068,10 @@ class ReactionQueueReceipt {
 bool reactionDefiniteRefusal(Object error) => error is ApiException &&
     error.status >= 400 && error.status < 500 &&
     !const [408,409,425,429].contains(error.status);
+
+class CommentQueueReceipt {
+  const CommentQueueReceipt({required this.owner,required this.epoch,required this.comment});
+  final String owner;
+  final int? epoch;
+  final Comment comment;
+}

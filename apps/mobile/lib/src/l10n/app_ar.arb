@@ -2175,5 +2175,9 @@
   "postFeedActionUnconfirmed": "تعذّر تأكيد هذا الإجراء. حدّث الموجز قبل المحاولة مرة أخرى.",
   "postReactionUnconfirmed": "تعذّر تأكيد التفاعل. تحقّق من حالته الحالية قبل المحاولة مرة أخرى.",
   "postReactionCheck": "تفاعل غير مؤكد · تحقّق من الحالة الحالية",
-  "postReactionPending": "التفاعل قيد الانتظار"
+  "postReactionPending": "التفاعل قيد الانتظار",
+  "commentCreateUnconfirmed": "تعذّر تأكيد التعليق. راجع المحادثة قبل المحاولة مرة أخرى.",
+  "commentReviewRequired": "يتطلّب التعليق مراجعة. لن يُرسل مجددًا تلقائيًا.",
+  "commentDiscardReviewTitle": "حذف نسخة التعليق المحلية؟",
+  "commentDiscardReviewBody": "يزيل هذا النص المحفوظ محليًا فقط. ولا يحذف أي تعليق ربما وصل إلى المحادثة."
 }

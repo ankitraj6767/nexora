@@ -4257,5 +4257,9 @@
   "postFeedActionUnconfirmed": "Couldn’t confirm this action. Refresh the feed before trying again.",
   "postReactionUnconfirmed": "Couldn’t confirm the reaction. Check its current state before trying again.",
   "postReactionCheck": "Reaction unconfirmed · Check current state",
-  "postReactionPending": "Reaction pending"
+  "postReactionPending": "Reaction pending",
+  "commentCreateUnconfirmed": "Couldn’t confirm the comment. Review the thread before trying again.",
+  "commentReviewRequired": "Comment needs review. It won’t be sent again automatically.",
+  "commentDiscardReviewTitle": "Discard the local comment copy?",
+  "commentDiscardReviewBody": "This only removes the saved local text. It does not delete any comment that may have reached the thread."
 }

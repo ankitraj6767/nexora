@@ -1084,7 +1084,11 @@ class PostService {
 
   /// The share count belongs to this exact visible post, not the newly
   /// returned repost wrapper. Unknown is not zero.
-  Future<int?> readShareCount(String postId) async {
+  Future<int?> readShareCount(String postId) => _readPostCount(postId,'shareCount');
+
+  Future<int?> readCommentCount(String postId) => _readPostCount(postId,'commentCount');
+
+  Future<int?> _readPostCount(String postId,String field) async {
     var complete = false;
     try {
       final raw = await _api.readExactSession(
@@ -1094,11 +1098,11 @@ class PostService {
       if (!complete ||
           raw is! Map<String, dynamic> ||
           raw['id'] != postId ||
-          raw['shareCount'] is! int ||
-          (raw['shareCount'] as int) < 0) {
+          raw[field] is! int ||
+          (raw[field] as int) < 0) {
         return null;
       }
-      return raw['shareCount'] as int;
+      return raw[field] as int;
     } catch (_) {
       return null;
     }

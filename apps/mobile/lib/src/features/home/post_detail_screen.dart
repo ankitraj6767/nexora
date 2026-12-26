@@ -1,12 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/comment.dart';
 import '../../models/post.dart';
 import '../../services/outbox.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -49,62 +51,133 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   /// Set when replying to a specific comment, so the composer knows its parent.
   Comment? _replyingTo;
 
-  Outbox? _outbox;
-  int _queuedComments = 0;
+  late final Services _services;
+  late final Outbox _outbox;
+  late final String? _owner;
+  late final int _sessionGeneration;
+  final _retired = ValueNotifier(false);
+  StreamSubscription<void>? _credentials;
+  StreamSubscription<CommentQueueReceipt>? _commentReceipts;
+  int _readGeneration = 0;
+
+  bool get _current =>
+      mounted &&
+      !_retired.value &&
+      _owner != null &&
+      _services.api.hasSession &&
+      _services.api.sessionGeneration == _sessionGeneration &&
+      _services.session.status == AuthStatus.signedIn &&
+      _services.session.profileCacheOwner == _owner;
 
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _outbox = _services.outbox;
+    _owner = _services.session.profileCacheOwner;
+    _sessionGeneration = _services.api.sessionGeneration;
+    _outbox.addListener(_onOutboxChanged);
+    _services.session.addListener(_syncScope);
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
+    _commentReceipts = _outbox.commentReceipts.listen((receipt) {
+      if (_current &&
+          !_loading &&
+          _post != null &&
+          !_sending &&
+          receipt.owner == _owner &&
+          receipt.epoch == _services.api.credentialEpoch &&
+          receipt.comment.postId == widget.postId) {
+        unawaited(_reloadComments());
+      }
+    });
     _load();
-    final outbox = NexoraScope.of(context).outbox;
-    _outbox = outbox;
-    _queuedComments = outbox.pendingCommentsFor(widget.postId).length;
-    outbox.addListener(_onOutboxChanged);
   }
 
-  /// A queued comment leaving the outbox means it was sent: the thread is reloaded so it appears with the
-  /// server's labelling (held, or public) rather than as the local placeholder.
+  @override
+  void didUpdateWidget(covariant PostDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.postId == widget.postId || !_current) return;
+    _readGeneration++;
+    _composer.clear();
+    _post = null;
+    _comments = const [];
+    _held = const [];
+    _replyingTo = null;
+    _sending = false;
+    _load();
+  }
+
+  void _syncScope() {
+    if (!mounted || _retired.value || _current) return;
+    _retired.value = true;
+    _readGeneration++;
+    _composer.clear();
+    _composerFocus.unfocus();
+    setState(() {
+      _post = null;
+      _comments = const [];
+      _held = const [];
+      _replyingTo = null;
+      _error = null;
+      _loading = false;
+      _sending = false;
+    });
+  }
+
   void _onOutboxChanged() {
-    final now = _outbox?.pendingCommentsFor(widget.postId).length ?? 0;
-    final sent = now < _queuedComments;
-    _queuedComments = now;
-    if (!mounted) return;
-    setState(() {});
-    if (sent) _reloadComments();
+    if (_current) setState(() {});
   }
 
   @override
   void dispose() {
-    _outbox?.removeListener(_onOutboxChanged);
+    _outbox.removeListener(_onOutboxChanged);
+    _services.session.removeListener(_syncScope);
+    _credentials?.cancel();
+    _commentReceipts?.cancel();
+    _retired.dispose();
     _composer.dispose();
     _composerFocus.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  bool _readCurrent(int generation, String id, CommentSort sort) =>
+      _current &&
+      _readGeneration == generation &&
+      widget.postId == id &&
+      _sort == sort;
+
   Future<void> _load() async {
+    if (!_current) {
+      _syncScope();
+      return;
+    }
+    final generation = ++_readGeneration;
+    final id = widget.postId;
+    final sort = _sort;
     setState(() {
       _loading = true;
       _error = null;
     });
-    final services = NexoraScope.of(context);
     try {
-      // Both in parallel: the thread does not depend on the post, and serialising them doubles the time
-      // to first paint on a slow connection.
       final results = await Future.wait([
-        services.posts.byId(widget.postId),
-        services.comments.forPost(widget.postId, sort: _sort),
+        _services.posts.byId(id),
+        _services.comments.forPost(id, sort: sort),
       ]);
-      if (!mounted) return;
+      if (!_readCurrent(generation, id, sort)) return;
+      final post = results[0] as Post;
+      if (post.id != id) throw StateError('Unexpected post receipt');
       setState(() {
-        _post = results[0] as Post;
+        _post = post;
         _comments = results[1] as List<Comment>;
         _loading = false;
       });
-      services.analytics.record('post_opened', properties: {'postId': widget.postId});
-      await _loadHeld();
+      _services.analytics.record('post_opened', properties: {'postId': id});
+      await _loadHeld(generation, id, sort);
     } catch (error) {
-      if (!mounted) return;
+      if (!_readCurrent(generation, id, sort)) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -113,35 +186,50 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   Future<void> _reloadComments() async {
+    if (!_current) return;
+    final generation = ++_readGeneration;
+    final id = widget.postId;
+    final sort = _sort;
     try {
-      final comments =
-          await NexoraScope.of(context).comments.forPost(widget.postId, sort: _sort);
-      if (!mounted) return;
-      setState(() => _comments = comments);
+      final results = await Future.wait([
+        _services.comments.forPost(id, sort: sort),
+        _services.posts.readCommentCount(id),
+      ]);
+      if (!_readCurrent(generation, id, sort)) return;
+      final count = results[1] as int?;
+      setState(() {
+        _comments = results[0] as List<Comment>;
+        if (count != null && _post?.id == id) _post!.commentCount = count;
+      });
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _readCurrent(generation, id, sort)) {
+        showMessage(context, describeError(error), isError: true);
+      }
     }
-    await _loadHeld();
+    await _loadHeld(generation, id, sort);
   }
 
-  /// The approval queue, for the post's author only: comments held by their own controls, by a restriction,
-  /// or by their interaction limits. A failure leaves it empty rather than failing the thread.
-  Future<void> _loadHeld() async {
-    if (_post?.isOwn != true || !mounted) return;
+  Future<void> _loadHeld(int generation, String id, CommentSort sort) async {
+    if (!_readCurrent(generation, id, sort) || _post?.isOwn != true) return;
     try {
-      final held = await NexoraScope.of(context).comments.heldFor(widget.postId);
-      if (mounted) setState(() => _held = held);
+      final held = await _services.comments.heldFor(id);
+      if (_readCurrent(generation, id, sort)) setState(() => _held = held);
     } catch (_) {
-      if (mounted) setState(() => _held = const []);
+      // Preserve the last same-owner known list rather than fabricating empty.
     }
   }
 
   /// The body of one comment collapsed by the viewer's muted words: the same page re-read with `showMuted`, so
   /// revealing one does not reveal every other muted comment on it. Null when it is no longer there.
   Future<String?> _revealMuted(Comment comment) async {
-    final thread = await NexoraScope.of(context)
-        .comments
-        .forPost(widget.postId, sort: _sort, showMuted: true);
+    if (!_current) return null;
+    final generation = _readGeneration, id = widget.postId, sort = _sort;
+    final thread = await _services.comments.forPost(
+      id,
+      sort: sort,
+      showMuted: true,
+    );
+    if (!_readCurrent(generation, id, sort)) return null;
     for (final root in thread) {
       final found = root.find(comment.id);
       if (found != null && !found.bodyWithheld) return found.body;
@@ -150,81 +238,142 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   Future<void> _changeSort(CommentSort sort) async {
+    if (!_current) return;
     setState(() => _sort = sort);
     await _reloadComments();
   }
 
-  /// The in-app emoji grid, inserted at the cursor. Focus goes back to the field so typing carries on.
   Future<void> _insertEmoji() async {
+    if (!_current || _sending) return;
     final emoji = await showEmojiPicker(context);
-    if (emoji == null || !mounted) return;
+    if (emoji == null || !_current || _sending) return;
     insertAtCursor(_composer, emoji);
     _composerFocus.requestFocus();
   }
 
   Future<void> _submitComment() async {
     final body = _composer.text.trim();
-    if (body.isEmpty || _sending) return;
-
-    setState(() => _sending = true);
-    final services = NexoraScope.of(context);
-    final l10n = L10n.of(context);
+    if (!_current || body.isEmpty || _sending || _post?.canReply != true) {
+      return;
+    }
+    final id = widget.postId;
+    final epoch = _services.api.credentialEpoch;
     final parentId = _replyingTo?.id;
-    try {
-      final created = await services.comments.create(
-        widget.postId,
-        body: body,
-        parentCommentId: parentId,
-      );
-      if (!mounted) return;
-      _composer.clear();
-      setState(() {
-        _replyingTo = null;
-        _sending = false;
-        final post = _post;
-        if (post != null) post.commentCount += 1;
-      });
-      // The length, never the text.
-      services.analytics.record('comment_created', properties: {
-        'postId': widget.postId,
-        'commentId': created.id,
-        'isReply': parentId != null,
-        'bodyLength': body.runes.length,
-        'heldForReview': created.pendingReview,
-      });
-
-      // Reloaded rather than appended locally. A held comment comes back labelled, and appending an
-      // unlabelled copy would tell its author it is public when it is not.
-      await _reloadComments();
-      if (created.pendingReview && mounted) {
-        showMessage(context, l10n.postCommentHeld);
-      }
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      if (error.isNetwork) {
-        // No connection: queued with an Idempotency-Key the server honours on this route, so the retry
-        // after the connection returns cannot post it twice. The text leaves the box because it is safe.
-        await services.outbox
-            .enqueueComment(postId: widget.postId, body: body, parentCommentId: parentId);
-        if (!mounted) return;
+    final l10n = L10n.of(context);
+    bool current() =>
+        _current &&
+        widget.postId == id &&
+        _services.api.credentialEpoch == epoch;
+    final offlineBeforeDispatch =
+        _services.network.deviceOffline || !_services.session.isValidated;
+    OutboxEntry? review;
+    setState(() => _sending = true);
+    void clearOwnCompose() {
+      if (_composer.text.trim() == body && _replyingTo?.id == parentId) {
         _composer.clear();
-        setState(() {
-          _replyingTo = null;
-          _sending = false;
-        });
+        setState(() => _replyingTo = null);
+      }
+    }
+
+    try {
+      if (offlineBeforeDispatch) {
+        await _outbox.enqueueComment(
+          postId: id,
+          body: body,
+          parentCommentId: parentId,
+          expectedOwner: _owner!,
+        );
+        if (!mounted || !current()) return;
+        clearOwnCompose();
         showMessage(context, l10n.commentQueuedOffline);
         return;
       }
-      setState(() => _sending = false);
-      showMessage(context, describeError(error), isError: true);
+      review = await _outbox.rememberCommentForReview(
+        postId: id,
+        body: body,
+        parentCommentId: parentId,
+        expectedOwner: _owner!,
+      );
+      if (!current() || !_outbox.mayDispatchComment(review)) return;
+      final created = await _services.comments.createExact(
+        id,
+        body: body,
+        parentCommentId: parentId,
+        owner: _owner,
+        idempotencyKey: review.key,
+      );
+      if (!current()) return;
+      if (!await _outbox.completeComment(review, created)) {
+        throw StateError('Comment receipt not current');
+      }
+      if (!mounted || !current()) return;
+      clearOwnCompose();
+      _services.analytics.record(
+        'comment_created',
+        properties: {
+          'postId': id,
+          'commentId': created.id,
+          'isReply': parentId != null,
+          'bodyLength': body.runes.length,
+          'heldForReview': created.pendingReview,
+        },
+      );
+      await _reloadComments();
+      if (created.pendingReview && mounted && current()) {
+        showMessage(context, l10n.postCommentHeld);
+      }
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _sending = false);
-      showMessage(context, describeError(error), isError: true);
+      if (!current()) return;
+      final refused = reactionDefiniteRefusal(error);
+      if (review != null) {
+        if (refused) {
+          try {
+            await _outbox.refuseComment(review);
+          } catch (_) {}
+        } else {
+          await _outbox.retainCommentFailure(review, error);
+        }
+      }
+      if (!mounted || !current()) return;
+      if (review != null && !refused) clearOwnCompose();
+      showMessage(
+        context,
+        refused ? describeError(error) : l10n.commentCreateUnconfirmed,
+        isError: true,
+      );
+    } finally {
+      if (review != null) _outbox.finishCommentAttempt(review);
+      if (mounted && _current) setState(() => _sending = false);
+    }
+  }
+
+  Future<void> _discardReviewed(OutboxEntry entry) async {
+    if (!_current ||
+        !_outbox.reviewedCommentsFor(widget.postId).contains(entry)) {
+      return;
+    }
+    final l10n = L10n.of(context);
+    final epoch = _services.api.credentialEpoch;
+    final confirmed = await confirmDestructive(
+      context,
+      title: l10n.commentDiscardReviewTitle,
+      message: l10n.commentDiscardReviewBody,
+      confirmLabel: l10n.composerDiscard,
+    );
+    if (!confirmed || !_current || _services.api.credentialEpoch != epoch) {
+      return;
+    }
+    try {
+      await _outbox.discardReviewedComment(entry);
+    } catch (error) {
+      if (mounted && _current) {
+        showMessage(context, describeError(error), isError: true);
+      }
     }
   }
 
   void _startReply(Comment comment) {
+    if (!_current || _sending || !comment.canReply) return;
     setState(() => _replyingTo = comment);
     _composerFocus.requestFocus();
   }
@@ -236,67 +385,90 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.postCommentsTitle)),
-      body: _loading
+      body: !_current
+          ? EmptyStateView(
+              title: l10n.deleteAccountScreenSessionChanged,
+              message: l10n.postUnavailableBody,
+              icon: Icons.lock_outline,
+            )
+          : _loading
           ? const SkeletonFeed(rows: 3)
           : _error != null && post == null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : post == null
-                  ? EmptyStateView(
-                      title: l10n.postUnavailableTitle,
-                      message: l10n.postUnavailableBody,
-                      icon: Icons.visibility_off_outlined,
-                    )
-                  : Column(
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : post == null
+          ? EmptyStateView(
+              title: l10n.postUnavailableTitle,
+              message: l10n.postUnavailableBody,
+              icon: Icons.visibility_off_outlined,
+            )
+          : Column(
+              children: [
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: _load,
+                    child: ListView(
+                      controller: _scrollController,
                       children: [
-                        Expanded(
-                          child: RefreshIndicator(
-                            onRefresh: _load,
-                            child: ListView(
-                              controller: _scrollController,
-                              children: [
-                                PostCard(
-                                  post: post,
-                                  isDetail: true,
-                                  onChanged: () => setState(() {}),
-                                  onRemoved: () {
-                                    if (context.canPop()) context.pop();
-                                  },
-                                  onEdited: (updated) => setState(() => _post = updated),
-                                ),
-                                if (_held.isNotEmpty)
-                                  HeldCommentsSection(comments: _held, onChanged: _reloadComments),
-                                _sortRow(context),
-                                for (final queued
-                                    in NexoraScope.of(context).outbox.pendingCommentsFor(widget.postId))
-                                  _QueuedCommentTile(entry: queued),
-                                if (_comments.isEmpty)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: Space.x40),
-                                    child: EmptyStateView(
-                                      title: l10n.postNoComments,
-                                      message: post.canReply
-                                          ? l10n.postFirstComment
-                                          : l10n.postRepliesOff,
-                                      icon: Icons.mode_comment_outlined,
-                                    ),
-                                  )
-                                else
-                                  for (final comment in _comments)
-                                    CommentTile(
-                                      comment: comment,
-                                      onReply: _startReply,
-                                      onChanged: _reloadComments,
-                                      onRevealMuted: _revealMuted,
-                                      postLanguage: post.language,
-                                    ),
-                                const SizedBox(height: Space.x24),
-                              ],
-                            ),
-                          ),
+                        PostCard(
+                          post: post,
+                          isDetail: true,
+                          privateScopeCurrent: () => _current,
+                          privateScopeRetired: _retired,
+                          onChanged: () => setState(() {}),
+                          onRemoved: () {
+                            if (context.canPop()) context.pop();
+                          },
+                          onEdited: (updated) =>
+                              setState(() => _post = updated),
                         ),
-                        _composerBar(context, post),
+                        if (_held.isNotEmpty)
+                          HeldCommentsSection(
+                            comments: _held,
+                            onChanged: _reloadComments,
+                          ),
+                        _sortRow(context),
+                        for (final queued in _outbox.pendingCommentsFor(
+                          widget.postId,
+                        ))
+                          _QueuedCommentTile(entry: queued),
+                        for (final reviewed in _outbox.reviewedCommentsFor(
+                          widget.postId,
+                        ))
+                          _QueuedCommentTile(
+                            entry: reviewed,
+                            reviewed: true,
+                            onDiscard: () => _discardReviewed(reviewed),
+                          ),
+                        if (_comments.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: Space.x40,
+                            ),
+                            child: EmptyStateView(
+                              title: l10n.postNoComments,
+                              message: post.canReply
+                                  ? l10n.postFirstComment
+                                  : l10n.postRepliesOff,
+                              icon: Icons.mode_comment_outlined,
+                            ),
+                          )
+                        else
+                          for (final comment in _comments)
+                            CommentTile(
+                              comment: comment,
+                              onReply: _startReply,
+                              onChanged: _reloadComments,
+                              onRevealMuted: _revealMuted,
+                              postLanguage: post.language,
+                            ),
+                        const SizedBox(height: Space.x24),
                       ],
                     ),
+                  ),
+                ),
+                _composerBar(context, post),
+              ],
+            ),
     );
   }
 
@@ -304,7 +476,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     final colors = context.colors;
     if (_comments.isEmpty) return const SizedBox.shrink();
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: Space.x12, vertical: Space.x8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: Space.x12,
+        vertical: Space.x8,
+      ),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
@@ -316,7 +491,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
             Padding(
               padding: const EdgeInsetsDirectional.only(end: Space.x6),
               child: ChoiceChip(
-                label: Text(commentSortLabel(L10n.of(context), sort), style: const TextStyle(fontSize: 12)),
+                label: Text(
+                  commentSortLabel(L10n.of(context), sort),
+                  style: const TextStyle(fontSize: 12),
+                ),
                 selected: _sort == sort,
                 onSelected: (_) => _changeSort(sort),
                 visualDensity: VisualDensity.compact,
@@ -359,7 +537,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
           color: colors.surface,
           border: Border(top: BorderSide(color: colors.border)),
         ),
-        padding: const EdgeInsetsDirectional.fromSTEB(Space.x12, Space.x8, Space.x8, Space.x8),
+        padding: const EdgeInsetsDirectional.fromSTEB(
+          Space.x12,
+          Space.x8,
+          Space.x8,
+          Space.x8,
+        ),
         child: Column(
           children: [
             if (_replyingTo != null)
@@ -377,7 +560,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                       ),
                     ),
                     IconButton(
-                      onPressed: () => setState(() => _replyingTo = null),
+                      onPressed: _sending
+                          ? null
+                          : () => setState(() => _replyingTo = null),
                       icon: const Icon(Icons.close),
                       iconSize: 16,
                       visualDensity: VisualDensity.compact,
@@ -391,18 +576,21 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
               children: [
                 IconButton(
                   key: const Key('comment-emoji'),
-                  onPressed: _insertEmoji,
+                  onPressed: _sending ? null : _insertEmoji,
                   icon: const Icon(Icons.emoji_emotions_outlined),
                   tooltip: l10n.emojiPickerOpen,
                 ),
                 Expanded(
                   child: TextField(
                     controller: _composer,
+                    enabled: !_sending,
                     focusNode: _composerFocus,
                     minLines: 1,
                     maxLines: 5,
                     textCapitalization: TextCapitalization.sentences,
-                    maxLength: NexoraScope.of(context).config.config.commentBodyMaxChars,
+                    maxLength: NexoraScope.of(
+                      context,
+                    ).config.config.commentBodyMaxChars,
                     decoration: InputDecoration(
                       hintText: l10n.postAddComment,
                       counterText: '',
@@ -415,7 +603,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                   onPressed: _sending ? null : _submitComment,
                   icon: _sending
                       ? const SizedBox(
-                          width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : const Icon(Icons.send),
                   tooltip: l10n.actionSend,
                   color: colors.accent,
@@ -481,7 +672,9 @@ class _CommentTileState extends State<CommentTile> {
         _revealing = false;
         _revealed = body;
       });
-      if (body == null) showMessage(context, l10n.commentMutedRevealFailed, isError: true);
+      if (body == null) {
+        showMessage(context, l10n.commentMutedRevealFailed, isError: true);
+      }
     } catch (error) {
       if (!mounted) return;
       setState(() => _revealing = false);
@@ -516,7 +709,10 @@ class _CommentTileState extends State<CommentTile> {
             ),
             child: _revealing
                 ? const SizedBox(
-                    width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
                 : Text(l10n.commentMutedShow),
           ),
         ],
@@ -531,22 +727,32 @@ class _CommentTileState extends State<CommentTile> {
 
     setState(() {
       _comment.viewerReaction = next;
-      _comment.reactionCount = (_comment.reactionCount + (next == null ? -1 : 1)).clamp(0, 1 << 31);
+      _comment.reactionCount =
+          (_comment.reactionCount + (next == null ? -1 : 1)).clamp(0, 1 << 31);
     });
 
     try {
       if (next == null) {
-        await services.reactions.unreact(targetType: 'COMMENT', targetId: _comment.id);
+        await services.reactions.unreact(
+          targetType: 'COMMENT',
+          targetId: _comment.id,
+        );
       } else {
-        await services.reactions
-            .react(targetType: 'COMMENT', targetId: _comment.id, reactionType: next);
+        await services.reactions.react(
+          targetType: 'COMMENT',
+          targetId: _comment.id,
+          reactionType: next,
+        );
       }
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _comment.viewerReaction = previous;
         _comment.reactionCount =
-            (_comment.reactionCount + (next == null ? 1 : -1)).clamp(0, 1 << 31);
+            (_comment.reactionCount + (next == null ? 1 : -1)).clamp(
+              0,
+              1 << 31,
+            );
       });
       showMessage(context, describeError(error), isError: true);
     }
@@ -569,12 +775,20 @@ class _CommentTileState extends State<CommentTile> {
               ),
             // `canModerate` is the server's "you wrote the post" — the only person who may pin. Only a published
             // comment can be pinned (a held or hidden one is refused), but an unpin is always allowed.
-            if (_comment.canModerate && (_comment.pinned || (_comment.state == 'PUBLISHED' && !_comment.pendingReview)))
+            if (_comment.canModerate &&
+                (_comment.pinned ||
+                    (_comment.state == 'PUBLISHED' && !_comment.pendingReview)))
               ListTile(
-                leading: Icon(_comment.pinned ? Icons.push_pin_outlined : Icons.push_pin),
-                title: Text(_comment.pinned ? l10n.commentUnpin : l10n.commentPin),
+                leading: Icon(
+                  _comment.pinned ? Icons.push_pin_outlined : Icons.push_pin,
+                ),
+                title: Text(
+                  _comment.pinned ? l10n.commentUnpin : l10n.commentPin,
+                ),
                 subtitle: _comment.pinned ? null : Text(l10n.commentPinBody),
-                onTap: () => Navigator.of(context).pop(_comment.pinned ? 'unpin' : 'pin'),
+                onTap: () => Navigator.of(
+                  context,
+                ).pop(_comment.pinned ? 'unpin' : 'pin'),
               ),
             if (_comment.canModerate && !_comment.isOwn) ...[
               ListTile(
@@ -660,104 +874,135 @@ class _CommentTileState extends State<CommentTile> {
           if (_showCollapsedRow)
             _collapsedRow(context)
           else
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                onTap: () => context.push('/u/${_comment.authorHandle}'),
-                child: Avatar(label: _comment.authorTitle, seed: _comment.authorId, size: 30),
-              ),
-              const SizedBox(width: Space.x8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            _comment.authorTitle,
-                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: Space.x6),
-                        Text(
-                          relativeTime(_comment.createdAt),
-                          style: TextStyle(color: colors.textSubtle, fontSize: 11),
-                        ),
-                        if (_comment.pinned) ...[
-                          const SizedBox(width: Space.x6),
-                          Semantics(
-                            label: l10n.commentPinnedByAuthor,
-                            excludeSemantics: true,
-                            child: Pill(
-                              key: const Key('comment-pinned'),
-                              label: l10n.commentPinnedBadge,
-                              icon: Icons.push_pin,
-                              color: colors.accentText,
-                              background: colors.accentSubtle,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                GestureDetector(
+                  onTap: () => context.push('/u/${_comment.authorHandle}'),
+                  child: Avatar(
+                    label: _comment.authorTitle,
+                    seed: _comment.authorId,
+                    size: 30,
+                  ),
+                ),
+                const SizedBox(width: Space.x8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              _comment.authorTitle,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                              ),
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    if (_comment.collapsed)
-                      Padding(
-                        padding: const EdgeInsetsDirectional.only(bottom: Space.x4),
-                        child: Text(
-                          l10n.commentMutedShown,
-                          style: TextStyle(color: colors.textSubtle, fontSize: 11),
-                        ),
-                      ),
-                    if (_body.trim().isEmpty)
-                      Text(_body, style: const TextStyle(fontSize: 14, height: 1.4))
-                    else
-                      TranslatableText(
-                        targetType: 'COMMENT',
-                        targetId: _comment.id,
-                        language: widget.postLanguage,
-                        textStyle: const TextStyle(fontSize: 14, height: 1.4),
-                        child: Text(_body, style: const TextStyle(fontSize: 14, height: 1.4)),
-                      ),
-                    if (_comment.pendingReview)
-                      Padding(
-                        padding: const EdgeInsetsDirectional.only(top: Space.x6),
-                        child: Pill(
-                          label: l10n.postCommentHeld,
-                          color: colors.warning,
-                          background: colors.warningSubtle,
-                        ),
-                      ),
-                    Row(
-                      children: [
-                        ActionButton(
-                          icon: reacted ? Icons.thumb_up_alt_rounded : Icons.thumb_up_alt_outlined,
-                          label: _comment.reactionCount == 0 ? '' : '${_comment.reactionCount}',
-                          active: reacted,
-                          onTap: _toggleReaction,
-                          semanticLabel: l10n.commentLike,
-                        ),
-                        if (_comment.canReply)
-                          ActionButton(
-                            icon: Icons.reply,
-                            label: l10n.actionReply,
-                            onTap: () => widget.onReply(_comment),
+                          const SizedBox(width: Space.x6),
+                          Text(
+                            relativeTime(_comment.createdAt),
+                            style: TextStyle(
+                              color: colors.textSubtle,
+                              fontSize: 11,
+                            ),
                           ),
-                      ],
-                    ),
-                  ],
+                          if (_comment.pinned) ...[
+                            const SizedBox(width: Space.x6),
+                            Semantics(
+                              label: l10n.commentPinnedByAuthor,
+                              excludeSemantics: true,
+                              child: Pill(
+                                key: const Key('comment-pinned'),
+                                label: l10n.commentPinnedBadge,
+                                icon: Icons.push_pin,
+                                color: colors.accentText,
+                                background: colors.accentSubtle,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      if (_comment.collapsed)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(
+                            bottom: Space.x4,
+                          ),
+                          child: Text(
+                            l10n.commentMutedShown,
+                            style: TextStyle(
+                              color: colors.textSubtle,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      if (_body.trim().isEmpty)
+                        Text(
+                          _body,
+                          style: const TextStyle(fontSize: 14, height: 1.4),
+                        )
+                      else
+                        TranslatableText(
+                          targetType: 'COMMENT',
+                          targetId: _comment.id,
+                          language: widget.postLanguage,
+                          textStyle: const TextStyle(fontSize: 14, height: 1.4),
+                          child: Text(
+                            _body,
+                            style: const TextStyle(fontSize: 14, height: 1.4),
+                          ),
+                        ),
+                      if (_comment.pendingReview)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(
+                            top: Space.x6,
+                          ),
+                          child: Pill(
+                            label: l10n.postCommentHeld,
+                            color: colors.warning,
+                            background: colors.warningSubtle,
+                          ),
+                        ),
+                      Row(
+                        children: [
+                          ActionButton(
+                            icon: reacted
+                                ? Icons.thumb_up_alt_rounded
+                                : Icons.thumb_up_alt_outlined,
+                            label: _comment.reactionCount == 0
+                                ? ''
+                                : '${_comment.reactionCount}',
+                            active: reacted,
+                            onTap: _toggleReaction,
+                            semanticLabel: l10n.commentLike,
+                          ),
+                          if (_comment.canReply)
+                            ActionButton(
+                              icon: Icons.reply,
+                              label: l10n.actionReply,
+                              onTap: () => widget.onReply(_comment),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              IconButton(
-                onPressed: _openOverflow,
-                icon: Icon(Icons.more_horiz, size: 16, color: colors.textMuted),
-                visualDensity: VisualDensity.compact,
-                tooltip: l10n.postMoreOptions,
-              ),
-            ],
-          ),
+                IconButton(
+                  onPressed: _openOverflow,
+                  icon: Icon(
+                    Icons.more_horiz,
+                    size: 16,
+                    color: colors.textMuted,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: l10n.postMoreOptions,
+                ),
+              ],
+            ),
           for (final reply in visibleReplies)
             CommentTile(
               comment: reply,
@@ -768,14 +1013,19 @@ class _CommentTileState extends State<CommentTile> {
             ),
           if (replies.length > 2 && !_expanded)
             Padding(
-              padding: const EdgeInsetsDirectional.only(start: Space.x40, top: Space.x4),
+              padding: const EdgeInsetsDirectional.only(
+                start: Space.x40,
+                top: Space.x4,
+              ),
               child: TextButton(
                 onPressed: () => setState(() => _expanded = true),
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                   minimumSize: const Size(0, 36),
                 ),
-                child: Text('${l10n.postShowMoreReplies} (${replies.length - 2})'),
+                child: Text(
+                  '${l10n.postShowMoreReplies} (${replies.length - 2})',
+                ),
               ),
             ),
         ],
@@ -786,39 +1036,64 @@ class _CommentTileState extends State<CommentTile> {
 
 /// The sort's name in the reader's language. The enum's own label stays as the English fallback.
 String commentSortLabel(L10n l10n, CommentSort sort) => switch (sort) {
-      CommentSort.relevant => l10n.commentSortRelevant,
-      CommentSort.newest => l10n.commentSortNewest,
-      CommentSort.oldest => l10n.commentSortOldest,
-      CommentSort.mostLiked => l10n.commentSortMostLiked,
-    };
+  CommentSort.relevant => l10n.commentSortRelevant,
+  CommentSort.newest => l10n.commentSortNewest,
+  CommentSort.oldest => l10n.commentSortOldest,
+  CommentSort.mostLiked => l10n.commentSortMostLiked,
+};
 
 /// A comment written offline, shown in the thread as waiting rather than missing.
 class _QueuedCommentTile extends StatelessWidget {
-  const _QueuedCommentTile({required this.entry});
+  const _QueuedCommentTile({
+    required this.entry,
+    this.reviewed = false,
+    this.onDiscard,
+  });
 
   final OutboxEntry entry;
+  final bool reviewed;
+  final VoidCallback? onDiscard;
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
     return Padding(
-      padding: const EdgeInsetsDirectional.fromSTEB(Space.x16, Space.x12, Space.x8, 0),
+      padding: const EdgeInsetsDirectional.fromSTEB(
+        Space.x16,
+        Space.x12,
+        Space.x8,
+        0,
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.schedule_send_outlined, size: 18, color: colors.textSubtle),
+          Icon(
+            reviewed ? Icons.error_outline : Icons.schedule_send_outlined,
+            size: 18,
+            color: reviewed ? colors.warning : colors.textSubtle,
+          ),
           const SizedBox(width: Space.x8),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(entry.body, style: TextStyle(color: colors.textMuted, height: 1.4)),
+                Text(
+                  entry.body,
+                  style: TextStyle(color: colors.textMuted, height: 1.4),
+                ),
                 const SizedBox(height: Space.x4),
                 Text(
-                  l10n.commentWaitingToSend,
+                  reviewed
+                      ? l10n.commentReviewRequired
+                      : l10n.commentWaitingToSend,
                   style: TextStyle(color: colors.textSubtle, fontSize: 12),
                 ),
+                if (reviewed && onDiscard != null)
+                  TextButton(
+                    onPressed: onDiscard,
+                    child: Text(l10n.composerDiscard),
+                  ),
               ],
             ),
           ),
@@ -835,7 +1110,11 @@ class _QueuedCommentTile extends StatelessWidget {
 /// holds — the commenter sees their comment as published — so approving simply makes it public for everybody,
 /// and keeping it hidden tells nobody anything.
 class HeldCommentsSection extends StatefulWidget {
-  const HeldCommentsSection({super.key, required this.comments, required this.onChanged});
+  const HeldCommentsSection({
+    super.key,
+    required this.comments,
+    required this.onChanged,
+  });
 
   final List<Comment> comments;
   final Future<void> Function() onChanged;
@@ -858,7 +1137,10 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
         await services.comments.hide(comment.id);
       }
       if (!mounted) return;
-      showMessage(context, approve ? l10n.commentHeldApproved : l10n.commentHeldKeptHidden);
+      showMessage(
+        context,
+        approve ? l10n.commentHeldApproved : l10n.commentHeldKeptHidden,
+      );
       await widget.onChanged();
     } catch (error) {
       if (mounted) showMessage(context, describeError(error), isError: true);
@@ -890,7 +1172,11 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
           const SizedBox(height: Space.x4),
           Text(
             l10n.commentHeldLead,
-            style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4),
+            style: TextStyle(
+              color: colors.textMuted,
+              fontSize: 12,
+              height: 1.4,
+            ),
           ),
           for (final comment in widget.comments)
             Padding(
@@ -898,7 +1184,11 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Avatar(label: comment.authorTitle, seed: comment.authorId, size: 28),
+                  Avatar(
+                    label: comment.authorTitle,
+                    seed: comment.authorId,
+                    size: 28,
+                  ),
                   const SizedBox(width: Space.x8),
                   Expanded(
                     child: Column(
@@ -906,27 +1196,40 @@ class _HeldCommentsSectionState extends State<HeldCommentsSection> {
                       children: [
                         Text(
                           '${comment.authorTitle} · ${relativeTime(comment.createdAt)}',
-                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                          ),
                           overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 2),
-                        Text(comment.body, style: const TextStyle(fontSize: 14, height: 1.4)),
+                        Text(
+                          comment.body,
+                          style: const TextStyle(fontSize: 14, height: 1.4),
+                        ),
                         const SizedBox(height: Space.x6),
                         if (_busy.contains(comment.id))
                           const SizedBox(
-                              width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
                         else
                           Wrap(
                             spacing: Space.x8,
                             children: [
                               OutlinedButton(
                                 onPressed: () => _act(comment, approve: true),
-                                style: OutlinedButton.styleFrom(minimumSize: const Size(0, 36)),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(0, 36),
+                                ),
                                 child: Text(l10n.commentApprove),
                               ),
                               TextButton(
                                 onPressed: () => _act(comment, approve: false),
-                                style: TextButton.styleFrom(minimumSize: const Size(0, 36)),
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(0, 36),
+                                ),
                                 child: Text(l10n.commentHeldKeepHidden),
                               ),
                             ],

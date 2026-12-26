@@ -68,9 +68,8 @@ class CommentService {
     return _decode(json);
   }
 
-  /// [idempotencyKey] is set by the outbox when a comment written offline is retried. The server honours
-  /// `Idempotency-Key` on every authenticated mutating route (IdempotencyInterceptor has no allow-list), so
-  /// a replay after a lost response returns the first comment instead of posting a second one.
+  /// Generic create for older callers. The generic idempotency response cache is
+  /// not a durable atomic create-once guarantee, so unknown outcomes must not replay.
   Future<Comment> create(
     String postId, {
     required String body,
@@ -84,6 +83,52 @@ class CommentService {
     );
     return Comment.fromJson(json as Map<String, dynamic>);
   }
+
+  /// A one-attempt, session-bound comment creation receipt. A reply's parent
+  /// must match the requested current thread; an unexpected clamp is review-only.
+  Future<Comment> createExact(
+    String postId, {
+    required String body, String? parentCommentId,
+    required String owner, required String idempotencyKey,
+  }) async {
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/comments',
+      expectedStatus:201, idempotencyKey:idempotencyKey,
+      body:{'body':body,'parentCommentId':?parentCommentId},
+      onHeaders:(headers) {
+        final type=headers['content-type'];
+        complete=!headers.containsKey('content-range') && type!=null &&
+            !type.contains(',') && type.split(';').first.trim().toLowerCase()=='application/json';
+      },
+    );
+    final expected = body.trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    if (!complete || raw is! Map<String,dynamic> || raw['id'] is! String ||
+        !_commentId.hasMatch(raw['id'] as String) || raw['postId'] != postId ||
+        raw['authorId'] != owner || raw['isOwn'] != true ||
+        raw['body'] != expected || raw['parentCommentId'] != parentCommentId ||
+        raw['collapsed'] != false ||
+        raw['depth'] is! int || (raw['depth'] as int) < 0 ||
+        (parentCommentId == null ? raw['depth'] != 0 : raw['depth'] == 0) ||
+        !const ['PUBLISHED','HELD'].contains(raw['state']) ||
+        raw['pendingReview'] is! bool ||
+        raw['pendingReview'] != (raw['state']=='HELD') ||
+        raw['createdAt'] is! String ||
+        DateTime.tryParse(raw['createdAt'] as String) == null) {
+      throw _commentUnconfirmed();
+    }
+    try {
+      return Comment.fromJson(raw);
+    } catch (_) {
+      throw _commentUnconfirmed();
+    }
+  }
+
+  static final _commentId = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+  static ApiException _commentUnconfirmed() => ApiException(
+    status:409, code:'COMMENT_CREATE_UNCONFIRMED',
+    message:'The comment could not be confirmed. Review the thread before trying again.',
+  );
 
   Future<void> delete(String commentId) =>
       _api.delete('/api/v1/comments/${Uri.encodeComponent(commentId)}');
