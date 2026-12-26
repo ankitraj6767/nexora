@@ -567,6 +567,173 @@ test.describe('communities', () => {
     }
   });
 
+  test('lost exact denial retires the private moderation queue and keeps the applicant out without reissuing a decision', async ({
+    page,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic moderation decisions only',
+    );
+    const owner = await createVerifiedAccount('cmdenyown'),
+      applicant = await createVerifiedAccount('cmdenyperson');
+    const token = await tokenFor(owner),
+      applicantToken = await tokenFor(applicant),
+      slug = uniqueSlug('deny');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Synthetic denial',
+      visibility: 'PUBLIC',
+      approvalRequired: true,
+    });
+    await joinCommunity(applicant, community.id);
+    const apiPath = `/api/v1/communities/${community.id}`,
+      path = `/c/${slug}/moderation`;
+    const original = await apiAs<{ items: { id: string; userId: string; state: string }[] }>(
+      token,
+      'GET',
+      `${apiPath}/join-requests?limit=20`,
+    );
+    expect(original.items).toHaveLength(1);
+    const request = original.items[0];
+    if (!request) throw new Error('Synthetic request row is missing');
+    await signIn(page, owner);
+    await page.goto(path);
+    const main = page.locator('main#main'),
+      row = main.getByRole('listitem').filter({ hasText: `@${applicant.handle}` });
+    await row.getByRole('button', { name: 'Deny', exact: true }).click();
+    await row.getByLabel('Note (optional)', { exact: true }).fill('Synthetic private note');
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (
+        route.request().method() !== 'POST' ||
+        !route.request().postData()?.includes(request.id) ||
+        !route.request().postData()?.includes('Synthetic private note')
+      ) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const result = await route.fetch({ maxRedirects: 0 });
+      expect(result.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await row.getByRole('button', { name: 'Deny', exact: true }).click();
+    await expect(
+      main
+        .getByRole('alert')
+        .getByText(
+          'We couldn’t confirm the current moderation change or authority. Review the current moderation page before taking another action.',
+          { exact: true },
+        ),
+    ).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await expect(main.getByRole('heading', { name: 'Moderation log', exact: true })).toHaveCount(0);
+    expect(writes).toBe(1);
+    const current = await apiAs<{ viewerRole?: string; viewerRequestPending: boolean }>(
+      applicantToken,
+      'GET',
+      apiPath,
+    );
+    expect(current.viewerRole ?? null).toBeNull();
+    expect(current.viewerRequestPending).toBe(false);
+    const pending = await apiAs<{ items: { id: string }[] }>(
+      token,
+      'GET',
+      `${apiPath}/join-requests?limit=20`,
+    );
+    expect(pending.items.some((r) => r.id === request.id)).toBe(false);
+    await main.getByRole('link', { name: 'Review moderation', exact: true }).click();
+    await expect(main.getByText('Nothing waiting.', { exact: true })).toBeVisible();
+    expect(writes).toBe(1);
+  });
+
+  test('lost active unban receipt retires the old ban view; review shows no membership restored', async ({
+    page,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic moderation decisions only',
+    );
+    const owner = await createVerifiedAccount('cmunbanown'),
+      member = await createVerifiedAccount('cmunbanperson');
+    const token = await tokenFor(owner),
+      memberToken = await tokenFor(member),
+      target = await apiAs<{ userId: string }>(memberToken, 'GET', '/api/v1/users/me'),
+      slug = uniqueSlug('unban');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Synthetic unban',
+      visibility: 'PUBLIC',
+    });
+    await joinCommunity(member, community.id);
+    const apiPath = `/api/v1/communities/${community.id}`,
+      path = `/c/${slug}/moderation`;
+    await apiAs(token, 'POST', `${apiPath}/bans`, {
+      userId: target.userId,
+      reason: 'Synthetic ban',
+    });
+    const original = await apiAs<{ userId: string; createdAt: string; active: boolean }[]>(
+      token,
+      'GET',
+      `${apiPath}/bans?limit=25`,
+    );
+    expect(original).toHaveLength(1);
+    expect(original[0]).toMatchObject({ userId: target.userId, active: true });
+    await signIn(page, owner);
+    await page.goto(path);
+    const main = page.locator('main#main'),
+      bans = main.locator('section[aria-labelledby="bans-heading"]');
+    await bans
+      .getByRole('button', { name: `Lift the ban on ${member.displayName}`, exact: true })
+      .click();
+    await expect(bans.getByText(/will not be added back/)).toBeVisible();
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (
+        route.request().method() !== 'POST' ||
+        !route.request().postData()?.includes(target.userId)
+      ) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const result = await route.fetch({ maxRedirects: 0 });
+      expect(result.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await bans.getByRole('button', { name: 'Lift ban', exact: true }).click();
+    await expect(
+      main
+        .getByRole('alert')
+        .getByText(
+          'We couldn’t confirm the current moderation change or authority. Review the current moderation page before taking another action.',
+          { exact: true },
+        ),
+    ).toBeVisible();
+    await expect(bans).toHaveCount(0);
+    expect(writes).toBe(1);
+    const current = await apiAs<{ viewerRole?: string; viewerBanned: boolean }>(
+      memberToken,
+      'GET',
+      apiPath,
+    );
+    expect(current.viewerRole ?? null).toBeNull();
+    expect(current.viewerBanned).toBe(false);
+    const roster = await apiAs<{ items: { userId: string }[] }>(
+      token,
+      'GET',
+      `${apiPath}/members?limit=30`,
+    );
+    expect(roster.items.some((r) => r.userId === target.userId)).toBe(false);
+    await main.getByRole('link', { name: 'Review moderation', exact: true }).click();
+    await expect(bans.getByText('Nobody is banned.', { exact: true })).toBeVisible();
+    expect(writes).toBe(1);
+  });
+
   test('rules keep their numbers after one is removed', async ({ page }) => {
     test.slow();
 

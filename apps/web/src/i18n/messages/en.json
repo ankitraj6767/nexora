@@ -2858,6 +2858,9 @@
     }
   },
   "communityModeration": {
+    "decisionConfirmed": "Moderation change confirmed. Review the current moderation page.",
+    "decisionUnconfirmed": "We couldn’t confirm the current moderation change or authority. Review the current moderation page before taking another action.",
+    "reviewModeration": "Review moderation",
     "members": {
       "banConfirm": "Ban {name}? They are removed from the community now and cannot rejoin or be invited. Lifting the ban later will not add them back — rejoining would be their decision.",
       "removeConfirm": "Remove {name} from this community? They can join again unless you also ban them.",

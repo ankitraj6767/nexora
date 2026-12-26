@@ -13,11 +13,18 @@ type Actions = typeof import('./JoinRequestActions').JoinRequestActions;
 type Props = Parameters<Actions>[0];
 type Button = ReactElement<{ onClick?: () => void; disabled?: boolean; children?: ReactNode }>;
 
-const props = {
-  communityId: 'synthetic-community',
-  slug: 'fixture',
-  requestId: 'synthetic-request',
+const props: Props = {
+  scope: {
+    communityId: 'synthetic-community',
+    slug: 'fixture',
+    requestId: 'synthetic-request',
+    userId: 'synthetic-applicant',
+    viewerId: 'synthetic-moderator',
+    viewerRole: 'MODERATOR',
+    createdAt: '2026-12-26T12:00:00Z',
+  },
   applicantName: 'Synthetic applicant',
+  allowApproval: true,
 };
 const href = 'https://nexora.invalid/c/fixture/moderation?cursor=page&before=older#queue-heading';
 const t = createTranslator('en', en);
@@ -39,6 +46,20 @@ function fixture() {
   let offset = 0;
   let work: Promise<void> | undefined;
   let transitionPending = false;
+  let activeActor = props.scope.viewerId;
+  let rosterLock = false;
+  const retire = vi.fn();
+  const context = {
+    begin: () => {
+      if (rosterLock) return false;
+      rosterLock = true;
+      return true;
+    },
+    release: () => {
+      rosterLock = false;
+    },
+    retire,
+  };
   let release!: (value: ActionResult) => void;
   let reject!: (error: Error) => void;
   const response = new Promise<ActionResult>((resolve, fail) => {
@@ -46,7 +67,7 @@ function fixture() {
     reject = fail;
   });
   const approve = vi.fn(() => response);
-  const deny = vi.fn(() => Promise.resolve({ ok: true }));
+  const deny = vi.fn(() => response);
   const refresh = vi.fn();
   const reload = vi.fn();
   const location = { href, reload };
@@ -87,9 +108,10 @@ function fixture() {
       ],
     },
     'react/jsx-runtime': { jsx, jsxs },
-    'next/navigation': { useRouter: () => ({ refresh }) },
+    '@/app/_post/reactions': { useReactionViewer: () => activeActor },
+    './ModerationScope': { useModerationScope: () => context },
     '@/i18n/client': { useT: () => t },
-    '../../../communities/community-actions': {
+    '../../../communities/community-moderation-actions': {
       approveJoinRequest: approve,
       denyJoinRequest: deny,
     },
@@ -131,6 +153,10 @@ function fixture() {
     approve,
     deny,
     refresh,
+    retire,
+    swap: () => {
+      activeActor = 'other';
+    },
     reload,
     location,
     release,
@@ -183,7 +209,7 @@ it('keeps both controls locked after settlement but before passive reconciliatio
   expect(s.reload).not.toHaveBeenCalled();
   s.commit();
   expect(s.reload).toHaveBeenCalledExactlyOnceWith();
-  expect(s.approve).toHaveBeenCalledExactlyOnceWith(props.communityId, props.requestId);
+  expect(s.approve).toHaveBeenCalledExactlyOnceWith(props.scope);
   expect(s.location.href).toBe(href);
   expect(s.refresh).not.toHaveBeenCalled();
   s.render();
@@ -235,7 +261,7 @@ it('discards a settled receipt if query/hash changes before commit, including on
 it('does not affect a later request or reload a replacement/unmounted panel after late settlement', async () => {
   for (const move of [
     (s: ReturnType<typeof fixture>) => {
-      const next = { ...props, requestId: 'later-request' };
+      const next = { ...props, scope: { ...props.scope, requestId: 'later-request' } };
       const view = s.render(next);
       expect(button(view, 'Approve')?.props.disabled).toBe(false);
       expect(button(view, 'Deny')?.props.disabled).toBe(false);
@@ -243,7 +269,7 @@ it('does not affect a later request or reload a replacement/unmounted panel afte
       expect(renderToStaticMarkup(s.render(next))).toContain('Deny Synthetic applicant?');
     },
     (s: ReturnType<typeof fixture>) => {
-      s.render({ ...props, communityId: 'later-community' });
+      s.render({ ...props, scope: { ...props.scope, communityId: 'later-community' } });
     },
     (s: ReturnType<typeof fixture>) => {
       s.unmount();
@@ -261,44 +287,61 @@ it('does not affect a later request or reload a replacement/unmounted panel afte
   }
 });
 
-it('preserves failures without navigation or replay and releases the lock for the original controls', async () => {
+it('definite refusal releases controls, ambiguous transport remains locked and review only', async () => {
   for (const refusal of [true, false]) {
     const s = fixture();
-    click(s.render(), 'Approve');
+    const initial = s.render();
+    click(initial, 'Approve');
     if (refusal) s.release({ ok: false, error: 'Synthetic refusal.' });
     else s.reject(new Error('Synthetic transport error'));
     await s.pending();
     const view = s.render();
     expect(renderToStaticMarkup(view)).toContain(
-      refusal ? 'Synthetic refusal.' : t('communities.actionFailed'),
+      refusal ? 'Synthetic refusal.' : t('communityModeration.decisionUnconfirmed'),
     );
-    expect(button(view, 'Approve')?.props.disabled).toBe(false);
-    expect(button(view, 'Deny')?.props.disabled).toBe(false);
+    expect(button(view, refusal ? 'Approve' : 'Approving…')?.props.disabled).toBe(!refusal);
+    expect(button(view, 'Deny')?.props.disabled).toBe(!refusal);
     expect(s.reload).not.toHaveBeenCalled();
     expect(s.refresh).not.toHaveBeenCalled();
     expect(s.approve).toHaveBeenCalledTimes(1);
+    if (!refusal) {
+      click(initial, 'Approve');
+      expect(s.approve).toHaveBeenCalledTimes(1);
+      expect(s.retire).toHaveBeenCalledExactlyOnceWith(false);
+    }
   }
 });
-
-it('retains the standalone inline Deny pending controls and refresh', async () => {
+it('standalone denial has locked controls, native receipt and exact current URL reconciliation', async () => {
   const s = fixture();
   click(s.render(), 'Deny');
   const confirmation = s.render();
   expect(renderToStaticMarkup(confirmation)).toContain('Deny Synthetic applicant?');
-  s.indicator(true);
+  click(confirmation, 'Deny');
   const pending = s.render();
   expect(button(pending, 'Denying…')?.props.disabled).toBe(true);
   expect(button(pending, 'Cancel')?.props.disabled).toBe(true);
-  s.indicator(false);
   click(confirmation, 'Deny');
+  s.release({ ok: true });
   await s.pending();
-  expect(s.deny).toHaveBeenCalledExactlyOnceWith(
-    props.communityId,
-    props.slug,
-    props.requestId,
-    '',
-  );
+  expect(s.deny).toHaveBeenCalledExactlyOnceWith(props.scope, '');
   expect(s.approve).not.toHaveBeenCalled();
   expect(s.reload).not.toHaveBeenCalled();
-  expect(s.refresh).toHaveBeenCalledTimes(1);
+  const before = s.render(props, false);
+  expect(button(before, 'Denying…')?.props.disabled).toBe(true);
+  s.commit();
+  expect(s.reload).toHaveBeenCalledExactlyOnceWith();
+  expect(s.location.href).toBe(href);
+  expect(s.refresh).not.toHaveBeenCalled();
+});
+it('quarantined approval is disabled while existing denial remains available and actor swap retires controls', () => {
+  const s = fixture();
+  const view = s.render({ ...props, allowApproval: false });
+  expect(button(view, 'Approve')?.props.disabled).toBe(true);
+  click(view, 'Approve');
+  expect(s.approve).not.toHaveBeenCalled();
+  expect(button(view, 'Deny')?.props.disabled).toBe(false);
+  s.swap();
+  expect(s.render()).toBeNull();
+  click(view, 'Deny');
+  expect(s.deny).not.toHaveBeenCalled();
 });
