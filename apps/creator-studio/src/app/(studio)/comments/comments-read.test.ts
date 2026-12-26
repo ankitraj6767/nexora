@@ -175,3 +175,33 @@ it('true/filtered empty and corrupt settings are distinct; unconfirmed actor mak
     status: 'unavailable',
   });
 });
+it('global held GIF-only projection safely carries authorized animation and explicit missing original', () => {
+  const media = {
+    id: other,
+    kind: 'GIF',
+    status: 'READY',
+    contentType: 'image/gif',
+    renditions: [
+      {
+        variant: 'ORIGINAL',
+        contentType: 'image/gif',
+        url: 'https://media.example.test/comment.gif?sig=fixture',
+        expiresAt: '2099-01-01T00:00:00Z',
+      },
+    ],
+  };
+  expect(
+    checkedHeldComments({ items: [{ ...held, body: '', gif: media }] })?.items[0]?.gifPreview,
+  ).toMatchObject({
+    status: 'available',
+    url: media.renditions[0]?.url,
+  });
+  expect(
+    checkedHeldComments({ items: [{ ...held, body: '', gifUnavailable: true }] })?.items[0]
+      ?.gifPreview,
+  ).toEqual({ status: 'unavailable' });
+  expect(
+    checkedHeldComments({ items: [{ ...held, body: '', gif: { ...media, kind: 'IMAGE' } }] })
+      ?.items[0]?.gifPreview,
+  ).toEqual({ status: 'unavailable' });
+});

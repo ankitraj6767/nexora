@@ -115,3 +115,28 @@ it('signed cursor shape is preserved opaque, malformed/multivalue never linked',
   expect(validCommentCursor('a/b?c')).toBe(false);
   expect(validCommentCursor(['abc'])).toBe(false);
 });
+it('authorized per-post GIF-only read preserves exact animated original; collapsed rows never reveal it', () => {
+  const media = {
+    id: other,
+    kind: 'GIF',
+    status: 'READY',
+    contentType: 'image/gif',
+    renditions: [
+      {
+        variant: 'ORIGINAL',
+        contentType: 'image/gif',
+        url: 'https://media.example.test/comment.gif?sig=fixture',
+        expiresAt: '2099-01-01T00:00:00Z',
+      },
+    ],
+  };
+  const raw = { ...comment, body: '', gif: media };
+  expect(checkedComments([raw], postId, false)?.[0]?.gifPreview).toMatchObject({
+    status: 'available',
+    url: media.renditions[0]?.url,
+  });
+  expect(
+    checkedComments([{ ...raw, body: null, collapsed: true }], postId, false)?.[0]?.gifPreview,
+  ).toBeUndefined();
+  expect(checkedComments([{ ...raw, postId: other }], postId, false)).toBeNull();
+});

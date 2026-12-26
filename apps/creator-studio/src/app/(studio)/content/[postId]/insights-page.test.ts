@@ -184,7 +184,12 @@ async function renderComments(
   const Comments = load<Comments>('./PostComments.tsx', 'PostComments', {
     ...base(api),
     '../../comments/HeldCommentCard': {
-      HeldCommentCard: () => createElement('p', null, 'Held control'),
+      HeldCommentCard: ({ comment: value }: { comment: { gifPreview?: { status: string } } }) =>
+        createElement('p', null, 'Held control', value.gifPreview?.status),
+    },
+    '@/components/CommentGifPreview': {
+      CommentGifPreview: ({ gif }: { gif: { status: string } }) =>
+        createElement('p', null, 'GIF preview ' + gif.status),
     },
     '../../comments/ModerationButton': {
       ModerationButton: ({ label, fields }: { label: string; fields: Record<string, string> }) =>
@@ -257,4 +262,12 @@ it('exact post carries native attachment receipt to preview, missing media not f
   expect(ready.html).toContain('(no caption)');
   const unknown = await renderPost([post, insights, { total: 0, breakdown: {} }]);
   expect(unknown.html).toContain('Unconfirmed media fixture');
+});
+
+it('authorized GIF-only published and held rows do not render fake muted/empty text; unavailable explicit', async () => {
+  const raw = { ...comment, body: '', gifUnavailable: true };
+  const result = await renderComments([{ ...raw, state: 'HELD' }], [raw]);
+  expect(result.html).toContain('Held controlunavailable');
+  expect(result.html).toContain('GIF preview unavailable');
+  expect(result.html).not.toContain('Collapsed by your muted words.');
 });

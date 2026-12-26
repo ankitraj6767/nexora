@@ -1,3 +1,4 @@
+import { checkedCommentGif } from '@/lib/comment-gif-preview';
 import type { Audience, CommentView, PostInsights, ReactionState } from '@/lib/types';
 import { checkedPostMedia, type PostMediaRead } from '@/lib/post-media-preview';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -117,6 +118,7 @@ function checkedComment(raw: unknown, postId: string): CommentView | null {
     !optionalText(r.authorHandle) ||
     !optionalText(r.authorDisplayName) ||
     !optionalText(r.body) ||
+    (r.collapsed != null && typeof r.collapsed !== 'boolean') ||
     !count(r.reactionCount) ||
     !count(r.replyCount) ||
     typeof r.pinned !== 'boolean' ||
@@ -128,6 +130,7 @@ function checkedComment(raw: unknown, postId: string): CommentView | null {
     !Array.isArray(r.replies)
   )
     return null;
+  const gifPreview = checkedCommentGif(r.gif, r.gifUnavailable, r.collapsed === true);
   return {
     id: r.id,
     postId,
@@ -137,6 +140,8 @@ function checkedComment(raw: unknown, postId: string): CommentView | null {
     parentCommentId: typeof r.parentCommentId === 'string' ? r.parentCommentId : undefined,
     depth: r.depth,
     body: typeof r.body === 'string' ? r.body : undefined,
+    ...(gifPreview ? { gifPreview } : {}),
+    ...(typeof r.collapsed === 'boolean' ? { collapsed: r.collapsed } : {}),
     reactionCount: r.reactionCount,
     replyCount: r.replyCount,
     state: r.state,

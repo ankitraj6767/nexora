@@ -2670,6 +2670,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "gif": {
+            "$ref": "#/components/schemas/MediaView"
+          },
+          "gifUnavailable": {
+            "type": "boolean"
+          },
           "heldReason": {
             "type": "string"
           },

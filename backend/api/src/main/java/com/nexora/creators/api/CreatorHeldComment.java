@@ -1,5 +1,8 @@
 package com.nexora.creators.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.nexora.media.api.MediaView;
+
 import java.time.Instant;
 import java.util.UUID;
 
@@ -29,7 +32,9 @@ public record CreatorHeldComment(
         Instant createdAt,
         Instant editedAt,
         String postExcerpt,
-        String postPageName
+        String postPageName,
+        @JsonInclude(JsonInclude.Include.NON_NULL) MediaView gif,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean gifUnavailable
 ) {
     /** Never prints the body: it is user content and this can reach a log line. */
     @Override

@@ -1,5 +1,8 @@
 package com.nexora.comments.api;
 
+import com.nexora.media.api.MediaView;
+import com.nexora.platform.security.NexoraPrincipal;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
@@ -40,6 +43,15 @@ public interface CommentActivity {
      * @param limit          clamped to {@code 1..}{@link #MAX_HELD_PAGE}
      */
     List<HeldComment> heldOnPosts(Collection<UUID> postIds, Instant afterCreatedAt, UUID afterId, int limit);
+
+    /**
+     * GIF projection for actual held rows in the caller's bounded page. Unlike the text activity port,
+     * this method rechecks current actor, live post authorship, held state and content labels before minting.
+     * No entry for a non-authorized or text-only row; an authorized missing GIF is explicitly unavailable.
+     */
+    Map<UUID, HeldGif> gifsForOwnHeld(NexoraPrincipal actor, List<HeldComment> page);
+
+    record HeldGif(MediaView gif, Boolean gifUnavailable) { }
 
     /**
      * One comment waiting for the post author's decision.

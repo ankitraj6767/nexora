@@ -86,14 +86,17 @@ public class CreatorCommentInboxService {
                 .stream()
                 .collect(Collectors.toMap(PostView::id, Function.identity(), (a, b) -> a));
 
+        Map<UUID, CommentActivity.HeldGif> gifs = comments.gifsForOwnHeld(actor, page);
         List<CreatorHeldComment> items = page.stream().map(held -> {
             PostView post = byId.get(held.postId());
+            CommentActivity.HeldGif gif = gifs.get(held.commentId());
             return new CreatorHeldComment(
                     held.commentId(), held.postId(), held.authorId(), held.authorHandle(), held.authorDisplayName(),
                     held.parentCommentId(), held.depth(), held.body(), held.heldReason(), held.createdAt(),
                     held.editedAt(),
                     post == null ? null : excerpt(post.body()),
-                    post == null || post.authorPage() == null ? null : post.authorPage().name());
+                    post == null || post.authorPage() == null ? null : post.authorPage().name(),
+                    gif == null ? null : gif.gif(), gif == null ? null : gif.gifUnavailable());
         }).toList();
 
         String next = null;

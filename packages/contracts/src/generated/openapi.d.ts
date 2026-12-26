@@ -7633,6 +7633,8 @@ export interface components {
             readonly depth?: number;
             /** Format: date-time */
             readonly editedAt?: string;
+            readonly gif?: components["schemas"]["MediaView"];
+            readonly gifUnavailable?: boolean;
             readonly heldReason?: string;
             /** Format: uuid */
             readonly parentCommentId?: string;

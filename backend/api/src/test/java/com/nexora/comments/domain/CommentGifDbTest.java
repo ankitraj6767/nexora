@@ -198,6 +198,70 @@ class CommentGifDbTest {
         }
     }
 
+    @Test
+    void crossPostHeldGifUsesOnlyCurrentVisiblePostAuthorsAndExactHeldAttachment() throws Exception {
+        try (var f = new Fixture()) {
+            UUID author = UUID.randomUUID(), asset = f.asset(author), held = UUID.randomUUID();
+            UUID published = UUID.randomUUID(), publishedAsset = f.asset(author);
+            f.tx.executeWithoutResult(s -> {
+                f.seed(CommentEntity.topLevel(held, f.post, author, "", CommentEntity.State.HELD, NOW), asset);
+                f.seed(CommentEntity.topLevel(published, f.post, author, "Published",
+                        CommentEntity.State.PUBLISHED, NOW.plusSeconds(1)), publishedAsset);
+            });
+            var inbox = new CommentActivityService(new CommentActivityStore(f.jdbc), mock(AccountDirectory.class),
+                    f.comments, f.posts, new CommentReaderGate(f.comments, f.posts, f.safety, f.graph),
+                    new CommentGifSupport(f.media, f.jdbc, false));
+            var rows = f.tx.execute(s -> inbox.heldOnPosts(List.of(f.post), null, null, 20));
+            assertThat(rows).singleElement().satisfies(row -> {
+                assertThat(row.commentId()).isEqualTo(held);
+                assertThat(row.body()).isEmpty();
+            });
+            var owner = principal(f.postAuthor);
+            var outsider = principal(UUID.randomUUID());
+            clearInvocations(f.storage);
+            var outsiderView = f.tx.execute(s -> inbox.gifsForOwnHeld(outsider, rows));
+            assertThat(outsiderView).isEmpty();
+            verify(f.posts).resolveForActor(outsider, f.post);
+            verifyNoInteractions(f.storage);
+
+            var current = f.tx.execute(s -> inbox.gifsForOwnHeld(owner, rows));
+            assertThat(current).containsOnlyKeys(held);
+            assertThat(current.get(held).gif().id()).isEqualTo(asset);
+            assertThat(current.get(held).gifUnavailable()).isNull();
+            verify(f.storage).presignRead(anyString(), eq(author + "/" + asset + "/original.gif"), any());
+
+            // No caller-supplied identity can mint a URL. A stale/published row is not a held candidate.
+            var wrong = new com.nexora.comments.api.CommentActivity.HeldComment(held, f.post,
+                    UUID.randomUUID(), null, null, null, 0, "", "CONTROLS", NOW, null);
+            var stale = new com.nexora.comments.api.CommentActivity.HeldComment(published, f.post,
+                    author, null, null, null, 0, "Published", "CONTROLS", NOW, null);
+            clearInvocations(f.storage);
+            var staleView = f.tx.execute(s -> inbox.gifsForOwnHeld(owner, List.of(wrong, stale)));
+            assertThat(staleView).isEmpty();
+            verifyNoInteractions(f.storage);
+
+            when(f.posts.resolveForActor(eq(owner), eq(f.post))).thenReturn(Optional.empty());
+            var invisibleView = f.tx.execute(s -> inbox.gifsForOwnHeld(owner, rows));
+            assertThat(invisibleView).isEmpty();
+            verifyNoInteractions(f.storage);
+            when(f.posts.resolveForActor(eq(owner), eq(f.post))).thenReturn(Optional.of(
+                    new PostAccess.PostFacts(f.post, f.postAuthor, PostEntity.ReplySettings.EVERYONE)));
+
+            // Same immediate-display label gate as the per-post owner queue.
+            when(f.safety.labelsFor(any(), any())).thenReturn(Map.of(held, new ContentLabel(false, false, true)));
+            var labelled = f.tx.execute(s -> inbox.gifsForOwnHeld(owner, rows));
+            assertThat(labelled.get(held).gif()).isNull();
+            assertThat(labelled.get(held).gifUnavailable()).isTrue();
+            verifyNoInteractions(f.storage);
+            when(f.safety.labelsFor(any(), any())).thenReturn(Map.of());
+            f.tx.executeWithoutResult(s -> f.assets.findLive(asset).orElseThrow().softDelete(NOW));
+            var missing = f.tx.execute(s -> inbox.gifsForOwnHeld(owner, rows));
+            assertThat(missing.get(held).gif()).isNull();
+            assertThat(missing.get(held).gifUnavailable()).isTrue();
+            verifyNoInteractions(f.storage);
+        }
+    }
+
     private static void assertError(ErrorCode code, org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
         assertThatThrownBy(call).isInstanceOfSatisfying(NexoraException.class,
                 failure -> assertThat(failure.code()).isEqualTo(code));

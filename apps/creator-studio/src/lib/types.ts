@@ -1,3 +1,4 @@
+import type { CommentGifPreview } from './comment-gif-preview';
 /**
  * The API response shapes Creator Studio consumes.
  *
@@ -433,6 +434,8 @@ export interface CommentView {
   depth: number;
   /** Absent when the comment is collapsed by the viewer's muted keywords. */
   body?: string;
+  gifPreview?: CommentGifPreview;
+  collapsed?: boolean;
   reactionCount: number;
   replyCount: number;
   state: 'PUBLISHED' | 'HELD' | 'HIDDEN';
@@ -458,6 +461,7 @@ export interface CreatorHeldComment {
   parentCommentId?: string;
   depth: number;
   body: string;
+  gifPreview?: CommentGifPreview;
   heldReason: HeldReason;
   createdAt: string;
   editedAt?: string;

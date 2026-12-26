@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -69,12 +70,18 @@ class CreatorCommentInboxServiceTest {
         }
         when(comments.heldOnPosts(eq(List.of(post)), isNull(), isNull(), eq(3))).thenReturn(three);
         when(posts.hydrate(eq(actor), any())).thenReturn(List.of());
+        when(comments.gifsForOwnHeld(eq(actor), eq(three.subList(0, 2))))
+                .thenReturn(Map.of(three.get(1).commentId(), new CommentActivity.HeldGif(null, true)));
         when(cursors.encode(any())).thenReturn("next-page");
 
         Page<CreatorHeldComment> page = service.held(actor, null, 2);
 
         verify(content).recentOwnPostIds(me, CreatorContent.MAX_POSTS);
         assertThat(page.items()).hasSize(2);
+        verify(comments).gifsForOwnHeld(actor, three.subList(0, 2));
+        assertThat(page.items().get(0).gifUnavailable()).isNull();
+        assertThat(page.items().get(1).gifUnavailable()).isTrue();
+        assertThat(page.items().get(1).gif()).isNull();
         assertThat(page.nextCursor()).isEqualTo("next-page");
         ArgumentCaptor<Cursor> cursor = ArgumentCaptor.forClass(Cursor.class);
         verify(cursors).encode(cursor.capture());
@@ -98,6 +105,7 @@ class CreatorCommentInboxServiceTest {
         assertThat(page.items()).isEmpty();
         assertThat(page.nextCursor()).isNull();
         verify(comments, never()).heldOnPosts(any(), any(), any(), anyInt());
+        verify(comments, never()).gifsForOwnHeld(any(), any());
     }
 
     @Test

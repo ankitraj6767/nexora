@@ -1,3 +1,4 @@
+import { checkedCommentGif } from '@/lib/comment-gif-preview';
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import type { CommentControls, CreatorHeldComment, ListedAccount } from '@/lib/types';
 import { isUuid, ownAuthorId } from '../content/post-receipt';
@@ -77,7 +78,9 @@ export function checkedHeldComments(raw: unknown): HeldPage | null {
     seen.add(id);
     previousTime = time;
     previousId = id;
+    const gifPreview = checkedCommentGif(c.gif, c.gifUnavailable);
     items.push({
+      ...(gifPreview ? { gifPreview } : {}),
       commentId: c.commentId,
       postId: c.postId,
       authorId: c.authorId,

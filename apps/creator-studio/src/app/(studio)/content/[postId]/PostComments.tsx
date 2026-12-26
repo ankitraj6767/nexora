@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { ErrorNote } from '@/components/ui';
+import { CommentGifPreview } from '@/components/CommentGifPreview';
 import { checkedComments, validCommentCursor, postIdentity } from './insights-receipt';
 import { relativeTime } from '@/lib/format';
 import type { CommentView } from '@/lib/types';
@@ -102,6 +103,7 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
                   authorHandle: comment.authorHandle,
                   authorDisplayName: comment.authorDisplayName,
                   body: comment.body,
+                  gifPreview: comment.gifPreview,
                   createdAt: comment.createdAt,
                   parentCommentId: comment.parentCommentId,
                 }}
@@ -138,11 +140,16 @@ export async function PostComments({ postId, cursor }: { postId: string; cursor?
                 {comment.pinned ? <span className="nx-pill-accent">Pinned</span> : null}
                 {comment.editedAt ? <span>edited</span> : null}
               </div>
-              <p className="whitespace-pre-wrap break-words text-sm text-text">
-                {comment.body ?? (
-                  <span className="text-text-subtle">Collapsed by your muted words.</span>
-                )}
-              </p>
+              {comment.body?.trim() ? (
+                <p className="whitespace-pre-wrap break-words text-sm text-text">{comment.body}</p>
+              ) : !comment.gifPreview ? (
+                <p className="text-sm text-text-subtle">
+                  {comment.body == null && comment.collapsed !== false
+                    ? 'Collapsed by your muted words.'
+                    : 'The comment content could not be confirmed.'}
+                </p>
+              ) : null}
+              {comment.gifPreview ? <CommentGifPreview gif={comment.gifPreview} /> : null}
               {canModerate && comment.canModerate ? (
                 <ModerationGroup className="mt-8 flex flex-wrap items-center gap-12">
                   {comment.depth === 0 ? (

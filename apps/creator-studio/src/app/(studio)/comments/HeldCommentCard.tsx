@@ -1,8 +1,8 @@
 import Link from 'next/link';
 import { relativeTime } from '@/lib/format';
 import type { HeldReason } from '@/lib/types';
-import { ModerationButton, ModerationGroup } from './ModerationButton';
-import { approveComment, deleteComment, restrictAccount } from './actions';
+import type { CommentGifPreview } from '@/lib/comment-gif-preview';
+import { HeldCommentReview } from './HeldCommentReview';
 
 /** What the post author is told about why a comment is waiting. The commenter never sees these words. */
 export const HELD_REASON_LABEL: Record<HeldReason, string> = {
@@ -29,6 +29,7 @@ export function HeldCommentCard({
     authorHandle?: string;
     authorDisplayName?: string;
     body?: string;
+    gifPreview?: CommentGifPreview;
     heldReason?: HeldReason;
     createdAt: string;
     parentCommentId?: string;
@@ -40,7 +41,6 @@ export function HeldCommentCard({
   const who =
     comment.authorDisplayName ??
     (comment.authorHandle ? `@${comment.authorHandle}` : 'A deleted account');
-  const fields = { commentId: comment.commentId, postId: comment.postId };
   return (
     <article className="nx-card p-16" aria-label={`Held comment from ${who}`}>
       <div className="mb-8 flex flex-wrap items-center gap-8 text-xs text-text-subtle">
@@ -63,7 +63,9 @@ export function HeldCommentCard({
         ) : null}
       </div>
 
-      <p className="whitespace-pre-wrap break-words text-base text-text">{comment.body}</p>
+      {comment.body?.trim() ? (
+        <p className="whitespace-pre-wrap break-words text-base text-text">{comment.body}</p>
+      ) : null}
 
       {showPost ? (
         <p className="mt-8 text-xs text-text-muted">
@@ -78,31 +80,14 @@ export function HeldCommentCard({
         </p>
       ) : null}
 
-      <ModerationGroup className="mt-12 flex flex-wrap items-center gap-12">
-        <ModerationButton
-          action={approveComment}
-          fields={fields}
-          label="Approve"
-          pendingLabel="Approving…"
-          variant="primary"
-        />
-        <ModerationButton
-          action={deleteComment}
-          fields={fields}
-          label="Delete"
-          pendingLabel="Deleting…"
-          confirm="Delete this comment for everyone?"
-        />
-        {comment.heldReason !== 'RESTRICTED' ? (
-          <ModerationButton
-            action={restrictAccount}
-            fields={{ userId: comment.authorId, postId: comment.postId }}
-            label="Restrict commenter"
-            pendingLabel="Restricting…"
-            confirm="Hold their future comments for you? They won’t be told."
-          />
-        ) : null}
-      </ModerationGroup>
+      <HeldCommentReview
+        commentId={comment.commentId}
+        postId={comment.postId}
+        authorId={comment.authorId}
+        heldReason={comment.heldReason}
+        bodyPresent={Boolean(comment.body?.trim())}
+        gif={comment.gifPreview}
+      />
     </article>
   );
 }
