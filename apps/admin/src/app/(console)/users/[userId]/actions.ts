@@ -56,47 +56,113 @@ function badId(...ids: string[]): ActionResult | null {
   return ids.every((id) => UUID.test(id)) ? null : { error: 'That is not a valid id.' };
 }
 
-/**
- * Moves an account to a new state.
- *
- * Step-up protected on the server (15 minutes). A `STEP_UP_REQUIRED` comes back as `needsStepUp` and the
- * component retries this exact call once the reviewer re-enters a code.
- */
+/** Only the server's authorized account detail and exact state write receipt are authoritative. */
+const ACCOUNT_STATES: readonly AccountState[] = [
+  'PENDING_VERIFICATION',
+  'ACTIVE',
+  'SUSPENDED',
+  'BANNED',
+  'DEACTIVATED',
+  'DELETION_PENDING',
+  'DELETED',
+];
+type StateResult = ActionResult & {
+  accountStateUnconfirmed?: true;
+  currentAccountState?: { userId: string; state: AccountState };
+};
+function accountStateView(
+  raw: unknown,
+  userId: string,
+): { userId: string; state: AccountState } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as { userId?: string; state?: AccountState };
+  return value.userId === userId && value.state && ACCOUNT_STATES.includes(value.state)
+    ? { userId, state: value.state }
+    : null;
+}
+function uncertainState(written: boolean): StateResult {
+  return {
+    accountStateUnconfirmed: true,
+    error: written
+      ? 'The account state change could not be confirmed. Read the current account before another decision.'
+      : 'The current account state could not be confirmed. No change was attempted. Read the account first.',
+  };
+}
+function stateFailure(error: unknown, written: boolean): StateResult {
+  if (
+    error instanceof ApiError &&
+    ((error.status === 400 && error.code === 'VALIDATION_FAILED' && error.fieldErrors.length > 0) ||
+      (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+      (error.status === 403 &&
+        ['FORBIDDEN', 'MFA_REQUIRED', 'STEP_UP_REQUIRED'].includes(error.code)) ||
+      (error.status === 409 && error.code === 'APPROVAL_REQUIRED') ||
+      (error.status === 422 && error.code === 'UNPROCESSABLE'))
+  )
+    return describeFailure(error, 'admin:user:state:write');
+  return uncertainState(written);
+}
+export async function reloadAccountState(userId: string): Promise<StateResult> {
+  const invalid = badId(userId);
+  if (invalid) return invalid;
+  try {
+    const raw = await api<{ account?: unknown }>(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+      { method: 'GET', cache: 'no-store', expectedStatus: 200 },
+    );
+    const current = accountStateView(raw?.account, userId);
+    return current ? { currentAccountState: current } : uncertainState(false);
+  } catch (error) {
+    return describeFailure(error, 'admin:user:read');
+  }
+}
 export async function changeAccountState(
   userId: string,
+  previous: AccountState,
   state: AccountState,
   reason: string,
-): Promise<ActionResult> {
+): Promise<StateResult> {
+  if (typeof reason !== 'string') return { error: 'Write a valid reason.' };
   const invalid = badId(userId) ?? tooShort(reason);
-  if (invalid) {
-    return invalid;
-  }
-  if (!SETTABLE_STATES.includes(state)) {
+  if (invalid) return invalid;
+  if (reason.trim().length > REASON_MAX)
+    return { error: `Write at most ${REASON_MAX} characters.` };
+  if (
+    !ACCOUNT_STATES.includes(previous) ||
+    previous === 'DELETED' ||
+    previous === state ||
+    !SETTABLE_STATES.includes(state)
+  )
     return { error: 'That state cannot be set from the console.' };
+  const path = `/api/v1/admin/users/${encodeURIComponent(userId)}`;
+  try {
+    const raw = await api<{ account?: unknown }>(path, {
+      method: 'GET',
+      cache: 'no-store',
+      expectedStatus: 200,
+    });
+    const current = accountStateView(raw?.account, userId);
+    if (current?.state !== previous) return uncertainState(false);
+  } catch (error) {
+    return stateFailure(error, false);
   }
   const trimmed = reason.trim();
   try {
-    const confirmed = await api<{ userId: string; state: AccountState } | null>(
-      `/api/v1/admin/users/${encodeURIComponent(userId)}/state`,
-      { method: 'POST', body: { state, reason: trimmed }, justification: trimmed },
+    const receipt = accountStateView(
+      await api<unknown>(`${path}/state`, {
+        method: 'POST',
+        expectedStatus: 200,
+        body: { state, reason: trimmed },
+        justification: trimmed,
+      }),
+      userId,
     );
-    if (confirmed?.userId !== userId || confirmed.state !== state) {
-      return {
-        error:
-          'The updated account state could not be confirmed. Reload this account before taking another action.',
-      };
-    }
+    if (receipt?.state !== state) return uncertainState(true);
+    // The response confirms state, not a session count. The independent current account read can
+    // show sessions that remained or authenticated again without attributing them to this mutation.
+    return { confirmedAccountState: receipt, success: `Account moved to ${state}.` };
   } catch (error) {
-    return describeFailure(error, 'admin:user:state:write');
+    return stateFailure(error, true);
   }
-  revalidatePath(`/users/${userId}`);
-  return {
-    confirmedAccountState: { userId, state },
-    success:
-      state === 'BANNED' || state === 'SUSPENDED'
-        ? `Account moved to ${state}. Every session was ended.`
-        : `Account moved to ${state}.`,
-  };
 }
 
 /** Exact owner-scoped session receipts. The emergency revocation paths retain their existing authorization. */

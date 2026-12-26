@@ -1,13 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { humanise } from '@/lib/format';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ActionResult } from '@/lib/action-result';
 import type { AccountState } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../../Confirm';
 import { useStepUp } from '../../StepUp';
-import { changeAccountState } from './actions';
+import { changeAccountState, reloadAccountState } from './actions';
 
 /**
  * The states an administrator may set.
@@ -81,13 +82,47 @@ export function AccountStateForm({
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
   const { guard, prompt } = useStepUp();
-  const [receipt, setReceipt] = useState<{
-    userId: string;
-    before: AccountState;
-    after: AccountState;
-  } | null>(null);
-  const visibleState =
-    receipt?.userId === userId && receipt.before === currentState ? receipt.after : currentState;
+  const router = useRouter();
+  const [reviewed, setReviewed] = useState<{ source: AccountState; state: AccountState } | null>(
+    null,
+  );
+  const visibleState = reviewed?.source === currentState ? reviewed.state : currentState;
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<ActionResult | null>(null);
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const readCurrent = async () => {
+    try {
+      const response = await reloadAccountState(userId);
+      if (!response.currentAccountState) {
+        setReview({ error: response.error ?? 'The current account state could not be read.' });
+        return;
+      }
+      setReviewed({ source: currentState, state: response.currentAccountState.state });
+      locked.current = false;
+      setBlocked(false);
+      setReview({
+        success:
+          'Current account state read. This read does not attribute an earlier uncertain action.',
+      });
+      router.refresh();
+    } catch {
+      setReview({ error: 'The current account state could not be read. Try the read again.' });
+    }
+  };
+  const refresh = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    try {
+      await readCurrent();
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
   const options = allowedFrom(visibleState);
   const reasonReady = reason.trim().length >= JUSTIFICATION_MIN;
   const target = SETTABLE.find((option) => option.state === chosen);
@@ -110,6 +145,17 @@ export function AccountStateForm({
       ) : (
         <div className="space-y-12">
           <Feedback result={result} />
+          {review ? <Feedback result={review} /> : null}
+          {blocked ? (
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              Read current account
+            </button>
+          ) : null}
           <fieldset>
             <legend className="nx-label">
               Move @{handle} from {humanise(visibleState)} to
@@ -157,22 +203,61 @@ export function AccountStateForm({
             title={target ? `${target.label} @${handle}?` : 'Change account state?'}
             confirmLabel={target ? `${target.label} @${handle}` : 'Apply'}
             pendingLabel="Applying…"
-            disabled={chosen === '' || !reasonReady}
+            disabled={
+              blocked ||
+              busy ||
+              chosen === '' ||
+              !options.some((option) => option.state === chosen) ||
+              !reasonReady
+            }
             onConfirm={async () => {
-              if (chosen === '') {
+              if (
+                chosen === '' ||
+                inFlight.current ||
+                locked.current ||
+                !options.some((option) => option.state === chosen)
+              )
                 return;
-              }
+              const target = chosen,
+                before = visibleState,
+                note = reason;
+              inFlight.current = true;
+              setBusy(true);
+              setReview(null);
               setResult(null);
-              const outcome = await guard(() => changeAccountState(userId, chosen, reason));
-              setResult(outcome);
-              if (outcome.success && outcome.confirmedAccountState?.userId === userId) {
-                setReceipt({
-                  userId,
-                  before: currentState,
-                  after: outcome.confirmedAccountState.state,
+              try {
+                // The guard retries only a native STEP_UP_REQUIRED response after the same confirmed factor.
+                const outcome = await guard(() => changeAccountState(userId, before, target, note));
+                setResult(outcome);
+                if (
+                  'accountStateUnconfirmed' in outcome &&
+                  outcome.accountStateUnconfirmed === true
+                ) {
+                  locked.current = true;
+                  setBlocked(true);
+                }
+                if (
+                  outcome.success &&
+                  outcome.confirmedAccountState?.userId === userId &&
+                  outcome.confirmedAccountState.state === target
+                ) {
+                  setReviewed({ source: currentState, state: target });
+                  setReason('');
+                  setChosen('');
+                  locked.current = true;
+                  setBlocked(true);
+                  await readCurrent();
+                }
+              } catch {
+                locked.current = true;
+                setBlocked(true);
+                setResult({
+                  error:
+                    'The account state change could not be confirmed. Read the current account before another decision.',
                 });
-                setReason('');
-                setChosen('');
+              } finally {
+                inFlight.current = false;
+                setBusy(false);
               }
             }}
           >

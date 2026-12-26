@@ -414,9 +414,8 @@ test.describe('passkey-backed admin writes', () => {
     await page.getByRole('radio', { name: /^Suspend\b/ }).check();
     await page.locator('#state-reason').fill(SUSPEND_REASON);
     await confirm(page, 'Apply Suspended', `Suspend @${subject.handle}`);
-    await expect(
-      notice(page, 'Account moved to SUSPENDED. Every session was ended.'),
-    ).toBeVisible();
+    await expect(notice(page, 'Account moved to SUSPENDED.')).toBeVisible();
+    await expect(page.getByText('No live sessions.', { exact: true })).toBeVisible();
     // The passkey sign-in opened the step-up window, so the code-only prompt must never appear.
     await expect(page.getByText(STEP_UP_HEADING)).toHaveCount(0);
     // The page re-renders from the server: the form now offers the way back.
