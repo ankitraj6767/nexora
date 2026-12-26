@@ -36,6 +36,7 @@ export function ReportDialog({
   targetType,
   targetId,
   expectedViewerId,
+  expectedCommunityOwnerId,
   targetLabel,
   sourceSurface,
   reasons,
@@ -44,6 +45,7 @@ export function ReportDialog({
   targetType: ReportTarget;
   targetId: string;
   expectedViewerId: string;
+  expectedCommunityOwnerId?: string;
   targetLabel: string;
   sourceSurface: string;
   reasons: ReasonOption[];
@@ -58,15 +60,19 @@ export function ReportDialog({
   const [sent, setSent] = useState(false);
   const [isPending, setIsPending] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
+  const [alreadyReported, setAlreadyReported] = useState(false);
   const lock = useRef(false);
   const activeViewer = useReactionViewer();
-  const initialScope = useRef({ expectedViewerId, targetType, targetId });
+  const initialScope = useRef({ expectedViewerId, targetType, targetId, expectedCommunityOwnerId });
   const retired = useRef(false);
   if (
     activeViewer !== expectedViewerId ||
     initialScope.current.expectedViewerId !== expectedViewerId ||
     initialScope.current.targetType !== targetType ||
-    initialScope.current.targetId !== targetId
+    initialScope.current.targetId !== targetId ||
+    initialScope.current.expectedCommunityOwnerId !== expectedCommunityOwnerId ||
+    (targetType === 'COMMUNITY' &&
+      (!expectedCommunityOwnerId || expectedCommunityOwnerId === expectedViewerId))
   )
     retired.current = true;
   const ownerMatches = activeViewer === expectedViewerId && !retired.current;
@@ -113,6 +119,7 @@ export function ReportDialog({
       !ownerMatches ||
       lock.current ||
       unconfirmed ||
+      alreadyReported ||
       sent ||
       detailOver ||
       !ordered.some((option) => option.reason === reason)
@@ -124,7 +131,7 @@ export function ReportDialog({
     void (async () => {
       try {
         // Reporting does not block the account. The exact viewer scope is checked again on the server.
-        const result = await fileReport(
+        const args = [
           targetType,
           targetId,
           reason,
@@ -132,10 +139,18 @@ export function ReportDialog({
           false,
           sourceSurface,
           expectedViewerId,
-        );
+        ] as const;
+        const result =
+          targetType === 'COMMUNITY'
+            ? await fileReport(...args, expectedCommunityOwnerId)
+            : await fileReport(...args);
         if (!mounted.current || retired.current) return;
         if (result.ok) {
           setSent(true);
+          return;
+        }
+        if (targetType === 'COMMUNITY' && result.code === 'ALREADY_REPORTED') {
+          setAlreadyReported(true);
           return;
         }
         if (result.code === 'REPORT_WRITE_UNCONFIRMED' || result.code === 'REPORT_SCOPE_CHANGED') {
@@ -205,7 +220,9 @@ export function ReportDialog({
                 <p className="mt-8 text-sm text-text-muted">
                   {targetType === 'POST' || targetType === 'PROFILE'
                     ? t('report.sentBody', { name: targetLabel })
-                    : t('reportHistory.sentPrivate')}
+                    : targetType === 'COMMUNITY'
+                      ? t('reportHistory.communitySent')
+                      : t('reportHistory.sentPrivate')}
                 </p>
                 <div className="mt-24 flex justify-end">
                   <button type="button" onClick={() => setOpen(false)} className="nx-btn-primary">
@@ -242,7 +259,7 @@ export function ReportDialog({
                         value={reason}
                         onChange={(event) => setReason(event.target.value)}
                         className="nx-input"
-                        disabled={isPending || unconfirmed}
+                        disabled={isPending || unconfirmed || alreadyReported}
                       >
                         {/* An empty default rather than a preselected first reason: preselecting
                           "Adult sexual content" because it sorts first would attach a serious
@@ -266,7 +283,7 @@ export function ReportDialog({
                         value={detail}
                         onChange={(event) => setDetail(event.target.value)}
                         rows={3}
-                        disabled={isPending || unconfirmed}
+                        disabled={isPending || unconfirmed || alreadyReported}
                         className="nx-input resize-y"
                         // Free text on purpose: a taxonomy is always incomplete, and the thing that
                         // happened may not fit one.
@@ -282,10 +299,14 @@ export function ReportDialog({
                       ) : null}
                     </div>
 
-                    {unconfirmed ? (
+                    {unconfirmed || alreadyReported ? (
                       <div className="mt-16 space-y-8">
                         <p role="alert" className="text-sm text-danger">
-                          {t('reportHistory.unconfirmed')}
+                          {t(
+                            alreadyReported
+                              ? 'reportHistory.communityAlreadyReported'
+                              : 'reportHistory.unconfirmed',
+                          )}
                         </p>
                         <a href="/settings/reports" className="nx-focusable text-sm underline">
                           {t('reportHistory.review')}
@@ -309,7 +330,9 @@ export function ReportDialog({
                       <button
                         type="button"
                         onClick={submit}
-                        disabled={isPending || unconfirmed || reason === '' || detailOver}
+                        disabled={
+                          isPending || unconfirmed || alreadyReported || reason === '' || detailOver
+                        }
                         className="nx-btn-primary"
                       >
                         <span aria-live="polite">

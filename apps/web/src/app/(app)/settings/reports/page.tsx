@@ -22,6 +22,7 @@ const TARGET: Record<string, MessageKey> = {
   COMMENT: 'reportHistory.comment',
   MESSAGE: 'reportHistory.message',
   STORY: 'reportHistory.story',
+  COMMUNITY: 'reportHistory.community',
 };
 
 export default async function ReportsPage() {

@@ -1,7 +1,8 @@
 'use server';
 
 import { api, ApiError } from '@/lib/api';
-import type { ProfileView, ReasonOption } from '@/lib/types';
+import type { CommunityView, ProfileView, ReasonOption } from '@/lib/types';
+import { communityReportOwner } from '@/lib/community-report-scope';
 import type { ActionResult } from './actions';
 
 /**
@@ -25,7 +26,14 @@ import type { ActionResult } from './actions';
  * So the acknowledgement is deliberately plain: we have it, a person will look at it.
  */
 
-export type ReportTarget = 'POST' | 'PROFILE' | 'COMMENT' | 'MESSAGE' | 'STORY' | 'SHORT_VIDEO';
+export type ReportTarget =
+  | 'POST'
+  | 'PROFILE'
+  | 'COMMENT'
+  | 'MESSAGE'
+  | 'STORY'
+  | 'SHORT_VIDEO'
+  | 'COMMUNITY';
 const SUPPORTED_TARGETS = new Set<ReportTarget>([
   'POST',
   'PROFILE',
@@ -33,6 +41,7 @@ const SUPPORTED_TARGETS = new Set<ReportTarget>([
   'MESSAGE',
   'STORY',
   'SHORT_VIDEO',
+  'COMMUNITY',
 ]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UNCONFIRMED = {
@@ -73,9 +82,9 @@ export async function reportReasons(): Promise<ReasonOption[]> {
 /**
  * Files a report.
  *
- * @param targetType One of the six current privacy-gated target types. SHORT_VIDEO resolves to the
- *                   readable companion POST; own history therefore correctly shows Post.
- *                   COMMUNITY and PAGE are not offered.
+ * @param targetType A current privacy-gated target type. SHORT_VIDEO resolves to the readable
+ *                   companion POST; COMMUNITY identifies the canonical visible community shell.
+ *                   PAGE is not offered.
  * @param alsoBlock  report metadata only. Filing does not block the account, and the Web report
  *                   dialog does not claim a block.
  */
@@ -87,6 +96,7 @@ export async function fileReport(
   alsoBlock: boolean,
   sourceSurface: string,
   expectedViewerId: string,
+  expectedCommunityOwnerId?: string,
 ): Promise<ActionResult> {
   if (typeof reason !== 'string' || reason.trim() === '') {
     return { ok: false, error: 'Choose a reason so we know what to look for.' };
@@ -101,7 +111,13 @@ export async function fileReport(
     typeof detail !== 'string' ||
     Array.from(detail).length > 2000 ||
     typeof sourceSurface !== 'string' ||
-    !sourceSurface.trim()
+    !sourceSurface.trim() ||
+    (targetType === 'COMMUNITY' &&
+      (typeof expectedCommunityOwnerId !== 'string' ||
+        !UUID.test(expectedCommunityOwnerId) ||
+        expectedCommunityOwnerId === expectedViewerId ||
+        alsoBlock !== false ||
+        sourceSurface !== 'COMMUNITY_SHELL'))
   )
     return SCOPE_CHANGED;
   try {
@@ -110,6 +126,17 @@ export async function fileReport(
       rejectRedirect: true,
     });
     if (viewer?.userId !== expectedViewerId) return SCOPE_CHANGED;
+    if (targetType === 'COMMUNITY') {
+      const community = await api<CommunityView>(`/api/v1/communities/${targetId}`, {
+        expectedStatus: 200,
+        rejectRedirect: true,
+      });
+      if (
+        community?.id !== targetId ||
+        communityReportOwner(community, expectedViewerId) !== expectedCommunityOwnerId
+      )
+        return SCOPE_CHANGED;
+    }
   } catch {
     return SCOPE_CHANGED;
   }
@@ -139,6 +166,11 @@ export async function fileReport(
     if (!completeJson || !confirmsReceipt(receipt)) return UNCONFIRMED;
   } catch (error) {
     if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      if (targetType === 'COMMUNITY') {
+        if (error.status === 409 && error.code === 'ALREADY_REPORTED')
+          return { ok: false, code: 'ALREADY_REPORTED' };
+        if ([401, 403, 404, 409].includes(error.status)) return SCOPE_CHANGED;
+      }
       return { ok: false, error: error.message, code: error.code };
     }
     return UNCONFIRMED;

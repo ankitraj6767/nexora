@@ -20,6 +20,9 @@ import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
 import { getT } from '@/i18n/server';
 import { memberQuarantineNotice } from '@/lib/community-quarantine-notice';
 import { CommunityQuarantineNotice } from './CommunityQuarantineNotice';
+import { communityReportOwner } from '@/lib/community-report-scope';
+import { ReportDialog } from '@/app/(app)/ReportDialog';
+import { reportReasons } from '@/app/(app)/report-actions';
 import { JsonLd } from '@/app/JsonLd';
 import {
   canModerate,
@@ -200,6 +203,10 @@ export default async function CommunityPage({
   const moderator = canModerate(community);
   const owner = canAdminister(community);
   const quarantineNotice = memberQuarantineNotice(community, viewer);
+  const reporterId =
+    viewer.kind === 'signed-in' && viewer.me.isSelf === true ? viewer.me.userId : undefined;
+  const reportOwner = reporterId ? communityReportOwner(community, reporterId) : null;
+  const reportOptions = reportOwner ? await reportReasons() : [];
 
   const structured =
     anonymous && community.visibility === 'PUBLIC' && !community.quarantined
@@ -285,6 +292,21 @@ export default async function CommunityPage({
           {visibilityExplanation(community.visibility)}
         </p>
 
+        {reporterId && reportOwner ? (
+          <div className="mt-12">
+            <ReportDialog
+              key={`${reporterId}:${community.id}:${reportOwner}`}
+              targetType="COMMUNITY"
+              targetId={community.id}
+              expectedViewerId={reporterId}
+              expectedCommunityOwnerId={reportOwner}
+              targetLabel={t('reportHistory.communityTarget')}
+              sourceSurface="COMMUNITY_SHELL"
+              reasons={reportOptions}
+              compact
+            />
+          </div>
+        ) : null}
         {composerAuthor && canInviteCommunity(community) ? (
           <div className="mt-12">
             <CommunityInvitePicker

@@ -171,7 +171,7 @@ it.each(['COMMENT', 'MESSAGE', 'STORY', 'SHORT_VIDEO'] as const)(
   },
 );
 it.each(['COMMUNITY', 'PAGE'])(
-  'does not offer an unsupported target as a successful report: %s',
+  'does not offer an unsupported PAGE or unscoped COMMUNITY as a successful report: %s',
   async (unsupported) => {
     expect(
       await fileReport(unsupported as ReportTarget, target, 'SPAM', '', false, 'SYNTHETIC', viewer),
@@ -179,3 +179,123 @@ it.each(['COMMUNITY', 'PAGE'])(
     expect(fetchMock).not.toHaveBeenCalled();
   },
 );
+
+const communityOwner = '30000000-0000-4000-8000-000000000001';
+const shell = {
+  id: target,
+  ownerId: communityOwner,
+  visibility: 'RESTRICTED',
+  viewerBanned: false,
+  canRead: false,
+  quarantined: true,
+};
+const fileCommunity = () =>
+  fileReport(
+    'COMMUNITY',
+    target,
+    'SPAM',
+    ' private fixture text ',
+    false,
+    'COMMUNITY_SHELL',
+    viewer,
+    communityOwner,
+  );
+function communityReads(value: unknown = shell) {
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ userId: viewer }))
+    .mockResolvedValueOnce(Response.json(value));
+}
+it('canonical visible restricted community shell may report without content access, exact current owner, native201', async () => {
+  communityReads();
+  fetchMock.mockResolvedValueOnce(
+    Response.json({ ...receipt, escalated: true, contentLimited: false }, { status: 201 }),
+  );
+  expect(await fileCommunity()).toEqual({ ok: true });
+  expect(fetchMock).toHaveBeenNthCalledWith(
+    2,
+    expect.stringContaining(`/api/v1/communities/${target}`),
+    expect.objectContaining({ method: 'GET', redirect: 'error' }),
+  );
+  expect(fetchMock).toHaveBeenNthCalledWith(
+    3,
+    expect.stringContaining('/api/v1/reports'),
+    expect.objectContaining({
+      method: 'POST',
+      redirect: 'error',
+      body: JSON.stringify({
+        reason: 'SPAM',
+        targetType: 'COMMUNITY',
+        targetId: target,
+        detail: 'private fixture text',
+        alsoBlock: false,
+        sourceSurface: 'COMMUNITY_SHELL',
+      }),
+    }),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+it('authorized current private active member reports the canonical shell, not a guessed owner profile', async () => {
+  communityReads({ ...shell, visibility: 'PRIVATE', viewerRole: 'MEMBER', canRead: true });
+  fetchMock.mockResolvedValueOnce(Response.json(receipt, { status: 201 }));
+  expect(await fileCommunity()).toEqual({ ok: true });
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+it.each([
+  { ownerId: viewer },
+  { ownerId: '40000000-0000-4000-8000-000000000001' },
+  { id: viewer },
+  { viewerRole: 'OWNER' },
+  { visibility: 'PRIVATE' },
+  { visibility: 'PRIVATE', viewerRole: 'MEMBER', canRead: true, viewerBanned: true },
+  { visibility: 'UNKNOWN' },
+])('hidden/own/changed community shell %j sends no report mutation', async (patch) => {
+  communityReads({ ...shell, ...patch });
+  expect(await fileCommunity()).toEqual({ ok: false, code: 'REPORT_SCOPE_CHANGED' });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+it('community report cannot request a guessed block or change source scope', async () => {
+  expect(
+    await fileReport(
+      'COMMUNITY',
+      target,
+      'SPAM',
+      '',
+      true,
+      'COMMUNITY_SHELL',
+      viewer,
+      communityOwner,
+    ),
+  ).toEqual({ ok: false, code: 'REPORT_SCOPE_CHANGED' });
+  expect(
+    await fileReport('COMMUNITY', target, 'SPAM', '', false, 'PROFILE', viewer, communityOwner),
+  ).toEqual({ ok: false, code: 'REPORT_SCOPE_CHANGED' });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+it.each([403, 404, 409])(
+  'community changed current authority or canonical case conflict %s is review-only',
+  async (status) => {
+    communityReads();
+    fetchMock.mockResolvedValueOnce(
+      Response.json({ error: { code: 'CONFLICT', message: 'Private fixture detail' } }, { status }),
+    );
+    expect(await fileCommunity()).toEqual({ ok: false, code: 'REPORT_SCOPE_CHANGED' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  },
+);
+it('duplicate exact canonical COMMUNITY is a known existing report, never a new success or private field', async () => {
+  communityReads();
+  fetchMock.mockResolvedValueOnce(
+    Response.json(
+      { error: { code: 'ALREADY_REPORTED', message: 'Already reported' } },
+      { status: 409 },
+    ),
+  );
+  expect(await fileCommunity()).toEqual({ ok: false, code: 'ALREADY_REPORTED' });
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+it('lost canonical community receipt never retries', async () => {
+  communityReads();
+  fetchMock.mockRejectedValueOnce(new TypeError('lost'));
+  expect(await fileCommunity()).toEqual(unconfirmed);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});

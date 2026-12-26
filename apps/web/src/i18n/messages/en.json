@@ -3650,6 +3650,10 @@
     }
   },
   "reportHistory": {
+    "community": "Community",
+    "communityTarget": "this community",
+    "communitySent": "A reviewer will look at this report. This does not confirm any action on the community.",
+    "communityAlreadyReported": "You have already reported this community. This did not submit another report. Review your reports.",
     "comment": "Comment",
     "message": "Message",
     "story": "Story",

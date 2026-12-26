@@ -36,6 +36,7 @@ const sources = {
   COMMENT: 'COMMENT_THREAD',
   MESSAGE: 'MESSAGE_THREAD',
   STORY: 'STORY_VIEWER',
+  COMMUNITY: 'COMMUNITY_SHELL',
 } as const;
 
 function elements(node: ReactNode): ReactElement<Props>[] {
@@ -88,6 +89,9 @@ function mount(targetType: keyof typeof sources, haveReasons = true) {
       targetType,
       targetId: fixtureId,
       expectedViewerId: fixtureViewer,
+      ...(targetType === 'COMMUNITY'
+        ? { expectedCommunityOwnerId: '33333333-3333-4333-8333-333333333333' }
+        : {}),
       targetLabel: 'Fixture target',
       sourceSurface: sources[targetType],
       reasons: haveReasons ? [{ reason: 'SPAM', isCatchAll: false }] : [],
@@ -254,3 +258,38 @@ it.each(['COMMENT', 'MESSAGE', 'STORY'] as const)(
     expect(dialog.html()).not.toContain('report.sentBlocked');
   },
 );
+
+it('community exact shell submission passes captured owner scope and never claims restriction', async () => {
+  const dialog = mount('COMMUNITY');
+  dialog.open();
+  dialog.choose();
+  dialog.report.mockResolvedValueOnce({ ok: true });
+  dialog.submit();
+  await dialog.completed();
+  expect(dialog.report).toHaveBeenCalledExactlyOnceWith(
+    'COMMUNITY',
+    fixtureId,
+    'SPAM',
+    '',
+    false,
+    'COMMUNITY_SHELL',
+    fixtureViewer,
+    '33333333-3333-4333-8333-333333333333',
+  );
+  expect(dialog.html()).toContain('reportHistory.communitySent');
+  expect(dialog.html()).not.toContain('reportHistory.sentPrivate');
+});
+it('known duplicate community report remains review-only, no repeat or new success assertion', async () => {
+  const dialog = mount('COMMUNITY');
+  dialog.open();
+  dialog.choose();
+  dialog.report.mockResolvedValueOnce({ ok: false, code: 'ALREADY_REPORTED' });
+  dialog.submit();
+  await dialog.completed();
+  dialog.submit();
+  expect(dialog.report).toHaveBeenCalledTimes(1);
+  expect(dialog.html()).toContain('reportHistory.communityAlreadyReported');
+  expect(dialog.html()).toContain('/settings/reports');
+  expect(dialog.html()).not.toContain('report.sentTitle');
+  expect(dialog.button('report.send')?.props.disabled).toBe(true);
+});

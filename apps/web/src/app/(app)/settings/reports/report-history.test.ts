@@ -191,7 +191,7 @@ it('actual client owner guard hides prior report history forever for a retired s
   expect(render()).not.toContain('PRIVATE REPORT FIXTURE');
 });
 
-it('actual history presents supported comment, message and story kinds as their own entries', async () => {
+it('actual history presents canonical comment, message, story and community kinds as their own entries', async () => {
   vi.mocked(getViewer).mockResolvedValueOnce({
     kind: 'signed-in',
     me: { userId: viewer, isSelf: true },
@@ -202,10 +202,12 @@ it('actual history presents supported comment, message and story kinds as their 
       { ...entry, targetType: 'COMMENT' },
       { ...entry, reportId: other, targetType: 'MESSAGE' },
       { ...entry, reportId: '44444444-4444-4444-8444-444444444444', targetType: 'STORY' },
+      { ...entry, reportId: '55555555-5555-4555-8555-555555555555', targetType: 'COMMUNITY' },
     ]);
   const html = renderToStaticMarkup(await actualPage()());
   expect(html).toContain('reportHistory.comment');
   expect(html).toContain('reportHistory.message');
   expect(html).toContain('reportHistory.story');
+  expect(html).toContain('reportHistory.community');
   expect(html).not.toContain('reportHistory.otherTarget');
 });
