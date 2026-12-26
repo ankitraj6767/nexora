@@ -1,5 +1,7 @@
 import copy
+import os
 import unittest
+import unittest.mock
 
 from ci_playwright_evidence import EvidenceError, verify
 
@@ -86,6 +88,32 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "unexpected-skip"):
             verify(*reports([spec(1, "one"), spec(2, "a reel is published from the reels page",
                 "video.spec.ts", "skipped", ["skipped"], "the API has no transcoder")]), "web", "chromium")
+
+    def test_gif_default_off_exact_fixture_skip_is_not_provider_proof(self):
+        title = "explicit synthetic GIF opt-in enables real upload, exact GIF-only comment and manual original playback"
+        reason = "Explicit opt-in disposable loopback GIF-storage fixture only; never enables the capability"
+        evidence = reports([spec(1, "one"), spec(2, title, "comment-gif-opt-in.spec.ts",
+            "skipped", ["skipped"], reason)])
+        with unittest.mock.patch.dict(os.environ, {"NEXORA_GIF_COMMENTS_E2E": "0"}):
+            counts, optional = verify(*evidence, "web", "chromium")
+            self.assertEqual((counts["expected"], counts["skipped"], optional["fixture"], optional["provider"]),
+                             (1, 1, 1, 0))
+            for file, name, why in [
+                ("other.spec.ts", title, reason),
+                ("comment-gif-opt-in.spec.ts", title + " changed", reason),
+                ("comment-gif-opt-in.spec.ts", title, reason + " changed"),
+            ]:
+                with self.subTest(file=file, name=name), self.assertRaises(EvidenceError):
+                    verify(*reports([spec(1, "one"), spec(2, name, file,
+                        "skipped", ["skipped"], why)]), "web", "chromium")
+            with self.assertRaisesRegex(EvidenceError, "unexpected-skip"):
+                verify(*evidence, "staff", "chromium")
+        with unittest.mock.patch.dict(os.environ, {"NEXORA_GIF_COMMENTS_E2E": "1"}):
+            with self.assertRaisesRegex(EvidenceError, "required-gif-opt-in-skipped"):
+                verify(*evidence, "web", "chromium")
+            counts, optional = verify(*reports([spec(1, "one"),
+                spec(2, title, "comment-gif-opt-in.spec.ts")]), "web", "chromium")
+            self.assertEqual((counts["expected"], counts["skipped"], optional["fixture"]), (2, 0, 0))
 
     def test_empty_staff_fixture(self):
         listing, actual = reports([spec(1, "one"), spec(2,

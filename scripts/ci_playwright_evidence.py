@@ -4,6 +4,7 @@
 import argparse
 import collections
 import json
+import os
 import pathlib
 import sys
 
@@ -19,6 +20,11 @@ VIDEO_SKIPS = {
     ("video.spec.ts", "a visible non-own reel can be reported and own history truthfully shows its canonical post"),
     ("video.spec.ts", "own reel edits its exact companion and media, then lost delete receipt stays locked for independent review"),
 }
+GIF_OPT_IN = (
+    "comment-gif-opt-in.spec.ts",
+    "explicit synthetic GIF opt-in enables real upload, exact GIF-only comment and manual original playback",
+)
+GIF_OPT_IN_REASON = "Explicit opt-in disposable loopback GIF-storage fixture only; never enables the capability"
 STAFF_EMPTY = (
     "operations.spec.ts",
     "an operations admin sees the summary and the entries, and can open one",
@@ -97,6 +103,11 @@ def allowed_skip(surface, key, test):
     _, file, title, _ = key
     if surface == "web" and (file, title) in VIDEO_SKIPS:
         reason, category = "the API has no transcoder", "provider"
+    elif surface == "web" and (file, title) == GIF_OPT_IN:
+        # The standard CI profile leaves this explicitly opt-in fixture disabled.
+        # Once the operator selects the synthetic profile, a skip is a failed gate.
+        require(os.environ.get("NEXORA_GIF_COMMENTS_E2E") != "1", "required-gif-opt-in-skipped")
+        reason, category = GIF_OPT_IN_REASON, "fixture"
     elif surface == "staff" and (file, title) == STAFF_EMPTY:
         reason, category = "the dead-letter queue is empty in this deployment", "fixture"
     else:
