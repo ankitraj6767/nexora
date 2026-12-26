@@ -1,7 +1,8 @@
 'use server';
 
 import { api } from '@/lib/api';
-import type { MediaView, ProfileView, ShortVideoView } from '@/lib/types';
+import { confirmedOwnPostAuthor, confirmedPostEditReceipt } from '@/lib/post-edit-receipt';
+import type { MediaView, PostView, ProfileView, ShortVideoView } from '@/lib/types';
 
 /**
  * Short-video watch telemetry.
@@ -42,7 +43,57 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /** `shortvideo_item.caption`'s bound; the post body limit is higher, and the stricter one applies to a reel. */
 const REEL_CAPTION_MAX = 2000;
 
-export type EditReelResult = { ok: true } | { ok: false; error: string; captionSaved?: string };
+export type ReelScope = {
+  itemId: string;
+  postId: string;
+  expectedViewerId: string;
+  mediaId: string;
+};
+export type EditReelInput = ReelScope & {
+  baseCaption: string;
+  baseAltText: string;
+  caption?: string;
+  altText?: string;
+};
+type EditReceipt = { captionSaved?: string; altTextSaved?: string };
+export type EditReelResult =
+  | ({ ok: true } & EditReceipt)
+  | ({ ok: false; error: string; unconfirmed?: boolean } & EditReceipt);
+const readOptions = { expectedStatus: 200, rejectRedirect: true } as const;
+
+function validScope(scope: ReelScope): boolean {
+  return (
+    !!scope &&
+    [scope.itemId, scope.postId, scope.expectedViewerId, scope.mediaId].every(
+      (value) => typeof value === 'string' && UUID_PATTERN.test(value),
+    )
+  );
+}
+function exactMedia(media: MediaView | undefined, id: string, altText?: string): boolean {
+  return (
+    media?.id === id &&
+    media.kind === 'VIDEO' &&
+    (altText === undefined || (media.altText ?? '') === altText)
+  );
+}
+
+/** Resolve the exact current owner and live reel association, never trusting independent caller IDs. */
+async function ownReel(scope: ReelScope): Promise<ShortVideoView | null> {
+  if (!validScope(scope)) return null;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', readOptions);
+    if (me?.userId !== scope.expectedViewerId) return null;
+    const reel = await api<ShortVideoView>(`/api/v1/shortvideos/${scope.itemId}`, readOptions);
+    return reel?.id === scope.itemId &&
+      reel.postId === scope.postId &&
+      reel.authorId === scope.expectedViewerId &&
+      exactMedia(reel.media, scope.mediaId)
+      ? reel
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 async function refreshEditedReel(postId: string) {
   const { revalidatePath } = await import('next/cache');
@@ -50,87 +101,140 @@ async function refreshEditedReel(postId: string) {
   revalidatePath(`/p/${postId}`);
 }
 
-/**
- * Edits the viewer's own reel: the caption and the video's alt text.
- *
- * A reel's caption *is* its companion post's body (`ShortVideoProjector`), so the caption goes through
- * `PATCH /posts/{postId}` — one edit path, the same 24-hour window and the same "edited" marker as any post, and
- * hashtags re-extracted server-side. The server refuses an empty body, so a caption can be changed but not
- * removed. Alt text is on the media asset. Ownership is the server's check on both routes; a stranger's ids
- * answer 404/403.
- */
-export async function editReel(input: {
-  itemId: string;
-  postId: string;
-  caption?: string;
-  mediaId?: string;
-  altText?: string;
-}): Promise<EditReelResult> {
+/** Independently confirm the companion post and video asset association and compare the submitted
+ * base before either sparse write. Backend authorization and edit window stay authoritative.
+ * This is a preflight, not an atomic same-field version condition. A lost or malformed write
+ * never triggers another write or a retry; a confirmed first receipt remains truthful. */
+export async function editReel(input: EditReelInput): Promise<EditReelResult> {
   const { ApiError } = await import('@/lib/api');
   const { getT } = await import('@/i18n/server');
   const t = await getT();
-  if (!UUID_PATTERN.test(input.itemId) || !UUID_PATTERN.test(input.postId)) {
-    return { ok: false, error: t('reels.editError') };
+  if (
+    !validScope(input) ||
+    typeof input.baseCaption !== 'string' ||
+    typeof input.baseAltText !== 'string' ||
+    (input.caption !== undefined && typeof input.caption !== 'string') ||
+    (input.altText !== undefined && typeof input.altText !== 'string') ||
+    (input.caption === undefined && input.altText === undefined)
+  ) {
+    return { ok: false, error: t('reels.editUnconfirmed'), unconfirmed: true };
   }
-  let captionSaved: string | undefined;
+  const caption = input.caption?.trim();
+  const altText = input.altText?.trim();
+  if (caption === '') return { ok: false, error: t('reels.captionRequired') };
+  if (caption !== undefined && Array.from(caption).length > REEL_CAPTION_MAX)
+    return { ok: false, error: t('reels.captionTooLong', { max: REEL_CAPTION_MAX }) };
+  if (altText !== undefined && Array.from(altText).length > 1000)
+    return { ok: false, error: t('reels.editError') };
+  const reel = await ownReel(input);
+  if (
+    !reel ||
+    (caption !== undefined && (reel.caption ?? '') !== input.baseCaption) ||
+    (altText !== undefined && !exactMedia(reel.media, input.mediaId, input.baseAltText))
+  )
+    return { ok: false, error: t('reels.editUnconfirmed'), unconfirmed: true };
+  let post: PostView;
+  try {
+    post = await api<PostView>(`/api/v1/posts/${input.postId}`, readOptions);
+    if (
+      post?.id !== input.postId ||
+      !confirmedOwnPostAuthor(post, input.expectedViewerId) ||
+      post.state !== 'PUBLISHED' ||
+      post.communityRemoval ||
+      post.archivedAt ||
+      !post.media?.some((media) =>
+        exactMedia(media, input.mediaId, altText === undefined ? undefined : input.baseAltText),
+      ) ||
+      (caption !== undefined && (post.body ?? '') !== input.baseCaption)
+    )
+      return { ok: false, error: t('reels.editUnconfirmed'), unconfirmed: true };
+    if (altText !== undefined) {
+      const asset = await api<MediaView>(`/api/v1/media/${input.mediaId}`, readOptions);
+      if (!exactMedia(asset, input.mediaId, input.baseAltText))
+        return { ok: false, error: t('reels.altTextUnconfirmed'), unconfirmed: true };
+    }
+  } catch {
+    return { ok: false, error: t('reels.editUnconfirmed'), unconfirmed: true };
+  }
+
+  const receipt: EditReceipt = {};
   let editingAltText = false;
   try {
-    if (input.caption !== undefined) {
-      const caption = input.caption.trim();
-      if (caption === '') {
-        return { ok: false, error: t('reels.captionRequired') };
-      }
-      if (Array.from(caption).length > REEL_CAPTION_MAX) {
-        return { ok: false, error: t('reels.captionTooLong', { max: REEL_CAPTION_MAX }) };
-      }
-      const updated = await api<{ body?: string }>(`/api/v1/posts/${input.postId}`, {
+    if (caption !== undefined) {
+      const updated = await api<PostView>(`/api/v1/posts/${input.postId}`, {
         method: 'PATCH',
         body: { body: caption },
+        ...readOptions,
+        noRetry: true,
       });
-      if (typeof updated?.body === 'string') captionSaved = updated.body;
+      if (
+        !confirmedPostEditReceipt(
+          updated,
+          {
+            postId: input.postId,
+            viewerId: input.expectedViewerId,
+            state: 'PUBLISHED',
+            previousEditedAt: post.editedAt,
+          },
+          { body: caption },
+        ) ||
+        !updated.media?.some((media) => exactMedia(media, input.mediaId))
+      ) {
+        return { ok: false, error: t('reels.editUnconfirmed'), unconfirmed: true };
+      }
+      receipt.captionSaved = updated.body;
     }
-    if (input.altText !== undefined && input.mediaId && UUID_PATTERN.test(input.mediaId)) {
+    if (altText !== undefined) {
       editingAltText = true;
-      await api(`/api/v1/media/${input.mediaId}/alt-text`, {
+      const updated = await api<MediaView>(`/api/v1/media/${input.mediaId}/alt-text`, {
         method: 'PATCH',
-        body: { altText: input.altText.trim() },
+        body: { altText },
+        ...readOptions,
+        noRetry: true,
       });
+      if (!exactMedia(updated, input.mediaId, altText)) {
+        if (receipt.captionSaved !== undefined) await refreshEditedReel(input.postId);
+        return { ok: false, error: t('reels.altTextUnconfirmed'), unconfirmed: true, ...receipt };
+      }
+      receipt.altTextSaved = altText;
     }
   } catch (error) {
-    // The second write is independent. A refusal or lost response cannot undo the first receipt.
-    if (editingAltText && captionSaved !== undefined) await refreshEditedReel(input.postId);
-
-    const message =
-      error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408
-        ? (error.fieldMessage(editingAltText ? 'altText' : 'body') ?? error.message)
-        : t(editingAltText ? 'reels.altTextUnconfirmed' : 'reels.editUnconfirmed');
+    if (receipt.captionSaved !== undefined) await refreshEditedReel(input.postId);
+    const definite = error instanceof ApiError && [400, 403, 422].includes(error.status);
     return {
       ok: false,
-      error: message,
-      ...(editingAltText && captionSaved !== undefined ? { captionSaved } : {}),
+      error: definite
+        ? (error.fieldMessage(editingAltText ? 'altText' : 'body') ?? error.message)
+        : t(editingAltText ? 'reels.altTextUnconfirmed' : 'reels.editUnconfirmed'),
+      ...(definite ? {} : { unconfirmed: true }),
+      ...receipt,
     };
   }
   await refreshEditedReel(input.postId);
-  return { ok: true };
+  return { ok: true, ...receipt };
 }
 
-/** Deletes the viewer's own reel (`DELETE /shortvideos/{id}`), which removes its companion post too. */
-export async function deleteReel(itemId: string): Promise<{ ok: boolean; error?: string }> {
+/** Own reel delete uses only the exact 204 receipt, with no retry or optimistic disappearance. */
+export async function deleteReel(
+  scope: ReelScope,
+): Promise<{ ok: boolean; error?: string; unconfirmed?: boolean }> {
   const { ApiError } = await import('@/lib/api');
-  const { getT } = await import('@/i18n/server');
-  if (!UUID_PATTERN.test(itemId)) {
-    return { ok: false, error: (await getT())('reels.deleteError') };
-  }
+  const t = await (await import('@/i18n/server')).getT();
+  if (!(await ownReel(scope)))
+    return { ok: false, error: t('reels.deleteUnconfirmed'), unconfirmed: true };
   try {
-    await api<void>(`/api/v1/shortvideos/${itemId}`, { method: 'DELETE' });
-    const { revalidatePath } = await import('next/cache');
-    revalidatePath('/reels');
+    await api<void>(`/api/v1/shortvideos/${scope.itemId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    // Native confirmed navigation reads current server state, without coupling the receipt to Flight.
     return { ok: true };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (error instanceof ApiError && [400, 403, 422].includes(error.status))
       return { ok: false, error: error.message };
-    }
-    return { ok: false, error: (await getT())('reels.deleteError') };
+    return { ok: false, error: t('reels.deleteUnconfirmed'), unconfirmed: true };
   }
 }
 

@@ -1,8 +1,9 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useT } from '@/i18n/client';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { deleteReel, editReel } from '../../../shortvideo-actions';
 
 type Draft = { base: string; value: string };
@@ -24,15 +25,19 @@ function matchesProjection(draft: Draft, current: string): boolean {
  */
 export function EditReelForm({
   itemId,
+  expectedViewerId,
+  ownerHandle,
   postId,
   caption,
   mediaId,
   altText,
 }: {
   itemId: string;
+  expectedViewerId: string;
+  ownerHandle: string;
   postId: string;
   caption: string;
-  mediaId?: string;
+  mediaId: string;
   altText: string;
 }) {
   const t = useT();
@@ -44,63 +49,151 @@ export function EditReelForm({
   const [captionReceipt, setCaptionReceipt] = useState<{ before: string; body: string } | null>(
     null,
   );
+  const [altReceipt, setAltReceipt] = useState<{ before: string; body: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [pending, setPending] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [deleted, setDeleted] = useState(false);
+  const lock = useRef(false);
+  const terminalReview = useRef(false);
+  const mounted = useRef(false);
+  const retired = useRef(false);
+  const ownerScope = JSON.stringify([expectedViewerId, itemId, postId, mediaId]);
+  const initialScope = useRef(ownerScope);
+  const activeViewer = useReactionViewer();
+  if (activeViewer !== expectedViewerId || initialScope.current !== ownerScope)
+    retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const ownerMatches = !retired.current && activeViewer === expectedViewerId;
 
-  // After a partial save, the acknowledged caption is older than any changed server prop.
+  // Keep only exact confirmed values while older source props are still in flight.
   const currentCaption = captionReceipt?.before === caption ? captionReceipt.body : caption;
+  const currentAlt = altReceipt?.before === altText ? altReceipt.body : altText;
   const draftCaption = captionDraft?.value ?? null;
-  const draftAlt = altDraft?.mediaId === mediaId ? (altDraft?.value ?? null) : null;
+  const draftAlt = altDraft?.mediaId === mediaId ? (altDraft.value ?? null) : null;
   if (captionReceipt && captionReceipt.before !== caption) setCaptionReceipt(null);
-  if (captionDraft && matchesProjection(captionDraft, currentCaption)) setCaptionDraft(null);
-  if (altDraft && (altDraft.mediaId !== mediaId || matchesProjection(altDraft, altText))) {
+  if (altReceipt && altReceipt.before !== altText) setAltReceipt(null);
+  if (!unconfirmed && !pending && captionDraft && matchesProjection(captionDraft, currentCaption))
+    setCaptionDraft(null);
+  if (!unconfirmed && !pending && altDraft && matchesProjection(altDraft, currentAlt))
     setAltDraft(null);
-  }
 
+  const staleDraft =
+    (captionDraft !== null &&
+      captionDraft.base !== currentCaption &&
+      !matchesProjection(captionDraft, currentCaption)) ||
+    (altDraft !== null &&
+      (altDraft.mediaId !== mediaId ||
+        (altDraft.base !== currentAlt && !matchesProjection(altDraft, currentAlt))));
+  const frozen = pending || unconfirmed || staleDraft || deleted;
   const captionChanged = draftCaption !== null && draftCaption.trim() !== currentCaption.trim();
-  const altChanged =
-    mediaId !== undefined && draftAlt !== null && draftAlt.trim() !== altText.trim();
+  const altChanged = draftAlt !== null && draftAlt.trim() !== currentAlt.trim();
+  const scope = { itemId, postId, expectedViewerId, mediaId };
 
-  const save = () => {
-    if (pending || (!captionChanged && !altChanged)) return;
+  function start(operation: () => Promise<void>, unknownMessage: string) {
+    if (
+      !ownerMatches ||
+      lock.current ||
+      terminalReview.current ||
+      unconfirmed ||
+      staleDraft ||
+      deleted
+    )
+      return;
+    lock.current = true;
+    setPending(true);
     setError(null);
     setNotice(null);
-    startTransition(async () => {
-      const result = await editReel({
-        itemId,
-        postId,
-        ...(captionChanged && draftCaption !== null ? { caption: draftCaption } : {}),
-        ...(altChanged && mediaId && draftAlt !== null ? { mediaId, altText: draftAlt } : {}),
-      });
-      if (result.ok) {
-        setNotice(t('reels.saved'));
-        router.refresh();
-      } else {
-        if (result.captionSaved !== undefined) {
-          setCaptionReceipt({ before: caption, body: result.captionSaved });
-          setCaptionDraft((current) => (current === captionDraft ? null : current));
-          setNotice(t('reels.captionSaved'));
-          router.refresh();
+    void (async () => {
+      try {
+        await operation();
+      } catch {
+        if (mounted.current && !retired.current) {
+          terminalReview.current = true;
+          setUnconfirmed(true);
+          setError(unknownMessage);
         }
-        setError(result.error);
+      } finally {
+        lock.current = false;
+        if (mounted.current && !retired.current) setPending(false);
       }
-    });
-  };
-
-  const remove = () => {
-    setError(null);
-    startTransition(async () => {
-      const result = await deleteReel(itemId);
-      if (result.ok) {
-        router.push('/reels');
+    })();
+  }
+  const save = () => {
+    if (frozen || (!captionChanged && !altChanged)) return;
+    const attemptedCaption = captionChanged ? draftCaption : null;
+    const attemptedAlt = altChanged ? draftAlt : null;
+    start(async () => {
+      const result = await editReel({
+        ...scope,
+        baseCaption: currentCaption,
+        baseAltText: currentAlt,
+        ...(attemptedCaption !== null ? { caption: attemptedCaption } : {}),
+        ...(attemptedAlt !== null ? { altText: attemptedAlt } : {}),
+      });
+      if (!mounted.current || retired.current) return;
+      const captionConfirmed =
+        attemptedCaption !== null &&
+        result.captionSaved === attemptedCaption.trim().replace(/\n{3,}/g, '\n\n');
+      const altConfirmed = attemptedAlt !== null && result.altTextSaved === attemptedAlt.trim();
+      if (captionConfirmed && result.captionSaved !== undefined) {
+        setCaptionReceipt({ before: caption, body: result.captionSaved });
+        setCaptionDraft((current) => (current === captionDraft ? null : current));
+      }
+      if (altConfirmed && result.altTextSaved !== undefined) {
+        setAltReceipt({ before: altText, body: result.altTextSaved });
+        setAltDraft((current) => (current === altDraft ? null : current));
+      }
+      if (
+        result.ok &&
+        (attemptedCaption === null || captionConfirmed) &&
+        (attemptedAlt === null || altConfirmed)
+      ) {
+        setNotice(t('reels.saved'));
       } else {
-        setConfirmingDelete(false);
+        if (captionConfirmed) setNotice(t('reels.captionSaved'));
+        if (result.ok || result.unconfirmed) {
+          terminalReview.current = true;
+          setUnconfirmed(true);
+          setError(result.ok ? t('reels.editUnconfirmed') : result.error);
+        } else {
+          setError(result.error);
+        }
+      }
+      if (captionConfirmed || altConfirmed) router.refresh();
+    }, t('reels.editUnconfirmed'));
+  };
+  const remove = () => {
+    if (frozen) return;
+    start(async () => {
+      const result = await deleteReel(scope);
+      if (!mounted.current || retired.current) return;
+      if (result.ok) {
+        terminalReview.current = true;
+        setDeleted(true);
+        setNotice(t('reels.deletedConfirmed'));
+        try {
+          window.location.assign('/reels');
+        } catch {
+          /* Confirmed deletion remains true if navigation fails. */
+        }
+      } else {
+        if (result.unconfirmed) {
+          terminalReview.current = true;
+          setUnconfirmed(true);
+        } else setConfirmingDelete(false);
         setError(result.error ?? t('reels.deleteError'));
       }
-    });
+    }, t('reels.deleteUnconfirmed'));
   };
+  if (!ownerMatches) return null;
 
   return (
     <div className="space-y-16">
@@ -119,6 +212,28 @@ export function EditReelForm({
             {error}
           </p>
         ) : null}
+        {unconfirmed || staleDraft || deleted ? (
+          <div className="flex flex-wrap gap-8">
+            {!deleted ? (
+              <a
+                href={`/reels/${itemId}/edit`}
+                target="_blank"
+                rel="noreferrer"
+                className="nx-focusable text-sm underline"
+              >
+                {t('reels.reviewEdit')}
+              </a>
+            ) : null}
+            <a
+              href={`/u/${encodeURIComponent(ownerHandle)}?tab=reels`}
+              target="_blank"
+              rel="noreferrer"
+              className="nx-focusable text-sm underline"
+            >
+              {t('reels.reviewPublishedReels')}
+            </a>
+          </div>
+        ) : null}
         {notice ? (
           <p role="status" className="rounded-md bg-surface-sunken px-12 py-8 text-sm text-text">
             {notice}
@@ -136,7 +251,7 @@ export function EditReelForm({
             onChange={(event) =>
               setCaptionDraft({ base: currentCaption, value: event.target.value })
             }
-            disabled={pending}
+            disabled={frozen}
             aria-describedby={`${captionId}-help`}
           />
           <p id={`${captionId}-help`} className="mt-4 text-xs text-text-muted">
@@ -151,19 +266,19 @@ export function EditReelForm({
             <input
               id={altId}
               className="nx-input"
-              value={draftAlt ?? altText}
+              value={draftAlt ?? currentAlt}
               maxLength={1000}
               onChange={(event) =>
-                setAltDraft({ mediaId, base: altText, value: event.target.value })
+                setAltDraft({ mediaId, base: currentAlt, value: event.target.value })
               }
-              disabled={pending}
+              disabled={frozen}
             />
           </div>
         ) : null}
         <button
           type="submit"
           className="nx-btn-primary w-full"
-          disabled={pending || (!captionChanged && !altChanged)}
+          disabled={frozen || (!captionChanged && !altChanged)}
         >
           <span aria-live="polite">{pending ? t('common.saving') : t('reels.saveChanges')}</span>
         </button>
@@ -174,14 +289,14 @@ export function EditReelForm({
         <p className="text-sm text-text-muted">{t('reels.deleteBody')}</p>
         {confirmingDelete ? (
           <div className="flex gap-8">
-            <button type="button" className="nx-btn-danger" onClick={remove} disabled={pending}>
+            <button type="button" className="nx-btn-danger" onClick={remove} disabled={frozen}>
               {t('reels.deleteConfirm')}
             </button>
             <button
               type="button"
               className="nx-btn-ghost"
               onClick={() => setConfirmingDelete(false)}
-              disabled={pending}
+              disabled={frozen}
             >
               {t('common.cancel')}
             </button>
@@ -191,7 +306,7 @@ export function EditReelForm({
             type="button"
             className="nx-btn-secondary"
             onClick={() => setConfirmingDelete(true)}
-            disabled={pending}
+            disabled={frozen}
           >
             {t('reels.delete')}
           </button>

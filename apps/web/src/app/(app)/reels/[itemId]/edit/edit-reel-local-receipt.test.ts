@@ -14,10 +14,17 @@ type Props = {
   type?: string;
   value?: string;
   onChange?: (event: { target: { value: string } }) => void;
+  onClick?: () => void;
   onSubmit?: (event: { preventDefault: () => void }) => void;
 };
 type Value = Partial<Parameters<Form>[0]>;
-type FakeResult = { ok: boolean; error?: string; captionSaved?: string };
+type FakeResult = {
+  ok: boolean;
+  error?: string;
+  captionSaved?: string;
+  altTextSaved?: string;
+  unconfirmed?: boolean;
+};
 
 function elements(node: ReactNode): ReactElement<Props>[] {
   if (!isValidElement<Props>(node)) return [];
@@ -44,10 +51,16 @@ function fixture() {
   const states: unknown[] = [];
   let index = 0;
   let changed = false;
-  let pending: Promise<void> | undefined;
+  let activeViewer = 'fixture-owner';
   const refresh = vi.fn();
-  const editReel = vi.fn<(args: Input) => Promise<FakeResult>>(() => Promise.resolve({ ok: true }));
-  const deleteReel = vi.fn();
+  const editReel = vi.fn<(args: Input) => Promise<FakeResult>>((args) =>
+    Promise.resolve({
+      ok: true,
+      ...(args.caption === undefined ? {} : { captionSaved: args.caption.trim() }),
+      ...(args.altText === undefined ? {} : { altTextSaved: args.altText.trim() }),
+    }),
+  );
+  const deleteReel = vi.fn(() => Promise.resolve({ ok: true }));
   const compiled = {} as { EditReelForm: Form };
   const dependencies: Record<string, unknown> = {
     react: {
@@ -68,16 +81,15 @@ function fixture() {
           },
         ];
       },
-      useTransition: () => [
-        Boolean(pending),
-        (run: () => Promise<void>) => {
-          pending = run().finally(() => {
-            pending = undefined;
-          });
-        },
-      ],
+      useRef: (current: unknown) => {
+        const at = index++;
+        if (!(at in states)) states[at] = { current };
+        return states[at];
+      },
+      useEffect: (effect: () => void) => effect(),
     },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
+    '@/app/_post/reactions': { useReactionViewer: () => activeViewer },
     '@/i18n/client': { useT: () => (key: string) => key },
     'next/navigation': { useRouter: () => ({ refresh, push: vi.fn() }) },
     '../../../shortvideo-actions': { editReel, deleteReel },
@@ -89,7 +101,11 @@ function fixture() {
 
   return {
     editReel,
+    deleteReel,
     refresh,
+    retire: () => {
+      activeViewer = 'different-owner';
+    },
     render(props: Value = {}) {
       let nodes: ReactElement<Props>[] = [];
       for (let pass = 0; pass < 4; pass++) {
@@ -98,6 +114,8 @@ function fixture() {
         nodes = elements(
           compiled.EditReelForm({
             itemId: 'fixture-item',
+            expectedViewerId: 'fixture-owner',
+            ownerHandle: 'fixture-handle',
             postId: 'fixture-post',
             mediaId: 'fixture-media',
             caption: 'Original caption',
@@ -119,11 +137,27 @@ function fixture() {
         editAlt: (value: string) => altText?.onChange?.({ target: { value } }),
         notice: nodes.find(({ props: p }) => p.role === 'status')?.props.children,
         error: nodes.find(({ props: p }) => p.role === 'alert')?.props.children,
-        canSubmit: !submit?.props.disabled,
+        canSubmit: !!submit && !submit.props.disabled,
+        clickDelete: () =>
+          nodes
+            .find(({ type, props: p }) => type === 'button' && p.children === 'reels.delete')
+            ?.props.onClick?.(),
+        confirmDelete: async () => {
+          const control = nodes.find(
+            ({ type, props: p }) => type === 'button' && p.children === 'reels.deleteConfirm',
+          );
+          if (!control || control.props.disabled) throw Error('Cannot delete');
+          control.props.onClick?.();
+          for (let i = 0; i < 8; i++) await Promise.resolve();
+        },
+        canConfirmDelete: nodes.some(
+          ({ type, props: p }) =>
+            type === 'button' && p.children === 'reels.deleteConfirm' && !p.disabled,
+        ),
         submit: async () => {
           if (submit?.props.disabled || !form?.props.onSubmit) throw new Error('Cannot submit');
           form.props.onSubmit({ preventDefault: vi.fn() });
-          await pending;
+          for (let i = 0; i < 8; i++) await Promise.resolve();
         },
       };
     },
@@ -131,32 +165,34 @@ function fixture() {
 }
 
 describe('reel edit form partial write receipt', () => {
-  it('shows the committed caption separately and retries only the alt draft even before readback', async () => {
+  it('shows committed caption separately and permits only the definitively refused alt draft after correction', async () => {
     const form = fixture();
     form.editReel.mockResolvedValueOnce({
       ok: false,
-      captionSaved: 'Server-normalised caption',
-      error: 'Alt change is unconfirmed',
+      captionSaved: 'Edited caption',
+      error: 'Alt field refused',
     });
     form.render().editCaption('Edited caption');
     form.render().editAlt('Changed alt text');
     await form.render().submit();
-
     const result = form.render();
-    expect(result.caption).toBe('Server-normalised caption');
+    expect(result.caption).toBe('Edited caption');
     expect(result.altText).toBe('Changed alt text');
     expect(result.notice).toBe('reels.captionSaved');
-    expect(result.error).toBe('Alt change is unconfirmed');
+    expect(result.error).toBe('Alt field refused');
     expect(form.refresh).toHaveBeenCalledOnce();
-    await result.submit();
-
+    result.editAlt('Corrected alt text');
+    await form.render().submit();
     expect(form.editReel.mock.calls).toEqual([
       [
         {
           itemId: 'fixture-item',
           postId: 'fixture-post',
-          caption: 'Edited caption',
           mediaId: 'fixture-media',
+          expectedViewerId: 'fixture-owner',
+          baseCaption: 'Original caption',
+          baseAltText: 'Original alt text',
+          caption: 'Edited caption',
           altText: 'Changed alt text',
         },
       ],
@@ -165,15 +201,41 @@ describe('reel edit form partial write receipt', () => {
           itemId: 'fixture-item',
           postId: 'fixture-post',
           mediaId: 'fixture-media',
-          altText: 'Changed alt text',
+          expectedViewerId: 'fixture-owner',
+          baseCaption: 'Edited caption',
+          baseAltText: 'Original alt text',
+          altText: 'Corrected alt text',
         },
       ],
     ]);
+    expect(form.render().altText).toBe('Corrected alt text');
   });
-
-  it('shows no saved confirmation on a lost caption response and retains both drafts', async () => {
+  it('partial confirmed caption and unknown alt retains draft and locks all further changes', async () => {
     const form = fixture();
-    form.editReel.mockResolvedValueOnce({ ok: false, error: 'Changes unconfirmed' });
+    form.editReel.mockResolvedValueOnce({
+      ok: false,
+      captionSaved: 'Edited caption',
+      error: 'Alt unknown',
+      unconfirmed: true,
+    });
+    form.render().editCaption('Edited caption');
+    form.render().editAlt('Changed alt text');
+    await form.render().submit();
+    const result = form.render();
+    expect(result.caption).toBe('Edited caption');
+    expect(result.altText).toBe('Changed alt text');
+    expect(result.notice).toBe('reels.captionSaved');
+    expect(result.error).toBe('Alt unknown');
+    expect(result.canSubmit).toBe(false);
+    expect(form.editReel).toHaveBeenCalledTimes(1);
+  });
+  it('no saved confirmation on a lost caption response; retains both drafts and prevents replay', async () => {
+    const form = fixture();
+    form.editReel.mockResolvedValueOnce({
+      ok: false,
+      error: 'Changes unconfirmed',
+      unconfirmed: true,
+    });
     form.render().editCaption('Edited caption');
     form.render().editAlt('Changed alt text');
     await form.render().submit();
@@ -182,43 +244,49 @@ describe('reel edit form partial write receipt', () => {
     expect(result.altText).toBe('Changed alt text');
     expect(result.notice).toBeUndefined();
     expect(result.error).toBe('Changes unconfirmed');
+    expect(result.canSubmit).toBe(false);
     expect(form.refresh).not.toHaveBeenCalled();
   });
-
-  it('lets a newer canonical caption replace an earlier acknowledged caption', async () => {
+  it('reconciles new actual canonical source instead of preserving stale confirmed local receipt', async () => {
     const form = fixture();
-    form.editReel.mockResolvedValueOnce({
-      ok: false,
-      captionSaved: 'Acknowledged caption',
-      error: 'Alt change not confirmed',
-    });
     form.render().editCaption('Edited caption');
     form.render().editAlt('Edited alt text');
     await form.render().submit();
-    expect(form.render().caption).toBe('Acknowledged caption');
-
+    expect(form.render().caption).toBe('Edited caption');
     expect(form.render({ caption: 'Newer caption', altText: 'Edited alt text' }).caption).toBe(
       'Newer caption',
     );
-    const changedAgain = form.render();
-    expect(changedAgain.caption).toBe('Original caption');
-    expect(changedAgain.canSubmit).toBe(false);
+    expect(form.render({ caption: 'Newer caption', altText: 'Edited alt text' }).canSubmit).toBe(
+      false,
+    );
   });
-
-  it('never turns a fresh untouched alt projection or a changed asset into an edit', async () => {
+  it('retires a changed asset or viewer instead of redirecting the old draft into an unrelated owner scope', () => {
     const form = fixture();
     form.render().editCaption('Edited caption');
     form.render().editAlt('A draft for the original asset');
-    const changedAsset = form.render({ mediaId: 'fixture-other-media', altText: 'Other asset' });
-    expect(changedAsset.altText).toBe('Other asset');
-    await changedAsset.submit();
-    expect(form.editReel).toHaveBeenCalledExactlyOnceWith({
+    expect(form.render({ mediaId: 'fixture-other-media', altText: 'Other asset' }).canSubmit).toBe(
+      false,
+    );
+    expect(form.editReel).not.toHaveBeenCalled();
+    const other = fixture();
+    other.render().editCaption('Edited caption');
+    other.retire();
+    expect(other.render().canSubmit).toBe(false);
+    expect(other.editReel).not.toHaveBeenCalled();
+  });
+  it('confirmed delete remains truthful and locked even if native navigation cannot execute', async () => {
+    const form = fixture();
+    form.render().clickDelete();
+    await form.render().confirmDelete();
+    expect(form.render().notice).toBe('reels.deletedConfirmed');
+    expect(form.render().canConfirmDelete).toBe(false);
+    expect(form.deleteReel).toHaveBeenCalledExactlyOnceWith({
       itemId: 'fixture-item',
       postId: 'fixture-post',
-      caption: 'Edited caption',
+      mediaId: 'fixture-media',
+      expectedViewerId: 'fixture-owner',
     });
   });
-
   it('keeps trailing spaces while typing a new word without inventing a save', () => {
     const form = fixture();
     form.render().editCaption('Original caption ');

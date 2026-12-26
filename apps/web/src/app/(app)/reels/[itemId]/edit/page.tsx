@@ -35,7 +35,13 @@ export default async function EditReelPage({ params }: { params: Promise<{ itemI
     }
     throw error;
   }
-  if (!me.userId || video.authorId !== me.userId) {
+  if (
+    !me.userId ||
+    video.id !== itemId ||
+    video.authorId !== me.userId ||
+    !video.media?.id ||
+    video.media.kind !== 'VIDEO'
+  ) {
     notFound();
   }
 
@@ -53,11 +59,13 @@ export default async function EditReelPage({ params }: { params: Promise<{ itemI
       </div>
       <p className="text-sm text-text-muted">{t('reels.editLead')}</p>
       <EditReelForm
-        key={video.id}
+        key={`${me.userId}:${video.id}`}
         itemId={video.id}
+        expectedViewerId={me.userId}
+        ownerHandle={me.handle ?? video.authorHandle}
         postId={video.postId}
         caption={video.caption ?? ''}
-        mediaId={video.media?.id}
+        mediaId={video.media.id}
         altText={video.media?.altText ?? ''}
       />
     </section>

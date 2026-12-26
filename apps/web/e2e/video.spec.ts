@@ -236,6 +236,119 @@ test.describe('video', () => {
     expect(await apiAs<unknown[]>(authorToken, 'GET', '/api/v1/reports?limit=50')).toEqual([]);
   });
 
+  test('own reel edits its exact companion and media, then lost delete receipt stays locked for independent review', async ({
+    page,
+    context,
+  }) => {
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic reel lifecycle fixture only',
+    );
+    test.setTimeout(180_000);
+    const author = await createVerifiedAccount('e2ereellifecycle');
+    const token = await tokenFor(author);
+    const own = await apiAs<{ userId: string }>(token, 'GET', '/api/v1/users/me');
+    const caption = `Synthetic reel lifecycle ${Date.now()}`;
+    await signIn(page, author);
+    await page.goto('/reels/new');
+    await page.getByLabel('Choose a video').setInputFiles(makeClip(4));
+    await page.getByLabel('Caption').fill(caption);
+    await page.getByLabel('Who can see it').selectOption('PUBLIC');
+    const publish = page.getByRole('button', { name: 'Publish reel', exact: true });
+    await expect(publish).toBeEnabled({ timeout: 60_000 });
+    await publish.click();
+    await page.waitForURL(/\/p\/[0-9a-f-]{36}$/);
+    const postId = new URL(page.url()).pathname.split('/').at(-1);
+    const reels = () =>
+      apiAs<{
+        items: {
+          id: string;
+          postId: string;
+          caption?: string;
+          media: { id: string; altText?: string };
+        }[];
+      }>(token, 'GET', `/api/v1/shortvideos/users/${own.userId}`);
+    const matches = (await reels()).items.filter((row) => row.caption === caption);
+    expect(matches).toHaveLength(1);
+    const reel = matches[0]!;
+    expect(reel.postId).toBe(postId);
+    const path = `/reels/${reel.id}/edit`;
+    await page.goto(path);
+    const main = page.locator('main#main');
+    const captionBox = main.getByLabel('Caption', { exact: true });
+    const description = main.getByLabel('Video description (alt text)', { exact: true });
+    const changedCaption = caption + ' edited';
+    const altText = 'Synthetic video description';
+    await captionBox.fill(changedCaption);
+    await description.fill(altText);
+    await main.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await expect(main.getByRole('status')).toContainText('Saved.');
+    await expect(captionBox).toHaveValue(changedCaption);
+    await expect(description).toHaveValue(altText);
+    const read = await apiAs<{
+      id: string;
+      postId: string;
+      caption?: string;
+      media: { id: string; altText?: string };
+    }>(token, 'GET', `/api/v1/shortvideos/${reel.id}`);
+    expect(read).toMatchObject({
+      id: reel.id,
+      postId,
+      caption: changedCaption,
+      media: { id: reel.media.id, altText },
+    });
+    const post = await apiAs<{
+      id: string;
+      body: string;
+      isOwn: boolean;
+      media: { id: string; altText?: string }[];
+    }>(token, 'GET', `/api/v1/posts/${reel.postId}`);
+    expect(post).toMatchObject({ id: postId, body: changedCaption, isOwn: true });
+    expect(post.media).toContainEqual(expect.objectContaining({ id: reel.media.id, altText }));
+    await page.goto(path);
+    await expect(captionBox).toHaveValue(changedCaption);
+    await expect(description).toHaveValue(altText);
+    await main.getByRole('button', { name: 'Delete reel', exact: true }).click();
+    const confirm = main.getByRole('button', { name: 'Yes, delete it', exact: true });
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(reel.id)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await confirm.click();
+    await expect(main.getByRole('alert')).toContainText(
+      'We couldn’t confirm whether your reel was deleted.',
+    );
+    await expect(confirm).toBeDisabled();
+    expect(new URL(page.url()).pathname).toBe(path);
+    expect(writes).toBe(1);
+    expect((await reels()).items.some(({ id }) => id === reel.id)).toBe(false);
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      'X-Nexora-Platform': 'web',
+      'X-Nexora-App-Version': '0.1.0',
+    };
+    expect((await fetch(`${API_URL}/api/v1/shortvideos/${reel.id}`, { headers })).status).toBe(404);
+    expect((await fetch(`${API_URL}/api/v1/posts/${reel.postId}`, { headers })).status).toBe(404);
+    const reviewPromise = context.waitForEvent('page');
+    await main.getByRole('link', { name: 'Review your reels', exact: true }).click();
+    const review = await reviewPromise;
+    await expect(
+      review
+        .locator('main#main')
+        .getByRole('link', { name: `Reel: ${changedCaption}`, exact: true }),
+    ).toHaveCount(0);
+    await review.close();
+    expect(writes).toBe(1);
+  });
+
   test('a video story plays in the viewer', async ({ page }) => {
     test.setTimeout(150_000);
     const account = await createVerifiedAccount('e2evstory');
