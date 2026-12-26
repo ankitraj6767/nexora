@@ -106,6 +106,7 @@ function setup() {
       reactToComment: writes,
     },
     '@/app/(public)/p/[postId]/useCommentRowOperation': {},
+    '@/app/(public)/p/[postId]/CommentEditControl': {},
     '@/lib/comment-receipt': {},
     '@/app/(public)/p/[postId]/useCommentSubmission': {
       useCommentSubmission: () => ({ ownerMatches: true, frozen: false }),

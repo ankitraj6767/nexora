@@ -13,6 +13,9 @@ import {
   confirmedCommentReaction,
   confirmedCommentApproval,
   confirmedCommentPin,
+  confirmedCommentEdit,
+  validCommentEdit,
+  type CommentEditScope,
 } from '@/lib/comment-receipt';
 
 /**
@@ -343,6 +346,36 @@ export async function reactToComment(
     return { ok: true, state };
   } catch (error) {
     return commentWriteFailure(error, 'That did not register.');
+  }
+}
+
+/**
+ * Author-only edit. The API enforces the current window, target visibility and text re-screening.
+ * The expected earlier revision is used to validate the exact receipt; it is not an atomic
+ * same-field compare-and-set because the native contract does not expose that capability.
+ */
+export async function editComment(
+  scope: CommentEditScope,
+  body: string,
+): Promise<ActionResult & { comment?: CommentView }> {
+  if (
+    !validCommentEdit(scope, body) ||
+    !(await currentCommentViewer(scope.postId, scope.commentId, scope.viewerId))
+  )
+    return COMMENT_SCOPE;
+  try {
+    const updated = await api<CommentView>(`/api/v1/comments/${scope.commentId}`, {
+      method: 'PATCH',
+      body: { body: canonicalCommentBody(body) },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    if (!confirmedCommentEdit(updated, scope, body)) return COMMENT_UNKNOWN;
+    revalidatePath(`/p/${scope.postId}`);
+    return { ok: true, comment: updated };
+  } catch (error) {
+    return commentWriteFailure(error, 'We could not edit that comment.');
   }
 }
 

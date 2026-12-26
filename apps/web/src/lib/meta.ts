@@ -27,3 +27,25 @@ export async function getMetaConfig(): Promise<MetaConfig | null> {
     () => null,
   );
 }
+
+/** This limit can be changed at runtime. A failed or malformed read offers no edit control;
+ * the backend still enforces the actual window on every mutation. */
+export async function getCommentEditWindow(): Promise<number | undefined> {
+  try {
+    const value = await api<MetaConfig>('/api/v1/meta/config', {
+      anonymous: true,
+      cache: 'no-store',
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    const seconds = value?.commentEditWindowSeconds;
+    return typeof seconds === 'number' &&
+      Number.isSafeInteger(seconds) &&
+      seconds > 0 &&
+      Number.isSafeInteger(seconds * 1000)
+      ? seconds
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}

@@ -100,6 +100,7 @@ function fixture() {
     '@/app/(app)/ReportDialog': { ReportDialog: () => null },
     './useCommentSubmission': {},
     './useCommentRowOperation': {},
+    './CommentEditControl': {},
     '@/lib/comment-receipt': {},
   };
   const exports = {} as typeof import('./CommentThread');

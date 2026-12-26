@@ -31,7 +31,15 @@ const MARKS: [number, WatchEvent][] = [
   [0.98, 'COMPLETE'],
 ];
 
-export function ReelCard({ video, viewerId }: { video: ShortVideoView; viewerId?: string }) {
+export function ReelCard({
+  video,
+  viewerId,
+  editWindowSeconds,
+}: {
+  video: ShortVideoView;
+  viewerId?: string;
+  editWindowSeconds?: number;
+}) {
   const t = useT();
   const ref = useRef<HTMLElement>(null);
   const seen = useRef(false);
@@ -149,6 +157,7 @@ export function ReelCard({ video, viewerId }: { video: ShortVideoView; viewerId?
         key={`${viewerId ?? ''}:${video.postId}`}
         postId={video.postId}
         viewerId={viewerId}
+        editWindowSeconds={editWindowSeconds}
         open={commentsOpen}
         onClose={() => setCommentsOpen(false)}
       />

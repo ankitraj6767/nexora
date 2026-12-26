@@ -16,6 +16,10 @@ import {
   useCommentRowOperation,
 } from '@/app/(public)/p/[postId]/useCommentRowOperation';
 import { confirmedCommentReaction } from '@/lib/comment-receipt';
+import {
+  CommentEditControl,
+  useCommentEditProjection,
+} from '@/app/(public)/p/[postId]/CommentEditControl';
 
 type Sort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -53,11 +57,13 @@ type Thread =
 export function ReelComments({
   postId,
   viewerId,
+  editWindowSeconds,
   open,
   onClose,
 }: {
   postId: string;
   viewerId?: string;
+  editWindowSeconds?: number;
   open: boolean;
   onClose: () => void;
 }) {
@@ -233,6 +239,7 @@ export function ReelComments({
                     <ReelComment
                       postId={postId}
                       viewerId={viewerId}
+                      editWindowSeconds={editWindowSeconds}
                       comment={comment}
                       canComment={canComment && !submission.frozen}
                       onReply={(target) => {
@@ -400,23 +407,27 @@ function ReelCommentComposer({
 function ReelComment({
   postId,
   viewerId,
-  comment,
+  editWindowSeconds,
+  comment: sourceComment,
   canComment,
   onReply,
   onRemoved,
 }: {
   postId: string;
   viewerId?: string;
+  editWindowSeconds?: number;
   comment: CommentView;
   canComment: boolean;
   onReply: (target: { id: string; handle: string }) => void;
   onRemoved: (commentId: string) => void;
 }) {
   const t = useT();
+  const { comment, accept: acceptEdit } = useCommentEditProjection(sourceComment, viewerId);
+  const [editOpen, setEditOpen] = useState(false);
   const operation = useCommentRowOperation(postId, comment.id, viewerId);
   const { reaction, accept } = useCommentReaction(comment);
   const liked = Boolean(reaction.own);
-  const isPending = operation.frozen;
+  const isPending = operation.frozen || editOpen;
   const error = operation.error;
   if (viewerId && !operation.ownerMatches) return null;
   function toggleLike() {
@@ -466,6 +477,14 @@ function ReelComment({
                 >
                   {relativeTime(comment.createdAt)}
                 </time>
+                {comment.editedAt ? (
+                  <span
+                    className="text-text-muted"
+                    title={t('post.editedAt', { time: absoluteTime(comment.editedAt) })}
+                  >
+                    · {t('post.edited')}
+                  </span>
+                ) : null}
                 {comment.pinned ? (
                   <span className="rounded-full bg-accent-subtle px-6 text-2xs font-medium text-accent-text">
                     {t('comments.pinned')}
@@ -519,6 +538,16 @@ function ReelComment({
                       {t('comments.reply')}
                     </button>
                   ) : null}
+                  {viewerId && comment.isOwn && comment.authorId === viewerId ? (
+                    <CommentEditControl
+                      comment={comment}
+                      viewerId={viewerId}
+                      windowSeconds={editWindowSeconds}
+                      disabled={operation.frozen}
+                      onSaved={acceptEdit}
+                      onEditingChange={setEditOpen}
+                    />
+                  ) : null}
                   {comment.isOwn ? (
                     <button
                       type="button"
@@ -542,6 +571,7 @@ function ReelComment({
               <ReelComment
                 postId={postId}
                 viewerId={viewerId}
+                editWindowSeconds={editWindowSeconds}
                 comment={reply}
                 canComment={canComment}
                 onReply={onReply}

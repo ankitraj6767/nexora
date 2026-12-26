@@ -115,3 +115,103 @@ export function confirmedCommentPin(
     (!pinned || (comment.state === 'PUBLISHED' && comment.pendingReview === false))
   );
 }
+
+export type CommentEditScope = {
+  postId: string;
+  commentId: string;
+  viewerId: string;
+  parentCommentId?: string;
+  createdAt: string;
+  previousEditedAt?: string;
+  previousBody: string;
+};
+
+function exactInstant(value: string | undefined): [number, number] | null {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value ?? '');
+  if (!match) return null;
+  const second = Date.parse(`${match[1]}Z`);
+  if (!Number.isFinite(second) || new Date(second).toISOString().slice(0, 19) !== match[1])
+    return null;
+  return [second, Number((match[2] ?? '').padEnd(9, '0'))];
+}
+function compareInstant(a: [number, number], b: [number, number]): number {
+  return a[0] === b[0] ? a[1] - b[1] : a[0] - b[0];
+}
+
+export function canEditOwnComment(
+  comment: CommentView,
+  viewerId: string | undefined,
+  windowSeconds: number | undefined,
+  now = Date.now(),
+): boolean {
+  if (
+    !viewerId ||
+    !validCommentTarget(comment.postId, comment.id, viewerId) ||
+    comment.authorId !== viewerId ||
+    comment.isOwn !== true ||
+    typeof comment.body !== 'string' ||
+    comment.body.trim() === '' ||
+    comment.collapsed === true ||
+    !(
+      (comment.state === 'PUBLISHED' && comment.pendingReview === false) ||
+      (comment.state === 'HELD' && comment.pendingReview === true)
+    ) ||
+    typeof windowSeconds !== 'number' ||
+    !Number.isSafeInteger(windowSeconds) ||
+    windowSeconds <= 0 ||
+    !Number.isSafeInteger(windowSeconds * 1000)
+  )
+    return false;
+  const created = Date.parse(comment.createdAt);
+  return (
+    Number.isFinite(now) &&
+    Number.isFinite(created) &&
+    now >= created &&
+    now < created + windowSeconds * 1000
+  );
+}
+export function validCommentEdit(scope: CommentEditScope, body: string): boolean {
+  return (
+    !!scope &&
+    validCommentTarget(scope.postId, scope.commentId, scope.viewerId) &&
+    (scope.parentCommentId === undefined || UUID.test(scope.parentCommentId)) &&
+    !!exactInstant(scope.createdAt) &&
+    (scope.previousEditedAt === undefined || !!exactInstant(scope.previousEditedAt)) &&
+    typeof scope.previousBody === 'string' &&
+    typeof body === 'string' &&
+    canonicalCommentBody(body) !== '' &&
+    Array.from(canonicalCommentBody(body)).length <= 2000 &&
+    canonicalCommentBody(body) !== canonicalCommentBody(scope.previousBody)
+  );
+}
+export function confirmedCommentEdit(
+  comment: CommentView | undefined,
+  scope: CommentEditScope,
+  body: string,
+): comment is CommentView {
+  if (
+    !validCommentEdit(scope, body) ||
+    comment?.id !== scope.commentId ||
+    comment.postId !== scope.postId ||
+    comment.authorId !== scope.viewerId ||
+    comment.isOwn !== true ||
+    (comment.parentCommentId ?? undefined) !== scope.parentCommentId ||
+    comment.createdAt !== scope.createdAt ||
+    comment.body !== canonicalCommentBody(body) ||
+    comment.collapsed === true ||
+    !(
+      (comment.state === 'PUBLISHED' && comment.pendingReview === false) ||
+      (comment.state === 'HELD' && comment.pendingReview === true)
+    )
+  )
+    return false;
+  const changed = exactInstant(comment.editedAt);
+  const previous = exactInstant(scope.previousEditedAt ?? scope.createdAt);
+  return (
+    !!changed &&
+    !!previous &&
+    (scope.previousEditedAt === undefined
+      ? compareInstant(changed, previous) >= 0
+      : compareInstant(changed, previous) > 0)
+  );
+}

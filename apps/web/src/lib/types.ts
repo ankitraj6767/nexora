@@ -491,6 +491,8 @@ export interface MetaConfig {
   pageSizeMax: number;
   /** How long after publishing a post can still be edited. */
   postEditWindowSeconds?: number;
+  /** Native author comment edit window, in seconds after creation. */
+  commentEditWindowSeconds?: number;
   /** Message attachments beyond photos and video — `MetaController.AttachmentConfig`. */
   attachments?: {
     maxPerMessage: number;

@@ -26,6 +26,7 @@ import { readSortedComments } from './comment-sort-actions';
 import { useCommentSubmission } from './useCommentSubmission';
 import { useCommentReaction, useCommentRowOperation } from './useCommentRowOperation';
 import { confirmedCommentReaction } from '@/lib/comment-receipt';
+import { CommentEditControl, useCommentEditProjection } from './CommentEditControl';
 
 export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -73,6 +74,7 @@ export function CommentThread({
   postLanguage,
   comments,
   viewerId,
+  editWindowSeconds,
   reportOptions = [],
   canComment,
   /** Copy for why commenting is closed, straight from the server's refusal. */
@@ -95,6 +97,7 @@ export function CommentThread({
   postLanguage?: string;
   comments: CommentView[];
   viewerId?: string;
+  editWindowSeconds?: number;
   reportOptions?: ReasonOption[];
   canComment: boolean;
   closedReason?: React.ReactNode;
@@ -331,6 +334,7 @@ export function CommentThread({
                 postLanguage={postLanguage}
                 comment={comment}
                 viewerId={viewerId}
+                editWindowSeconds={editWindowSeconds}
                 reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}
@@ -479,8 +483,9 @@ function CommentComposer({
 function CommentItem({
   postId,
   postLanguage,
-  comment,
+  comment: sourceComment,
   viewerId,
+  editWindowSeconds,
   reportOptions,
   interactive,
   canPin,
@@ -493,6 +498,7 @@ function CommentItem({
   postLanguage?: string;
   comment: CommentView;
   viewerId?: string;
+  editWindowSeconds?: number;
   reportOptions: ReasonOption[];
   interactive: boolean;
   canPin: boolean;
@@ -505,6 +511,8 @@ function CommentItem({
   pageSize: number;
 }) {
   const { t } = useLocale();
+  const { comment, accept: acceptEdit } = useCommentEditProjection(sourceComment, viewerId);
+  const [editOpen, setEditOpen] = useState(false);
   const operation = useCommentRowOperation(postId, comment.id, viewerId);
   const { reaction, accept } = useCommentReaction(comment);
   const [revealPending, setRevealPending] = useState(false);
@@ -518,7 +526,7 @@ function CommentItem({
   const body = comment.body ?? revealed;
   const liked = Boolean(reaction.own);
   const indent = Math.min(comment.depth, MAX_VISUAL_DEPTH);
-  const isPending = operation.frozen || revealPending;
+  const isPending = operation.frozen || revealPending || editOpen;
   const error = operation.error ?? revealError;
   const allowControls = interactive && operation.ownerMatches;
   if (interactive && viewerId && !operation.ownerMatches) return null;
@@ -726,6 +734,16 @@ function CommentItem({
                     </button>
                   ) : null}
 
+                  {viewerId && comment.isOwn && comment.authorId === viewerId ? (
+                    <CommentEditControl
+                      comment={comment}
+                      viewerId={viewerId}
+                      windowSeconds={editWindowSeconds}
+                      disabled={operation.frozen || revealPending}
+                      onSaved={acceptEdit}
+                      onEditingChange={setEditOpen}
+                    />
+                  ) : null}
                   {comment.isOwn ? (
                     <button
                       type="button"
@@ -742,7 +760,7 @@ function CommentItem({
                     </button>
                   ) : null}
 
-                  {!operation.frozen &&
+                  {!isPending &&
                   viewerId &&
                   comment.authorId !== viewerId &&
                   !comment.isOwn &&
@@ -854,6 +872,7 @@ function CommentItem({
                 postLanguage={postLanguage}
                 comment={reply}
                 viewerId={viewerId}
+                editWindowSeconds={editWindowSeconds}
                 reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}

@@ -17,7 +17,7 @@ import { absoluteTime, audienceLabel, relativeTime } from '@/lib/format';
 import { postByline } from '@/lib/byline';
 import { postContextLine } from '@/lib/feelings';
 import { removalReasonText } from '@/lib/community-removal';
-import { getFeelings } from '@/lib/meta';
+import { getFeelings, getCommentEditWindow } from '@/lib/meta';
 import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { getViewer } from '@/lib/viewer';
 import { NOINDEX, absoluteUrl, describe, postIndexable, publicMetadata } from '@/lib/seo';
@@ -154,30 +154,35 @@ export default async function PostPage({
     post.isOwn && !anonymous
       ? (post.media ?? []).filter((item) => item.kind === 'VIDEO' && item.status === 'READY')
       : [];
-  const [comments, reasons, author, feelings, insights, captionLists, held] = await Promise.all([
-    api<CommentView[]>(`/api/v1/posts/${postId}/comments?limit=${COMMENT_PAGE_SIZE}&sort=${sort}`, {
-      anonymous,
-    }).catch(() => null),
-    anonymous ? Promise.resolve([]) : reportReasons(),
-    anonymous ? publicAuthor(post) : Promise.resolve(null),
-    // The edit dialog's feeling picker; only the author can open it.
-    post.isOwn ? getFeelings() : Promise.resolve([]),
-    // The author's own numbers. Anybody else is refused with a 404, and so is a failure here: the panel is
-    // simply not drawn, and the post is unaffected.
-    post.isOwn && !anonymous
-      ? api<PostInsights>(`/api/v1/posts/${postId}/insights`).catch(() => null)
-      : Promise.resolve(null),
-    // Each video's tracks. A refusal (e.g. a page's post whose video another member uploaded) is null, and a
-    // video nobody here can manage gets no caption controls at all.
-    Promise.all(
-      ownVideos.map((video) =>
-        api<CaptionTrackView[]>(`/api/v1/media/${video.id}/captions`)
-          .then((tracks) => ({ id: video.id, tracks }))
-          .catch(() => ({ id: video.id, tracks: null })),
+  const [comments, reasons, author, feelings, insights, captionLists, held, commentEditWindow] =
+    await Promise.all([
+      api<CommentView[]>(
+        `/api/v1/posts/${postId}/comments?limit=${COMMENT_PAGE_SIZE}&sort=${sort}`,
+        {
+          anonymous,
+        },
+      ).catch(() => null),
+      anonymous ? Promise.resolve([]) : reportReasons(),
+      anonymous ? publicAuthor(post) : Promise.resolve(null),
+      // The edit dialog's feeling picker; only the author can open it.
+      post.isOwn ? getFeelings() : Promise.resolve([]),
+      // The author's own numbers. Anybody else is refused with a 404, and so is a failure here: the panel is
+      // simply not drawn, and the post is unaffected.
+      post.isOwn && !anonymous
+        ? api<PostInsights>(`/api/v1/posts/${postId}/insights`).catch(() => null)
+        : Promise.resolve(null),
+      // Each video's tracks. A refusal (e.g. a page's post whose video another member uploaded) is null, and a
+      // video nobody here can manage gets no caption controls at all.
+      Promise.all(
+        ownVideos.map((video) =>
+          api<CaptionTrackView[]>(`/api/v1/media/${video.id}/captions`)
+            .then((tracks) => ({ id: video.id, tracks }))
+            .catch(() => ({ id: video.id, tracks: null })),
+        ),
       ),
-    ),
-    readHeldComments(postId, post.isOwn, !anonymous),
-  ]);
+      readHeldComments(postId, post.isOwn, !anonymous),
+      anonymous ? Promise.resolve(undefined) : getCommentEditWindow(),
+    ]);
   const manageableVideos = captionLists.filter((video) => video.tracks !== null);
   // Post ownership alone is insufficient for page-authored media: only the uploader's own
   // authorized asset GET establishes that a description editor may be shown.
@@ -470,6 +475,7 @@ export default async function PostPage({
           postLanguage={post.language}
           comments={comments}
           viewerId={ownerId}
+          editWindowSeconds={commentEditWindow}
           reportOptions={reasons}
           sort={sort}
           sorts={COMMENT_SORTS}
