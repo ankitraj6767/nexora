@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { tokenFor } from './helpers/graph';
+import { createVerifiedPageAuthor, usesDisposablePageAuthorFixture } from './helpers/page-author';
 import { apiAs } from './helpers/api';
 import type { PostView } from '@/lib/types';
 
@@ -81,8 +82,11 @@ test('a page author archives, restores and deletes their own page post without d
   page,
 }) => {
   test.slow();
-  const author = await createVerifiedAccount('e2elifepage');
-  const token = await tokenFor(author);
+  test.skip(
+    !usesDisposablePageAuthorFixture(),
+    'Requires the isolated hosted creator-role page author fixture',
+  );
+  const { account: author, token } = await createVerifiedPageAuthor('e2elifepage');
   const brand = await apiAs<{ id: string }>(token, 'POST', '/api/v1/pages', {
     name: 'Synthetic lifecycle page',
     slug: `${author.handle}-page`,

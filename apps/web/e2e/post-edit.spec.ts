@@ -2,6 +2,7 @@ import { test, expect, type Request, type Route } from '@playwright/test';
 import type { PostView } from '@/lib/types';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { tokenFor } from './helpers/graph';
+import { createVerifiedPageAuthor, usesDisposablePageAuthorFixture } from './helpers/page-author';
 import { apiAs } from './helpers/api';
 import { observePostEditOrdering } from './helpers/post-edit-ordering';
 import { matchesFixtureRevision, readFixtureRevision } from './helpers/post-edit-outcome';
@@ -190,8 +191,11 @@ test.describe('post edit', () => {
     page,
   }) => {
     test.slow();
-    const author = await createVerifiedAccount('e2epageedit');
-    const token = await tokenFor(author);
+    test.skip(
+      !usesDisposablePageAuthorFixture(),
+      'Requires the isolated hosted creator-role page author fixture',
+    );
+    const { account: author, token } = await createVerifiedPageAuthor('e2epageedit');
     const brandPage = await apiAs<{ id: string }>(token, 'POST', '/api/v1/pages', {
       name: 'Synthetic editorial page',
       slug: `${author.handle}-page`,
