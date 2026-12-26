@@ -1,3 +1,4 @@
+import { brand } from '@nexora/design-tokens';
 import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
@@ -13,7 +14,7 @@ const pending = {
   ok: true,
   phone: first,
   validFor: 'PT10M',
-  notice: "If that number is on a Nexora account, we've texted it a sign-in code.",
+  notice: `If that number is on a ${brand.name} account, we've texted it a sign-in code.`,
 };
 type Result = {
   ok: boolean;

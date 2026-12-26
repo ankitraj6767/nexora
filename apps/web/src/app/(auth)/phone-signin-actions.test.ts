@@ -1,3 +1,4 @@
+import { brand } from '@nexora/design-tokens';
 import { beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   api: vi.fn(),
@@ -42,7 +43,7 @@ const phone = '+10000000000';
 const code = '000000';
 const pending = {
   validFor: 'PT10M',
-  notice: "If that number is on a Nexora account, we've texted it a sign-in code.",
+  notice: `If that number is on a ${brand.name} account, we've texted it a sign-in code.`,
 };
 const tokens = {
   tokenType: 'Bearer',

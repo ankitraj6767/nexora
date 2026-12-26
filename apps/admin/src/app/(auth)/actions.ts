@@ -1,6 +1,7 @@
 'use server';
 
 import { redirect } from 'next/navigation';
+import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { formString, formStringRaw } from '@/lib/form';
 import {
@@ -156,8 +157,7 @@ export async function signIn(_previous: AuthFormState, formData: FormData): Prom
   if (response?.status === 'DEVICE_VERIFICATION_REQUIRED') {
     await clearStaffMfa();
     return {
-      error:
-        'This sign-in requires device verification. Verify your account through Nexora before continuing to the staff console.',
+      error: `This sign-in requires device verification. Verify your account through ${brand.name} before continuing to the staff console.`,
     };
   }
   const result = await persistAuthenticated(response, destination);

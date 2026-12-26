@@ -266,7 +266,7 @@ function FactorRequired({
                 ? canUpgrade
                   ? 'Use your registered passkey to confirm this session, or sign out and sign in with it.'
                   : 'Sign out, then sign in to the console using your registered passkey.'
-                : 'Enrol a passkey in your Nexora account security settings, then sign in to the console with it.'
+                : `Enrol a passkey in your ${brand.name} account security settings, then sign in to the console with it.`
               : 'Passkeys are not configured in this deployment, so this role cannot currently be used here — ask an administrator.'}{' '}
             Alternatively, ask for a role that does not require one.
           </p>

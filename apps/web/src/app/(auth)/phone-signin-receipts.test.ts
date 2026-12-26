@@ -1,8 +1,9 @@
+import { brand } from '@nexora/design-tokens';
 import { expect, it } from 'vitest';
 import { confirmedPhoneSignInRequest } from './phone-signin-receipts';
 const receipt = {
   validFor: 'PT10M',
-  notice: "If that number is on a Nexora account, we've texted it a sign-in code.",
+  notice: `If that number is on a ${brand.name} account, we've texted it a sign-in code.`,
 };
 it('accepts only a positive native lifetime and uniform anti-enumerating sign-in notice', () => {
   expect(confirmedPhoneSignInRequest(receipt)).toEqual(receipt);
