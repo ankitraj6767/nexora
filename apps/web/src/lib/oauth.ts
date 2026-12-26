@@ -74,6 +74,32 @@ export async function saveAttempt(attempt: OAuthAttempt): Promise<void> {
   });
 }
 
+/** Store this exact sign-in attempt only for its native acknowledged lifetime.
+ * Never leave for the provider until the same server-side cookie can be read back. */
+export async function saveSigninAttempt(
+  attempt: OAuthAttempt,
+  expiresAt: string,
+): Promise<boolean> {
+  if (attempt.intent !== 'signin' || attempt.linkOwner) return false;
+  const expires = Date.parse(expiresAt);
+  const maxAge = Math.min(600, Math.floor((expires - Date.now()) / 1000));
+  if (!Number.isFinite(maxAge) || maxAge <= 0) return false;
+  const raw = JSON.stringify(attempt);
+  try {
+    const jar = await cookies();
+    jar.set(ATTEMPT_COOKIE, raw, {
+      httpOnly: true,
+      secure: cookieSecure(),
+      sameSite: 'lax',
+      path: '/oauth',
+      maxAge,
+    });
+    return jar.get(ATTEMPT_COOKIE)?.value === raw;
+  } catch {
+    return false;
+  }
+}
+
 /** Reads and deletes the attempt: it is single-use whatever happens next. */
 export async function takeAttempt(): Promise<OAuthAttempt | null> {
   const jar = await cookies();
