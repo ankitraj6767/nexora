@@ -7,6 +7,8 @@ import { renderToPipeableStream } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { exactCount, shortDateTime } from '@/lib/format';
+import { ApiError } from '@/lib/api';
+import { checkedReadiness } from './readiness-receipt';
 import type { MonetizationReadiness } from '@/lib/types';
 
 type Page = typeof import('./page').default;
@@ -20,8 +22,14 @@ const readiness: MonetizationReadiness = {
   ready: false,
   available: false,
   checks: [
-    { key: 'VERIFIED_PHONE', status: 'NOT_MET', required: true },
+    { key: 'PROFESSIONAL_ACCOUNT', status: 'MET', required: true },
+    { key: 'ACCOUNT_AGE', status: 'MET', required: true, current: 90, threshold: 30 },
+    { key: 'FOLLOWERS', status: 'MET', required: true, current: 100, threshold: 50 },
     { key: 'VERIFIED_EMAIL', status: 'NOT_MET', required: true },
+    { key: 'VERIFIED_PHONE', status: 'NOT_MET', required: true },
+    { key: 'SECOND_FACTOR', status: 'MET', required: true },
+    { key: 'GOOD_STANDING', status: 'MET', required: true },
+    { key: 'COMMUNITY_GUIDELINES', status: 'NOT_TRACKED', required: false },
   ],
   evaluatedAt: '2026-12-01T00:00:00Z',
 };
@@ -39,18 +47,29 @@ const load = compileFunction(outputText, ['exports', 'require']) as (
   require: (specifier: string) => unknown,
 ) => void;
 
-function fixtureRoute(config: () => Promise<unknown>, account: MonetizationReadiness | null) {
-  const api = vi.fn(config);
-  const apiOrForbidden = vi.fn().mockResolvedValue(account);
+function fixtureRoute(config: () => Promise<unknown>, account: unknown, denied = account === null) {
+  const api = vi.fn((_path: string, _options: unknown) => config());
+  const readinessRead = denied
+    ? vi
+        .fn<(path: string, options: unknown) => Promise<unknown>>()
+        .mockRejectedValue(
+          new ApiError(403, { error: { code: 'FORBIDDEN', message: 'Denied' } }, 'Denied'),
+        )
+    : vi.fn<(path: string, options: unknown) => Promise<unknown>>().mockResolvedValue(account);
+  const routeApi = (path: string, options: unknown) =>
+    path === readinessPath ? readinessRead(path, options) : api(path, options);
   const exports = {} as { default: Page };
   const dependencies: Record<string, unknown> = {
     react: { Suspense },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
-    '@/lib/api': { api, apiOrForbidden },
+    '@/lib/api': { api: routeApi, ApiError, redirectUnauthenticated: vi.fn() },
+    './readiness-receipt': { checkedReadiness },
     '@/lib/format': { exactCount, shortDateTime },
     '@/components/ui': {
       PageHeader: ({ title, description }: { title: ReactNode; description: ReactNode }) =>
         createElement(Fragment, null, title, description),
+      ErrorNote: ({ message }: { message: string }) =>
+        createElement('p', { role: 'alert' }, message),
       AccessNotice: ({ what }: { what: string }) =>
         createElement('p', null, `Access denied: ${what}`),
     },
@@ -59,7 +78,7 @@ function fixtureRoute(config: () => Promise<unknown>, account: MonetizationReadi
     if (!(specifier in dependencies)) throw new Error(`Unexpected route dependency: ${specifier}`);
     return dependencies[specifier];
   });
-  return { page: exports.default(), api, apiOrForbidden };
+  return { page: exports.default(), api, readinessRead };
 }
 
 function deferred<T>() {
@@ -100,18 +119,25 @@ async function fixture(
   account: MonetizationReadiness | null = readiness,
   fail = false,
 ) {
-  const { page, api, apiOrForbidden } = fixtureRoute(
+  const { page, api, readinessRead } = fixtureRoute(
     () =>
       fail ? Promise.reject(new Error('synthetic config unavailable')) : Promise.resolve(config),
     account,
   );
-  return { html: await streamMarkup(await page).html, api, apiOrForbidden };
+  return { html: await streamMarkup(await page).html, api, readinessRead };
 }
 
 it('keeps an unmet verification check and unrelated checklist, but no dead-end instruction when off', async () => {
-  const { html, api, apiOrForbidden } = await fixture({ capabilities: { phoneSignIn: false } });
-  expect(apiOrForbidden).toHaveBeenCalledExactlyOnceWith(readinessPath);
-  expect(api).toHaveBeenCalledExactlyOnceWith(metaPath, { anonymous: true });
+  const { html, api, readinessRead } = await fixture({ capabilities: { phoneSignIn: false } });
+  expect(readinessRead).toHaveBeenCalledExactlyOnceWith(readinessPath, {
+    expectedStatus: 200,
+    cache: 'no-store',
+  });
+  expect(api).toHaveBeenCalledExactlyOnceWith(metaPath, {
+    anonymous: true,
+    expectedStatus: 200,
+    cache: 'no-store',
+  });
   expect(html).toContain(unavailable);
   expect(html).not.toContain(phoneInstruction);
   expect(html).toContain('2 required checks are not met yet.');
@@ -121,7 +147,11 @@ it('keeps an unmet verification check and unrelated checklist, but no dead-end i
 
 it('preserves the existing instruction only for explicit boolean availability', async () => {
   const { html, api } = await fixture({ capabilities: { phoneSignIn: true } });
-  expect(api).toHaveBeenCalledExactlyOnceWith(metaPath, { anonymous: true });
+  expect(api).toHaveBeenCalledExactlyOnceWith(metaPath, {
+    anonymous: true,
+    expectedStatus: 200,
+    cache: 'no-store',
+  });
   expect(html).toContain(phoneInstruction);
   expect(html).not.toContain(unavailable);
   expect(html).not.toContain(unknown);
@@ -151,7 +181,11 @@ it('keeps existing verified status without a metadata read or new verification p
     {
       ...readiness,
       ready: true,
-      checks: [{ key: 'VERIFIED_PHONE', status: 'MET', required: true }],
+      checks: readiness.checks.map((check) =>
+        check.key === 'VERIFIED_PHONE' || check.key === 'VERIFIED_EMAIL'
+          ? { ...check, status: 'MET' }
+          : check,
+      ),
     },
   );
   expect(api).not.toHaveBeenCalled();
@@ -197,7 +231,11 @@ it('streams the authorized checklist and neutral row before an optional 200 resp
     await render.shell;
     await new Promise<void>((resolve) => setImmediate(resolve));
     const before = render.snapshot();
-    expect(api).toHaveBeenCalledExactlyOnceWith(metaPath, { anonymous: true });
+    expect(api).toHaveBeenCalledExactlyOnceWith(metaPath, {
+      anonymous: true,
+      expectedStatus: 200,
+      cache: 'no-store',
+    });
     expect(before).toContain('Monetization is not available yet');
     expect(before).toContain('2 required checks are not met yet.');
     expect(before).toContain('Add and verify an email address');
@@ -209,4 +247,65 @@ it('streams the authorized checklist and neutral row before an optional 200 resp
     deliver();
     await page;
   }
+});
+
+it('native successful null is unavailable rather than a permission refusal', async () => {
+  const { page, api } = fixtureRoute(() => Promise.resolve({}), null, false);
+  const html = await streamMarkup(await page).html;
+  expect(html).toContain('No readiness conclusion can be made.');
+  expect(html).not.toContain('Access denied: the monetization checklist');
+  expect(html).not.toContain('Your account meets every required check.');
+  expect(api).not.toHaveBeenCalled();
+});
+it.each([
+  { ...readiness, ready: true },
+  { ...readiness, checks: [] },
+  { ...readiness, available: true },
+  { ...readiness, evaluatedAt: 'invalid' },
+  { ...readiness, checks: readiness.checks.slice(1) },
+  {
+    ...readiness,
+    checks: readiness.checks.map((c) => (c.key === 'FOLLOWERS' ? { ...c, current: 1 } : c)),
+  },
+  {
+    ...readiness,
+    checks: readiness.checks.map((c) => (c.key === 'ACCOUNT_AGE' ? { ...c, required: false } : c)),
+  },
+  {
+    ...readiness,
+    checks: readiness.checks.map((c) =>
+      c.key === 'COMMUNITY_GUIDELINES' ? { ...c, status: 'MET' } : c,
+    ),
+  },
+])(
+  'malformed or contradictory successful receipt never offers readiness conclusion %j',
+  async (raw) => {
+    const { page, api } = fixtureRoute(() => Promise.resolve({}), raw);
+    const html = await streamMarkup(await page).html;
+    expect(html).toContain('No readiness conclusion can be made.');
+    expect(html).toContain('Monetization is not available yet');
+    expect(html).not.toContain('Your account meets every required check.');
+    expect(api).not.toHaveBeenCalled();
+  },
+);
+it('legitimate missing age and optional thresholds preserve truthful unmet state', () => {
+  const raw = {
+    ...readiness,
+    checks: readiness.checks.map((c) =>
+      c.key === 'ACCOUNT_AGE'
+        ? { ...c, current: null, status: 'NOT_MET' }
+        : c.key === 'VERIFIED_PHONE'
+          ? { ...c, required: false }
+          : c,
+    ),
+  };
+  const result = checkedReadiness(raw);
+  expect(result?.checks.find((c) => c.key === 'ACCOUNT_AGE')).toEqual({
+    key: 'ACCOUNT_AGE',
+    required: true,
+    status: 'NOT_MET',
+    threshold: 30,
+  });
+  expect(result?.checks.find((c) => c.key === 'VERIFIED_PHONE')?.required).toBe(false);
+  expect(result?.ready).toBe(false);
 });

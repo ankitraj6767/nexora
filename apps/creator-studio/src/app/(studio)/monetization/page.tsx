@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
-import { api, apiOrForbidden } from '@/lib/api';
+import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { exactCount, shortDateTime } from '@/lib/format';
-import { AccessNotice, PageHeader } from '@/components/ui';
-import type { MetaConfig, MonetizationReadiness, ReadinessCheck } from '@/lib/types';
+import { AccessNotice, ErrorNote, PageHeader } from '@/components/ui';
+import { checkedReadiness } from './readiness-receipt';
+import type { MetaConfig, ReadinessCheck } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Monetization' };
 
@@ -49,9 +50,11 @@ const PHONE_STATUS_UNKNOWN =
   'We couldn’t confirm whether phone verification is available right now.';
 
 async function phoneVerificationGuidance(): Promise<string> {
-  const config = await api<MetaConfig>('/api/v1/meta/config', { anonymous: true }).catch(
-    () => null,
-  );
+  const config = await api<MetaConfig>('/api/v1/meta/config', {
+    anonymous: true,
+    expectedStatus: 200,
+    cache: 'no-store',
+  }).catch(() => null);
   const available = config?.capabilities?.phoneSignIn;
   if (available === true) {
     return 'Add and verify a phone number in the main app’s account settings.';
@@ -96,9 +99,20 @@ function StatusMark({ check }: { check: ReadinessCheck }) {
  * "not tracked" because nothing records that anybody read them, and a tick for it would be invented.
  */
 export default async function MonetizationPage() {
-  const readiness = await apiOrForbidden<MonetizationReadiness>(
-    '/api/v1/creators/me/monetization-readiness',
-  );
+  let denied = false;
+  let raw: unknown;
+  try {
+    raw = await api<unknown>('/api/v1/creators/me/monetization-readiness', {
+      expectedStatus: 200,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
+    if (error.isForbidden) denied = true;
+    else if (error.isUnauthenticated) await redirectUnauthenticated();
+    else throw error;
+  }
+  const readiness = checkedReadiness(raw);
   // Account verification and the ability to send a new code are separate facts. This optional
   // read belongs to the phone row only; leave the rest of the authorized checklist able to stream.
   const phoneGuidance = readiness?.checks.some(
@@ -123,8 +137,10 @@ export default async function MonetizationPage() {
         </p>
       </div>
 
-      {readiness === null ? (
+      {denied ? (
         <AccessNotice what="the monetization checklist" />
+      ) : readiness === null ? (
+        <ErrorNote message="We couldn't confirm the complete readiness checklist right now. No readiness conclusion can be made." />
       ) : (
         <>
           <p className="mb-12 text-sm text-text">
