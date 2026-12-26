@@ -11,14 +11,12 @@ import java.util.UUID;
 /**
  * Erases comments the account wrote, and its comment controls.
  *
- * <h2>Replies to an erased comment are orphaned, not deleted</h2>
- * A thread is a tree, and {@code comments_comment.parent_id} has no cascade for a deliberate reason that predates
- * this participant: deleting a comment must not delete the replies to it, or one person could remove other
- * people's writing by removing their own. That reasoning does not change because the deletion is an erasure
- * rather than a moderation action — the replies belong to the people who wrote them.
- *
- * <p>So a reply whose parent is gone stays, and the read path renders the missing parent as removed. That is the
- * same state a thread reaches when a single comment is deleted, so no new rendering case is introduced.
+ * <h2>Replies to an erased comment are retained, not promoted or deleted</h2>
+ * V1093 makes the direct-parent FK SET NULL instead of cascading into another author's writing.
+ * An orphan retains its original depth and opaque root reference; the ordinary reader's ancestry
+ * gate refuses missing parents and roots. It is not promoted into public visibility. The surviving
+ * author's own archive still includes their comment, with absent ancestry references omitted.
+ * This does not reconstruct replies lost to historical erasures.
  *
  * <h2>Mentions are unlinked, not deleted</h2>
  * Same reasoning as {@code posts}: {@code comments_entity} marks a span inside somebody else's text, so the

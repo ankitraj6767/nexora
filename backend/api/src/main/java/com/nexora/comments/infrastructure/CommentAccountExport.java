@@ -27,6 +27,19 @@ public class CommentAccountExport implements AccountExport {
             "reaction_count", "reply_count", "state", "hidden_at", "pinned_at",
             "created_at", "updated_at", "edited_at", "deleted_at");
 
+    // Only the subject's own row is disclosed. A missing root's opaque id is not a retained
+    // relationship we should reconstruct after that ancestor was erased.
+    private static final String COMMENT_SQL = """
+            SELECT c.id, c.post_id, c.author_id, c.parent_comment_id,
+                   CASE WHEN r.id IS NOT NULL THEN c.root_comment_id ELSE NULL END AS root_comment_id,
+                   c.depth, c.body, c.reaction_count, c.reply_count, c.state, c.hidden_at, c.pinned_at,
+                   c.created_at, c.updated_at, c.edited_at, c.deleted_at
+              FROM comments_comment c
+              LEFT JOIN comments_comment r ON r.id = c.root_comment_id AND r.post_id = c.post_id
+             WHERE c.author_id = ?
+             ORDER BY c.created_at, c.id
+            """;
+
     private final TableExporter exporter;
 
     public CommentAccountExport(TableExporter exporter) {
@@ -53,10 +66,11 @@ public class CommentAccountExport implements AccountExport {
         Dataset comments = sink.dataset("comments_comments",
                 "Your comments and replies",
                 "Every comment and reply you wrote, oldest first. post_id says which post it was on "
-                        + "and parent_comment_id which comment it replied to. A hidden_at date means the "
+                        + "and parent_comment_id which comment it replied to, if still present. A missing parent or "
+                        + "root may mean an ancestor was erased; your reply is retained but withheld from ordinary "
+                        + "thread readers. An absent ancestor is not reconstructed. A hidden_at date means the "
                         + "post's author hid it; a deleted_at date means it was deleted.");
-        exporter.exportBy("comments_comment", COMMENT_COLUMNS, "author_id", userId, "created_at",
-                comments::row);
+        exporter.exportQuery(COMMENT_SQL, COMMENT_COLUMNS, new Object[]{userId}, comments::row);
 
         sink.omit("Replies other people wrote to you",
                 "Their words are their data. You were told about each one, and those notifications are "
