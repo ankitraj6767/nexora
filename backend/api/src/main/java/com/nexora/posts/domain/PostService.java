@@ -2017,6 +2017,9 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         if (!post.isPublished()) {
             throw new NexoraException(ErrorCode.CONFLICT, "Only a published post can be archived.");
         }
+        // An archive releases its pin slot. This also cleans a legacy hidden association on an
+        // idempotent archive; no other post's pin is touched.
+        retireCommunityPin(post);
         Instant now = clock.instant();
         if (post.archive(now)) {
             posts.save(post);
@@ -2038,12 +2041,22 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                     "This post was removed by community moderators and can't be restored.");
         }
         if (post.unarchive()) {
+            // Historical archived rows could retain a hidden pin. Restoring content must not revive
+            // it and exceed the live cap. Only retire on the actual transition: a repeated restore
+            // must preserve a moderator's new explicit pin.
+            retireCommunityPin(post);
             posts.save(post);
             events.publish(new com.nexora.posts.api.PostEvents.PostUnarchived(
                     Uuid7.generate(), postId, post.getAuthorId(), clock.instant()));
             log.info("Post {} unarchived by {}", postId, author.userId());
         }
         return viewOf(author, post, entities.findByPostId(postId), null);
+    }
+
+    private void retireCommunityPin(PostEntity post) {
+        if (post.getCommunityId() != null) {
+            posts.retireCommunityPin(post.getCommunityId(), post.getId());
+        }
     }
 
     /**

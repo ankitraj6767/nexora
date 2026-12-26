@@ -35,7 +35,8 @@ import java.util.UUID;
  * <h2>How many</h2>
  * At most {@link CommunityPinProperties#maxPerCommunity()} (three by default). Pinning past the cap is refused
  * rather than silently evicting the oldest pin: a moderator who pinned the rules would not expect them to vanish
- * because a colleague pinned an event notice.
+ * because a colleague pinned an event notice. Archiving a post releases its pin; restoring the post never
+ * pins it again automatically. A moderator may choose to pin the restored post explicitly.
  *
  * <h2>Reading</h2>
  * Anybody the community admits, through {@link PostService#hydrateOrdered}, so every pinned post still passes the

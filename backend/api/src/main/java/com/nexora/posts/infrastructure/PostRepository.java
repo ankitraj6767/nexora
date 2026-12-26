@@ -46,6 +46,12 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
     @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.authorId = :authorId AND p.deletedAt IS NULL")
     Optional<PostEntity> findOwnedLiveForUpdate(@Param("id") UUID id, @Param("authorId") UUID authorId);
 
+    /** Retire only this community post's pin under its existing owned post row lock. */
+    @Modifying
+    @Query(value = "DELETE FROM posts_community_pin WHERE community_id=:communityId AND post_id=:postId",
+            nativeQuery = true)
+    int retireCommunityPin(@Param("communityId") UUID communityId, @Param("postId") UUID postId);
+
     /** Only the page id, before the service confirms the caller is a page administrator. */
     @Query("SELECT p.authorPageId FROM PostEntity p WHERE p.id = :id AND p.deletedAt IS NULL AND p.authorPageId IS NOT NULL")
     Optional<UUID> findLivePageId(@Param("id") UUID id);

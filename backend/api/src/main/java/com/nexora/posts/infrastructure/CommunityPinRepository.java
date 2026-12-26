@@ -13,9 +13,9 @@ import java.util.UUID;
 /**
  * {@code posts_community_pin}.
  *
- * <p>Every read joins the post and keeps only live, published, unarchived ones. A pin on a post that was later
- * deleted or archived therefore neither renders nor counts toward the cap, without anything having to clean it up
- * at delete time — deleting a post does not need to know pins exist.
+ * <p>Every read joins the post and keeps only live, published, unarchived ones. A pin on a deleted post
+ * neither renders nor counts toward the cap. Archiving releases that post's association under the post row
+ * lock; restoring an old archived post retires any legacy hidden association rather than reviving a pin.
  */
 @Repository
 public interface CommunityPinRepository extends JpaRepository<CommunityPinEntity, CommunityPinEntity.Key> {
