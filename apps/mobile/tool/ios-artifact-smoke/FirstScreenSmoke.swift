@@ -21,23 +21,23 @@ final class FirstScreenSmoke: XCTestCase {
 
     let create = app.buttons["Create an account"]
     let signIn = app.buttons["I already have an account"]
-    XCTAssertTrue(create.waitForExistence(timeout: 20))
-    XCTAssertTrue(create.isHittable)
-    XCTAssertTrue(signIn.isHittable)
+    XCTAssertTrue(create.waitForExistence(timeout: 20), "NEXORA_IOS_WITNESS:welcome-create-exists")
+    XCTAssertTrue(create.isHittable, "NEXORA_IOS_WITNESS:welcome-create-hittable")
+    XCTAssertTrue(signIn.isHittable, "NEXORA_IOS_WITNESS:welcome-signin-hittable")
     signIn.tap()
-    XCTAssertTrue(app.staticTexts["Sign in"].waitForExistence(timeout: 10))
+    XCTAssertTrue(app.staticTexts["Sign in"].waitForExistence(timeout: 10), "NEXORA_IOS_WITNESS:signin-title-exists")
     let identifier = app.textFields.matching(NSPredicate(
       format: "label == %@ OR placeholderValue == %@", "Email or username", "Email or username"
     )).firstMatch
     let password = app.secureTextFields.matching(NSPredicate(
       format: "label == %@ OR placeholderValue == %@", "Password", "Password"
     )).firstMatch
-    XCTAssertTrue(identifier.waitForExistence(timeout: 5))
-    XCTAssertTrue(password.exists)
+    XCTAssertTrue(identifier.waitForExistence(timeout: 5), "NEXORA_IOS_WITNESS:signin-identifier-exists")
+    XCTAssertTrue(password.exists, "NEXORA_IOS_WITNESS:signin-password-exists")
     // XCTest may represent an empty field as nil, an empty string, or its placeholder.
     // Never print actual field contents or enter credentials.
-    XCTAssertTrue(isEmpty(identifier, placeholder: "Email or username"))
-    XCTAssertTrue(isEmpty(password, placeholder: "Password"))
+    XCTAssertTrue(isEmpty(identifier, placeholder: "Email or username"), "NEXORA_IOS_WITNESS:signin-identifier-empty")
+    XCTAssertTrue(isEmpty(password, placeholder: "Password"), "NEXORA_IOS_WITNESS:signin-password-empty")
     // Do not enter text, open an external sign-in provider, or submit either form.
   }
 }

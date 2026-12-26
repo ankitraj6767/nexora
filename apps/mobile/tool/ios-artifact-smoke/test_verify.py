@@ -261,6 +261,36 @@ class SmokeGuard(unittest.TestCase):
         self.assertNotIn("private synthetic invalid value", result.stdout + result.stderr)
         self.assertNotIn("opened the signed-out welcome", result.stdout)
 
+    def test_partial_assertion_label_is_exact_and_never_displays_raw_failure(self):
+        base = {"passedTests": 0, "failedTests": 1, "skippedTests": 0,
+                "expectedFailures": 0, "totalTestCount": 1}
+        label = "signin-password-exists"
+        marker = f"NEXORA_IOS_WITNESS:{label}"
+        def diagnostic(failure):
+            return subprocess.run(
+                ["python3", str(HERE / "verify.py"), "diagnostic-summary"],
+                input=json.dumps({**base, "testFailures": failure}), text=True,
+                capture_output=True, check=True,
+            ).stdout
+        for message in (marker, f"XCTAssertTrue failed - {marker}"):
+            with self.subTest(message=message):
+                output = diagnostic([{"failureText": message, "private": "secret fixture"}])
+                self.assertIn(f"failed assertion (not a pass): {label}", output)
+                self.assertNotIn("secret fixture", output)
+                self.assertNotIn(marker, output)
+        for failure in (
+            [{"failureText": f"{marker} private synthetic detail"}],
+            [{"failureText": "private synthetic detail"}],
+            [{"failureText": marker}, {"failureText": marker}],
+            [{"failureText": {"private": "synthetic detail"}}],
+            "private synthetic detail",
+        ):
+            with self.subTest(failure=failure):
+                output = diagnostic(failure)
+                self.assertNotIn("failed assertion", output)
+                self.assertNotIn("private", output)
+                self.assertNotIn("synthetic detail", output)
+
     def test_failed_summary_is_not_success(self):
         result, _ = self.execute("summary-fail")
         self.assertNotEqual(result.returncode, 0)

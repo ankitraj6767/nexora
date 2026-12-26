@@ -180,9 +180,25 @@ def diagnostic_summary(summary):
     if not isinstance(summary, dict) or any(type(summary.get(key)) is not int or
                                            not 0 <= summary[key] <= 1 for key in keys):
         raise ValueError("Partial result counts are unavailable")
-    # Counts only; never print test names, attachments, messages, paths, or call stacks.
+    # Counts and fixed, exact assertion labels only. Do not print failure text,
+    # test names, attachments, paths or call stacks, even if the result is malformed.
     print("iOS smoke partial result summary (not a pass): " +
           " ".join(f"{key}={summary[key]}" for key in keys))
+
+    failures = summary.get("testFailures")
+    if summary["failedTests"] == 1 and isinstance(failures, list) and len(failures) == 1:
+        item = failures[0]
+        message = item.get("failureText") if isinstance(item, dict) else None
+        labels = (
+            "welcome-create-exists", "welcome-create-hittable", "welcome-signin-hittable",
+            "signin-title-exists", "signin-identifier-exists", "signin-password-exists",
+            "signin-identifier-empty", "signin-password-empty",
+        )
+        for label in labels:
+            marker = f"NEXORA_IOS_WITNESS:{label}"
+            if message in (marker, f"XCTAssertTrue failed - {marker}"):
+                print(f"iOS smoke failed assertion (not a pass): {label}")
+                break
 
 
 def main():
