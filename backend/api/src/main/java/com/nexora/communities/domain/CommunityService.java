@@ -288,6 +288,9 @@ public class CommunityService {
     @Transactional
     public CommunityView update(NexoraPrincipal actor, UUID communityId, UpdateCommand command) {
         CommunityAuthority.Resolved resolved = authority.requireOwner(actor, communityId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId());
+        authority.requireUnchangedMembership(resolved.membership(), locked);
+        authority.requireCurrentOwnerForMutation(resolved, false);
         CommunityEntity community = resolved.community();
 
         if (command.name() != null) {
@@ -356,6 +359,13 @@ public class CommunityService {
                 .orElseThrow(() -> NexoraException.validation("newOwnerId", "NOT_A_MEMBER",
                         "Only a member of the community can become its owner."));
 
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId(), newOwnerId);
+        authority.requireUnchangedMembership(resolved.membership(), locked);
+        authority.requireUnchangedMembership(heir, locked);
+        // Quarantine is applied to a specific owner/decision. Do not hand it to a different person during
+        // the active decision; expiry is checked at the same row lock, not from the initial read.
+        authority.requireCurrentOwnerForMutation(resolved, true);
+
         heir.assignRole(com.nexora.communities.api.CommunityRole.OWNER);
         memberships.save(heir);
 
@@ -389,6 +399,9 @@ public class CommunityService {
     @Transactional
     public void close(NexoraPrincipal actor, UUID communityId) {
         CommunityAuthority.Resolved resolved = authority.requireOwner(actor, communityId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId());
+        authority.requireUnchangedMembership(resolved.membership(), locked);
+        authority.requireCurrentOwnerForMutation(resolved, false);
         resolved.community().softDelete(clock.instant());
         communities.save(resolved.community());
         log.info("Community {} closed by owner {}", communityId, actor.userId());

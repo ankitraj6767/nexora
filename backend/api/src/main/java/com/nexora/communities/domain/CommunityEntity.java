@@ -38,6 +38,8 @@ import java.util.UUID;
  * are already there and may be the ones reporting it.
  */
 @Entity
+// Do not overwrite unrelated concurrently committed owner/role/settings columns from a stale snapshot.
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "communities_community")
 public class CommunityEntity {
 

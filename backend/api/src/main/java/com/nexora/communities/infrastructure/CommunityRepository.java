@@ -35,6 +35,11 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
     @Query("SELECT c FROM CommunityEntity c WHERE c.id IN :ids AND c.deletedAt IS NULL")
     List<CommunityEntity> findAllActiveByIdIn(@Param("ids") Collection<UUID> ids);
 
+    /** Live current ownership under the row lock, acquired after any membership mutations. */
+    @Query(value = "SELECT owner_id FROM communities_community WHERE id=:id AND deleted_at IS NULL FOR NO KEY UPDATE",
+            nativeQuery = true)
+    Optional<UUID> lockCurrentOwner(@Param("id") UUID communityId);
+
     /** Current primary growth standing, locked after the caller's existing mutation rows. */
     @Query(value = """
             SELECT (quarantined_at IS NULL OR

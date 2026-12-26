@@ -42,6 +42,8 @@ import java.util.UUID;
  * which is the only order in which it is cheap.
  */
 @Entity
+// Do not overwrite unrelated concurrently committed owner/role/settings columns from a stale snapshot.
+@org.hibernate.annotations.DynamicUpdate
 @Table(name = "communities_membership")
 @IdClass(MembershipEntity.Key.class)
 public class MembershipEntity {

@@ -150,6 +150,8 @@ public class MembershipService {
     @Transactional
     public void leave(NexoraPrincipal actor, UUID communityId) {
         CommunityAuthority.Resolved resolved = authority.requireMember(actor, communityId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId());
+        authority.requireUnchangedMembership(resolved.membership(), locked);
 
         if (resolved.membership().getCommunityRole() == CommunityRole.OWNER) {
             throw NexoraException.validation("ownership", "TRANSFER_FIRST",
@@ -218,7 +220,7 @@ public class MembershipService {
     @Transactional
     public void assignRole(NexoraPrincipal actor, UUID communityId, UUID memberId,
                            CommunityRole role) {
-        authority.requireOwner(actor, communityId);
+        CommunityAuthority.Resolved resolved = authority.requireOwner(actor, communityId);
 
         if (role == CommunityRole.OWNER) {
             throw NexoraException.validation("role", "USE_TRANSFER",
@@ -232,6 +234,10 @@ public class MembershipService {
 
         MembershipEntity target = memberships.findActive(communityId, memberId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId(), memberId);
+        authority.requireUnchangedMembership(resolved.membership(), locked);
+        authority.requireUnchangedMembership(target, locked);
+        authority.requireCurrentOwnerForMutation(resolved, false);
         target.assignRole(role);
         memberships.save(target);
 
@@ -257,6 +263,9 @@ public class MembershipService {
     public void removeMember(NexoraPrincipal actor, UUID communityId, UUID memberId, String reason) {
         CommunityAuthority.Resolved resolved = authority.requireModerator(actor, communityId);
         MembershipEntity target = requireRemovableTarget(actor, resolved, communityId, memberId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId(), memberId);
+        authority.requireUnchangedMembership(resolved.membership(), locked);
+        authority.requireUnchangedMembership(target, locked);
 
         Instant now = clock.instant();
         target.remove(now);
@@ -305,10 +314,13 @@ public class MembershipService {
         // Join decisions take the join lock; invite decisions take the invite lock. The ban takes both in
         // that order, before checking membership, and neither decision acquires the other in reverse.
         invites.lockForInvitee(communityId, userId);
+        var locked = authority.lockMembershipsForMutation(communityId, actor.userId(), userId);
+        authority.requireUnchangedMembership(resolved.membership(), locked);
 
         // The same protection as removal: a moderator cannot ban a peer or the owner.
         memberships.findActive(communityId, userId).ifPresent(target -> {
             requireRemovableTarget(actor, resolved, communityId, userId);
+            authority.requireUnchangedMembership(target, locked);
             target.remove(now);
             memberships.save(target);
             communities.adjustMemberCount(communityId, -1);
@@ -380,9 +392,11 @@ public class MembershipService {
      */
     void admit(CommunityEntity community, UUID userId, UUID inviterId, Instant now,
                CommunityEvents.MemberJoined.Via via) {
+        var locked = authority.lockMembershipsForMutation(community.getId(), userId);
         Optional<MembershipEntity> previous = memberships.findAnyStatus(community.getId(), userId);
         if (previous.isPresent()) {
             MembershipEntity row = previous.get();
+            authority.requireUnchangedMembership(row, locked);
             if (row.isActive()) {
                 throw NexoraException.conflict(ErrorCode.ALREADY_MEMBER);
             }

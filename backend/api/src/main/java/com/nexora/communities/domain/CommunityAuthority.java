@@ -13,6 +13,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.util.Optional;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.UUID;
 
 /**
@@ -179,6 +182,41 @@ public class CommunityAuthority {
             throw new NexoraException(ErrorCode.FORBIDDEN);
         }
         return resolved;
+    }
+
+    /** Bounded deterministic locks for the actor/target membership rows, never a roster scan. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Map<UUID, String> lockMembershipsForMutation(UUID communityId, UUID... userIds) {
+        Map<UUID, String> current = new LinkedHashMap<>();
+        Arrays.stream(userIds).filter(java.util.Objects::nonNull).distinct().sorted().forEach(userId ->
+                memberships.lockCurrentMembership(communityId, userId)
+                        .ifPresent(value -> current.put(userId, value)));
+        return Map.copyOf(current);
+    }
+
+    /**
+     * Verify the snapshot after locking. A prior authorization or target lookup may have loaded a managed
+     * entity before waiting, so it is not enough to acquire the lock while retaining that old role/status.
+     */
+    public void requireUnchangedMembership(MembershipEntity member, Map<UUID, String> locked) {
+        String expected = member.getCommunityRole().name() + ":" + member.getStatus().name();
+        if (!expected.equals(locked.get(member.getUserId()))) {
+            throw new NexoraException(ErrorCode.CONFLICT, "The community membership changed. Review it again.");
+        }
+    }
+
+    /** The actor's locked owner membership precedes this current community-owner lock. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void requireCurrentOwnerForMutation(Resolved resolved, boolean stopWhileQuarantined) {
+        UUID communityId = resolved.community().getId();
+        UUID ownerId = communities.lockCurrentOwner(communityId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
+        if (!ownerId.equals(resolved.membership().getUserId())) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+        if (stopWhileQuarantined) {
+            requireGrowthOpen(communities, communityId, clock.instant());
+        }
     }
 
     /**

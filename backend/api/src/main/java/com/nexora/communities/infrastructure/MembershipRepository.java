@@ -31,6 +31,16 @@ public interface MembershipRepository
     Optional<MembershipEntity> findActive(@Param("communityId") UUID communityId,
                                           @Param("userId") UUID userId);
 
+    /**
+     * Current scalar role/status, not a potentially stale managed membership. All related role/lifecycle
+     * writes acquire these rows in user-id order before changing the community/counters.
+     */
+    @Query(value = """
+            SELECT community_role || ':' || status FROM communities_membership
+             WHERE community_id=:communityId AND user_id=:userId FOR NO KEY UPDATE
+            """, nativeQuery = true)
+    Optional<String> lockCurrentMembership(@Param("communityId") UUID communityId, @Param("userId") UUID userId);
+
     /** Includes {@code LEFT} and {@code REMOVED}. For rejoining, and for telling the two apart. */
     @Query("""
             SELECT m FROM MembershipEntity m
