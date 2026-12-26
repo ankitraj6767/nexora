@@ -2,9 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/core/token_store.dart';
 import 'package:nexora_mobile/src/features/home/feed_screen.dart';
+import 'package:nexora_mobile/src/features/home/home_shell.dart';
+import 'package:nexora_mobile/src/features/messages/conversation_screen.dart';
 import 'package:nexora_mobile/src/widgets/impression_tracker.dart';
 
 import 'support/harness.dart';
@@ -287,6 +290,81 @@ void main() {
       expect(find.text('Continuation fixture'), findsOneWidget);
       expect(batcher.eligible, isFalse);
       expect(find.byType(ViewportImpression), findsNothing);
+    },
+  );
+  testWidgets(
+    'covered Home retires credential-scoped rows without requests and reloads only on return',
+    (t) async {
+      const conversation = '23456789-1234-1234-1234-000000000011';
+      const count = '/api/v1/notifications/unread-count';
+      const tray = '/api/v1/stories/tray';
+      final h = TestHarness();
+      h.backend
+        ..on('GET', _feed, (_) => _page([_post(_id, 'Old feed fixture')]))
+        ..on('GET', tray, (_) => <Object>[])
+        ..on(
+          'GET',
+          '/api/v1/conversations/$conversation',
+          (_) => {
+            'id': conversation,
+            'type': 'GROUP',
+            'title': 'Synthetic covered conversation',
+            'participants': [
+              {'userId': 'u-me', 'handle': 'fixture-viewer'},
+            ],
+          },
+        )
+        ..on(
+          'GET',
+          '/api/v1/conversations/$conversation/messages',
+          (_) => <Object>[],
+        );
+      await bootApp(t, h);
+      await t.pumpAndSettle();
+      expect(find.text('Old feed fixture'), findsOneWidget);
+      final router = GoRouter.of(t.element(find.byType(HomeShell)));
+      unawaited(router.push('/messages/$conversation'));
+      await t.pumpAndSettle();
+      expect(find.byType(ConversationScreen), findsOneWidget);
+      final feedReads = h.backend.calls('GET', _feed).length;
+      final trayReads = h.backend.calls('GET', tray).length;
+      var reads = 0;
+      h.backend
+        ..on(
+          'GET',
+          count,
+          (_) => ++reads == 1
+              ? FakeBackend.json({
+                  'error': {'code': 'UNAUTHORIZED'},
+                }, 401)
+              : {'count': 2},
+        )
+        ..on(
+          'POST',
+          '/api/v1/auth/refresh',
+          (_) => {
+            'accessToken': 'rotated-fixture',
+            'refreshToken': 'rotated-refresh',
+          },
+        )
+        ..on(
+          'GET',
+          _feed,
+          (_) => _page([_post(_newId, 'Fresh returned feed fixture')]),
+        );
+      final oldEpoch = h.services.api.credentialEpoch;
+      await h.services.api.get(count);
+      await t.pumpAndSettle();
+      expect(h.services.api.credentialEpoch, oldEpoch + 1);
+      expect(h.backend.calls('GET', _feed), hasLength(feedReads));
+      expect(h.backend.calls('GET', tray), hasLength(trayReads));
+      expect(find.text('Old feed fixture', skipOffstage: false), findsNothing);
+      router.pop();
+      await t.pumpAndSettle();
+      expect(find.text('Fresh returned feed fixture'), findsOneWidget);
+      expect(find.text('Old feed fixture'), findsNothing);
+      expect(h.backend.calls('GET', _feed), hasLength(feedReads + 1));
+      expect(h.backend.calls('GET', tray).length, greaterThan(trayReads));
     },
   );
 }

@@ -243,6 +243,8 @@ class _FeedListState extends State<_FeedList>
   FeedImpressionBatcher? _batcher;
   TabController? _tab;
   bool _foreground = true;
+  bool _surfaceVisible = true;
+  bool _scopeRemountPending = false;
   late final AppLifecycleListener _lifecycle;
 
   String? get _actor =>
@@ -306,6 +308,10 @@ class _FeedListState extends State<_FeedList>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled &&
+        (ModalRoute.isCurrentOf(context) ?? true);
+    final changed = visible != _surfaceVisible;
+    _surfaceVisible = visible;
     final next = DefaultTabController.maybeOf(context);
     if (next != _tab) {
       _tab?.removeListener(_visibilityChanged);
@@ -314,12 +320,21 @@ class _FeedListState extends State<_FeedList>
       _tab?.addListener(_visibilityChanged);
       _tab?.animation?.addListener(_visibilityChanged);
       _visibilityChanged();
+    } else if (changed) {
+      _visibilityChanged();
     }
   }
 
   void _visibilityChanged() {
-    if (_activeTab) {
+    if (_activeTab && _surfaceVisible) {
       _batcher?.resume();
+      if (_scopeRemountPending) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scopeRemountPending && _activeTab && _surfaceVisible) {
+            setState(() {});
+          }
+        });
+      }
     } else {
       _batcher?.pause();
     }
@@ -352,6 +367,7 @@ class _FeedListState extends State<_FeedList>
       _session = session;
       _generation++;
       _read++;
+      _scopeRemountPending = true;
       _listKey = GlobalKey<PagedListViewState<Post>>();
     });
   }
@@ -464,6 +480,13 @@ class _FeedListState extends State<_FeedList>
         key = _listKey;
     bool current() => _current(owner, epoch, session, generation);
     if (!current()) return const SizedBox.shrink();
+    // Retire the old projection immediately, but do not request a fresh
+    // private feed or story tray from a covered/kept-alive tab. Its next
+    // actual visit mounts the new scope instead.
+    if (_scopeRemountPending && (!_surfaceVisible || !_activeTab)) {
+      return const SizedBox.shrink();
+    }
+    _scopeRemountPending = false;
     return PagedListView<Post>(
       key: key,
       loader: (cursor) {
