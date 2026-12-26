@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/core/system_share.dart';
 import 'package:nexora_mobile/src/features/home/post_card.dart';
 import 'package:nexora_mobile/src/models/post.dart';
@@ -53,7 +52,7 @@ void main() {
 
   testWidgets('tapping react is optimistic, with a haptic', (tester) async {
     final harness = await ready();
-    harness.backend.on('PUT', '/api/v1/reactions/POST/p1', (_) => {'ok': true});
+    harness.backend.on('PUT', '/api/v1/reactions/POST/p1', (request) { final type = (jsonDecode(request.body) as Map)['reactionType'] as String; return {'total':1,'breakdown':{type:1},'ownReaction':type}; });
     final post = samplePost();
     await pumpCard(tester, harness, post);
 
@@ -86,6 +85,7 @@ void main() {
   testWidgets('offline, the reaction is kept and queued in the outbox', (tester) async {
     final harness = await ready();
     harness.backend.offline = true;
+    harness.services.network.reportDevice(false);
     final post = samplePost();
     await pumpCard(tester, harness, post);
     final l10n = await english();
@@ -101,14 +101,15 @@ void main() {
     // Back online: the drain sends it and empties the queue.
     harness.backend
       ..offline = false
-      ..on('PUT', '/api/v1/reactions/POST/p1', (_) => {'ok': true});
+      ..on('PUT', '/api/v1/reactions/POST/p1', (request) { final type = (jsonDecode(request.body) as Map)['reactionType'] as String; return {'total':1,'breakdown':{type:1},'ownReaction':type}; });
     await harness.services.outbox.drain();
+    await tester.pumpAndSettle();
     expect(harness.services.outbox.pendingCount, 0);
   });
 
   testWidgets('long-press opens a picker with every server reaction type', (tester) async {
     final harness = await ready();
-    harness.backend.on('PUT', '/api/v1/reactions/POST/p1', (_) => {'ok': true});
+    harness.backend.on('PUT', '/api/v1/reactions/POST/p1', (request) { final type = (jsonDecode(request.body) as Map)['reactionType'] as String; return {'total':1,'breakdown':{type:1},'ownReaction':type}; });
     final post = samplePost();
     await pumpCard(tester, harness, post);
     final l10n = await english();
@@ -289,7 +290,7 @@ void main() {
     await outbox.enqueueReaction(targetType: 'POST', targetId: 'p1', reactionType: null);
     expect(outbox.pendingCount, 1);
     expect(outbox.pendingReactionFor('POST', 'p1')?.reactionType, isNull);
-    harness.backend.on('DELETE', '/api/v1/reactions/POST/p1', (_) => http.Response('', 204));
+    harness.backend.on('DELETE', '/api/v1/reactions/POST/p1', (_) => {'total':0,'breakdown':<String,int>{}});
     await outbox.drain();
     expect(harness.backend.calls('DELETE', '/api/v1/reactions/POST/p1'), hasLength(1));
     expect(harness.backend.calls('PUT', '/api/v1/reactions/POST/p1'), isEmpty);

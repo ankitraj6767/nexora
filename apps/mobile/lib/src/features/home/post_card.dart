@@ -12,6 +12,7 @@ import '../../core/api_exception.dart';
 import '../../core/system_share.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
+import '../../services/outbox.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
@@ -134,6 +135,8 @@ class _PostCardState extends State<PostCard> {
   bool _repostReview = false;
   bool _feedActionBusy = false;
   final Set<String> _feedActionReview = {};
+  bool _reactionBusy = false;
+  StreamSubscription<ReactionQueueReceipt>? _reactionReceipts;
 
   /// The server's answer to an edit, until the parent hands down a newer post.
   Post? _edited;
@@ -213,6 +216,31 @@ class _PostCardState extends State<PostCard> {
     }
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reactionReceipts ??= _services.outbox.reactionReceipts.listen((receipt) {
+      if (!mounted ||
+          _reactionBusy ||
+          receipt.targetType != 'POST' ||
+          !_reactionCurrent(_post, receipt.owner, receipt.epoch) ||
+          receipt.targetId != _post.id) {
+        return;
+      }
+      setState(() {
+        _post.viewerReaction = receipt.summary.viewerReaction;
+        _post.reactionCount = receipt.summary.total;
+      });
+      widget.onChanged?.call();
+    });
+  }
+
+  @override
+  void dispose() {
+    _reactionReceipts?.cancel();
+    super.dispose();
+  }
+
   void _adopt(Post updated) {
     setState(() => _edited = updated);
     widget.onEdited?.call(updated);
@@ -225,97 +253,216 @@ class _PostCardState extends State<PostCard> {
   ///
   /// The default is the *first configured* type rather than a hardcoded `LIKE`, so a deployment that
   /// reorders or renames its reactions gets a sensible tap action without an app change.
+  String? _reactionOwner() {
+    final services = _services;
+    if (!services.api.hasSession ||
+        services.session.status != AuthStatus.signedIn) {
+      return null;
+    }
+    return services.session.profileCacheOwner;
+  }
+
+  bool _reactionCurrent(Post selected, String? owner, int? epoch) =>
+      _privateCurrent &&
+      owner != null &&
+      _reactionOwner() == owner &&
+      _services.api.credentialEpoch == epoch &&
+      _post.id == selected.id;
+
   Future<void> _toggleDefaultReaction() async {
+    if (!_privateCurrent || _reactionBusy) return;
+    final selected = _post;
+    final owner = _reactionOwner();
+    final epoch = _services.api.credentialEpoch;
+    if (!_reactionCurrent(selected, owner, epoch)) return;
+    final queue = _services.outbox;
+    final review = queue.reviewedReactionFor('POST', selected.id);
+    if (review != null) {
+      await _checkReaction(selected, owner!, epoch, review);
+      return;
+    }
     final types = await _services.reactions.types();
-    if (!mounted) return;
+    if (!_reactionCurrent(selected, owner, epoch)) return;
     final fallback = types.isEmpty ? 'LIKE' : types.first.key;
-    final current = _post.viewerReaction;
-    await _applyReaction(current == null ? fallback : null);
+    final pending = queue.pendingReactionFor('POST', selected.id);
+    final current = pending == null
+        ? selected.viewerReaction
+        : pending.reactionType;
+    await _applyReaction(
+      selected,
+      owner!,
+      epoch,
+      current == null ? fallback : null,
+    );
   }
 
   Future<void> _openReactionPicker() async {
+    if (!_privateCurrent || _reactionBusy) return;
+    final selected = _post;
+    final owner = _reactionOwner();
+    final epoch = _services.api.credentialEpoch;
+    if (!_reactionCurrent(selected, owner, epoch)) return;
+    final queue = _services.outbox;
+    final review = queue.reviewedReactionFor('POST', selected.id);
+    if (review != null) {
+      await _checkReaction(selected, owner!, epoch, review);
+      return;
+    }
     HapticFeedback.mediumImpact();
     final types = await _services.reactions.types();
-    if (!mounted) return;
+    if (!mounted || !_reactionCurrent(selected, owner, epoch)) return;
+    final pending = queue.pendingReactionFor('POST', selected.id);
     final chosen = await showReactionPicker(
       context,
       types: types,
-      current: _post.viewerReaction,
+      current: pending == null ? selected.viewerReaction : pending.reactionType,
     );
-    // null means the sheet was dismissed; empty string means "remove", which is a decision.
-    if (chosen == null) return;
-    await _applyReaction(chosen.isEmpty ? null : chosen);
+    if (chosen == null || !_reactionCurrent(selected, owner, epoch)) return;
+    await _applyReaction(
+      selected,
+      owner!,
+      epoch,
+      chosen.isEmpty ? null : chosen,
+    );
   }
 
   void _setReaction(String? previous, String? next) {
     _post.viewerReaction = next;
-    // Changing type *moves* the reaction rather than adding one, so the count only shifts when the
-    // viewer's participation changes.
     if (previous == null && next != null) _post.reactionCount += 1;
     if (previous != null && next == null) {
       _post.reactionCount = (_post.reactionCount - 1).clamp(0, 1 << 31);
     }
   }
 
-  Future<void> _applyReaction(String? next) async {
-    final previous = _post.viewerReaction;
-    if (previous == next) return;
+  Future<void> _checkReaction(
+    Post selected,
+    String owner,
+    int epoch,
+    OutboxEntry entry,
+  ) async {
+    if (_reactionBusy || !_reactionCurrent(selected, owner, epoch)) return;
+    final services = _services;
     final l10n = L10n.of(context);
-
-    HapticFeedback.selectionClick();
-    setState(() => _setReaction(previous, next));
-    widget.onChanged?.call();
-
+    setState(() => _reactionBusy = true);
     try {
-      if (next == null) {
-        await _services.reactions.unreact(
-          targetType: 'POST',
-          targetId: _post.id,
-        );
-      } else {
-        await _services.reactions.react(
-          targetType: 'POST',
-          targetId: _post.id,
-          reactionType: next,
-        );
+      final result = await services.outbox.reconcileReaction(entry);
+      if (!mounted || !_reactionCurrent(selected, owner, epoch)) return;
+      if (result != null) {
+        setState(() {
+          _post.viewerReaction = result.viewerReaction;
+          _post.reactionCount = result.total;
+        });
+        widget.onChanged?.call();
       }
-      // Removing a reaction is not `reaction_added`.
+      if (result == null ||
+          services.outbox.reviewedReactionFor('POST', selected.id) != null) {
+        showMessage(context, l10n.postReactionUnconfirmed, isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _reactionBusy = false);
+    }
+  }
+
+  Future<void> _applyReaction(
+    Post selected,
+    String owner,
+    int epoch,
+    String? next,
+  ) async {
+    if (_reactionBusy || !_reactionCurrent(selected, owner, epoch)) return;
+    final services = _services;
+    if (services.outbox.reviewedReactionFor('POST', selected.id) != null) {
+      return;
+    }
+    final previous = _post.viewerReaction;
+    final previousCount = _post.reactionCount;
+    if (previous == next &&
+        services.outbox.pendingReactionFor('POST', selected.id) == null) {
+      return;
+    }
+    final l10n = L10n.of(context);
+    final offlineBeforeDispatch =
+        services.network.deviceOffline || !services.session.isValidated;
+    OutboxEntry? review;
+    HapticFeedback.selectionClick();
+    setState(() {
+      _reactionBusy = true;
+      _setReaction(previous, next);
+    });
+    widget.onChanged?.call();
+    try {
+      if (offlineBeforeDispatch) {
+        await services.outbox.enqueueReaction(
+          targetType: 'POST',
+          targetId: selected.id,
+          reactionType: next,
+          expectedOwner: owner,
+        );
+        if (mounted && _reactionCurrent(selected, owner, epoch)) {
+          showMessage(context, l10n.postReactionQueued);
+        }
+        return;
+      }
+      review = await services.outbox.rememberReactionForReview(
+        targetType: 'POST',
+        targetId: selected.id,
+        reactionType: next,
+        expectedOwner: owner,
+      );
+      if (!_reactionCurrent(selected, owner, epoch) ||
+          !services.outbox.mayDispatchReaction(review)) {
+        return;
+      }
+      final result = await services.reactions.setReactionExact(
+        targetType: 'POST',
+        targetId: selected.id,
+        reactionType: next,
+      );
+      if (!_reactionCurrent(selected, owner, epoch)) return;
+      if (!await services.outbox.completeReaction(review, result)) {
+        throw StateError('Reaction receipt not current');
+      }
+      if (!mounted || !_reactionCurrent(selected, owner, epoch)) return;
+      setState(() {
+        _post.viewerReaction = result.viewerReaction;
+        _post.reactionCount = result.total;
+      });
+      widget.onChanged?.call();
       if (next != null) {
-        _services.analytics.record(
+        services.analytics.record(
           'reaction_added',
           properties: {
             'targetType': 'POST',
-            'targetId': _post.id,
+            'targetId': selected.id,
             'reactionType': next,
             'previousType': previous,
           },
         );
       }
-    } on ApiException catch (error) {
-      if (error.isNetwork) {
-        // Kept, and queued. The outbox replaces any earlier queued reaction on this post, so only the
-        // final state is sent when the connection returns.
-        await _services.outbox.enqueueReaction(
-          targetType: 'POST',
-          targetId: _post.id,
-          reactionType: next,
-        );
-        if (mounted) showMessage(context, l10n.postReactionQueued);
-        return;
-      }
-      _rollbackReaction(previous, next, describeError(error));
     } catch (error) {
-      _rollbackReaction(previous, next, describeError(error));
+      if (!_reactionCurrent(selected, owner, epoch)) return;
+      final refused = reactionDefiniteRefusal(error);
+      if (review != null && refused) {
+        try {
+          await services.outbox.refuseReaction(review);
+        } catch (_) {}
+      }
+      if (!mounted || !_reactionCurrent(selected, owner, epoch)) return;
+      HapticFeedback.heavyImpact();
+      setState(() {
+        _post.viewerReaction = previous;
+        _post.reactionCount = previousCount;
+      });
+      widget.onChanged?.call();
+      showMessage(
+        context,
+        refused ? describeError(error) : l10n.postReactionUnconfirmed,
+        isError: true,
+      );
+    } finally {
+      if (review != null) services.outbox.finishReactionAttempt(review);
+      if (mounted) setState(() => _reactionBusy = false);
     }
-  }
-
-  void _rollbackReaction(String? previous, String? next, String message) {
-    if (!mounted) return;
-    // A distinct buzz for the undo, so a person who reacted without looking still feels it did not stick.
-    HapticFeedback.heavyImpact();
-    setState(() => _setReaction(next, previous));
-    widget.onChanged?.call();
-    showMessage(context, message, isError: true);
   }
 
   void _openReactions() {
@@ -1235,6 +1382,34 @@ class _PostCardState extends State<PostCard> {
           else
             const SizedBox(height: Space.x4),
           _actions(context, reacted, reactionKey),
+          ListenableBuilder(
+            listenable: _services.outbox,
+            builder: (context, _) {
+              final queue = _services.outbox;
+              final review = queue.reviewedReactionFor('POST', _post.id);
+              final pending = queue.pendingReactionFor('POST', _post.id);
+              if (_reactionBusy) return const SizedBox.shrink();
+              if (review != null) {
+                return Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: _toggleDefaultReaction,
+                    child: Text(l10n.postReactionCheck),
+                  ),
+                );
+              }
+              if (pending != null) {
+                return Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    l10n.postReactionPending,
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
+                );
+              }
+              return const SizedBox.shrink();
+            },
+          ),
         ],
       ),
     );
@@ -1388,8 +1563,8 @@ class _PostCardState extends State<PostCard> {
           activeColor: reacted
               ? ReactionVisuals.colour(context, reactionKey!)
               : null,
-          onTap: _busy ? null : _toggleDefaultReaction,
-          onLongPress: _busy ? null : _openReactionPicker,
+          onTap: _busy || _reactionBusy ? null : _toggleDefaultReaction,
+          onLongPress: _busy || _reactionBusy ? null : _openReactionPicker,
           semanticLabel: reacted
               ? l10n.postYourReaction(ReactionVisuals.label(l10n, reactionKey!))
               : l10n.postReactHint,

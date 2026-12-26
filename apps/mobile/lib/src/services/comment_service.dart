@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../core/api_exception.dart';
 import '../models/comment.dart';
 import '../models/cursor_page.dart';
 
@@ -172,6 +173,67 @@ class ReactionService {
 
   Future<void> unreact({required String targetType, required String targetId}) => _api.delete(
       '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}');
+
+  /// Both desired-state actions return the exact current reaction summary.
+  /// This is one session-bound request; no redirect, token refresh or generic replay.
+  Future<ReactionSummary> setReactionExact({
+    required String targetType,
+    required String targetId,
+    required String? reactionType,
+  }) async {
+    final path = '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}';
+    var complete = false;
+    void headers(Map<String,String> values) => complete = _wholeReactionJson(values);
+    final raw = reactionType == null
+        ? await _api.deleteExactSessionJson(path, onHeaders: headers)
+        : await _api.putExactSession(path, body: {'reactionType':reactionType}, onHeaders:headers);
+    final summary = _parseExactReaction(raw, complete);
+    if (summary.viewerReaction != reactionType) throw _reactionUnconfirmed();
+    return summary;
+  }
+
+  Future<ReactionSummary> summaryExact({
+    required String targetType,
+    required String targetId,
+  }) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/reactions/${Uri.encodeComponent(targetType)}/${Uri.encodeComponent(targetId)}',
+      onHeaders: (headers) => complete = _wholeReactionJson(headers),
+    );
+    return _parseExactReaction(raw, complete);
+  }
+
+  static bool _wholeReactionJson(Map<String,String> headers) {
+    final content = headers['content-type'];
+    return !headers.containsKey('content-range') && content != null &&
+        !content.contains(',') && content.split(';').first.trim().toLowerCase() == 'application/json';
+  }
+
+  static ReactionSummary _parseExactReaction(Object? raw, bool complete) {
+    if (!complete || raw is! Map<String,dynamic> || raw['total'] is! int ||
+        (raw['total'] as int) < 0 || raw['breakdown'] is! Map<String,dynamic>) {
+      throw _reactionUnconfirmed();
+    }
+    final counts = <String,int>{};
+    for (final entry in (raw['breakdown'] as Map<String,dynamic>).entries) {
+      if (entry.key.isEmpty || entry.value is! int || (entry.value as int) <= 0) {
+        throw _reactionUnconfirmed();
+      }
+      counts[entry.key] = entry.value as int;
+    }
+    final own = raw['ownReaction'];
+    if ((own != null && (own is! String || !counts.containsKey(own))) ||
+        counts.values.fold<int>(0, (n,v)=>n+v) != raw['total']) {
+      throw _reactionUnconfirmed();
+    }
+    return ReactionSummary(total:raw['total'] as int, byType:counts, viewerReaction:own as String?);
+  }
+
+  static ApiException _reactionUnconfirmed() => ApiException(
+    status: 409, code:'REACTION_UNCONFIRMED',
+    message:'The reaction outcome could not be confirmed.',
+  );
 
   Future<ReactionSummary> summary({required String targetType, required String targetId}) async {
     final json = await _api.get(

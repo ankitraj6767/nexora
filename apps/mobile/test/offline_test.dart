@@ -33,7 +33,7 @@ void main() {
     harness.backend
       ..on('GET', '/api/v1/feed', (_) => {'items': <Object>[], 'nextCursor': null})
       ..on('GET', '/api/v1/meta/status', (_) => {'ok': true})
-      ..on('PUT', '/api/v1/reactions/POST/p1', (_) => {'ok': true});
+      ..on('PUT', '/api/v1/reactions/POST/p1', (_) => {'total':1,'breakdown':{'LIKE':1},'ownReaction':'LIKE'});
     await bootApp(tester, harness);
     final l10n = await english();
 
