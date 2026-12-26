@@ -66,6 +66,7 @@ REQUIRED = {
     "com.nexora.posts.domain.TextPostCreateOnceDbTest": 3,
     "com.nexora.posts.infrastructure.DuplicateClusterStoreDbTest": 3,
     "com.nexora.privacy.domain.PrivacySettingsWriteDbTest": 2,
+    "com.nexora.profiles.domain.InterestReplacementDbTest": 2,
     "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.security.domain.AuditArchiveDbTest": 10,
     "com.nexora.security.domain.LinkReputationConcurrencyDbTest": 3,

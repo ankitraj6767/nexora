@@ -1,5 +1,7 @@
 package com.nexora.profiles.domain;
 
+import com.nexora.identity.api.AccountDirectory;
+import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.profiles.api.InterestProfile;
@@ -39,10 +41,12 @@ public class InterestService implements InterestProfile {
     public static final int MAX_INTERESTS = 30;
 
     private final InterestStore store;
+    private final AccountDirectory accounts;
     private final Clock clock;
 
-    public InterestService(InterestStore store, Clock clock) {
+    public InterestService(InterestStore store, AccountDirectory accounts, Clock clock) {
         this.store = store;
+        this.accounts = accounts;
         this.clock = clock;
     }
 
@@ -66,7 +70,8 @@ public class InterestService implements InterestProfile {
      * Replaces the caller's interests with exactly {@code keys}.
      *
      * <p>A replacement rather than add/remove, because the client holds the whole picker and sends what is
-     * ticked; two calls racing each other then converge on the last one sent instead of interleaving. Duplicates
+     * ticked; concurrent owner replacements serialize, so the last committed replacement wins rather than
+     * interleaving. Duplicates
      * are collapsed; an empty list clears. Keys are matched case-insensitively against the <em>active</em>
      * vocabulary, and any unknown key refuses the whole request, naming it, rather than silently saving the rest —
      * a client with a stale vocabulary should find out.
@@ -86,6 +91,17 @@ public class InterestService implements InterestProfile {
         if (requested.size() > MAX_INTERESTS) {
             throw NexoraException.validation("keys", "TOO_MANY",
                     "Choose up to %d interests.".formatted(MAX_INTERESTS));
+        }
+
+        // The owner row exists even when its explicit choices are empty. Lock it before the authoritative
+        // vocabulary and replacement/readback so concurrent full writes cannot merge instead of replacing.
+        var state = accounts.lockStateForSecurityChange(actor.userId())
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        if (!state.canAuthenticate()) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
+        if (!state.canWrite()) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
         }
 
         Map<String, UUID> vocabulary = new LinkedHashMap<>();
