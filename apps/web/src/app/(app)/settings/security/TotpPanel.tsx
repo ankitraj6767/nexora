@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
 import { beginTotp, confirmTotp, regenerateRecoveryCodes, removeTotp } from './security-actions';
 import type { TotpEnrolment } from './totp-receipt';
 import { RecoveryCodes } from './RecoveryCodes';
@@ -38,10 +37,11 @@ export function TotpPanel({
   factors: Factors;
 }) {
   const t = useT();
-  const router = useRouter();
   const [enrolment, setEnrolment] = useState<TotpEnrolment | null>(null);
   const [code, setCode] = useState('');
   const [codes, setCodes] = useState<string[] | null>(null);
+  const recoveryReceipt = useRef<{ href: string; codes: string[] } | null>(null);
+  const [recoveryAcknowledged, setRecoveryAcknowledged] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -55,6 +55,7 @@ export function TotpPanel({
     retired.current = true;
     setChangeUnconfirmed(true);
     setEnrolment(null);
+    recoveryReceipt.current = null;
     setCodes(null);
     setCode('');
   };
@@ -87,6 +88,7 @@ export function TotpPanel({
       mounted.current = false;
       busy.current = null;
       activeRemoval.current = null;
+      recoveryReceipt.current = null;
     };
   }, [userId, binding]);
 
@@ -149,6 +151,7 @@ export function TotpPanel({
         if (result.ok && result.codes) {
           setEnrolment(null);
           setCode('');
+          recoveryReceipt.current = { href: receipt.href, codes: result.codes };
           setCodes(result.codes);
           return;
         }
@@ -183,6 +186,7 @@ export function TotpPanel({
         const result = await guard(() => regenerateRecoveryCodes(userId, binding));
         if (!current(receipt)) return;
         if (result.ok && result.codes) {
+          recoveryReceipt.current = { href: receipt.href, codes: result.codes };
           setCodes(result.codes);
           return;
         }
@@ -269,12 +273,36 @@ export function TotpPanel({
             {t('security.totp.reloadSettings')}
           </button>
         </>
+      ) : recoveryAcknowledged ? (
+        // The user acknowledged the one-time codes. Never present stale enrollment controls
+        // or invent an unused count while the fresh authoritative document is pending.
+        <button
+          type="button"
+          className="nx-btn-secondary mt-12"
+          onClick={() => window.location.reload()}
+        >
+          {t('security.totp.reloadSettings')}
+        </button>
       ) : codes ? (
         <RecoveryCodes
           codes={codes}
           onDone={() => {
+            const receipt = recoveryReceipt.current;
+            if (
+              !mounted.current ||
+              receipt?.codes !== codes ||
+              receipt.href !== window.location.href
+            )
+              return;
+            recoveryReceipt.current = null;
+            retired.current = true;
             setCodes(null);
-            router.refresh();
+            setRecoveryAcknowledged(true);
+            try {
+              window.location.reload();
+            } catch {
+              /* The explicit read-only reload remains available. */
+            }
           }}
         />
       ) : enrolled ? (

@@ -16,7 +16,10 @@ import { totp, type TotpParameters } from './helpers/totp';
  */
 
 function panel(page: Page, heading: RegExp) {
-  return page.locator('section').filter({ has: page.getByRole('heading', { name: heading }) });
+  return page
+    .locator('main#main')
+    .locator('section')
+    .filter({ has: page.getByRole('heading', { name: heading }) });
 }
 
 test.describe('security settings', () => {
@@ -93,8 +96,12 @@ test.describe('security settings', () => {
     const codes = totpPanel.getByRole('list', { name: 'Recovery codes' }).getByRole('listitem');
     await expect(codes.first()).toBeVisible();
     expect(await codes.count()).toBeGreaterThanOrEqual(8);
-    await totpPanel.getByRole('button', { name: /i’ve saved them/i }).click();
+    await Promise.all([
+      page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
+      totpPanel.getByRole('button', { name: /i’ve saved them/i }).click(),
+    ]);
     await expect(totpPanel.getByText(/unused recovery codes left/i)).toBeVisible();
+    await expect(totpPanel.getByRole('list', { name: 'Recovery codes' })).toHaveCount(0);
 
     // ---- email change. Confirming the authenticator put `otp` into this session, which opens the
     // 15-minute step-up window, so no prompt appears here — the prompt's code path is exercised by the

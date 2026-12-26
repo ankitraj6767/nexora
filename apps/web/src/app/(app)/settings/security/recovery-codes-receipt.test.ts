@@ -45,7 +45,7 @@ it('shows the one-time recovery set only from a complete confirmed response', as
       cache: 'no-store',
     }),
   );
-  expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/settings/security');
+  expect(revalidatePath).not.toHaveBeenCalled(); // the exact one-time codes precede a deliberate document read
 });
 
 it.each([201, 202, 206, 502])('does not expose a set on status %s', async (status) => {

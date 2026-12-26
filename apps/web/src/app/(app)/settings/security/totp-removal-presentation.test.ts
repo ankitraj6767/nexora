@@ -31,6 +31,7 @@ type HookEffect = { deps: unknown[]; cleanup?: () => void };
 type Clickable = {
   children?: ReactNode;
   onClick?: () => void;
+  onDone?: () => void;
   onChange?: (event: { target: { value: string } }) => void;
 };
 
@@ -58,6 +59,7 @@ function fixture() {
   const queued: (() => void)[] = [];
   let completion: Promise<void> | undefined;
   let cursor = 0;
+  const recoveryPanel = () => jsx('p', { children: 'fixture one-time codes' });
   const deps: Record<string, unknown> = {
     react: {
       useState: (initial: unknown) => {
@@ -98,7 +100,7 @@ function fixture() {
       beginTotp: start,
       regenerateRecoveryCodes: regenerate,
     },
-    './RecoveryCodes': { RecoveryCodes: () => jsx('p', { children: 'fixture one-time codes' }) },
+    './RecoveryCodes': { RecoveryCodes: recoveryPanel },
     './QrCode': { QrCode: () => null },
     './useStepUp': {
       useStepUp: () => ({ guard: (run: () => Promise<Result>) => run(), prompt: null }),
@@ -163,6 +165,11 @@ function fixture() {
     writes,
     refresh,
     completed: () => completion,
+    acknowledge: (enrolled: boolean) => {
+      const child = nodes(render(enrolled)).find((item) => item.type === recoveryPanel);
+      if (!child?.props.onDone) throw Error('Missing one-time code acknowledgement');
+      return child.props.onDone;
+    },
     detach: () => {
       for (const entry of effects.values()) entry.cleanup?.();
       effects.clear();
@@ -332,4 +339,44 @@ it('requires deliberate reload after uncertain recovery rotation, not an automat
   expect(test.regenerate).toHaveBeenCalledOnce();
   expect(test.html(true)).toContain('security.totp.changeUnconfirmed');
   expect(test.html(true)).not.toContain('fixture one-time codes');
+});
+
+it.each([false, true])(
+  'one-time receipt stays until explicit acknowledgement then reloads once (regenerate=%s)',
+  async (enrolled) => {
+    const t = fixture();
+    if (enrolled) {
+      t.regenerate.mockResolvedValue({ ok: true, codes: ['fixture'] });
+      t.button('security.totp.newCodes', true)();
+    } else {
+      const click = await t.enterConfirmation();
+      t.confirm.mockResolvedValue({ ok: true, codes: ['fixture'] });
+      click();
+    }
+    await t.completed();
+    expect(t.html(enrolled)).toContain('fixture one-time codes');
+    expect(t.location.reload).not.toHaveBeenCalled();
+    const acknowledge = t.acknowledge(enrolled);
+    acknowledge();
+    acknowledge();
+    expect(t.location.reload).toHaveBeenCalledTimes(1);
+    expect(t.refresh).not.toHaveBeenCalled();
+    expect(t.html(enrolled)).not.toContain('fixture one-time codes');
+    expect(t.html(enrolled)).not.toContain('security.totp.setUp');
+    expect(t.html(enrolled)).not.toContain('security.totp.newCodes');
+    expect(t.html(enrolled)).toContain('security.totp.reloadSettings');
+  },
+);
+it('a stale one-time acknowledgement cannot navigate a replaced document', async () => {
+  const t = fixture();
+  t.regenerate.mockResolvedValue({ ok: true, codes: ['fixture'] });
+  t.button('security.totp.newCodes', true)();
+  await t.completed();
+  const acknowledge = t.acknowledge(true);
+  t.location.href = origin + '?different';
+  acknowledge();
+  expect(t.location.reload).not.toHaveBeenCalled();
+  t.detach();
+  acknowledge();
+  expect(t.location.reload).not.toHaveBeenCalled();
 });

@@ -197,10 +197,9 @@ export async function confirmTotp(
   if (!scope.ok) return scope;
   try {
     const codes = await requestRecoveryCodes('/api/v1/auth/mfa/totp/confirm', { code: cleaned });
-    if (codes) {
-      revalidatePath(PATH);
-      return { ok: true, codes };
-    }
+    // Return the one-time codes without competing Flight invalidation. The user must
+    // acknowledge them before a fresh document reads their current authenticator state.
+    if (codes) return { ok: true, codes };
   } catch (error) {
     // The native handler rejects this exact code before recording enrolment. Other responses
     // don't establish that the write did not happen, so don't label them "incorrect code."
@@ -258,7 +257,7 @@ export async function regenerateRecoveryCodes(
   try {
     const codes = await requestRecoveryCodes('/api/v1/auth/mfa/recovery-codes');
     if (!codes) return { ok: false, error: unconfirmed, code: 'TOTP_MUTATION_UNCONFIRMED' };
-    revalidatePath(PATH);
+    // The one-time receipt must remain visible until the user's explicit acknowledgement.
     return { ok: true, codes };
   } catch (error) {
     if (
