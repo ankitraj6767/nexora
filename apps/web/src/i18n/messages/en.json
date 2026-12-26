@@ -352,6 +352,14 @@
     "scheduled": "Scheduled. It will publish at the time you chose."
   },
   "post": {
+    "imageDescriptions": {
+      "title": "Edit photo descriptions",
+      "help": "Describe what each photo shows for people using screen readers. Leave blank to remove a description.",
+      "label": "Description of photo {n}",
+      "save": "Save description",
+      "saved": "Description saved",
+      "unconfirmed": "We couldn’t confirm this description or it has changed elsewhere. Review the post before trying again."
+    },
     "like": "Like this post",
     "removeReaction": "Remove your reaction",
     "reactWith": "React with {reaction}",

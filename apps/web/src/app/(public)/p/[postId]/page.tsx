@@ -8,6 +8,7 @@ import { api, ApiError } from '@/lib/api';
 import type {
   CaptionTrackView,
   CommentView,
+  MediaView,
   PostInsights,
   PostView,
   ProfileView,
@@ -36,6 +37,13 @@ import { CommentThread } from './CommentThread';
 import { COMMENT_SORTS, postCommentSelection, readHeldComments } from './post-comment-read';
 import { HeldComments } from './HeldComments';
 import { PostOwnerActions } from './PostOwnerActions';
+import { PublishedImageDescriptions } from './PublishedImageDescriptions';
+import { confirmedOwnPostAuthor } from '@/lib/post-edit-receipt';
+import {
+  confirmedImageDescription,
+  imageDescription,
+  postImageAttachment,
+} from '@/lib/post-image-description';
 import { PostEditContent, PostEditProjection } from './PostEditProjection';
 import { postEditFields } from './post-edit-fields';
 import { PostInsightsPanel } from './PostInsightsPanel';
@@ -171,6 +179,28 @@ export default async function PostPage({
     readHeldComments(postId, post.isOwn, !anonymous),
   ]);
   const manageableVideos = captionLists.filter((video) => video.tracks !== null);
+  // Post ownership alone is insufficient for page-authored media: only the uploader's own
+  // authorized asset GET establishes that a description editor may be shown.
+  const ownerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
+  const editableImageIds =
+    ownerId &&
+    post.state === 'PUBLISHED' &&
+    !post.communityRemoval &&
+    confirmedOwnPostAuthor(post, ownerId, post.authorPage?.pageId)
+      ? (
+          await Promise.all(
+            (post.media ?? []).map(async (image) => {
+              const alt = imageDescription(image);
+              if (alt === null || !postImageAttachment(post.media, image.id, alt)) return null;
+              const own = await api<MediaView>(`/api/v1/media/${image.id}`, {
+                expectedStatus: 200,
+                rejectRedirect: true,
+              }).catch(() => null);
+              return confirmedImageDescription(own, image.id, alt) ? image.id : null;
+            }),
+          )
+        ).filter((id): id is string => id !== null)
+      : [];
 
   const byline = postByline(post);
   const contextLine = postContextLine(t, post);
@@ -324,7 +354,18 @@ export default async function PostPage({
           ) : null,
         )}
         {post.poll ? <PollCard poll={post.poll} postId={post.id} interactive={!anonymous} /> : null}
-        <PostMedia media={post.media} all={true} />
+        {ownerId && editableImageIds.length > 0 ? (
+          <PublishedImageDescriptions
+            key={`${ownerId}:${post.id}`}
+            postId={post.id}
+            viewerId={ownerId}
+            authorPageId={post.authorPage?.pageId}
+            media={post.media ?? []}
+            editableIds={editableImageIds}
+          />
+        ) : (
+          <PostMedia media={post.media} all={true} />
+        )}
         {post.linkPreview ? <LinkPreviewCard preview={post.linkPreview} /> : null}
         {post.originalPost ? <SharedPostCard shared={post.originalPost} /> : null}
 
