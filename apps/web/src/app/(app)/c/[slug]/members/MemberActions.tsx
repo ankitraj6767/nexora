@@ -20,7 +20,7 @@ import { assignRole, banMember, removeMember } from '../../../communities/commun
  * <h2>There is no demote-to-owner and no promote-to-owner</h2>
  * The role endpoint refuses `OWNER` outright: assigning it would leave two rows claiming ownership while the
  * `owner_id` column named one of them, which the owner gate then refuses for *both*. Ownership moves through its
- * own transfer action on the settings page, and this component only ever sends `MEMBER` or `MODERATOR`.
+ * separate confirmed transfer control on this members page, and this component only ever sends `MEMBER` or `MODERATOR`.
  */
 export function MemberActions({
   communityId,

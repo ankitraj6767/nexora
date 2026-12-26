@@ -8,6 +8,7 @@ import { canAdminister, canModerate, roleLabel } from '@/lib/communities';
 import { getT } from '@/i18n/server';
 import { Avatar } from '../../../Avatar';
 import { MemberActions } from './MemberActions';
+import { CommunityOwnershipScope, TransferOwnershipControl } from './TransferOwnershipControl';
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -78,107 +79,113 @@ export default async function MembersPage({
   const owner = canAdminister(community);
 
   return (
-    <section aria-labelledby="roster-heading" className="space-y-16">
-      <div className="flex items-center gap-12">
-        <Link
-          href={`/c/${community.slug}`}
-          aria-label={t('communities.backToCommunity')}
-          className="nx-btn-ghost px-8"
-        >
-          <span aria-hidden="true">←</span>
-        </Link>
-        <div className="min-w-0">
-          <h1 id="roster-heading" className="truncate text-xl font-bold text-text">
-            {t('communityModeration.members.title')}
-          </h1>
-          <p className="truncate text-xs text-text-muted">
-            {community.name}
-            <span aria-hidden="true"> · </span>
-            {/*
+    <CommunityOwnershipScope
+      key={`${community.id}:${owner ? community.ownerId : 'not-owner'}`}
+      communityId={community.id}
+      slug={community.slug}
+      ownerViewerId={owner ? community.ownerId : undefined}
+    >
+      <section aria-labelledby="roster-heading" className="space-y-16">
+        <div className="flex items-center gap-12">
+          <Link
+            href={`/c/${community.slug}`}
+            aria-label={t('communities.backToCommunity')}
+            className="nx-btn-ghost px-8"
+          >
+            <span aria-hidden="true">←</span>
+          </Link>
+          <div className="min-w-0">
+            <h1 id="roster-heading" className="truncate text-xl font-bold text-text">
+              {t('communityModeration.members.title')}
+            </h1>
+            <p className="truncate text-xs text-text-muted">
+              {community.name}
+              <span aria-hidden="true"> · </span>
+              {/*
               `totalCount` is the community's maintained counter and is populated on this endpoint. Preferred over
               `items.length`, which is one page. Falls back to the view's own count rather than to zero — the two
               come from the same column, so they agree.
             */}
-            {t('common.members', { count: roster?.totalCount ?? community.memberCount })}
-          </p>
+              {t('common.members', { count: roster?.totalCount ?? community.memberCount })}
+            </p>
+          </div>
         </div>
-      </div>
 
-      {refused ? (
-        <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">
-            {t('communityModeration.members.refusedTitle')}
+        {refused ? (
+          <div className="nx-card p-24 text-center">
+            <p className="text-sm font-medium text-text">
+              {t('communityModeration.members.refusedTitle')}
+            </p>
+            <p className="mx-auto mt-8 max-w-prose text-xs text-text-muted">
+              {t('communityModeration.members.refusedBody')}
+            </p>
+            <Link href={`/c/${community.slug}`} className="nx-btn-secondary mt-16">
+              {t('communities.backToCommunity')}
+            </Link>
+          </div>
+        ) : null}
+
+        {roster?.items.length === 0 ? (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {cursor
+              ? t('communityModeration.members.noMoreOnPage')
+              : t('communityModeration.members.none')}
           </p>
-          <p className="mx-auto mt-8 max-w-prose text-xs text-text-muted">
-            {t('communityModeration.members.refusedBody')}
-          </p>
-          <Link href={`/c/${community.slug}`} className="nx-btn-secondary mt-16">
-            {t('communities.backToCommunity')}
-          </Link>
-        </div>
-      ) : null}
+        ) : null}
 
-      {roster?.items.length === 0 ? (
-        <p className="nx-card p-24 text-center text-sm text-text-muted">
-          {cursor
-            ? t('communityModeration.members.noMoreOnPage')
-            : t('communityModeration.members.none')}
-        </p>
-      ) : null}
+        {roster && roster.items.length > 0 ? (
+          <ul className="nx-card divide-y divide-border">
+            {roster.items.map((member) => {
+              const name =
+                member.displayName ??
+                member.handle ??
+                t('communityModeration.members.accountUnavailable');
+              return (
+                <li key={member.userId} className="flex flex-wrap items-center gap-12 p-12">
+                  {member.handle ? (
+                    <Link
+                      href={`/u/${member.handle}`}
+                      className="nx-focusable rounded-full"
+                      tabIndex={-1}
+                      aria-hidden="true"
+                    >
+                      <Avatar displayName={name} size="md" />
+                    </Link>
+                  ) : (
+                    <Avatar displayName="?" size="md" />
+                  )}
 
-      {roster && roster.items.length > 0 ? (
-        <ul className="nx-card divide-y divide-border">
-          {roster.items.map((member) => {
-            const name =
-              member.displayName ??
-              member.handle ??
-              t('communityModeration.members.accountUnavailable');
-            return (
-              <li key={member.userId} className="flex items-center gap-12 p-12">
-                {member.handle ? (
-                  <Link
-                    href={`/u/${member.handle}`}
-                    className="nx-focusable rounded-full"
-                    tabIndex={-1}
-                    aria-hidden="true"
-                  >
-                    <Avatar displayName={name} size="md" />
-                  </Link>
-                ) : (
-                  <Avatar displayName="?" size="md" />
-                )}
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-6 text-sm font-semibold text-text">
+                      {member.handle ? (
+                        <Link
+                          href={`/u/${member.handle}`}
+                          className="nx-focusable truncate rounded-sm hover:underline"
+                        >
+                          {name}
+                        </Link>
+                      ) : (
+                        <span className="truncate text-text-muted">{name}</span>
+                      )}
+                      {member.role !== 'MEMBER' ? (
+                        <span className="shrink-0 rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
+                          {roleLabel(member.role)}
+                        </span>
+                      ) : null}
+                    </p>
+                    <p className="truncate text-xs text-text-muted">
+                      {member.handle
+                        ? `@${member.handle}`
+                        : t('communityModeration.members.accountGone')}
+                      <span aria-hidden="true"> · </span>
+                      {t('communityModeration.members.joined')}{' '}
+                      <time dateTime={member.joinedAt} title={absoluteTime(member.joinedAt)}>
+                        {relativeTime(member.joinedAt)}
+                      </time>
+                    </p>
+                  </div>
 
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-6 text-sm font-semibold text-text">
-                    {member.handle ? (
-                      <Link
-                        href={`/u/${member.handle}`}
-                        className="nx-focusable truncate rounded-sm hover:underline"
-                      >
-                        {name}
-                      </Link>
-                    ) : (
-                      <span className="truncate text-text-muted">{name}</span>
-                    )}
-                    {member.role !== 'MEMBER' ? (
-                      <span className="shrink-0 rounded-full bg-accent-subtle px-6 text-2xs font-semibold text-accent-text">
-                        {roleLabel(member.role)}
-                      </span>
-                    ) : null}
-                  </p>
-                  <p className="truncate text-xs text-text-muted">
-                    {member.handle
-                      ? `@${member.handle}`
-                      : t('communityModeration.members.accountGone')}
-                    <span aria-hidden="true"> · </span>
-                    {t('communityModeration.members.joined')}{' '}
-                    <time dateTime={member.joinedAt} title={absoluteTime(member.joinedAt)}>
-                      {relativeTime(member.joinedAt)}
-                    </time>
-                  </p>
-                </div>
-
-                {/*
+                  {/*
                   Controls are offered only where the server will accept them.
 
                   The rank rule is strict — no role outranks itself — so a moderator may act on a `MEMBER` and
@@ -186,35 +193,55 @@ export default async function MembersPage({
                   produce a 403 on a row plainly visible on screen, and offering it on the viewer's own row would
                   produce a 422 (leaving is a different endpoint with different consequences).
                 */}
-                {moderator && member.role !== 'OWNER' && (owner || member.role === 'MEMBER') ? (
-                  <MemberActions
-                    communityId={community.id}
-                    slug={community.slug}
-                    memberId={member.userId}
-                    memberName={name}
-                    role={member.role}
-                    canAssignRoles={owner}
-                  />
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      ) : null}
+                  {moderator && member.role !== 'OWNER' && (owner || member.role === 'MEMBER') ? (
+                    <div className="w-full sm:w-auto flex flex-col items-start sm:items-end gap-6">
+                      <MemberActions
+                        communityId={community.id}
+                        slug={community.slug}
+                        memberId={member.userId}
+                        memberName={name}
+                        role={member.role}
+                        canAssignRoles={owner}
+                      />
+                      {owner &&
+                      !community.quarantined &&
+                      member.handle &&
+                      (member.role === 'MEMBER' || member.role === 'MODERATOR') ? (
+                        <TransferOwnershipControl
+                          memberName={name}
+                          scope={{
+                            communityId: community.id,
+                            slug: community.slug,
+                            expectedViewerId: community.ownerId,
+                            newOwnerId: member.userId,
+                            targetHandle: member.handle,
+                            targetRole: member.role,
+                            cursor,
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
 
-      {roster?.nextCursor ? (
-        <nav
-          aria-label={t('communityModeration.members.pagination')}
-          className="flex justify-center"
-        >
-          <Link
-            href={`/c/${community.slug}/members?cursor=${encodeURIComponent(roster.nextCursor)}`}
-            className="nx-btn-secondary"
+        {roster?.nextCursor ? (
+          <nav
+            aria-label={t('communityModeration.members.pagination')}
+            className="flex justify-center"
           >
-            {t('communityModeration.members.more')}
-          </Link>
-        </nav>
-      ) : null}
-    </section>
+            <Link
+              href={`/c/${community.slug}/members?cursor=${encodeURIComponent(roster.nextCursor)}`}
+              className="nx-btn-secondary"
+            >
+              {t('communityModeration.members.more')}
+            </Link>
+          </nav>
+        ) : null}
+      </section>
+    </CommunityOwnershipScope>
   );
 }

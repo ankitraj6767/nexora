@@ -11,6 +11,8 @@ import {
 } from '@/lib/community-create-receipt';
 import type {
   CommunityAnnouncementView,
+  CommunityMemberView,
+  Page,
   CommunityRuleView,
   CommunityView,
   CommunityVisibility,
@@ -251,22 +253,91 @@ export async function closeCommunity(communityId: string): Promise<ActionResult>
  * moderation tools, which is intended and worth not being surprised by. The heir must already be an active
  * member; a non-member comes back as a field error on `newOwnerId`.
  */
+export type CommunityTransferScope = {
+  communityId: string;
+  slug: string;
+  expectedViewerId: string;
+  newOwnerId: string;
+  targetHandle: string;
+  targetRole: 'MEMBER' | 'MODERATOR';
+  cursor?: string;
+};
 export async function transferOwnership(
-  communityId: string,
-  slug: string,
-  newOwnerId: string,
-): Promise<ActionResult> {
+  scope: CommunityTransferScope,
+  confirmation: string,
+): Promise<ActionResult & { unconfirmed?: boolean }> {
+  const unknown = { ok: false, unconfirmed: true } as const;
+  if (
+    !scope ||
+    !communityUuid(scope.communityId) ||
+    !communityUuid(scope.expectedViewerId) ||
+    !communityUuid(scope.newOwnerId) ||
+    scope.expectedViewerId === scope.newOwnerId ||
+    typeof scope.slug !== 'string' ||
+    !/^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$/.test(scope.slug) ||
+    typeof scope.targetHandle !== 'string' ||
+    !scope.targetHandle.trim() ||
+    !['MEMBER', 'MODERATOR'].includes(scope.targetRole) ||
+    (scope.cursor !== undefined && (typeof scope.cursor !== 'string' || scope.cursor.length > 1024))
+  )
+    return unknown;
+  if (typeof confirmation !== 'string' || confirmation.trim() !== `@${scope.targetHandle}`)
+    return { ok: false, error: 'Type the member’s exact address to confirm.' };
+  if (await communityViewer(scope.expectedViewerId)) return unknown;
+  const read = { expectedStatus: 200, rejectRedirect: true } as const;
   try {
-    await api<CommunityView>(`/api/v1/communities/${communityId}/owner`, {
+    const current = await api<CommunityView>(`/api/v1/communities/${scope.communityId}`, read);
+    if (
+      current?.id !== scope.communityId ||
+      current.slug !== scope.slug ||
+      current.ownerId !== scope.expectedViewerId ||
+      current.viewerRole !== 'OWNER' ||
+      current.canRead !== true ||
+      current.viewerBanned !== false ||
+      current.quarantined !== false
+    )
+      return unknown;
+    // Recheck the exact authorized rendered roster page and typed handle; no guessed member ID or
+    // previous owner authority. The backend authorizes the write; this preflight is not a version lock.
+    const query = new URLSearchParams({ limit: '30' });
+    if (scope.cursor) query.set('cursor', scope.cursor);
+    const roster = await api<Page<CommunityMemberView>>(
+      `/api/v1/communities/${scope.communityId}/members?${query}`,
+      read,
+    );
+    if (!Array.isArray(roster?.items)) return unknown;
+    const matches = roster.items.filter((member) => member?.userId === scope.newOwnerId);
+    if (
+      matches.length !== 1 ||
+      matches[0]?.handle !== scope.targetHandle ||
+      matches[0]?.role !== scope.targetRole
+    )
+      return unknown;
+  } catch {
+    return unknown;
+  }
+  try {
+    const updated = await api<CommunityView>(`/api/v1/communities/${scope.communityId}/owner`, {
       method: 'POST',
-      body: { newOwnerId },
+      body: { newOwnerId: scope.newOwnerId },
+      ...read,
+      noRetry: true,
     });
-    refresh(slug);
-    revalidatePath(`/c/${slug}/manage`);
-    revalidatePath(`/c/${slug}/members`);
+    if (
+      updated?.id !== scope.communityId ||
+      updated.slug !== scope.slug ||
+      updated.ownerId !== scope.newOwnerId ||
+      updated.viewerRole !== 'MODERATOR' ||
+      updated.canRead !== true ||
+      updated.viewerBanned !== false ||
+      updated.quarantined !== false
+    )
+      return unknown;
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not transfer ownership.');
+    if (error instanceof ApiError && [400, 422].includes(error.status))
+      return { ok: false, error: error.message };
+    return unknown;
   }
 }
 

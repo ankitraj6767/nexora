@@ -40,7 +40,9 @@ export function DangerZone({ community }: { community: CommunityView }) {
         {t('communityManage.danger.bodyBefore')} <strong>@{community.slug}</strong>{' '}
         {t('communityManage.danger.bodyAfter')}
       </p>
-      <p className="mt-4 text-xs text-text-muted">{t('communityManage.danger.transferHint')}</p>
+      {!community.quarantined ? (
+        <p className="mt-4 text-xs text-text-muted">{t('communityManage.danger.transferHint')}</p>
+      ) : null}
 
       {!open ? (
         <button

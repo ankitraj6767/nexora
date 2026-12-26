@@ -529,6 +529,98 @@ test.describe('communities', () => {
     await expect(page.getByRole('heading', { name: 'Rule 2: Third rule' })).toHaveCount(0);
   });
 
+  for (const lost of [false, true]) {
+    test(`owner can transfer a community to the exact member with typed confirmation (${lost ? 'lost receipt review' : 'confirmed receipt'})`, async ({
+      page,
+    }) => {
+      test.slow();
+      test.skip(
+        Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+          !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+        'Disposable synthetic ownership transfer only',
+      );
+      const owner = await createVerifiedAccount('cmtransferowner'),
+        recipient = await createVerifiedAccount('cmtransferrecipient');
+      const ownerToken = await tokenFor(owner),
+        recipientToken = await tokenFor(recipient);
+      const target = await apiAs<{ userId: string }>(recipientToken, 'GET', '/api/v1/users/me');
+      const slug = uniqueSlug('transfer');
+      const community = await createCommunity(owner, {
+        slug,
+        name: `Synthetic ownership transfer ${Date.now()}`,
+        visibility: 'PUBLIC',
+      });
+      await joinCommunity(recipient, community.id);
+      await signIn(page, owner);
+      const path = `/c/${slug}/members`;
+      await page.goto(path);
+      const main = page.locator('main#main');
+      const targetRow = main.getByRole('listitem').filter({ hasText: `@${recipient.handle}` });
+      const transfer = targetRow.getByRole('button', { name: /Transfer ownership to/ });
+      await expect(transfer).toHaveCount(1);
+      await transfer.click();
+      const typed = targetRow.getByLabel(`Type @${recipient.handle} to confirm`, { exact: true });
+      const confirm = targetRow.getByRole('button', { name: /^Transfer to/ });
+      await typed.fill('@wrong-target');
+      await expect(confirm).toBeDisabled();
+      await typed.fill(`@${recipient.handle}`);
+      await expect(confirm).toBeEnabled();
+      let writes = 0;
+      if (lost) {
+        await page.route(`**${path}`, async (route) => {
+          if (
+            route.request().method() !== 'POST' ||
+            !route.request().postData()?.includes(target.userId)
+          ) {
+            await route.continue();
+            return;
+          }
+          writes++;
+          const result = await route.fetch({ maxRedirects: 0 });
+          expect(result.status()).toBe(200);
+          await route.abort('failed');
+        });
+      }
+      await confirm.click();
+      if (lost) {
+        await expect(main.getByRole('alert')).toContainText(
+          'We couldn’t confirm whether ownership was transferred.',
+        );
+        await expect(main.getByRole('button', { name: /Transfer ownership to/ })).toHaveCount(0);
+        await expect(targetRow).toHaveCount(0);
+        expect(writes).toBe(1);
+      } else {
+        await expect(targetRow.getByText('Owner', { exact: true })).toBeVisible();
+      }
+      const current = await apiAs<{ id: string; ownerId: string; viewerRole: string }>(
+        ownerToken,
+        'GET',
+        `/api/v1/communities/${community.id}`,
+      );
+      const newOwner = await apiAs<{ id: string; ownerId: string; viewerRole: string }>(
+        recipientToken,
+        'GET',
+        `/api/v1/communities/${community.id}`,
+      );
+      expect(current).toMatchObject({
+        id: community.id,
+        ownerId: target.userId,
+        viewerRole: 'MODERATOR',
+      });
+      expect(newOwner).toMatchObject({
+        id: community.id,
+        ownerId: target.userId,
+        viewerRole: 'OWNER',
+      });
+      if (lost) await main.getByRole('link', { name: 'Review members', exact: true }).click();
+      await expect(targetRow.getByText('Owner', { exact: true })).toBeVisible();
+      const oldRow = main.getByRole('listitem').filter({ hasText: `@${owner.handle}` });
+      await expect(oldRow.getByText('Moderator', { exact: true })).toBeVisible();
+      await expect(main.getByRole('button', { name: /Transfer ownership to/ })).toHaveCount(0);
+      if (lost) expect(writes).toBe(1);
+    });
+  }
+
   test('a member who is not a moderator is refused the moderation tools', async ({ browser }) => {
     test.slow();
 
