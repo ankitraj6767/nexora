@@ -116,7 +116,7 @@ public class PageInsightsService {
      */
     @Transactional
     public int reconcileFollowerCount(NexoraPrincipal actor, UUID pageId) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = authority.requireLockedAdmin(actor, pageId);
         PageEntity page = resolved.page();
         int stored = page.getFollowerCount();
         int actual = (int) followers.countByPage(pageId);

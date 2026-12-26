@@ -106,6 +106,20 @@ public class PageAuthority {
         return require(actor, pageId, PageRole.ADMIN);
     }
 
+    /**
+     * Current administrator for a page mutation. Lock before loading the managed page so a concurrent
+     * role, state or counter change cannot be overwritten by a stale entity. Preserve ordinary read refusals.
+     */
+    @Transactional
+    public Resolved requireLockedAdmin(NexoraPrincipal actor, UUID pageId) {
+        if (pages.lockAdminPage(pageId, actor.userId()).isEmpty()) {
+            requireAdmin(actor, pageId);
+            // A role granted between the two statements is not sufficient to write without the lock.
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
+        return requireAdmin(actor, pageId);
+    }
+
     /** Requires {@code EDITOR} or better. The gate for publishing as the page. */
     @Transactional(readOnly = true)
     public Resolved requirePublisher(NexoraPrincipal actor, UUID pageId) {
