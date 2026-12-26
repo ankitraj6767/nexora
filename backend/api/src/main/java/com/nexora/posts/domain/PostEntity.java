@@ -136,7 +136,8 @@ public class PostEntity {
     @Column(name = "reaction_count", nullable = false)
     private int reactionCount;
 
-    @Column(name = "comment_count", nullable = false)
+    /** Comment writes and erasure use the atomic posts port; stale ORM edits must never overwrite their delta. */
+    @Column(name = "comment_count", nullable = false, updatable = false)
     private int commentCount;
 
     @Column(name = "share_count", nullable = false)

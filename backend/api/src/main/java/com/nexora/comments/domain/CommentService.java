@@ -187,7 +187,10 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         // BLOCKED domains refuse the write (LINK_BLOCKED); SUSPICIOUS ones are recorded as a signal and allowed.
         linkGuard.check(text, "comment", actor.userId());
 
-        // Gate 1: the post itself.
+        // Serialize state/content changes and account erasure on this post, before any managed comment writes.
+        lockPostMutation(actor, postId);
+
+        // Gate 1: the post itself, read afresh after the write lock.
         PostAccess.PostFacts post = postAccess.resolveForActor(actor, postId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
 
@@ -625,8 +628,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
     /** Approves a held comment. Only the post author. */
     @Transactional
     public CommentView approve(NexoraPrincipal actor, UUID commentId) {
-        CommentEntity comment = comments.findLive(commentId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        CommentEntity comment = lockCommentMutation(actor, commentId);
         PostAccess.PostFacts post = postAccess.resolveForActor(actor, comment.getPostId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
         requirePostAuthor(actor, post);
@@ -670,8 +672,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     @Transactional
     public CommentView edit(NexoraPrincipal actor, UUID commentId, String body) {
-        CommentEntity comment = comments.findLive(commentId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        CommentEntity comment = lockCommentMutation(actor, commentId);
 
         if (!comment.getAuthorId().equals(actor.userId())) {
             throw NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND);
@@ -759,8 +760,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     @Transactional
     public CommentView pin(NexoraPrincipal actor, UUID commentId, boolean pinned) {
-        CommentEntity comment = comments.findLive(commentId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        CommentEntity comment = lockCommentMutation(actor, commentId);
         PostAccess.PostFacts post = postAccess.resolveForActor(actor, comment.getPostId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
         requirePostAuthor(actor, post);
@@ -801,8 +801,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     @Transactional
     public void hide(NexoraPrincipal actor, UUID commentId) {
-        CommentEntity comment = comments.findLive(commentId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        CommentEntity comment = lockCommentMutation(actor, commentId);
         PostAccess.PostFacts post = postAccess.resolveForActor(actor, comment.getPostId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
         requirePostAuthor(actor, post);
@@ -823,8 +822,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
      */
     @Transactional
     public void delete(NexoraPrincipal actor, UUID commentId) {
-        CommentEntity comment = comments.findLive(commentId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        CommentEntity comment = lockCommentMutation(actor, commentId);
 
         boolean isCommentAuthor = comment.getAuthorId().equals(actor.userId());
         boolean isPostAuthor = postAccess.resolveForActor(actor, comment.getPostId())
@@ -877,6 +875,27 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         controls.save(control);
         log.info("Comment controls updated for {}", actor.userId());
         return control;
+    }
+
+    /**
+     * All comment state/content writers share the post advisory lock with account erasure. The current account
+     * state is checked on the primary after waiting, before any content mutation or post-counter adjustment.
+     */
+    private void lockPostMutation(NexoraPrincipal actor, UUID postId) {
+        comments.lockPostWrites(postId);
+        var state = accounts.lockStateForSecurityChange(actor.userId())
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        if (!state.canAuthenticate()) throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        if (!state.canWrite()) throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+    }
+
+    private CommentEntity lockCommentMutation(NexoraPrincipal actor, UUID commentId) {
+        UUID postId = comments.findLivePostId(commentId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
+        lockPostMutation(actor, postId);
+        return comments.findLive(commentId)
+                .filter(comment -> postId.equals(comment.getPostId()))
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMENT_NOT_FOUND));
     }
 
     // ------------------------------------------------------------------ gates

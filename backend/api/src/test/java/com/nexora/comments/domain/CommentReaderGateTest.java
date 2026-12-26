@@ -75,8 +75,12 @@ class CommentReaderGateTest {
         PrivacyDecisionService privacy = mock(PrivacyDecisionService.class);
         when(privacy.relationshipFor(any(), eq(OWNER))).thenReturn(new Relationship(READER, OWNER, false,
                 false, false, false, false, false, false, false, -1));
+        var accounts = mock(AccountDirectory.class);
+        when(accounts.lockStateForSecurityChange(any())).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
+        when(comments.findLivePostId(any())).thenAnswer(call ->
+                comments.findLive(call.getArgument(0)).map(CommentEntity::getPostId));
         service = new CommentService(comments, mock(CommentControlRepository.class), posts, privacy, gate,
-                mock(AccountDirectory.class), mock(ViewerReactions.class), mock(RateLimiter.class), events,
+                accounts, mock(ViewerReactions.class), mock(RateLimiter.class), events,
                 Clock.fixed(NOW, ZoneOffset.UTC), PropertiesFixture.defaults(), limits,
                 mock(SignedCursor.class), mock(LinkGuard.class), mock(InteractionLimits.class),
                 mock(MutedKeywords.class));

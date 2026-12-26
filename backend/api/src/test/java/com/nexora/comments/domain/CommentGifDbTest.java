@@ -160,7 +160,7 @@ class CommentGifDbTest {
             var queue = f.tx.execute(s -> disabledRead.heldForReview(principal(f.postAuthor),f.post));
             assertThat(queue).singleElement().satisfies(item -> assertThat(item.gif().id()).isEqualTo(heldAsset));
             clearInvocations(f.storage);
-            f.tx.executeWithoutResult(s -> new CommentAccountErasure(new TableEraser(f.jdbc)).erase(f.postAuthor));
+            f.tx.executeWithoutResult(s -> new CommentAccountErasure(new TableEraser(f.jdbc), new CommentErasureStore(f.jdbc), f.posts).erase(f.postAuthor));
             assertThat(f.tx.execute(s -> disabledRead.thread(reader,f.post,CommentSort.OLDEST,null,20,true)).items()).isEmpty();
             verifyNoInteractions(f.storage);
             assertThat(f.jdbc.queryForObject("SELECT count(*) FROM comments_comment WHERE id=?",Long.class,reply)).isEqualTo(1);
@@ -328,8 +328,10 @@ class CommentGifDbTest {
         }
 
         CommentService service(boolean enabled) {
+            var currentAccounts = mock(AccountDirectory.class);
+            when(currentAccounts.lockStateForSecurityChange(any())).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
             return new CommentService(comments,mock(CommentControlRepository.class),posts,mock(PrivacyDecisionService.class),
-                    new CommentReaderGate(comments,posts,safety,graph),mock(AccountDirectory.class),mock(ViewerReactions.class),
+                    new CommentReaderGate(comments,posts,safety,graph),currentAccounts,mock(ViewerReactions.class),
                     mock(RateLimiter.class),mock(DomainEventPublisher.class),clock,props,limits,new SignedCursor(props,clock),
                     mock(LinkGuard.class),mock(InteractionLimits.class),keywords,new CommentGifSupport(media,jdbc,enabled));
         }

@@ -526,6 +526,31 @@ The dated follow-ups below record V1085 and V1086 separately.
   the current reviewer serialization. No production migration or deployment
   occurred.
 
+### Code-only comment aggregate erasure consistency
+
+- **27 December 2026 (IST).** The focused PostgreSQL/JPA regression proved
+  that physical account erasure previously left the post's comment aggregate
+  inflated. The corrected path uses only the actual deleted own live PUBLISHED
+  rows for atomic post deltas within the erasure transaction, preserves other
+  authors' V1093 orphan rows, and keeps the existing aggregate semantics
+  (not a viewer-visible count or a historical recount). The post ORM mapping
+  cannot overwrite concurrent comment-count changes from a stale entity edit.
+- A shared transaction-scoped **per-post** writer lock covers current comment
+  creation, state/content mutations and erasure; it rechecks the current actor
+  and comment authority after waiting. Erasure locks discovered post IDs in
+  deterministic order and rolls back if an unexpected post appears, so the
+  existing deletion worker can safely retry. Disposable PostgreSQL through
+  V1096: focused strict 41/41 and merged Creator/GIF/counter 13/13 passed.
+  Six real database tests include both previous same-row delete/erasure lock
+  orders, concurrent distinct writes, exact repeat/rollback and stale ORM edit.
+- **Coordinate compatible writers before running account erasure.** Pause
+  deletion workers and comment mutation traffic during a mixed old/new
+  backend rollout; confirm all writing API replicas and worker processes
+  run the compatible per-post lock before resuming. Review contention on
+  heavily active posts in authorized staging/load gates; no global scale claim.
+  No new schema migration, live erasure or historical counter repair was
+  performed. Parent reply-counter transition consistency is a separate scope.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

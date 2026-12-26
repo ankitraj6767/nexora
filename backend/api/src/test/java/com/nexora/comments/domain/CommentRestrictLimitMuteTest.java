@@ -78,6 +78,9 @@ class CommentRestrictLimitMuteTest {
             Mockito.mock(LinkGuard.class), interactionLimits, mutedKeywords);
 
     CommentRestrictLimitMuteTest() {
+        when(accounts.lockStateForSecurityChange(any())).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
+        when(comments.findLivePostId(any())).thenAnswer(call ->
+                comments.findLive(call.getArgument(0)).map(CommentEntity::getPostId));
         when(limits.current()).thenReturn(PropertiesFixture.defaults().limits());
         when(posts.resolveForActor(any(), eq(postId))).thenReturn(Optional.of(
                 new PostAccess.PostFacts(postId, author, PostEntity.ReplySettings.EVERYONE)));

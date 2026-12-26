@@ -72,7 +72,9 @@ class HiddenCommentReceiptDbTest {
             when(keywords.matcherFor(any(),any())).thenReturn(MutedKeywordMatcher.NONE);
             var privacy=mock(PrivacyDecisionService.class);
             var controls=mock(CommentControlRepository.class);
-            var service=new CommentService(comments,controls,posts,privacy,gate,mock(AccountDirectory.class),
+            var currentAccounts = mock(AccountDirectory.class);
+            when(currentAccounts.lockStateForSecurityChange(any())).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
+            var service=new CommentService(comments,controls,posts,privacy,gate,currentAccounts,
                     mock(ViewerReactions.class),mock(RateLimiter.class),mock(DomainEventPublisher.class),
                     clock,props,limits,new SignedCursor(props,clock),mock(LinkGuard.class),
                     mock(InteractionLimits.class),keywords);

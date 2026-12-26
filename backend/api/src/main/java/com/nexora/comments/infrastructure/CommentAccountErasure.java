@@ -2,6 +2,7 @@ package com.nexora.comments.infrastructure;
 
 import com.nexora.platform.persistence.TableEraser;
 import com.nexora.platform.account.AccountErasure;
+import com.nexora.posts.api.PostAccess;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,7 +17,10 @@ import java.util.UUID;
  * An orphan retains its original depth and opaque root reference; the ordinary reader's ancestry
  * gate refuses missing parents and roots. It is not promoted into public visibility. The surviving
  * author's own archive still includes their comment, with absent ancestry references omitted.
- * This does not reconstruct replies lost to historical erasures.
+ * This does not reconstruct replies lost to historical erasures. The exact live published rows this
+ * transaction deletes decrement the existing post aggregate through the posts port; held, hidden and
+ * previously soft-deleted rows do not decrement it again. This is not a viewer-visible count or a recount
+ * of historical counter drift. Parent-reply counter semantics remain separate.
  *
  * <h2>Mentions are unlinked, not deleted</h2>
  * Same reasoning as {@code posts}: {@code comments_entity} marks a span inside somebody else's text, so the
@@ -26,9 +30,13 @@ import java.util.UUID;
 public class CommentAccountErasure implements AccountErasure {
 
     private final TableEraser eraser;
+    private final CommentErasureStore ownComments;
+    private final PostAccess posts;
 
-    public CommentAccountErasure(TableEraser eraser) {
+    public CommentAccountErasure(TableEraser eraser, CommentErasureStore ownComments, PostAccess posts) {
         this.eraser = eraser;
+        this.ownComments = ownComments;
+        this.posts = posts;
     }
 
     @Override
@@ -51,9 +59,14 @@ public class CommentAccountErasure implements AccountErasure {
     @Transactional
     public Result erase(UUID userId) {
         int removed = 0;
-        removed += eraser.eraseBy("comments_comment", "author_id", userId);
-        removed += eraser.eraseBy("comments_control", "user_id", userId);
-        removed += eraser.nullifyBy("comments_entity", "target_user_id", userId);
+        for (CommentErasureStore.PostDelta delta : ownComments.eraseOwn(userId)) {
+            removed = Math.addExact(removed, delta.removed());
+            if (delta.published() > 0) {
+                posts.adjustCommentCount(delta.postId(), -delta.published());
+            }
+        }
+        removed = Math.addExact(removed, eraser.eraseBy("comments_control", "user_id", userId));
+        removed = Math.addExact(removed, eraser.nullifyBy("comments_entity", "target_user_id", userId));
         return Result.of(removed);
     }
 }

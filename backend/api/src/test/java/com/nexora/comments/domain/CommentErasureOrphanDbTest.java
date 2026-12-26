@@ -4,6 +4,7 @@ import com.nexora.comments.api.CommentSort;
 import com.nexora.comments.api.CommentView;
 import com.nexora.comments.infrastructure.CommentControlRepository;
 import com.nexora.comments.infrastructure.CommentAccountErasure;
+import com.nexora.comments.infrastructure.CommentErasureStore;
 import com.nexora.comments.infrastructure.CommentAccountExport;
 import com.nexora.platform.account.AccountExport;
 import com.nexora.platform.persistence.TableEraser;
@@ -87,7 +88,9 @@ class CommentErasureOrphanDbTest {
             when(keywords.matcherFor(any(),any())).thenReturn(MutedKeywordMatcher.NONE);
             var privacy=mock(PrivacyDecisionService.class);
             var controls=mock(CommentControlRepository.class);
-            var service=new CommentService(comments,controls,posts,privacy,gate,mock(AccountDirectory.class),
+            var currentAccounts = mock(AccountDirectory.class);
+            when(currentAccounts.lockStateForSecurityChange(any())).thenReturn(Optional.of(NexoraPrincipal.AccountState.ACTIVE));
+            var service=new CommentService(comments,controls,posts,privacy,gate,currentAccounts,
                     mock(ViewerReactions.class),mock(RateLimiter.class),mock(DomainEventPublisher.class),
                     clock,props,limits,new SignedCursor(props,clock),mock(LinkGuard.class),
                     mock(InteractionLimits.class),keywords);
@@ -107,7 +110,7 @@ class CommentErasureOrphanDbTest {
                 em.persist(CommentEntity.topLevel(independent,post,unrelated,"Independent body",CommentEntity.State.PUBLISHED,now.minusSeconds(1)));
             });
             var removed = eraseRoot ? root : middle;
-            tx.executeWithoutResult(s -> new CommentAccountErasure(new TableEraser(jdbc)).erase(owner));
+            tx.executeWithoutResult(s -> new CommentAccountErasure(new TableEraser(jdbc), new CommentErasureStore(jdbc), posts).erase(owner));
             assertThat(jdbc.queryForObject("SELECT count(*) FROM comments_comment WHERE id=?", Long.class,removed)).isZero();
             var orphan = eraseRoot ? middle : child;
             assertThat(jdbc.queryForMap("SELECT parent_comment_id,root_comment_id,depth FROM comments_comment WHERE id=?",orphan))

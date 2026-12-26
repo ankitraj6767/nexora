@@ -15,6 +15,19 @@ import java.util.UUID;
 @Repository
 public interface CommentRepository extends JpaRepository<CommentEntity, UUID> {
 
+    /** Same transaction-scoped post lock for every comment writer and the account-erasure store. */
+    String POST_WRITE_LOCK_SQL = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:comments:post-write:v1:', CAST(:postId AS text)), 0))
+            """;
+
+    @Query(value = POST_WRITE_LOCK_SQL, nativeQuery = true)
+    Integer lockPostWrites(@Param("postId") UUID postId);
+
+    /** Scalar locator only; do not load a managed comment before acquiring its post write lock. */
+    @Query("SELECT c.postId FROM CommentEntity c WHERE c.id = :id AND c.deletedAt IS NULL")
+    Optional<UUID> findLivePostId(@Param("id") UUID id);
+
     @Query("SELECT c FROM CommentEntity c WHERE c.id = :id AND c.deletedAt IS NULL")
     Optional<CommentEntity> findLive(@Param("id") UUID id);
 
