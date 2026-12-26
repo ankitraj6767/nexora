@@ -73,6 +73,7 @@ REQUIRED = {
     "com.nexora.socialgraph.domain.MutedKeywordWriteDbTest": 2,
     "com.nexora.socialgraph.domain.OutgoingFollowReceiptDbTest": 1,
     "com.nexora.socialgraph.domain.OutgoingFriendRequestReceiptDbTest": 1,
+    "com.nexora.socialgraph.domain.OwnBlockedPageDbTest": 2,
     "com.nexora.socialgraph.infrastructure.GraphAccountExportDbTest": 1,
     "com.nexora.socialgraph.infrastructure.SocialGraphCountersDbTest": 8,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,

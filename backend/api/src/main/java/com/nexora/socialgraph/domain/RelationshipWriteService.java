@@ -440,9 +440,13 @@ public class RelationshipWriteService {
      * is among the most sensitive things this product stores.
      */
     @Transactional(readOnly = true)
-    public List<Blocked> blockedByCaller(NexoraPrincipal actor, int limit) {
+    public List<Blocked> blockedByCaller(NexoraPrincipal actor, Instant before, UUID beforeId, int limit) {
+        if (before == null && beforeId != null) {
+            throw NexoraException.validation("beforeId", "REQUIRED_CURSOR_TIME",
+                    "Supply the time with the blocked account cursor.");
+        }
         int capped = Math.min(Math.max(limit, 1), limits.pageSizeMax());
-        return blocks.findByBlocker(actor.userId(), Limit.of(capped)).stream()
+        return blocks.findByBlocker(actor.userId(), before, beforeId, capped).stream()
                 .map(b -> new Blocked(b.getBlockedId(), b.getCreatedAt()))
                 .toList();
     }
@@ -451,7 +455,7 @@ public class RelationshipWriteService {
      * One entry in the caller's block list.
      *
      * @param userId the blocked account; hydrate through the profiles API
-     * @param since  when the block was applied
+     * @param since  when the block was applied; with userId this is the next page cursor
      */
     public record Blocked(UUID userId, Instant since) {
     }

@@ -1,13 +1,13 @@
 package com.nexora.socialgraph.infrastructure;
 
 import com.nexora.socialgraph.domain.BlockEntity;
-import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -71,12 +71,31 @@ public interface BlockRepository extends JpaRepository<BlockEntity, UUID> {
     List<UUID> findBlockedByAmong(@Param("blockerId") UUID blockerId,
                                   @Param("candidateIds") Collection<UUID> candidateIds);
 
-    @Query("""
-            SELECT b FROM BlockEntity b
-             WHERE b.blockerId = :blockerId
-             ORDER BY b.createdAt DESC
-            """)
-    List<BlockEntity> findByBlocker(@Param("blockerId") UUID blockerId, Limit limit);
+    /** Own outgoing edges only. The blocked id is unique per owner and breaks timestamp ties. */
+    @Query(value = """
+            SELECT * FROM socialgraph_block b
+             WHERE b.blocker_id = :blockerId
+             ORDER BY b.created_at DESC, b.blocked_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<BlockEntity> findByBlockerFirstPage(@Param("blockerId") UUID blockerId, @Param("max") int max);
+
+    @Query(value = """
+            SELECT * FROM socialgraph_block b
+             WHERE b.blocker_id = :blockerId
+               AND (b.created_at, b.blocked_id) < (:before, :beforeId)
+             ORDER BY b.created_at DESC, b.blocked_id DESC
+             LIMIT :max
+            """, nativeQuery = true)
+    List<BlockEntity> findByBlockerBefore(@Param("blockerId") UUID blockerId,
+                                         @Param("before") Instant before,
+                                         @Param("beforeId") UUID beforeId,
+                                         @Param("max") int max);
+
+    default List<BlockEntity> findByBlocker(UUID blockerId, Instant before, UUID beforeId, int max) {
+        return before == null ? findByBlockerFirstPage(blockerId, max)
+                : findByBlockerBefore(blockerId, before, GraphKeyset.idOrLowest(beforeId), max);
+    }
 
     @Modifying
     @Query("DELETE FROM BlockEntity b WHERE b.blockerId = :blockerId AND b.blockedId = :blockedId")

@@ -16792,6 +16792,8 @@ export interface operations {
     readonly blocks: {
         readonly parameters: {
             readonly query?: {
+                readonly before?: string;
+                readonly beforeId?: string;
                 readonly limit?: number;
             };
             readonly header?: never;

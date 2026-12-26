@@ -253,6 +253,36 @@ The dated follow-ups below record V1085 and V1086 separately.
   no universal retention SLA is inferred. Hosted exact-source and external operator
   runtime qualification remain necessary; this note is not release approval.
 
+### V1088 own blocked-account paging gate
+
+- **26 December 2026 (IST).** The additive
+  `V1088__own_block_list_keyset.sql` migration (exact blob
+  `3ed8a55242c63fe10e79c84aade84f9b558e2af9`) adds an index for the
+  caller's outgoing block history ordered by timestamp and target UUID.
+  Existing indexes and rows are retained; no history rewrite, backfill or
+  deletion is required. Disposable PostgreSQL verified 23/23 upgrade-suite
+  tests, one upgrade migration from V1087, and an independent fresh setup
+  through all 81 migrations with 2/2 database tests. Natural plans used
+  the new index without a sort for the first and continuation pages on a
+  3,000-row synthetic fixture with ANALYZE; this is not a real workload
+  benchmark, capacity or latency claim.
+- Assess ordinary index build write-lock window, storage and ongoing write
+  overhead on protected staging before an authorized migration. Preserve
+  existing index and block history under any approved rollback; do not
+  release or delete blocks to repair an index issue. No production migration
+  or actual block action was performed.
+- The existing bare-array `GET /api/v1/graph/blocks` now accepts optional
+  `before`/ `beforeId` keyset continuation, with unchanged first-page
+  default and maximum. Verify compatible API replicas before clients rely
+  on it; an older server ignoring the new cursor must not be interpreted as
+  progress or a complete list. Preserve the exact native timestamp and
+  UUID tie boundary internally, do not expose the own relationship cursor
+  in browser URLs or logs, and never guess incoming blocks, profile names
+  or absence from a bounded page. The owner still has a usable unblock
+  control even if profile identity is withheld. Use explicit review after
+  an uncertain owner action, not automatic repetition. Hosted integrated
+  verification and operator staging acceptance remain separate.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

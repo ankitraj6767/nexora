@@ -148,8 +148,10 @@ public class GraphController {
     @GetMapping("/blocks")
     @RequiresPermission(Permission.USERS_BLOCK_READ_OWN)
     public List<BlockedView> blocks(
+            @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId,
             @RequestParam(name = "limit", defaultValue = "20") int limit) {
-        return writes.blockedByCaller(CurrentPrincipal.require(), limit).stream()
+        return writes.blockedByCaller(CurrentPrincipal.require(), before, beforeId, limit).stream()
                 .map(b -> new BlockedView(b.userId(), b.since()))
                 .toList();
     }

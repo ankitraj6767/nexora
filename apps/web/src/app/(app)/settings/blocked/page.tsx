@@ -1,11 +1,10 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
-import { api, ApiError } from '@/lib/api';
-import { hydratePeople } from '@/lib/people';
-import type { BlockedView, ProfileSummary } from '@/lib/types';
-import { PersonRow } from '../../PersonRow';
-import { UnblockButton } from './UnblockButton';
+import { ApiError } from '@/lib/api';
+import { BlockedRows } from './BlockedRows';
+import { readBlockedPage, type BlockedPageData } from './blocked-page-read';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 import { ownListScope } from '../own-list-scope';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -34,52 +33,17 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function BlockedPage() {
   const t = await getT();
   const owner = await ownListScope();
-  let blocks: BlockedView[] | null = null;
+  let page: BlockedPageData | null = null;
   let error: string | null = null;
-
   try {
     if (!owner) throw new Error('Own list unavailable');
-    let whole = false;
-    const data = await api<unknown>('/api/v1/graph/blocks?limit=100', {
-      expectedStatus: 200,
-      noRetry: true,
-      rejectRedirect: true,
-      boundedJsonBytes: 65536,
-      onHeaders(headers) {
-        whole =
-          !headers.has('content-range') &&
-          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
-      },
-    });
-    if (!whole || !Array.isArray(data) || data.length > 100)
-      throw new Error('Own block list unavailable');
-    const seen = new Set<string>();
-    blocks = data.map((value: unknown) => {
-      if (!value || typeof value !== 'object') throw new Error('Own block row unavailable');
-      const row = value as Record<string, unknown>;
-      if (
-        typeof row.userId !== 'string' ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.userId) ||
-        seen.has(row.userId) ||
-        typeof row.since !== 'string' ||
-        !Number.isFinite(Date.parse(row.since))
-      )
-        throw new Error('Own block row unavailable');
-      seen.add(row.userId);
-      return { userId: row.userId, since: row.since };
-    });
+    const owned = await readBlockedPage(null);
+    if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok)
+      throw new Error('Own list unavailable');
+    page = owned;
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('settings.blockedPage.loadError');
   }
-
-  // Attempted anyway. Some blocked accounts may still resolve depending on how the gate orders its
-  // checks, and a name is better than "Not available" whenever one is available.
-  // Typed explicitly. A bare `new Map()` infers `Map<any, any>`, which made every `people.get(...)`
-  // below an `any` and silently switched off type checking on the row props — the exact hole brief §78
-  // forbids, found by the linter the first time it ran.
-  const people: Map<string, ProfileSummary> = blocks
-    ? await hydratePeople(blocks.map((block) => block.userId))
-    : new Map<string, ProfileSummary>();
 
   return (
     <div className="space-y-16">
@@ -104,7 +68,7 @@ export default async function BlockedPage() {
         </div>
       ) : null}
 
-      {blocks?.length === 0 ? (
+      {page?.rows.length === 0 ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t('settings.blockedPage.empty')}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
@@ -113,37 +77,8 @@ export default async function BlockedPage() {
         </div>
       ) : null}
 
-      {blocks && owner && blocks.length > 0 ? (
-        <>
-          <ul className="nx-card divide-y divide-border">
-            {blocks.map((block) => {
-              const summary = people.get(block.userId);
-              // This is the caller's own block record, not a profile-derived action. The server
-              // authorizes the removal; it must stay reachable even when hydration hides the profile.
-              const action = (
-                <UnblockButton
-                  key={owner.userId + ':' + owner.binding + ':' + block.userId}
-                  owner={owner}
-                  targetId={block.userId}
-                />
-              );
-              return (
-                <li key={block.userId}>
-                  <PersonRow
-                    summary={summary}
-                    since={block.since}
-                    sinceLabel={t('settings.blockedPage.since')}
-                    action={action}
-                    unavailableAction={action}
-                    stackActionOnMobile
-                  />
-                </li>
-              );
-            })}
-          </ul>
-
-          <p className="text-xs text-text-subtle">{t('settings.blockedPage.footer')}</p>
-        </>
+      {page && owner && page.rows.length > 0 ? (
+        <BlockedRows key={owner.userId + ':' + owner.binding} owner={owner} initial={page} />
       ) : null}
     </div>
   );
