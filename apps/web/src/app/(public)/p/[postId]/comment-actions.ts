@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type { CommentView, ReactionState } from '@/lib/types';
 import type { ActionResult } from '@/app/(app)/actions';
+import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
 
 /**
  * Comment mutations.
@@ -231,13 +232,25 @@ export async function reactToComment(
  * a delete control in a scrolling feed is a mis-tap waiting to happen. No revalidation: the caller
  * navigates away, and revalidating a route that is about to 404 is pointless work.
  */
-export async function deletePost(postId: string): Promise<ActionResult> {
+export async function deletePost(postId: string, viewerId: string): Promise<ActionResult> {
+  if (!(await verifyCurrentPostOwner(postId, viewerId)))
+    return { ok: false, code: 'POST_LIFECYCLE_SCOPE_CHANGED' };
   try {
-    await api<void>(`/api/v1/posts/${postId}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/posts/${postId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not delete that post.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![401, 404, 408, 409].includes(error.status)
+    )
+      return failure(error, 'We could not delete that post.');
+    return { ok: false, code: 'POST_LIFECYCLE_UNCONFIRMED' };
   }
-
-  revalidatePath('/feed');
-  return { ok: true };
 }

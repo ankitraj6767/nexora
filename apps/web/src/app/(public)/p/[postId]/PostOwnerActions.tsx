@@ -11,6 +11,7 @@ import { deletePost } from './comment-actions';
 import { usePostEditProjection } from './PostEditProjection';
 import { useReactionViewer } from '@/app/_post/reactions';
 import { confirmedPostEditReceipt, type PostEditScope } from '@/lib/post-edit-receipt';
+import { confirmedArchiveReceipt } from '@/lib/post-lifecycle-receipt';
 
 /**
  * Edit and delete, for the post's own author.
@@ -102,37 +103,95 @@ export function PostOwnerActions({
   const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
-  /** Not optimistic: the label flips once the server has agreed, and the page re-renders from it. */
+  const lifecycleLock = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [postId, viewerId]);
+  const [lifecycleUnknown, setLifecycleUnknown] = useState(false);
+  const [lifecycleConfirmed, setLifecycleConfirmed] = useState(false);
+  const lifecycleFrozen = isPending || lifecycleUnknown || lifecycleConfirmed || !ownerMatches;
+
+  function unknownLifecycle() {
+    if (!mounted.current || retiredOwner.current) return;
+    setLifecycleUnknown(true);
+    setError(t('post.lifecycleUnconfirmed'));
+  }
+
+  /** Archive and restore require the exact current authored-state receipt. */
   function toggleArchive() {
-    if (!ownerMatches) return;
+    if (lifecycleFrozen || lifecycleLock.current) return;
+    lifecycleLock.current = true;
     setConfirmedRead(null);
     setError(null);
     setNotice(null);
     startTransition(async () => {
-      const result = await setPostArchived(postId, !archived);
-      if (result.ok) {
-        setNotice(archived ? t('post.unarchived') : t('post.archived'));
-        router.refresh();
-      } else {
-        setError(result.error ?? t('post.errors.archiveFailed'));
+      let result: Awaited<ReturnType<typeof setPostArchived>>;
+      try {
+        result = await setPostArchived(postId, !archived, viewerId, authorPageId);
+      } catch {
+        unknownLifecycle();
+        return;
       }
+      if (!mounted.current || retiredOwner.current) return;
+      if (
+        result.ok &&
+        confirmedArchiveReceipt(result.post, postId, viewerId, !archived, authorPageId)
+      ) {
+        setLifecycleConfirmed(true);
+        setNotice(archived ? t('post.unarchived') : t('post.archived'));
+        window.location.reload();
+        return;
+      }
+      if (
+        result.ok ||
+        result.code === 'POST_LIFECYCLE_UNCONFIRMED' ||
+        result.code === 'POST_LIFECYCLE_SCOPE_CHANGED'
+      ) {
+        unknownLifecycle();
+        return;
+      }
+      lifecycleLock.current = false;
+      setError(result.error ?? t('post.errors.archiveFailed'));
     });
   }
 
   function remove() {
-    if (!ownerMatches) return;
+    if (lifecycleFrozen || lifecycleLock.current) return;
+    lifecycleLock.current = true;
     setError(null);
     startTransition(async () => {
-      const result = await deletePost(postId);
-      if (result.ok) {
-        // Confirmed by the server before leaving. The post is gone, so this route now 404s.
-        router.push('/feed');
-      } else {
-        setError(result.error ?? t('post.errors.deleteFailed'));
-        setConfirming(false);
+      let result: Awaited<ReturnType<typeof deletePost>>;
+      try {
+        result = await deletePost(postId, viewerId);
+      } catch {
+        unknownLifecycle();
+        return;
       }
+      if (!mounted.current || retiredOwner.current) return;
+      if (result.ok) {
+        setLifecycleConfirmed(true);
+        // Only the exact 204 action receipt can leave the post. A lost response stays for review.
+        window.location.assign('/feed');
+        return;
+      }
+      if (
+        result.code === 'POST_LIFECYCLE_UNCONFIRMED' ||
+        result.code === 'POST_LIFECYCLE_SCOPE_CHANGED'
+      ) {
+        unknownLifecycle();
+        return;
+      }
+      lifecycleLock.current = false;
+      setError(result.error ?? t('post.errors.deleteFailed'));
+      setConfirming(false);
     });
   }
+
+  if (!ownerMatches) return null;
 
   if (confirming) {
     return (
@@ -144,15 +203,15 @@ export function PostOwnerActions({
           <button
             type="button"
             onClick={() => setConfirming(false)}
-            disabled={isPending || !ownerMatches}
+            disabled={isPending || lifecycleConfirmed}
             className="nx-btn-secondary px-12 text-xs"
           >
-            {t('post.deleteKeep')}
+            {lifecycleUnknown ? t('common.cancel') : t('post.deleteKeep')}
           </button>
           <button
             type="button"
             onClick={remove}
-            disabled={isPending || !ownerMatches}
+            disabled={lifecycleFrozen}
             className="nx-btn-danger px-12 text-xs"
           >
             <span aria-live="polite">{isPending ? t('post.deleting') : t('post.delete')}</span>
@@ -162,6 +221,15 @@ export function PostOwnerActions({
           <p role="alert" className="text-xs text-danger">
             {error}
           </p>
+        ) : null}
+        {lifecycleUnknown ? (
+          <button
+            type="button"
+            className="nx-focusable underline text-xs"
+            onClick={() => window.location.reload()}
+          >
+            {t('post.reviewPost')}
+          </button>
         ) : null}
       </div>
     );
@@ -173,9 +241,9 @@ export function PostOwnerActions({
         {verifiedEditable ? (
           <button
             type="button"
-            disabled={blockedEdit}
+            disabled={blockedEdit || lifecycleFrozen}
             onClick={() => {
-              if (blockedEdit || retiredOwner.current) return;
+              if (blockedEdit || lifecycleFrozen || retiredOwner.current) return;
               setConfirmedRead(null);
               // Start the next draft from the current post; a refresh can update it while closed.
               latestEditSession.current += 1;
@@ -191,7 +259,7 @@ export function PostOwnerActions({
           <button
             type="button"
             onClick={toggleArchive}
-            disabled={isPending || !ownerMatches}
+            disabled={lifecycleFrozen}
             className="nx-btn-ghost px-12 text-xs"
             aria-describedby={`${postId}-archive-help`}
           >
@@ -200,9 +268,9 @@ export function PostOwnerActions({
         )}
         <button
           type="button"
-          disabled={!ownerMatches}
+          disabled={lifecycleFrozen}
           onClick={() => {
-            if (!ownerMatches) return;
+            if (lifecycleFrozen) return;
             setConfirmedRead(null);
             setConfirming(true);
           }}
@@ -223,6 +291,15 @@ export function PostOwnerActions({
         <p role="alert" className="text-xs text-danger">
           {error}
         </p>
+      ) : null}
+      {lifecycleUnknown ? (
+        <button
+          type="button"
+          className="nx-focusable underline text-xs"
+          onClick={() => window.location.reload()}
+        >
+          {t('post.reviewPost')}
+        </button>
       ) : null}
       {blockedEdit && !editing ? (
         <div role="alert" className="space-y-4 text-xs text-danger">

@@ -5,6 +5,7 @@ import type { ReactElement } from 'react';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { confirmedPostEditReceipt } from '@/lib/post-edit-receipt';
+import { confirmedArchiveReceipt } from '@/lib/post-lifecycle-receipt';
 const viewer = '44444444-4444-4444-8444-444444444444';
 
 const source = ts.transpileModule(
@@ -28,6 +29,11 @@ function fixture() {
   const refresh = vi.fn();
   const accept = vi.fn();
   const router = { refresh };
+  const archive = vi.fn();
+  const remove = vi.fn();
+  const location = { reload: vi.fn(), assign: vi.fn() };
+  let continuation: Promise<void> | undefined;
+  let pending = false;
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -49,27 +55,41 @@ function fixture() {
       useEffect(effect: () => void) {
         effects.push(effect);
       },
-      useTransition: () => [false, vi.fn()],
+      useTransition: () => [
+        pending,
+        (fn: () => Promise<void>) => {
+          pending = true;
+          continuation = fn().finally(() => {
+            pending = false;
+          });
+        },
+      ],
     },
     'next/navigation': { useRouter: () => router },
     '@/lib/feelings': {},
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/app/_ui/Dialog': {},
-    '@/app/_post/post-actions': {},
+    '@/app/_post/post-actions': { setPostArchived: archive },
     '@/app/_post/reactions': { useReactionViewer: () => viewer },
     '@/lib/post-edit-receipt': { confirmedPostEditReceipt },
-    './comment-actions': {},
+    '@/lib/post-lifecycle-receipt': { confirmedArchiveReceipt },
+    './comment-actions': { deletePost: remove },
     './PostEditProjection': { usePostEditProjection: () => ({ accept, receipt: null }) },
   };
   const exports = {} as typeof import('./PostOwnerActions');
-  const load = compileFunction(source, ['exports', 'require']) as (
+  const load = compileFunction(source, ['exports', 'require', 'window']) as (
     exports: typeof import('./PostOwnerActions'),
     require: (name: string) => unknown,
+    window: { location: typeof location },
   ) => void;
-  load(exports, (name: string) => {
-    if (!(name in dependencies)) throw new Error(`Unexpected dependency ${name}`);
-    return dependencies[name];
-  });
+  load(
+    exports,
+    (name: string) => {
+      if (!(name in dependencies)) throw new Error(`Unexpected dependency ${name}`);
+      return dependencies[name];
+    },
+    { location },
+  );
   function render(postId = 'post-one', authorPageId?: string) {
     cursor = 0;
     effects = [];
@@ -90,7 +110,23 @@ function fixture() {
       visit(element.props.children);
     }
     visit(tree);
+    function control(label: string) {
+      const el = nodes.find(
+        (element) =>
+          element.type === 'button' &&
+          (element.props.children === label ||
+            (typeof element.props.children === 'object' &&
+              element.props.children !== null &&
+              'props' in element.props.children &&
+              (element.props.children as ReactElement<{ children: unknown }>).props.children ===
+                label)),
+      );
+      if (!el) throw Error(`Missing actual control ${label}`);
+      return el.props;
+    }
     return {
+      control,
+      click: (label: string) => (control(label).onClick as () => void)(),
       commit: () => effects.forEach((effect) => effect()),
       open: () =>
         (
@@ -103,7 +139,7 @@ function fixture() {
       )!,
     };
   }
-  return { render, refresh, accept };
+  return { render, refresh, accept, archive, remove, location, wait: () => continuation };
 }
 
 it('commits the accepted receipt and closes the dialog before one separate refresh, including duplicate effect runs', () => {
@@ -185,4 +221,76 @@ it('accepts a verified own page edit receipt with only the expected page byline,
   expect((editing.dialog.props.onSaved as (post: unknown) => boolean)(value)).toBe(true);
   expect(f.accept).toHaveBeenCalledExactlyOnceWith(value);
   expect(f.render('post-one', pageId).dialog.props.open).toBe(false);
+});
+
+const lifecyclePostId = '66666666-6666-4666-8666-666666666666';
+it('only an exact archive state receipt triggers the fresh authorized read and suppresses repeated taps', async () => {
+  const f = fixture();
+  const initial = f.render(lifecyclePostId);
+  initial.commit();
+  f.archive.mockResolvedValueOnce({
+    ok: true,
+    post: {
+      id: lifecyclePostId,
+      authorId: viewer,
+      isOwn: true,
+      archivedAt: '2026-12-25T00:00:00Z',
+    },
+  });
+  initial.click('post.archive');
+  initial.click('post.archive');
+  await f.wait();
+  expect(f.archive).toHaveBeenCalledExactlyOnceWith(lifecyclePostId, true, viewer, undefined);
+  expect(f.location.reload).toHaveBeenCalledOnce();
+  expect(f.refresh).not.toHaveBeenCalled();
+});
+
+it('an unconfirmed archive is locked and only a read-only review is offered', async () => {
+  const f = fixture();
+  const initial = f.render(lifecyclePostId);
+  initial.commit();
+  f.archive.mockResolvedValueOnce({
+    ok: true,
+    post: { id: lifecyclePostId, authorId: viewer, isOwn: true },
+  });
+  initial.click('post.archive');
+  await f.wait();
+  const settled = f.render(lifecyclePostId);
+  expect(settled.control('post.archive').disabled).toBe(true);
+  expect(f.location.reload).not.toHaveBeenCalled();
+  settled.click('post.archive');
+  expect(f.archive).toHaveBeenCalledOnce();
+  settled.click('post.reviewPost');
+  expect(f.location.reload).toHaveBeenCalledOnce();
+});
+
+it('irreversible deletion keeps two-step confirmation and leaves only after the exact action receipt', async () => {
+  const f = fixture();
+  const initial = f.render(lifecyclePostId);
+  initial.commit();
+  initial.click('post.delete');
+  expect(f.remove).not.toHaveBeenCalled();
+  f.remove.mockResolvedValueOnce({ ok: true });
+  const confirmation = f.render(lifecyclePostId);
+  confirmation.click('post.delete');
+  await f.wait();
+  expect(f.remove).toHaveBeenCalledExactlyOnceWith(lifecyclePostId, viewer);
+  expect(f.location.assign).toHaveBeenCalledExactlyOnceWith('/feed');
+});
+
+it('a lost irreversible deletion stays for current read; neither replay nor navigation is inferred', async () => {
+  const f = fixture();
+  const initial = f.render(lifecyclePostId);
+  initial.commit();
+  initial.click('post.delete');
+  f.remove.mockResolvedValueOnce({ ok: false, code: 'POST_LIFECYCLE_UNCONFIRMED' });
+  f.render(lifecyclePostId).click('post.delete');
+  await f.wait();
+  const unknown = f.render(lifecyclePostId);
+  expect(unknown.control('post.delete').disabled).toBe(true);
+  expect(f.location.assign).not.toHaveBeenCalled();
+  unknown.click('post.delete');
+  expect(f.remove).toHaveBeenCalledOnce();
+  unknown.click('post.reviewPost');
+  expect(f.location.reload).toHaveBeenCalledOnce();
 });

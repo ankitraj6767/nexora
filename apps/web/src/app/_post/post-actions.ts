@@ -3,6 +3,8 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { confirmedPostEditReceipt, type PostEditScope } from '@/lib/post-edit-receipt';
+import { confirmedArchiveReceipt } from '@/lib/post-lifecycle-receipt';
+import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
 import { hydratePeople, personName } from '@/lib/people';
 import { conversationTitle, isIncomingRequest } from '@/lib/conversations';
 import { absoluteUrl } from '@/lib/seo';
@@ -566,20 +568,36 @@ export async function deleteScheduledPost(postId: string): Promise<ScheduledCanc
 export async function setPostArchived(
   postId: string,
   archived: boolean,
+  viewerId: string,
+  expectedPageId?: string,
 ): Promise<ActionResult & { post?: PostView }> {
-  if (!UUID.test(postId)) {
-    return { ok: false, error: (await getT())('post.errors.archiveFailed') };
-  }
+  if (
+    typeof archived !== 'boolean' ||
+    (expectedPageId !== undefined &&
+      (typeof expectedPageId !== 'string' || !UUID.test(expectedPageId))) ||
+    !(await verifyCurrentPostOwner(postId, viewerId))
+  )
+    return { ok: false, code: 'POST_LIFECYCLE_SCOPE_CHANGED' };
+  const unknown = { ok: false, code: 'POST_LIFECYCLE_UNCONFIRMED' };
   try {
     const post = await api<PostView>(`/api/v1/posts/${postId}/archive`, {
       method: archived ? 'PUT' : 'DELETE',
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
     });
-    revalidatePath(`/p/${postId}`);
-    revalidatePath('/archive');
-    revalidatePath('/feed');
-    return { ok: true, post };
+    return confirmedArchiveReceipt(post, postId, viewerId, archived, expectedPageId)
+      ? { ok: true, post }
+      : unknown;
   } catch (error) {
-    return failure(error, (await getT())('post.errors.archiveFailed'));
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![401, 404, 408, 409].includes(error.status)
+    )
+      return failure(error, (await getT())('post.errors.archiveFailed'));
+    return unknown;
   }
 }
 

@@ -8,6 +8,9 @@ import { removalReasonText } from '@/lib/community-removal';
 import { PostBody } from '../PostBody';
 import { PostMedia } from '../PostMedia';
 import { ArchivedPostActions } from './ArchivedPostActions';
+import { ArchiveOwnerScope } from './ArchiveOwnerScope';
+import { getViewer } from '@/lib/viewer';
+import { confirmedArchiveReceipt } from '@/lib/post-lifecycle-receipt';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('archive.title') };
@@ -25,20 +28,32 @@ export default async function ArchivePage({
   searchParams: Promise<{ cursor?: string }>;
 }) {
   const { cursor } = await searchParams;
-  const t = await getT();
+  const [t, viewer] = await Promise.all([getT(), getViewer()]);
+  const viewerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
   let page: Page<PostView> | null = null;
-  let error: string | null = null;
-  try {
-    const query = new URLSearchParams({ limit: '20' });
-    if (cursor) {
-      query.set('cursor', cursor);
+  let error: string | null = viewerId ? null : t('archive.loadError');
+  if (viewerId)
+    try {
+      const query = new URLSearchParams({ limit: '20' });
+      if (cursor) {
+        query.set('cursor', cursor);
+      }
+      const received = await api<Page<PostView>>(`/api/v1/posts/archived?${query.toString()}`);
+      if (
+        !Array.isArray(received?.items) ||
+        received.items.some(
+          (post) =>
+            !post ||
+            !confirmedArchiveReceipt(post, post.id, viewerId, true, post.authorPage?.pageId),
+        )
+      )
+        error = t('archive.loadError');
+      else page = received;
+    } catch (caught) {
+      error = caught instanceof ApiError ? caught.message : t('archive.loadError');
     }
-    page = await api<Page<PostView>>(`/api/v1/posts/archived?${query.toString()}`);
-  } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('archive.loadError');
-  }
 
-  return (
+  const content = (
     <div className="space-y-16">
       <header>
         <h1 className="text-xl">{t('archive.title')}</h1>
@@ -98,7 +113,14 @@ export default async function ArchivePage({
                   >
                     {t('archive.open')}
                   </Link>
-                  {post.communityRemoval ? null : <ArchivedPostActions postId={post.id} />}
+                  {post.communityRemoval || !viewerId ? null : (
+                    <ArchivedPostActions
+                      key={`${viewerId}:${post.id}`}
+                      postId={post.id}
+                      viewerId={viewerId}
+                      authorPageId={post.authorPage?.pageId}
+                    />
+                  )}
                 </div>
               </li>
             ))}
@@ -118,5 +140,12 @@ export default async function ArchivePage({
         </>
       ) : null}
     </div>
+  );
+  return viewerId ? (
+    <ArchiveOwnerScope key={viewerId} viewerId={viewerId}>
+      {content}
+    </ArchiveOwnerScope>
+  ) : (
+    content
   );
 }
