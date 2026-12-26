@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef } fr
 import { usePathname } from 'next/navigation';
 import {
   PENDING_EVENTS_COOKIE,
-  isEventName,
+  readScopedPendingEvents,
   type AnalyticsEventName,
   type AnalyticsEventProperties,
   type ConsentState,
@@ -27,7 +27,7 @@ export function useAnalytics(): AnalyticsValue {
 }
 
 /** Reads and deletes the events a Server Action queued (`lib/analytics/pending.ts`). */
-function takePendingEvents(): {
+function takePendingEvents(scope: string | null): {
   name: AnalyticsEventName;
   properties: Record<string, unknown>;
   at: number;
@@ -42,28 +42,7 @@ function takePendingEvents(): {
   }
   document.cookie = `${PENDING_EVENTS_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax`;
   try {
-    const parsed: unknown = JSON.parse(decodeURIComponent(raw));
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-    const now = Date.now();
-    return parsed.flatMap((entry: unknown) => {
-      if (typeof entry !== 'object' || entry === null) {
-        return [];
-      }
-      const { name, properties, at } = entry as Record<string, unknown>;
-      if (!isEventName(name) || typeof properties !== 'object' || properties === null) {
-        return [];
-      }
-      // Only scalar values survive: the cookie is the user's own, but nothing structured is expected in it.
-      const scalars = Object.fromEntries(
-        Object.entries(properties).filter(([, value]) =>
-          ['string', 'number', 'boolean'].includes(typeof value),
-        ),
-      );
-      const when = typeof at === 'number' && at <= now && now - at < 10 * 60_000 ? at : now;
-      return [{ name, properties: scalars, at: when }];
-    });
+    return readScopedPendingEvents(decodeURIComponent(raw), scope, Date.now());
   } catch {
     return [];
   }
@@ -81,6 +60,7 @@ export function AnalyticsProvider({
   consent,
   minor,
   signedIn,
+  scope,
   appVersion,
   locale,
   children,
@@ -88,14 +68,15 @@ export function AnalyticsProvider({
   consent: ConsentState;
   minor: boolean;
   signedIn: boolean;
+  scope: string | null;
   appVersion: string;
   locale: string;
   children: React.ReactNode;
 }) {
   const queue = useRef<AnalyticsQueue | null>(null);
   const pathname = usePathname();
-  const settings = useRef({ consent, minor, signedIn, appVersion, locale });
-  settings.current = { consent, minor, signedIn, appVersion, locale };
+  const settings = useRef({ consent, minor, signedIn, scope, appVersion, locale });
+  settings.current = { consent, minor, signedIn, scope, appVersion, locale };
   // Updated during render, not in an effect: a page's own effects run before this provider's, and a page that
   // asks "where did the viewer come from" on mount must see this navigation, not the one before it.
   const paths = useRef<{ current: string | null; previous: string | null }>({
@@ -134,8 +115,8 @@ export function AnalyticsProvider({
 
   useEffect(() => {
     const current = ensure();
-    current.configure({ consent, minor, signedIn, appVersion, locale });
-    for (const pending of takePendingEvents()) {
+    current.configure({ consent, minor, signedIn, scope, appVersion, locale });
+    for (const pending of takePendingEvents(scope)) {
       // The pending cookie is validated by name; its values are the enumerations the action wrote.
       current.track(
         pending.name,
@@ -143,10 +124,13 @@ export function AnalyticsProvider({
         pending.at,
       );
     }
-  }, [ensure, consent, minor, signedIn, appVersion, locale, pathname]);
+  }, [ensure, consent, minor, signedIn, scope, appVersion, locale, pathname]);
 
   useEffect(() => {
-    const hide = () => queue.current?.flushOnHide();
+    const hide = () => {
+      queue.current?.configure(settings.current);
+      queue.current?.flushOnHide();
+    };
     const visibility = () => {
       if (document.visibilityState === 'hidden') {
         hide();
@@ -158,6 +142,7 @@ export function AnalyticsProvider({
       window.removeEventListener('pagehide', hide);
       document.removeEventListener('visibilitychange', visibility);
       queue.current?.dispose();
+      queue.current = null;
     };
   }, []);
 

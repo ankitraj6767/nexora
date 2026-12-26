@@ -221,10 +221,51 @@ export const ANALYTICS_ENDPOINT = '/api/analytics';
 export const PENDING_EVENTS_COOKIE = 'nx_aev';
 
 export interface PendingEvent {
+  /** Nonsecret local owner/session marker, never forwarded as an event property. */
+  scope: string;
   name: AnalyticsEventName;
   properties: Record<string, string | number | boolean>;
   /** Epoch milliseconds when the server action ran, so the event keeps the time it happened. */
   at: number;
+}
+
+/** Only fresh, scoped events produced by the same document owner may enter the browser queue.
+ * No old unscoped or foreign marker is associated with the current authenticated session. */
+export function readScopedPendingEvents(
+  raw: string,
+  scope: string | null,
+  now: number,
+): PendingEvent[] {
+  if (!scope || raw.length > 16384) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(-5).flatMap((entry: unknown) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+      const { name, properties, at, scope: eventScope } = entry as Record<string, unknown>;
+      if (
+        eventScope !== scope ||
+        !isEventName(name) ||
+        typeof at !== 'number' ||
+        !Number.isFinite(at) ||
+        at > now ||
+        now - at >= 10 * 60_000 ||
+        !properties ||
+        typeof properties !== 'object' ||
+        Array.isArray(properties)
+      )
+        return [];
+      const scalars = Object.fromEntries(
+        Object.entries(properties as Record<string, unknown>).filter(
+          (entry): entry is [string, string | number | boolean] =>
+            ['string', 'number', 'boolean'].includes(typeof entry[1]),
+        ),
+      );
+      return [{ scope, name, properties: scalars, at }];
+    });
+  } catch {
+    return [];
+  }
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

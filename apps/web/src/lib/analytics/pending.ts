@@ -1,7 +1,9 @@
 import { cookies } from 'next/headers';
-import { cookieSecure } from '../session';
+import { cookieSecure, getAccessToken } from '../session';
+import { analyticsScope } from './scope';
 import {
   PENDING_EVENTS_COOKIE,
+  readScopedPendingEvents,
   type AnalyticsEventName,
   type AnalyticsEventProperties,
   type PendingEvent,
@@ -24,15 +26,16 @@ export async function queueAnalyticsEvent<N extends AnalyticsEventName>(
   properties: AnalyticsEventProperties[N] & Record<string, string | number | boolean>,
 ): Promise<void> {
   try {
+    const scope = analyticsScope(await getAccessToken());
+    if (!scope) return;
     const jar = await cookies();
-    let existing: PendingEvent[] = [];
-    try {
-      const parsed: unknown = JSON.parse(jar.get(PENDING_EVENTS_COOKIE)?.value ?? '[]');
-      existing = Array.isArray(parsed) ? (parsed as PendingEvent[]).slice(-4) : [];
-    } catch {
-      existing = [];
-    }
-    const next: PendingEvent[] = [...existing, { name, properties, at: Date.now() }];
+    const now = Date.now();
+    const existing = readScopedPendingEvents(
+      jar.get(PENDING_EVENTS_COOKIE)?.value ?? '[]',
+      scope,
+      now,
+    ).slice(-4);
+    const next: PendingEvent[] = [...existing, { scope, name, properties, at: now }];
     jar.set(PENDING_EVENTS_COOKIE, JSON.stringify(next), {
       httpOnly: false,
       sameSite: 'lax',

@@ -98,6 +98,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             consent={analytics.consent}
             minor={analytics.minor}
             signedIn={analytics.signedIn}
+            scope={analytics.scope}
             appVersion={process.env.NEXT_PUBLIC_APP_VERSION ?? '0.1.0'}
             locale={formatLocale}
           >

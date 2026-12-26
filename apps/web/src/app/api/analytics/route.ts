@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { api, ApiError } from '@/lib/api';
 import { ACCESS_COOKIE } from '@/lib/session';
+import { analyticsScope } from '@/lib/analytics/scope';
 import {
   EVENT_BUCKET,
   MAX_BATCH_BYTES,
@@ -94,7 +95,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     return new Response(null, { status: 403 });
   }
   const text = await request.text();
-  if (text.length === 0 || text.length > MAX_BATCH_BYTES) {
+  if (text.length === 0 || new TextEncoder().encode(text).byteLength > MAX_BATCH_BYTES) {
     return new Response(null, { status: 413 });
   }
   let parsed: unknown;
@@ -106,7 +107,12 @@ export async function POST(request: NextRequest): Promise<Response> {
   if (!isRecord(parsed) || !Array.isArray(parsed.events)) {
     return new Response(null, { status: 400 });
   }
-  const signedIn = Boolean(request.cookies.get(ACCESS_COOKIE)?.value);
+  const token = request.cookies.get(ACCESS_COOKIE)?.value;
+  const scope = analyticsScope(token);
+  // A batch is always bound to the document that collected it, including anonymous
+  // strictly-necessary events. Old/unbound clients and a changed cookie retire it.
+  if (!scope || parsed.scope !== scope) return new Response(null, { status: 204 });
+  const signedIn = Boolean(token);
   const events = parsed.events
     .slice(0, MAX_BATCH_EVENTS)
     .map((event) => sanitise(event, signedIn))
@@ -115,7 +121,14 @@ export async function POST(request: NextRequest): Promise<Response> {
     return new Response(null, { status: 204 });
   }
   try {
-    await api<unknown>('/api/v1/analytics/events', { method: 'POST', body: { events } });
+    await api<unknown>('/api/v1/analytics/events', {
+      method: 'POST',
+      body: { events },
+      expectedStatus: 202,
+      noRetry: true,
+      rejectRedirect: true,
+      anonymous: !signedIn,
+    });
   } catch (error) {
     if (error instanceof ApiError && error.status !== 429 && error.status < 500) {
       // Refused for good (a malformed envelope). Retrying would repeat it.

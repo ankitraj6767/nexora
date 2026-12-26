@@ -1,6 +1,7 @@
 import { cache } from 'react';
 import { api } from '../api';
-import { hasSession } from '../session';
+import { getAccessToken } from '../session';
+import { analyticsScope } from './scope';
 import type { ConsentState } from './catalogue';
 
 /** `GET /api/v1/privacy/settings` — `PrivacyController.SettingsResponse`. Only the fields read here. */
@@ -16,6 +17,7 @@ export interface AnalyticsConsent {
   consent: ConsentState;
   minor: boolean;
   signedIn: boolean;
+  scope: string | null;
 }
 
 /**
@@ -30,18 +32,49 @@ export interface AnalyticsConsent {
  * failed request.
  */
 export const readAnalyticsConsent = cache(async (): Promise<AnalyticsConsent> => {
-  if (!(await hasSession())) {
-    return { consent: 'unknown', minor: false, signedIn: false };
-  }
+  let token: string | undefined;
   try {
-    const response = await api<PrivacySettingsResponse>('/api/v1/privacy/settings');
-    const value = response.settings?.find((setting) => setting.key === ANALYTICS_SETTING)?.value;
+    token = await getAccessToken();
+  } catch {
+    return { consent: 'denied', minor: true, signedIn: true, scope: null };
+  }
+  const scope = analyticsScope(token);
+  if (!token) return { consent: 'unknown', minor: false, signedIn: false, scope };
+  if (!scope) return { consent: 'denied', minor: true, signedIn: true, scope: null };
+  try {
+    let whole = false;
+    const response = await api<PrivacySettingsResponse>('/api/v1/privacy/settings', {
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      boundedJsonBytes: 65536,
+      onHeaders: (headers) => {
+        const media = headers.get('content-type');
+        whole =
+          !headers.has('content-range') &&
+          media !== null &&
+          !media.includes(',') &&
+          media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json';
+      },
+    });
+    const rows = Array.isArray(response.settings)
+      ? response.settings.filter((setting) => setting?.key === ANALYTICS_SETTING)
+      : [];
+    const value = rows[0]?.value;
+    if (
+      !whole ||
+      rows.length !== 1 ||
+      typeof response.minor !== 'boolean' ||
+      (value !== 'true' && value !== 'false')
+    )
+      return { consent: 'denied', minor: true, signedIn: true, scope };
     return {
       consent: value === 'true' ? 'granted' : 'denied',
-      minor: response.minor === true,
+      minor: response.minor,
       signedIn: true,
+      scope,
     };
   } catch {
-    return { consent: 'denied', minor: false, signedIn: true };
+    return { consent: 'denied', minor: true, signedIn: true, scope };
   }
 });

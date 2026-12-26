@@ -39,6 +39,7 @@ const GRANTED: QueueSettings = {
   consent: 'granted',
   minor: false,
   signedIn: true,
+  scope: 'fixture-scope-a',
   appVersion: '0.1.0',
   locale: 'en',
 };
@@ -173,7 +174,10 @@ describe('AnalyticsQueue batching', () => {
 describe('AnalyticsQueue consent', () => {
   it('drops a consent-gated event without a grant instead of buffering it', async () => {
     const { send } = recorder();
-    const queue = new AnalyticsQueue({ ...GRANTED, consent: 'unknown', signedIn: false }, send);
+    const queue = new AnalyticsQueue(
+      { ...GRANTED, consent: 'unknown', signedIn: false, scope: 'anonymous' },
+      send,
+    );
     opened(queue, 5);
     queue.track('app_opened', { coldStart: true });
     expect(queue.depth()).toBe(1);
@@ -252,4 +256,104 @@ describe('AnalyticsQueue retry', () => {
     expect(queue.depth()).toBe(0);
     queue.dispose();
   });
+});
+
+it('never resurrects the failed in-flight grant after withdrawal and a later regrant', async () => {
+  const bodies: string[] = [];
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn((body: string) => {
+    bodies.push(body);
+    return new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+  });
+  const queue = new AnalyticsQueue(GRANTED, send);
+  opened(queue, 1);
+  const inFlight = queue.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  queue.configure({ ...GRANTED, consent: 'denied' });
+  queue.configure(GRANTED);
+  finish(false);
+  await inFlight;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(bodies).toHaveLength(1);
+  expect(queue.depth()).toBe(0);
+  queue.dispose();
+});
+
+it('scope switch retires old queued/retrying events and rotates both pseudonymous IDs before new collection', async () => {
+  const bodies: { scope: string; events: WireEvent[] }[] = [];
+  const send = vi.fn((body: string) => {
+    bodies.push(JSON.parse(body) as (typeof bodies)[number]);
+    return Promise.resolve(bodies.length > 1);
+  });
+  const queue = new AnalyticsQueue(GRANTED, send);
+  opened(queue, 1);
+  await queue.flush();
+  queue.track('app_opened', { coldStart: true });
+  expect(queue.depth()).toBe(2);
+  queue.configure({ ...GRANTED, scope: 'fixture-scope-b' });
+  expect(queue.depth()).toBe(0);
+  opened(queue, 1);
+  await queue.flush();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(bodies).toHaveLength(2);
+  expect(bodies.map((body) => body.scope)).toEqual(['fixture-scope-a', 'fixture-scope-b']);
+  expect(bodies[1]?.events).toHaveLength(1);
+  expect(bodies[1]?.events[0]?.anonymousId).not.toBe(bodies[0]?.events[0]?.anonymousId);
+  expect(bodies[1]?.events[0]?.sessionId).not.toBe(bodies[0]?.events[0]?.sessionId);
+  queue.dispose();
+});
+
+it('rechecks GPC on flush and beacon even without a new configure, and retains only eligible necessary events', async () => {
+  const { send } = recorder(false);
+  const queue = new AnalyticsQueue(GRANTED, send);
+  opened(queue, 1);
+  await queue.flush();
+  opened(queue, 1);
+  queue.track('app_opened', { coldStart: false });
+  const beacon = vi.fn((_url: string, _blob: Blob) => true);
+  vi.stubGlobal('navigator', { globalPrivacyControl: true, sendBeacon: beacon });
+  queue.flushOnHide();
+  expect(beacon).toHaveBeenCalledTimes(1);
+  const blob = beacon.mock.calls[0]?.[1];
+  expect(blob).toBeDefined();
+  if (!blob) throw Error('Missing synthetic beacon');
+  const body = JSON.parse(await blob.text()) as { scope: string; events: WireEvent[] };
+  expect(body.scope).toBe(GRANTED.scope);
+  expect(body.events.map((event) => event.name)).toEqual(['app_opened']);
+  expect(queue.depth()).toBe(0);
+  queue.dispose();
+});
+
+it('drops all events for an invalid session scope and refuses a signed-in marker in anonymous mode', async () => {
+  const { send } = recorder();
+  const queue = new AnalyticsQueue({ ...GRANTED, scope: null }, send);
+  opened(queue, 1);
+  queue.track('app_opened', { coldStart: true });
+  queue.configure({ ...GRANTED, signedIn: false, scope: 'fixture-scope-a' });
+  queue.track('app_opened', { coldStart: true });
+  await queue.flush();
+  expect(send).not.toHaveBeenCalled();
+  expect(queue.depth()).toBe(0);
+  queue.dispose();
+});
+
+it('retired queue cannot append retries after an in-flight delivery fails', async () => {
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const queue = new AnalyticsQueue(GRANTED, send);
+  opened(queue, 1);
+  const inFlight = queue.flush();
+  queue.dispose();
+  finish(false);
+  await inFlight;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(queue.depth()).toBe(0);
 });

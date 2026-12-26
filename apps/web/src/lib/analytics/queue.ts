@@ -61,19 +61,16 @@ function randomHex(bytes: number): string {
  * The device-scoped anonymous id, rotated when somebody signs out (§1). The rotation is detected rather than
  * hooked: sign-out is a form post, so the next page load sees "was signed in, now is not" and mints a new id.
  */
-function anonymousId(signedIn: boolean): string {
+function anonymousId(scope: string | null): string {
   const local = storage('local');
   let id = local?.getItem(ANONYMOUS_ID_KEY) ?? null;
-  const wasSignedIn = local?.getItem(SIGNED_IN_MARK_KEY) === '1';
-  if (!id || !/^an_[0-9a-f]{24}$/.test(id) || (wasSignedIn && !signedIn)) {
+  const priorScope = local?.getItem(SIGNED_IN_MARK_KEY) ?? 'anonymous';
+  if (!id || !/^an_[0-9a-f]{24}$/.test(id) || priorScope !== scope) {
     id = `an_${randomHex(12)}`;
-    local?.setItem(ANONYMOUS_ID_KEY, id);
+    if (scope) local?.setItem(ANONYMOUS_ID_KEY, id);
   }
-  if (signedIn) {
-    local?.setItem(SIGNED_IN_MARK_KEY, '1');
-  } else {
-    local?.removeItem(SIGNED_IN_MARK_KEY);
-  }
+  if (scope && scope !== 'anonymous') local?.setItem(SIGNED_IN_MARK_KEY, scope);
+  else if (scope === 'anonymous') local?.removeItem(SIGNED_IN_MARK_KEY);
   return id;
 }
 
@@ -81,27 +78,28 @@ function anonymousId(signedIn: boolean): string {
  * The session: new after 30 minutes idle, or in a fresh tab (the browser's cold start). `sessionStorage` is
  * per-tab by definition, which is exactly that second rule.
  */
-function sessionId(now: number): string {
+function sessionId(now: number, scope: string): string {
   const store = storage('session');
   try {
     const saved = JSON.parse(store?.getItem(SESSION_KEY) ?? 'null') as {
       id?: unknown;
       last?: unknown;
+      scope?: unknown;
     } | null;
     if (
-      saved &&
+      saved?.scope === scope &&
       typeof saved.id === 'string' &&
       typeof saved.last === 'number' &&
       now - saved.last < SESSION_IDLE_MS
     ) {
-      store?.setItem(SESSION_KEY, JSON.stringify({ id: saved.id, last: now }));
+      store?.setItem(SESSION_KEY, JSON.stringify({ id: saved.id, last: now, scope }));
       return saved.id;
     }
   } catch {
     // Unreadable: start a new session.
   }
   const id = uuidv7(now);
-  store?.setItem(SESSION_KEY, JSON.stringify({ id, last: now }));
+  store?.setItem(SESSION_KEY, JSON.stringify({ id, last: now, scope }));
   return id;
 }
 
@@ -109,6 +107,8 @@ export interface QueueSettings {
   consent: ConsentState;
   minor: boolean;
   signedIn: boolean;
+  /** Current nonsecret session-scope marker; null means do not collect. */
+  scope: string | null;
   appVersion: string;
   locale: string;
 }
@@ -116,6 +116,8 @@ export interface QueueSettings {
 interface Pending {
   events: WireEvent[];
   attempt: number;
+  scope: string;
+  generation: number;
 }
 
 const MAX_ATTEMPTS = 5;
@@ -128,11 +130,13 @@ export class AnalyticsQueue {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private anonymous: string;
+  private generation = 0;
+  private disposed = false;
   private readonly send: (body: string) => Promise<boolean>;
 
   constructor(settings: QueueSettings, send?: (body: string) => Promise<boolean>) {
     this.settings = settings;
-    this.anonymous = anonymousId(settings.signedIn);
+    this.anonymous = anonymousId(settings.scope);
     this.send = send ?? postBatch;
   }
 
@@ -141,30 +145,47 @@ export class AnalyticsQueue {
    * has since been withdrawn must not leave the tab.
    */
   configure(settings: QueueSettings): void {
+    if (this.disposed) return;
     const previous = this.settings;
-    if (
-      previous.consent === settings.consent &&
-      previous.minor === settings.minor &&
-      previous.signedIn === settings.signedIn &&
-      previous.appVersion === settings.appVersion &&
-      previous.locale === settings.locale
-    ) {
-      return;
-    }
-    const signInChanged = settings.signedIn !== this.settings.signedIn;
+    const ownerChanged =
+      previous.scope !== settings.scope || previous.signedIn !== settings.signedIn;
+    const gateChanged =
+      ownerChanged || previous.consent !== settings.consent || previous.minor !== settings.minor;
     this.settings = settings;
-    if (signInChanged) {
-      this.anonymous = anonymousId(settings.signedIn);
+    // A changed owner or policy invalidates even in-flight failures that have not yet returned.
+    // Optional telemetry is deliberately dropped rather than reassigned or replayed under a new grant.
+    if (gateChanged) this.retirePending();
+    if (ownerChanged) this.anonymous = anonymousId(settings.scope);
+  }
+
+  private retirePending(): void {
+    this.generation++;
+    this.queue = [];
+    this.retry = [];
+    this.clearTimer();
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
-    const keep = (event: WireEvent) =>
-      mayCollect(event.name, settings.consent, {
-        minor: settings.minor,
+  }
+
+  private collectable(name: AnalyticsEventName): boolean {
+    const { scope, signedIn, consent, minor } = this.settings;
+    return (
+      !this.disposed &&
+      !!scope &&
+      (signedIn ? scope !== 'anonymous' : scope === 'anonymous') &&
+      mayCollect(name, !signedIn && consent === 'granted' ? 'unknown' : consent, {
+        minor,
         globalPrivacyControl: extras().globalPrivacyControl === true,
-      });
-    this.queue = this.queue.filter(keep);
-    this.retry = this.retry
-      .map((pending) => ({ ...pending, events: pending.events.filter(keep) }))
-      .filter((pending) => pending.events.length > 0);
+      })
+    );
+  }
+
+  private eligible(pending: Pending): WireEvent[] {
+    return pending.scope === this.settings.scope && pending.generation === this.generation
+      ? pending.events.filter((event) => this.collectable(event.name))
+      : [];
   }
 
   track<N extends AnalyticsEventName>(
@@ -172,16 +193,8 @@ export class AnalyticsQueue {
     properties: AnalyticsEventProperties[N],
     occurredAt: number = Date.now(),
   ): void {
-    const { consent, minor } = this.settings;
-    if (
-      !mayCollect(name, consent, {
-        minor,
-        globalPrivacyControl: extras().globalPrivacyControl === true,
-      })
-    ) {
-      // Dropped, not buffered. See `mayCollect`.
-      return;
-    }
+    const scope = this.settings.scope;
+    if (!scope || !this.collectable(name)) return;
     const metered = isMeteredConnection();
     this.queue.push({
       eventId: uuidv7(occurredAt),
@@ -189,7 +202,7 @@ export class AnalyticsQueue {
       schemaVersion: 1,
       occurredAt: new Date(occurredAt).toISOString(),
       anonymousId: this.anonymous,
-      sessionId: sessionId(Date.now()),
+      sessionId: sessionId(Date.now(), scope),
       context: this.context(metered),
       properties: { ...properties },
     });
@@ -205,45 +218,46 @@ export class AnalyticsQueue {
   /** Sends everything queued now. Never throws; a failure schedules a retry. */
   async flush(): Promise<void> {
     this.clearTimer();
-    if (this.queue.length === 0) {
-      return;
-    }
+    const scope = this.settings.scope;
+    if (this.queue.length === 0 || !scope || this.disposed) return;
     const batch = this.queue;
+    const generation = this.generation;
     this.queue = [];
-    for (const chunk of chunks(batch)) {
-      await this.deliver({ events: chunk, attempt: 0 });
+    for (const chunk of chunks(batch, scope)) {
+      await this.deliver({ events: chunk, attempt: 0, scope, generation });
     }
   }
 
-  /**
-   * The page is going away: hand everything left to `sendBeacon`. Retries included — there will be no later.
-   * Falls back to a `keepalive` fetch where the beacon is unavailable or refuses the payload.
-   */
+  /** Hand only current-scope eligible events to sendBeacon. No stale or withdrawn retries survive. */
   flushOnHide(): void {
     this.clearTimer();
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
-    const all = [...this.retry.flatMap((pending) => pending.events), ...this.queue];
+    const scope = this.settings.scope;
+    if (!scope || this.disposed) {
+      this.retirePending();
+      return;
+    }
+    const all = [
+      ...this.retry.flatMap((pending) => this.eligible(pending)),
+      ...this.queue.filter((event) => this.collectable(event.name)),
+    ];
     this.queue = [];
     this.retry = [];
-    for (const chunk of chunks(all)) {
-      const body = JSON.stringify({ events: chunk });
+    for (const chunk of chunks(all, scope)) {
+      const body = JSON.stringify({ scope, events: chunk });
       const beaconed =
         typeof navigator.sendBeacon === 'function' &&
         navigator.sendBeacon(ANALYTICS_ENDPOINT, new Blob([body], { type: 'application/json' }));
-      if (!beaconed) {
-        void postBatch(body);
-      }
+      if (!beaconed) void postBatch(body);
     }
   }
 
   dispose(): void {
-    this.clearTimer();
-    if (this.retryTimer !== null) {
-      clearTimeout(this.retryTimer);
-    }
+    this.disposed = true;
+    this.retirePending();
   }
 
   /** Test seam: what is waiting to go. */
@@ -252,15 +266,18 @@ export class AnalyticsQueue {
   }
 
   private async deliver(pending: Pending): Promise<void> {
-    const ok = await this.send(JSON.stringify({ events: pending.events }));
-    if (ok) {
-      return;
+    const events = this.eligible(pending);
+    if (events.length === 0) return;
+    let ok = false;
+    try {
+      ok = await this.send(JSON.stringify({ scope: pending.scope, events }));
+    } catch {
+      /* A transport failure is eligible only under the same current scope and consent. */
     }
-    if (pending.attempt + 1 >= MAX_ATTEMPTS) {
-      // Five attempts, then discarded (§5). Analytics is never worth an unbounded buffer.
-      return;
-    }
-    this.retry.push({ events: pending.events, attempt: pending.attempt + 1 });
+    if (ok || pending.attempt + 1 >= MAX_ATTEMPTS) return;
+    const stillEligible = this.eligible({ ...pending, events });
+    if (stillEligible.length === 0) return;
+    this.retry.push({ ...pending, events: stillEligible, attempt: pending.attempt + 1 });
     this.scheduleRetry(pending.attempt + 1);
   }
 
@@ -317,26 +334,27 @@ export class AnalyticsQueue {
 }
 
 /** Splits a batch under both caps (§5): 100 events and 32 KiB. */
-function chunks(events: WireEvent[]): WireEvent[][] {
+function chunks(events: WireEvent[], scope: string): WireEvent[][] {
   const out: WireEvent[][] = [];
   let current: WireEvent[] = [];
-  let bytes = 16;
+  const encoder = new TextEncoder();
+  const overhead = encoder.encode(JSON.stringify({ scope, events: [] })).byteLength;
+  let bytes = overhead;
   for (const event of events) {
-    const size = JSON.stringify(event).length + 1;
+    const size = encoder.encode(JSON.stringify(event)).byteLength + 1;
+    if (overhead + size > MAX_BATCH_BYTES) continue;
     if (
       current.length > 0 &&
       (current.length >= MAX_BATCH_EVENTS || bytes + size > MAX_BATCH_BYTES)
     ) {
       out.push(current);
       current = [];
-      bytes = 16;
+      bytes = overhead;
     }
     current.push(event);
     bytes += size;
   }
-  if (current.length > 0) {
-    out.push(current);
-  }
+  if (current.length > 0) out.push(current);
   return out;
 }
 
@@ -349,6 +367,7 @@ async function postBatch(body: string): Promise<boolean> {
       body,
       keepalive: true,
       credentials: 'same-origin',
+      redirect: 'error',
     });
     // 429 and 5xx are transient; any other refusal is a client bug that retrying would only repeat.
     return !(response.status === 429 || response.status >= 500);
