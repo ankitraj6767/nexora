@@ -22,6 +22,13 @@ const deps: Record<string, unknown> = {
     createElement('a', { href }, children),
   '@/lib/api': { api },
   '@/i18n/server': { getT: () => Promise.resolve((key: string) => key) },
+  '../../settings/own-list-scope': {
+    ownListScope: () =>
+      Promise.resolve({
+        userId: '0191bedb-95c0-7000-8000-000000000002',
+        binding: 'fixture-binding',
+      }),
+  },
   '../OnboardingShell': { OnboardingShell: ({ children }: { children: ReactNode }) => children },
   '../OnboardingAdvance': {
     OnboardingAdvance: ({ label }: { label: string }) => createElement('button', null, label),
@@ -46,11 +53,16 @@ load(exports, (id) => {
 });
 
 it('renders existing private profile values only on a confirmed own read, never on a failed read', async () => {
-  api.mockResolvedValueOnce({
-    isSelf: true,
-    userId: '0191bedb-95c0-7000-8000-000000000002',
-    handle: 'fixture-owner',
-    bio: 'Existing private bio',
+  api.mockImplementationOnce((_path, options) => {
+    (options as { onHeaders: (headers: Headers) => void }).onHeaders(
+      new Headers({ 'content-type': 'application/json' }),
+    );
+    return Promise.resolve({
+      isSelf: true,
+      userId: '0191bedb-95c0-7000-8000-000000000002',
+      handle: 'fixture-owner',
+      bio: 'Existing private bio',
+    });
   });
   const loaded = renderToStaticMarkup(await exports.default());
   expect(loaded).toContain('<form');

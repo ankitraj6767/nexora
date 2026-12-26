@@ -64,36 +64,126 @@ it('navigates only when a confirmed link is committed and retains a no-replay or
   expect(assign).toHaveBeenCalledExactlyOnceWith('/onboarding/photo');
 });
 
-it('unconfirmed and failed advance states do not mount a navigation link', () => {
+function guideFixture(result: GuideResult, proof = true, step: 'done' | 'people' = 'done') {
   const exports: Record<string, unknown> = {};
   const link = () => null;
-  let state: GuideResult | null = null;
-  const advance = vi.fn();
-  const finish = vi.fn();
+  const slots: unknown[] = [];
+  let index = 0;
+  const effects = new Set<number>();
+  const advance = vi.fn(() => Promise.resolve(result)),
+    finish = vi.fn(() => Promise.resolve(result));
+  const track = vi.fn();
+  let work: Promise<void> | undefined;
   loadFile(
-    './OnboardingAdvance.tsx',
+    './OnboardingAdvanceClient.tsx',
     exports,
     {
       'react/jsx-runtime': { Fragment, jsx, jsxs },
-      react: { useActionState: () => [state, vi.fn(), false] },
+      react: {
+        useState(initial: unknown) {
+          const at = index++;
+          if (!(at in slots)) slots[at] = initial;
+          return [
+            slots[at],
+            (value: unknown) => {
+              slots[at] = value;
+            },
+          ];
+        },
+        useRef(initial: unknown) {
+          const at = index++;
+          if (!(at in slots)) slots[at] = { current: initial };
+          return slots[at];
+        },
+        useEffect(run: () => unknown) {
+          const at = index++;
+          if (!effects.has(at)) {
+            effects.add(at);
+            run();
+          }
+        },
+        useTransition() {
+          return [
+            false,
+            (callback: () => Promise<void>) => {
+              work = callback();
+            },
+          ];
+        },
+      },
+      '@/i18n/client': { useT: () => (key: string) => key },
+      '@/app/_analytics/AnalyticsProvider': { useAnalytics: () => ({ track }) },
+      '@/lib/onboarding': { WEB_ONBOARDING: [{ key: 'welcome', href: '/onboarding', steps: [1] }] },
+      '../settings/security/step-up-actions': {
+        verifyCurrentStepUpScope: () => Promise.resolve({ ok: proof }),
+      },
       './onboarding-actions': { advanceGuide: advance, finishGuide: finish },
       './ConfirmedGuideLink': { ConfirmedGuideLink: link },
     },
-    {},
+    { location: { pathname: '/onboarding/done' } },
   );
   const component =
-    exports.OnboardingAdvance as typeof import('./OnboardingAdvance').OnboardingAdvance;
-  const render = () =>
-    component({ step: 'done', label: 'Go to feed', className: 'nx-btn-primary' }) as ReactElement<{
+    exports.OnboardingAdvanceClient as typeof import('./OnboardingAdvanceClient').OnboardingAdvanceClient;
+  const owner = { userId: 'owner', binding: 'binding' };
+  const render = (offset = 0, skipped = false) => {
+    index = offset;
+    return component({
+      owner,
+      step,
+      skipped,
+      label: 'Go to feed',
+      className: 'nx-btn-primary',
+    }) as ReactElement<{
       destination?: string;
+      onSubmit?: (e: { preventDefault: () => void }) => void;
+      children?: unknown;
     }>;
-  expect(render().type).toBe('form');
-  state = { ok: false, error: 'Unavailable' };
-  expect(render().type).toBe('form');
-  state = { ok: true, next: '/feed' };
-  const confirmed = render();
-  expect(confirmed.type).toBe(link);
-  expect(confirmed.props.destination).toBe('/feed');
-  expect(advance).not.toHaveBeenCalled();
-  expect(finish).not.toHaveBeenCalled();
+  };
+  function submit() {
+    render().props.onSubmit?.({ preventDefault: vi.fn() });
+  }
+  const secondSubmit = () => render(100, true).props.onSubmit?.({ preventDefault: vi.fn() });
+  return { render, submit, secondSubmit, settle: () => work, link, advance, finish, track, owner };
+}
+it('only confirmed current own finish navigates, duplicate submit does not replay and telemetry bit tracks once', async () => {
+  const test = guideFixture({ ok: true, next: '/feed', newlyCompleted: true });
+  expect(test.render().type).toBe('form');
+  test.submit();
+  test.submit();
+  await test.settle();
+  const result = test.render();
+  expect(result.type).toBe(test.link);
+  expect(result.props.destination).toBe('/feed');
+  expect(test.finish).toHaveBeenCalledExactlyOnceWith(test.owner);
+  expect(test.track).toHaveBeenCalledExactlyOnceWith('onboarding_completed', {});
+  expect(test.advance).not.toHaveBeenCalled();
+});
+it('unconfirmed or stale owner finish never mounts link or emits analytics; review does not replay', async () => {
+  for (const fixture of [
+    guideFixture({ ok: false, error: 'Unavailable' }),
+    guideFixture({ ok: true, next: '/feed', newlyCompleted: true }, false),
+  ]) {
+    fixture.submit();
+    await fixture.settle();
+    expect(fixture.render().type).toBe('form');
+    fixture.submit();
+    expect(fixture.finish).toHaveBeenCalledTimes(1);
+    expect(fixture.track).not.toHaveBeenCalled();
+  }
+});
+it('already completed receipt navigates but does not invent newly-completed telemetry', async () => {
+  const test = guideFixture({ ok: true, next: '/feed', newlyCompleted: false });
+  test.submit();
+  await test.settle();
+  expect(test.render().type).toBe(test.link);
+  expect(test.track).not.toHaveBeenCalled();
+});
+
+it('separate Skip and Continue controls share one owner step attempt', async () => {
+  const test = guideFixture({ ok: true, next: '/onboarding/communities' }, true, 'people');
+  test.submit();
+  test.secondSubmit();
+  await test.settle();
+  expect(test.advance).toHaveBeenCalledExactlyOnceWith(test.owner, 'people', false, false);
+  expect(test.finish).not.toHaveBeenCalled();
 });

@@ -35,7 +35,9 @@ it('withholds both preference and step on replaced session; old unscoped privacy
   mocks.token.mockResolvedValue(token(other));
   expect(await applyOnboardingPrivacyPreset(user, binding, change)).toMatchObject({ ok: false });
   expect(await recordOwnedPrivacyStep(user, binding, false)).toMatchObject({ ok: false });
-  expect(await recordGuideStep('privacy', false)).toMatchObject({ ok: false });
+  expect(
+    await recordGuideStep({ userId: 'owner', binding: 'binding' }, 'privacy', false),
+  ).toMatchObject({ ok: false });
   expect(mocks.api).not.toHaveBeenCalled();
 });
 it.each([true, false])(

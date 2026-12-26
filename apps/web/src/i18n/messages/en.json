@@ -1092,6 +1092,8 @@
   "onboarding": {
     "progress": "Step {step} of {total}",
     "progressLabel": "Setup progress",
+    "guideUnconfirmed": "We couldn’t confirm this setup step. Review your current setup before trying again.",
+    "reviewGuide": "Review setup",
     "welcome": "Welcome",
     "profile": "Profile",
     "photo": "Photo",

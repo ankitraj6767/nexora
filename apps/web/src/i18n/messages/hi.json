@@ -1092,6 +1092,8 @@
   "onboarding": {
     "progress": "चरण {step} / {total}",
     "progressLabel": "सेटअप की प्रगति",
+    "guideUnconfirmed": "इस सेटअप चरण की पुष्टि नहीं हो सकी। दोबारा कोशिश करने से पहले अपना मौजूदा सेटअप देखें।",
+    "reviewGuide": "सेटअप देखें",
     "welcome": "स्वागत",
     "profile": "प्रोफ़ाइल",
     "photo": "फ़ोटो",

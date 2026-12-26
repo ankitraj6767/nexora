@@ -49,7 +49,9 @@ it('accepts exact owner step8 completion or explicit skip, not generic local nav
     ok: true,
     next: '/onboarding/people',
   });
-  expect(await recordGuideStep('interests', true)).toMatchObject({ ok: false });
+  expect(
+    await recordGuideStep({ userId: 'owner', binding: 'binding' }, 'interests', true),
+  ).toMatchObject({ ok: false });
   expect(api).toHaveBeenCalledTimes(2);
 });
 it('does not advance on 404, wrong step, skipped instead of save, or changed owner', async () => {

@@ -1,7 +1,6 @@
 'use server';
 
-import { api, ApiError } from '@/lib/api';
-import { queueAnalyticsEvent } from '@/lib/analytics/pending';
+import { api } from '@/lib/api';
 import { getT } from '@/i18n/server';
 import {
   type GuideStep,
@@ -13,59 +12,115 @@ import type { ProfileView } from '@/lib/types';
 import { ownProfileDraft, editableGuideProfileFields } from './profile-draft';
 import { updateOnboardingProfile } from '../settings/settings-actions';
 import { verifyCurrentStepUpScope } from '../settings/security/step-up-actions';
-import { currentPasskeyBinding } from '../settings/security/passkey-session';
 import type { ActionResult } from '../actions';
 
-export type GuideResult = { ok: true; next: string } | { ok: false; error: string };
+export type GuideResult =
+  | { ok: true; next: string; newlyCompleted?: boolean }
+  | { ok: false; error: string };
 
-/** Record only explicit user actions; never call from a GET render or prefetch. */
-export async function recordGuideStep(step: GuideStep, skipped: boolean): Promise<GuideResult> {
-  // Privacy progression requires the rendered owner/session scope, including legacy skip forms.
-  if (step === 'interests')
-    return { ok: false, error: (await getT())('interests.saveUnconfirmed') };
-  if (step === 'privacy')
-    return { ok: false, error: (await getT())('privacySettings.saveUnconfirmed') };
+export type GuideOwner = { userId: string; binding: string };
+export type GuideProfileResult = ActionResult & { next?: string };
+function wholeJson(headers: Headers): boolean {
+  return (
+    !headers.has('content-range') &&
+    headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json'
+  );
+}
+function canonicalReceipt(value: unknown): value is OnboardingView {
+  if (
+    !validOnboarding(value) ||
+    value.state === 'NOT_STARTED' ||
+    (value.currentStep !== 1 && (value.currentStep < 4 || value.currentStep > 15))
+  )
+    return false;
+  const all = [...value.completedSteps, ...value.skippedSteps];
+  return (
+    new Set(all).size === all.length && all.every((step) => step === 1 || (step >= 4 && step <= 15))
+  );
+}
+async function uncertainGuide(): Promise<GuideResult> {
+  return { ok: false, error: (await getT())('onboarding.guideUnconfirmed') };
+}
+async function currentOwner(owner: GuideOwner): Promise<boolean> {
+  try {
+    return (await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok;
+  } catch {
+    return false;
+  }
+}
+async function readGuideProfile(owner: GuideOwner): Promise<ProfileView | null> {
+  let complete = false;
+  const me = await api<ProfileView>('/api/v1/users/me', {
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    boundedJsonBytes: 65536,
+    onHeaders(headers) {
+      complete = wholeJson(headers);
+    },
+  });
+  return complete && me?.isSelf === true && me.userId === owner.userId ? me : null;
+}
+
+/** Explicit owner-bound guide action; never fabricate a receipt from an absent endpoint. */
+export async function recordGuideStep(
+  owner: GuideOwner,
+  step: GuideStep,
+  skipped: boolean,
+): Promise<GuideResult> {
+  if (step === 'interests' || step === 'privacy' || (step === 'languages' && !skipped))
+    return uncertainGuide();
   const index = WEB_ONBOARDING.findIndex((entry) => entry.key === step);
-  const t = await getT();
   const entry = WEB_ONBOARDING[index];
-  if (!entry || typeof skipped !== 'boolean') return { ok: false, error: t('common.genericError') };
+  if (!entry || typeof skipped !== 'boolean' || !(await currentOwner(owner)))
+    return uncertainGuide();
   const next = WEB_ONBOARDING[index + 1]?.href ?? '/onboarding/done';
   try {
-    // A photo step is completed only if a real persisted avatar exists. Continuing without
-    // uploading is the same optional decision as skipping. The profile and preference actions
-    // already require their own durable write receipts before calling this function.
     let skip = skipped;
     if (step === 'photo' && !skipped) {
-      try {
-        const profile = await api<ProfileView>('/api/v1/users/me');
-        if (!profile || typeof profile.userId !== 'string')
-          return { ok: false, error: t('common.genericError') };
-        skip = !profile.avatar;
-      } catch {
-        return { ok: false, error: t('common.genericError') };
-      }
+      const profile = await readGuideProfile(owner);
+      if (!profile) return await uncertainGuide();
+      const avatar = profile.avatar;
+      if (
+        avatar != null &&
+        (typeof avatar !== 'object' ||
+          typeof avatar.id !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(avatar.id) ||
+          (avatar.status !== undefined && avatar.status !== 'READY'))
+      )
+        return await uncertainGuide();
+      skip = avatar == null;
     }
+    const confirmed: number[] = [];
     for (const number of entry.steps) {
+      if (!(await currentOwner(owner))) return await uncertainGuide();
+      let complete = false;
       const view = await api<OnboardingView>(`/api/v1/users/me/onboarding/steps/${number}`, {
         method: 'POST',
         body: { skipped: skip },
         expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+        boundedJsonBytes: 65536,
+        onHeaders(headers) {
+          complete = wholeJson(headers);
+        },
       });
+      if (!complete || !canonicalReceipt(view) || !(await currentOwner(owner)))
+        return await uncertainGuide();
+      // A second device may have legitimately finished the optional guide; no new step is claimed.
+      if (view.state === 'COMPLETED') return { ok: true, next: '/feed' };
+      confirmed.push(number);
       if (
-        !validOnboarding(view) ||
-        (view.state !== 'COMPLETED' &&
-          !view.completedSteps.includes(number) &&
-          (!skip || !view.skippedSteps.includes(number)))
-      ) {
-        return { ok: false, error: t('common.genericError') };
-      }
+        !confirmed.every(
+          (id) => view.completedSteps.includes(id) || (skip && view.skippedSteps.includes(id)),
+        )
+      )
+        return await uncertainGuide();
     }
     return { ok: true, next };
-  } catch (caught) {
-    // The new guide API is additive. Existing older servers can still offer the local
-    // wizard, but no completion analytics or fabricated durable receipt comes from a 404.
-    if (caught instanceof ApiError && caught.status === 404) return { ok: true, next };
-    return { ok: false, error: t('common.genericError') };
+  } catch {
+    return uncertainGuide();
   }
 }
 
@@ -183,64 +238,75 @@ export async function recordOwnedInterestStep(
 }
 
 export async function advanceGuide(
+  owner: GuideOwner,
   step: GuideStep,
   skipped: boolean,
   leave: boolean,
-  _previous: GuideResult | null,
 ): Promise<GuideResult> {
-  const result = await recordGuideStep(step, skipped);
+  if (typeof leave !== 'boolean') return uncertainGuide();
+  const result = await recordGuideStep(owner, step, skipped);
   if (!result.ok) return result;
-  return {
-    ok: true,
-    next: step === 'welcome' && skipped && leave === true ? '/feed' : result.next,
-  };
+  return { ok: true, next: step === 'welcome' && skipped && leave ? '/feed' : result.next };
 }
 
-export async function finishGuide(_previous: GuideResult | null): Promise<GuideResult> {
-  const t = await getT();
+export async function finishGuide(owner: GuideOwner): Promise<GuideResult> {
+  if (!(await currentOwner(owner))) return uncertainGuide();
   try {
+    let complete = false;
     const view = await api<OnboardingView>('/api/v1/users/me/onboarding/complete', {
       method: 'POST',
       expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      boundedJsonBytes: 65536,
+      onHeaders(headers) {
+        complete = wholeJson(headers);
+      },
     });
-    if (!validOnboarding(view) || view.state !== 'COMPLETED')
-      return { ok: false, error: t('common.genericError') };
-    if (view.newlyCompleted) await queueAnalyticsEvent('onboarding_completed', {});
-  } catch (caught) {
-    if (!(caught instanceof ApiError && caught.status === 404))
-      return { ok: false, error: t('common.genericError') };
+    if (
+      !complete ||
+      !canonicalReceipt(view) ||
+      view.state !== 'COMPLETED' ||
+      view.currentStep !== 15 ||
+      !(await currentOwner(owner))
+    )
+      return await uncertainGuide();
+    // Do not mutate an analytics cookie in the completion response: that can replace
+    // the current Flight tree before the acknowledged navigation. The current-owner
+    // client tracks only this authoritative newlyCompleted bit through its consent gate.
+    return { ok: true, next: '/feed', newlyCompleted: view.newlyCompleted };
+  } catch {
+    return uncertainGuide();
   }
-  return { ok: true, next: '/feed' };
 }
 
 export async function saveOnboardingProfile(
   previous: ActionResult,
   data: FormData,
-): Promise<ActionResult> {
+): Promise<GuideProfileResult> {
+  const t = await getT();
+  const uncertain = { ok: false, code: 'GUIDE_REVIEW', error: t('onboarding.guideUnconfirmed') };
+  const userId = data.get('expectedProfileUserId'),
+    binding = data.get('expectedProfileBinding');
+  if (typeof userId !== 'string' || typeof binding !== 'string') return uncertain;
+  const owner = { userId, binding };
+  if (!(await currentOwner(owner))) return uncertain;
   const skipped = data.get('skipGuide') === '1';
   if (!skipped) {
-    const t = await getT();
-    // Bind a resumed form to its actual active account before writing any profile field.
-    const current = ownProfileDraft(
-      await api<ProfileView>('/api/v1/users/me', { expectedStatus: 200 }).catch(() => null),
-    );
-    if (!current?.userId || data.get('expectedProfileUserId') !== current.userId)
-      return { ok: false, error: t('common.genericError') };
-    const binding = await currentPasskeyBinding(current.userId);
-    if (!binding) return { ok: false, error: t('common.genericError') };
+    const current = ownProfileDraft(await readGuideProfile(owner).catch(() => null));
+    if (current?.userId !== owner.userId) return uncertain;
     const patch = new FormData();
-    patch.set('expectedProfileUserId', current.userId);
-    patch.set('expectedProfileBinding', binding);
+    patch.set('expectedProfileUserId', owner.userId);
+    patch.set('expectedProfileBinding', owner.binding);
     patch.set('handle', current.handle);
     let changed = false;
     for (const field of editableGuideProfileFields) {
-      const value = data.get(field);
-      const initial = data.get(`initial-${field}`);
-      if (typeof value !== 'string' || typeof initial !== 'string')
-        return { ok: false, error: t('common.genericError') };
-      // The initial rendered value is only used to omit untouched fields. If another client
-      // changed a field meanwhile, an untouched form must not write the old value back.
+      const value = data.get(field),
+        initial = data.get(`initial-${field}`);
+      if (typeof value !== 'string' || typeof initial !== 'string') return uncertain;
       if (value.trim() === initial.trim()) continue;
+      // Never overwrite an already-visible changed same field from a stale rendered form.
+      if (current[field].trim() !== initial.trim()) return uncertain;
       patch.set(field, value);
       changed = true;
     }
@@ -249,6 +315,6 @@ export async function saveOnboardingProfile(
       if (!saved.ok) return saved;
     }
   }
-  const recorded = await recordGuideStep('profile', skipped);
-  return recorded.ok ? { ok: true } : { ok: false, error: recorded.error };
+  const recorded = await recordGuideStep(owner, 'profile', skipped);
+  return recorded.ok ? { ok: true, next: recorded.next } : uncertain;
 }
