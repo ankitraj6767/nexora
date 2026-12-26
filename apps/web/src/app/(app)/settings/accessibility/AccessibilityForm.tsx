@@ -9,6 +9,7 @@ import type {
 } from '@/lib/accessibility';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
+import { saveAccessibilityPreference } from '@/lib/device-preference-client';
 
 type Key = keyof AccessibilityPreferences;
 
@@ -79,66 +80,87 @@ const GROUPS: {
   },
 ];
 
-function apply(key: Key, value: string) {
+type Trial = { html: HTMLElement; name: string; before: string | null; applied: string | null };
+function restoreTrial(trial: Trial) {
+  if (
+    document.documentElement !== trial.html ||
+    trial.html.getAttribute(trial.name) !== trial.applied
+  )
+    return;
+  if (trial.before === null) trial.html.removeAttribute(trial.name);
+  else trial.html.setAttribute(trial.name, trial.before);
+}
+function trialFor(key: Key, value: string): Trial {
   const { name, none } = ATTRIBUTE[key];
-  if (value === none) {
-    document.documentElement.removeAttribute(name);
-  } else {
-    document.documentElement.setAttribute(name, value);
-  }
+  const html = document.documentElement;
+  const trial = {
+    html,
+    name,
+    before: html.getAttribute(name),
+    applied: value === none ? null : value,
+  };
+  if (trial.applied === null) html.removeAttribute(name);
+  else html.setAttribute(name, trial.applied);
+  return trial;
 }
 
 export function AccessibilityForm({ initial }: { initial: AccessibilityPreferences }) {
   const t = useT();
+  const [ready, setReady] = useState(false);
   const [prefs, setPrefs] = useState(initial);
   const [saving, setSaving] = useState<Partial<Record<Key, boolean>>>({});
   const [failed, setFailed] = useState<Partial<Record<Key, boolean>>>({});
-  const inFlight = useRef(new Set<Key>());
-  const active = useRef(true);
+  const [saved, setSaved] = useState<Partial<Record<Key, boolean>>>({});
+  const inFlight = useRef(new Map<Key, Trial>());
+  const retired = useRef(new Set<Key>());
+  const active = useRef(false);
   useEffect(() => {
+    const trials = inFlight.current;
     active.current = true;
+    setReady(true);
     return () => {
       active.current = false;
+      for (const trial of trials.values()) restoreTrial(trial);
+      trials.clear();
     };
   }, []);
 
   const choose = async (key: Key, value: string) => {
-    if (inFlight.current.has(key) || prefs[key] === value) return;
+    if (
+      !active.current ||
+      inFlight.current.has(key) ||
+      retired.current.has(key) ||
+      prefs[key] === value
+    )
+      return;
     const previous = prefs[key];
-    inFlight.current.add(key);
+    const trial = trialFor(key, value);
+    inFlight.current.set(key, trial);
     setSaving((current) => ({ ...current, [key]: true }));
-    setFailed((current) => ({ ...current, [key]: false }));
+    setSaved((current) => ({ ...current, [key]: false }));
     setPrefs((current) => ({ ...current, [key]: value }));
-    apply(key, value);
-
-    try {
-      const response = await fetch('/api/accessibility', {
-        method: 'POST',
-        credentials: 'same-origin',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key, value }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (response.status !== 204) throw new Error('Preference not acknowledged');
-    } catch {
-      if (active.current) {
-        // Only undo this key; independently acknowledged choices stay applied.
-        apply(key, previous);
-        setPrefs((current) => ({ ...current, [key]: previous }));
-        setFailed((current) => ({ ...current, [key]: true }));
-      }
-    } finally {
-      inFlight.current.delete(key);
-      if (active.current) setSaving((current) => ({ ...current, [key]: false }));
+    const confirmed = await saveAccessibilityPreference(key, value);
+    if (!active.current || inFlight.current.get(key) !== trial) return;
+    inFlight.current.delete(key);
+    setSaving((current) => ({ ...current, [key]: false }));
+    if (!confirmed) {
+      retired.current.add(key);
+      restoreTrial(trial);
+      setPrefs((current) => ({ ...current, [key]: previous }));
+      setFailed((current) => ({ ...current, [key]: true }));
+      return;
     }
+    setSaved((current) => ({ ...current, [key]: true }));
   };
 
   return (
     <div className="space-y-16">
       {GROUPS.map((group) => (
-        <fieldset key={group.key} className="nx-card p-16" disabled={saving[group.key]}>
+        <fieldset
+          key={group.key}
+          className="nx-card p-16"
+          disabled={!ready || Boolean(saving[group.key]) || Boolean(failed[group.key])}
+        >
           <legend className="float-start mb-8 w-full text-base font-semibold text-text">
             {t(group.legend)}
           </legend>
@@ -153,7 +175,7 @@ export function AccessibilityForm({ initial }: { initial: AccessibilityPreferenc
                   name={group.key}
                   value={option.value}
                   checked={prefs[group.key] === option.value}
-                  onChange={() => choose(group.key, option.value)}
+                  onChange={() => void choose(group.key, option.value)}
                   className="nx-focusable mt-2 h-16 w-16 accent-accent"
                 />
                 <span>
@@ -162,6 +184,10 @@ export function AccessibilityForm({ initial }: { initial: AccessibilityPreferenc
                 </span>
               </label>
             ))}
+          </div>
+          <div aria-live="polite">
+            {saving[group.key] ? <p>{t('common.saving')}</p> : null}
+            {saved[group.key] ? <p>{t('common.saved')}</p> : null}
           </div>
         </fieldset>
       ))}

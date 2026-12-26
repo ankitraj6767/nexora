@@ -15,40 +15,46 @@ test.describe('accessibility settings', () => {
     await signIn(page, account);
     await page.goto('/settings');
     await page.getByRole('link', { name: /^Accessibility/ }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Accessibility' })).toBeVisible();
+    await expect(
+      page.locator('main#main').getByRole('heading', { level: 1, name: 'Accessibility' }),
+    ).toBeVisible();
 
     const html = page.locator('html');
-    // Retried as a unit, as the appearance test does: a click before hydration toggles only the native radio.
-    await expect(async () => {
-      await page.getByLabel(/^Always reduce motion/).check();
-      await expect(html).toHaveAttribute('data-motion', 'reduce', { timeout: 2_000 });
-    }).toPass({ timeout: 15_000 });
-    await page.getByLabel(/^Larger/).check();
-    await expect(html).toHaveAttribute('data-text-size', 'larger');
-    await page.getByLabel(/^Increase contrast/).check();
-    await expect(html).toHaveAttribute('data-contrast', 'more');
-    await expect
-      .poll(
-        async () => (await page.context().cookies()).find((c) => c.name === 'nx_contrast')?.value,
-      )
-      .toBe('more');
+    const main = page.locator('main#main');
+    for (const [key, value, attribute, cookie] of [
+      ['motion', 'reduce', 'data-motion', 'nx_motion'],
+      ['textSize', 'larger', 'data-text-size', 'nx_text'],
+      ['contrast', 'more', 'data-contrast', 'nx_contrast'],
+    ] as const) {
+      const choice = main.locator(`input[name="${key}"][value="${value}"]`);
+      await expect(choice).toBeEnabled();
+      await choice.click();
+      await expect(choice).toBeChecked();
+      await expect(choice).toBeEnabled(); // actual acknowledgement retired the in-flight choice
+      await expect(html).toHaveAttribute(attribute, value);
+      expect((await page.context().cookies()).find((c) => c.name === cookie)?.value).toBe(value);
+    }
 
     // Server-rendered: the attributes are in the first byte of HTML after a reload.
     await page.reload();
     await expect(html).toHaveAttribute('data-motion', 'reduce');
     await expect(html).toHaveAttribute('data-text-size', 'larger');
     await expect(html).toHaveAttribute('data-contrast', 'more');
-    const size = await page
+    const size = await main
       .getByRole('heading', { level: 1 })
       .evaluate((element) => parseFloat(getComputedStyle(element).fontSize));
     expect(size).toBeGreaterThan(20);
 
-    // Back to the device default removes the attribute rather than storing "system".
-    await page
-      .getByLabel(/^Match my device/)
-      .first()
-      .check();
+    // Back to the device default removes the cookie and attribute rather than storing "system".
+    const systemMotion = main.locator('input[name="motion"][value="system"]');
+    await expect(systemMotion).toBeEnabled();
+    await systemMotion.click();
+    await expect(systemMotion).toBeChecked();
+    await expect(systemMotion).toBeEnabled();
+    expect((await page.context().cookies()).some((c) => c.name === 'nx_motion')).toBe(false);
+    await page.reload();
     await expect(html).not.toHaveAttribute('data-motion', /./);
+    await expect(systemMotion).toBeChecked();
   });
 
   test('a delayed setting cannot lock other groups and an unconfirmed choice is reconciled by reload', async ({
@@ -83,40 +89,60 @@ test.describe('accessibility settings', () => {
       }
     });
     try {
-      // Stay with the real native input and countdown-free acknowledgement, not a forced click.
-      await expect(async () => {
-        await page.getByLabel(/^Larger/).check();
-        await expect(html).toHaveAttribute('data-text-size', 'larger', { timeout: 2_000 });
-      }).toPass({ timeout: 15_000 });
+      // Stay with the real hydrated native input and one actual choice, not a retry.
+      const larger = page.locator('main#main').getByLabel(/^Larger/);
+      await expect(larger).toBeEnabled();
+      await larger.click();
+      await expect(html).toHaveAttribute('data-text-size', 'larger');
       expect(await textSave).toBe(204);
-      await expect(page.getByLabel(/^Larger/)).toBeDisabled();
+      await expect(page.locator('main#main').getByLabel(/^Larger/)).toBeDisabled();
 
       const contrastAck = page.waitForResponse(
         (response) =>
           response.url().endsWith('/api/accessibility') &&
           (response.request().postDataJSON() as { key?: string } | null)?.key === 'contrast',
       );
-      await page.getByLabel(/^Increase contrast/).check();
+      await page
+        .locator('main#main')
+        .getByLabel(/^Increase contrast/)
+        .click();
       expect((await contrastAck).status()).toBe(204);
       await expect(html).toHaveAttribute('data-contrast', 'more');
-      await expect(page.getByLabel(/^Larger/)).toBeDisabled();
+      await expect(page.locator('main#main').getByLabel(/^Larger/)).toBeDisabled();
     } finally {
       release();
     }
 
-    await expect(page.getByLabel(/^Larger/)).toBeEnabled();
+    await expect(page.locator('main#main').getByLabel(/^Larger/)).toBeEnabled();
+    expect((await page.context().cookies()).find((c) => c.name === 'nx_text')?.value).toBe(
+      'larger',
+    );
+    expect((await page.context().cookies()).find((c) => c.name === 'nx_contrast')?.value).toBe(
+      'more',
+    );
     // This request is deliberately aborted, so the controlled radio can roll back before
     // Playwright observes it checked. Assert the alert, unchanged setting and exact POST below.
-    await page.getByLabel(/^Always reduce motion/).click();
+    const motion = page.locator('main#main').getByLabel(/^Always reduce motion/);
+    await expect(motion).toBeEnabled();
+    await motion.click();
     await expect(
-      page.getByRole('alert').filter({ hasText: 'We could not confirm that choice.' }),
+      page
+        .locator('main#main')
+        .getByRole('alert')
+        .filter({ hasText: 'We could not confirm that choice.' }),
     ).toBeVisible();
     await expect(html).not.toHaveAttribute('data-motion', /./);
+    await expect(motion).toBeDisabled();
+    await expect(page.locator('main#main').getByLabel(/^Larger/)).toBeEnabled();
+    await expect(page.locator('main#main').getByLabel(/^Increase contrast/)).toBeEnabled();
     await expect(html).toHaveAttribute('data-text-size', 'larger');
     await expect(html).toHaveAttribute('data-contrast', 'more');
     await Promise.all([
       page.waitForEvent('load'),
-      page.getByRole('button', { name: 'Reload accessibility settings' }).click(),
+      page
+        .locator('main#main')
+        .getByRole('button', { name: 'Reload accessibility settings' })
+        .click(),
     ]);
     await expect(html).toHaveAttribute('data-text-size', 'larger');
     await expect(html).toHaveAttribute('data-contrast', 'more');
