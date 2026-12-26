@@ -4,7 +4,9 @@ import type { Metadata } from 'next';
 import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { absoluteTime } from '@/lib/format';
-import type { PageView, PostView } from '@/lib/types';
+import type { PageView } from '@/lib/types';
+import { loadPageTimeline, InvalidPageTimelineCursor, pageTimelineHref } from '@/lib/page-timeline';
+import { PageTimelineRetry } from './PageTimelineRetry';
 import { getViewer } from '@/lib/viewer';
 import { readViewerMetadata } from '@/lib/viewer-metadata';
 import { NOINDEX, absoluteUrl, describe, publicMetadata } from '@/lib/seo';
@@ -69,10 +71,10 @@ export default async function PageDetail({
   searchParams,
 }: {
   params: Promise<{ pageId: string }>;
-  searchParams: Promise<{ before?: string }>;
+  searchParams: Promise<{ before?: string | string[]; cursor?: string | string[] }>;
 }) {
   const { pageId } = await params;
-  const { before } = await searchParams;
+  const { before, cursor } = await searchParams;
   const [viewer, t] = await Promise.all([getViewer(), getT()]);
   const anonymous = viewer.kind !== 'signed-in';
 
@@ -92,15 +94,16 @@ export default async function PageDetail({
     notFound();
   }
 
-  // The page's own posts. `GET /posts/page/{id}` returns a bare array; "more" is inferred from a full page,
-  // with the same caveat the profile timeline states (the gate can make a page short without it being the end).
-  const posts = await api<PostView[]>(
-    `/api/v1/posts/page/${page.id}?limit=${PAGE_SIZE}${before ? `&before=${encodeURIComponent(before)}` : ''}`,
-    { anonymous },
-  )
-    .then((items) => (anonymous ? items.filter((post) => post.audience === 'PUBLIC') : items))
-    .catch(() => null);
-  const olderCursor = posts?.length === PAGE_SIZE ? posts[posts.length - 1]?.createdAt : undefined;
+  const timeline =
+    page.state === 'PUBLISHED'
+      ? await loadPageTimeline(page, anonymous, before, cursor, PAGE_SIZE).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({
+            ok: false as const,
+            invalid: error instanceof InvalidPageTimelineCursor,
+          }),
+        )
+      : null;
 
   const isRoleHolder = Boolean(page.viewerRole);
   const isAdmin = page.viewerRole === 'ADMIN' || page.viewerRole === 'OWNER';
@@ -286,35 +289,64 @@ export default async function PageDetail({
         <h2 id="page-posts" className="text-base font-semibold text-text">
           {t('search.posts')}
         </h2>
-        {posts === null ? (
-          <div role="alert" className="nx-card p-24 text-center">
-            <p className="text-sm text-text">{t('common.genericError')}</p>
-            <Link href={`/pages/${page.id}`} className="nx-btn-secondary mt-16">
-              {t('common.retry')}
-            </Link>
-          </div>
-        ) : posts.length === 0 ? (
+        {timeline === null ? (
           <p className="nx-card p-24 text-center text-sm text-text-muted">
-            {before ? t('common.endOfList') : t('pages.noPostsYet', { name: page.name })}
+            {t('pages.timelineUnpublished')}
           </p>
+        ) : !timeline.ok ? (
+          <div role="alert" className="nx-card p-24 text-center">
+            <p className="text-sm text-text">
+              {t(timeline.invalid ? 'pages.timelineInvalidCursor' : 'pages.timelineUnavailable')}
+            </p>
+            {timeline.invalid ? (
+              <a href={pageTimelineHref(page.id)} className="nx-btn-secondary mt-16">
+                {t('pages.timelineLatest')}
+              </a>
+            ) : (
+              <PageTimelineRetry label={t('common.retry')} />
+            )}
+          </div>
         ) : (
           <>
-            <ul className="space-y-16">
-              {posts.map((post) => (
-                <li key={post.id}>
-                  <PostCard post={post} interactive={!anonymous} />
-                </li>
-              ))}
-            </ul>
-            {olderCursor ? (
-              <div className="flex justify-center">
-                <Link
-                  href={`/pages/${page.id}?before=${encodeURIComponent(olderCursor)}`}
-                  className="nx-btn-secondary"
-                >
-                  {t('common.showOlder')}
-                </Link>
-              </div>
+            {timeline.value.items.length === 0 ? (
+              <p className="nx-card p-24 text-center text-sm text-text-muted">
+                {t(
+                  timeline.value.older && !timeline.value.legacy && !timeline.value.next
+                    ? 'common.endOfList'
+                    : 'pages.timelineEmpty',
+                )}
+              </p>
+            ) : (
+              <ul className="space-y-16">
+                {timeline.value.items.map((post) => (
+                  <li key={post.id} data-page-post-id={post.id}>
+                    <PostCard post={post} interactive={!anonymous} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            {timeline.value.legacy ? (
+              <p className="text-xs text-text-muted">{t('pages.timelineLegacy')}</p>
+            ) : null}
+            {timeline.value.next || timeline.value.older ? (
+              <nav
+                aria-label={t('pages.timelineNavigation')}
+                className="flex flex-wrap justify-center gap-8"
+              >
+                {timeline.value.older ? (
+                  <a href={pageTimelineHref(page.id)} className="nx-btn-secondary">
+                    {t('pages.timelineLatest')}
+                  </a>
+                ) : null}
+                {timeline.value.next ? (
+                  <a
+                    href={pageTimelineHref(page.id, timeline.value.next)}
+                    className="nx-btn-secondary"
+                  >
+                    {t('common.showOlder')}
+                  </a>
+                ) : null}
+              </nav>
             ) : null}
           </>
         )}

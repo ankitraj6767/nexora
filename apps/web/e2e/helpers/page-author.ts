@@ -111,3 +111,55 @@ export async function createVerifiedPageAuthor(prefix: 'e2epageedit' | 'e2elifep
     throw new Error('Fresh authorized page author identity changed');
   return { account, token };
 }
+
+/** Only API-created posts on the exact fresh synthetic published page may be given a shared
+ * timestamp in the isolated hosted service. This exercises the native signed UUID tie-breaker
+ * without modifying a real account, unrelated fixture or HTTP response. */
+export function tieSyntheticPagePostTimes(
+  ownerUserId: string,
+  pageId: string,
+  postIds: string[],
+): void {
+  const container = serviceContainer();
+  if (
+    !UUID.test(ownerUserId) ||
+    !UUID.test(pageId) ||
+    postIds.length < 2 ||
+    postIds.length > 25 ||
+    new Set(postIds).size !== postIds.length ||
+    postIds.some((id) => !UUID.test(id))
+  )
+    throw new Error('Page timeline fixture identifiers are invalid');
+  const result = execFileSync(
+    'docker',
+    [
+      'exec',
+      '-i',
+      container,
+      'psql',
+      '-U',
+      'nexora',
+      '-d',
+      'nexora',
+      '-XAtq',
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-c',
+      `UPDATE posts_post p SET created_at=statement_timestamp()
+      WHERE p.author_page_id='${pageId}' AND p.author_id='${ownerUserId}'
+        AND p.id IN (${postIds.map((id) => `'${id}'`).join(',')})
+        AND p.created_at > now() - interval '15 minutes' AND p.state='PUBLISHED'
+        AND EXISTS (SELECT 1 FROM pages_page g WHERE g.id=p.author_page_id
+          AND g.owner_user_id='${ownerUserId}' AND g.state='PUBLISHED'
+          AND g.created_at > now() - interval '15 minutes')
+      RETURNING p.id`,
+    ],
+    { encoding: 'utf8', timeout: 15000 },
+  )
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .sort();
+  if (JSON.stringify(result) !== JSON.stringify([...postIds].sort()))
+    throw Error('Expected exact fresh synthetic page timeline posts');
+}

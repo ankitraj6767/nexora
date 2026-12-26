@@ -3176,6 +3176,13 @@
     "attendeesSeeAll": "See everyone who answered"
   },
   "pages": {
+    "timelineUnpublished": "Posts are shown here when this page is published.",
+    "timelineInvalidCursor": "This older page link is no longer valid. Open the latest posts.",
+    "timelineUnavailable": "We couldn’t load this page’s posts right now.",
+    "timelineLatest": "Latest posts",
+    "timelineEmpty": "There are no visible posts on this page.",
+    "timelineLegacy": "This older link uses the previous timeline format and may not include every older post. Open the latest posts for the current timeline.",
+    "timelineNavigation": "Page post navigation",
     "follow": "Follow",
     "following": "Following",
     "followingDirectory": {
