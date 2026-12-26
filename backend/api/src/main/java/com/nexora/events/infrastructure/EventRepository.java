@@ -68,6 +68,60 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
             """)
     List<EventEntity> findByHost(@Param("hostId") UUID hostId, Limit limit);
 
+    /**
+     * "Mine": owner-host or current GOING/INTERESTED. The union deduplicates host/RSVP overlap.
+     * Each event lookup is by its primary key from the caller's own indexed relationship set.
+     * LATERAL LIMIT 1 prevents an unrelated global event scan while sorting the owner's candidates.
+     */
+    @Query(value = """
+            SELECT e.* FROM (
+                SELECT id AS event_id FROM events_event WHERE host_id=:userId
+                UNION
+                SELECT event_id FROM events_attendee WHERE user_id=:userId
+                  AND status IN ('GOING','INTERESTED')
+            ) own
+            CROSS JOIN LATERAL (SELECT x.* FROM events_event x WHERE x.id=own.event_id LIMIT 1) e
+            ORDER BY e.starts_at DESC,e.id DESC LIMIT :size
+            """, nativeQuery = true)
+    List<EventEntity> findMineFirst(@Param("userId") UUID userId, @Param("size") int size);
+
+    @Query(value = """
+            SELECT e.* FROM (
+                SELECT id AS event_id FROM events_event WHERE host_id=:userId
+                UNION
+                SELECT event_id FROM events_attendee WHERE user_id=:userId
+                  AND status IN ('GOING','INTERESTED')
+            ) own
+            CROSS JOIN LATERAL (
+                SELECT x.* FROM events_event x WHERE x.id=own.event_id
+                  AND (x.starts_at,x.id)<(:before,:beforeId) LIMIT 1
+            ) e
+            ORDER BY e.starts_at DESC,e.id DESC LIMIT :size
+            """, nativeQuery = true)
+    List<EventEntity> findMineAfter(@Param("userId") UUID userId, @Param("before") Instant before,
+                                    @Param("beforeId") UUID beforeId, @Param("size") int size);
+
+    /** Received invitations only, retaining the existing start-time ascending sort. */
+    @Query(value = """
+            SELECT e.* FROM events_invite i
+            CROSS JOIN LATERAL (SELECT x.* FROM events_event x WHERE x.id=i.event_id LIMIT 1) e
+            WHERE i.invitee_id=:userId
+            ORDER BY e.starts_at ASC,e.id ASC LIMIT :size
+            """, nativeQuery = true)
+    List<EventEntity> findInvitationsFirst(@Param("userId") UUID userId, @Param("size") int size);
+
+    @Query(value = """
+            SELECT e.* FROM events_invite i
+            CROSS JOIN LATERAL (
+                SELECT x.* FROM events_event x WHERE x.id=i.event_id
+                  AND (x.starts_at,x.id)>(:after,:afterId) LIMIT 1
+            ) e
+            WHERE i.invitee_id=:userId
+            ORDER BY e.starts_at ASC,e.id ASC LIMIT :size
+            """, nativeQuery = true)
+    List<EventEntity> findInvitationsAfter(@Param("userId") UUID userId, @Param("after") Instant after,
+                                           @Param("afterId") UUID afterId, @Param("size") int size);
+
     @Query("""
             SELECT e FROM EventEntity e
              WHERE e.communityId = :communityId AND e.state = 'SCHEDULED' AND e.startsAt >= :from

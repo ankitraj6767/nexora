@@ -345,41 +345,69 @@ public class EventService implements EventAccess {
         UUID viewerId = actor.userId();
         PageRequest request = PageRequest.of(limit, cursor, limits);
         int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
-        cursors.decode(cursor, viewerId, ENDPOINT_MINE, SignedCursor.filterHash(ENDPOINT_MINE));
-
-        // Bounded rather than keyset-paged: an account's event count is small by construction. Hosted and attended
-        // are merged, de-duplicated, because hosting implies a GOING row so the two overlap by design.
-        Set<UUID> ids = new LinkedHashSet<>();
-        events.findByHost(viewerId, Limit.of(size)).forEach(event -> ids.add(event.getId()));
-        attendees.findByUser(viewerId, List.of(RsvpStatus.GOING.name(), RsvpStatus.INTERESTED.name()),
-                        Limit.of(size))
-                .forEach(row -> ids.add(row.getEventId()));
-        if (ids.isEmpty()) {
-            return Page.empty();
-        }
-
-        List<EventEntity> rows = new ArrayList<>(events.findAllByIdIn(ids));
-        rows.sort((a, b) -> b.getStartsAt().compareTo(a.getStartsAt()));
-        return Page.last(projector.projectAll(actor, gate.visible(actor, rows)));
+        String filter = SignedCursor.filterHash(ENDPOINT_MINE);
+        Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_MINE, filter);
+        return ownEventPage(actor, size, boundary(decoded), ENDPOINT_MINE, filter,
+                (after, fetch) -> after == null ? events.findMineFirst(viewerId, fetch)
+                        : events.findMineAfter(viewerId, after.at(), after.id(), fetch),
+                view -> viewerId.equals(view.hostId()) || view.viewerRsvp() == RsvpStatus.GOING
+                        || view.viewerRsvp() == RsvpStatus.INTERESTED);
     }
 
-    /** Invitations the caller has received, newest first. */
+    /** Invitations the caller has received, ordered by the event's start time, soonest first. */
     @Transactional(readOnly = true)
     public Page<EventView> invitations(NexoraPrincipal actor, Integer limit, String cursor) {
         UUID viewerId = actor.userId();
         PageRequest request = PageRequest.of(limit, cursor, limits);
         int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
-        cursors.decode(cursor, viewerId, ENDPOINT_INVITES, SignedCursor.filterHash(ENDPOINT_INVITES));
+        String filter = SignedCursor.filterHash(ENDPOINT_INVITES);
+        Optional<Cursor> decoded = cursors.decode(cursor, viewerId, ENDPOINT_INVITES, filter);
+        return ownEventPage(actor, size, boundary(decoded), ENDPOINT_INVITES, filter,
+                (after, fetch) -> after == null ? events.findInvitationsFirst(viewerId, fetch)
+                        : events.findInvitationsAfter(viewerId, after.at(), after.id(), fetch),
+                EventView::viewerInvited);
+    }
 
-        List<UUID> ids = invites.findByInvitee(viewerId, Limit.of(size)).stream()
-                .map(EventInviteEntity::getEventId)
-                .toList();
-        if (ids.isEmpty()) {
-            return Page.empty();
+    static final int OWN_EVENT_SCAN_MAX = 500;
+    private static final int OWN_EVENT_SCAN_BATCH = 50;
+
+    /** Keep current own membership after the ordinary visibility/projection, never expose a raw cursor. */
+    private Page<EventView> ownEventPage(NexoraPrincipal actor, int size, ListBoundary after,
+            String endpoint, String filter, java.util.function.BiFunction<ListBoundary, Integer, List<EventEntity>> fetch,
+            java.util.function.Predicate<EventView> ownsContext) {
+        List<EventView> visible = new ArrayList<>(size + 1);
+        int scanned = 0;
+        while (scanned < OWN_EVENT_SCAN_MAX) {
+            int take = Math.min(OWN_EVENT_SCAN_BATCH, OWN_EVENT_SCAN_MAX - scanned);
+            List<EventEntity> fetched = fetch.apply(after, take + 1);
+            boolean more = fetched.size() > take;
+            List<EventEntity> window = more ? fetched.subList(0, take) : fetched;
+            if (window.isEmpty()) {
+                return Page.last(visible);
+            }
+            for (EventView item : projector.projectAll(actor, gate.visible(actor, window))) {
+                if (ownsContext.test(item)) {
+                    visible.add(item);
+                    if (visible.size() > size) {
+                        return ownEventContinuation(visible.subList(0, size), actor.userId(), endpoint, filter);
+                    }
+                }
+            }
+            if (!more) {
+                return Page.last(visible);
+            }
+            after = eventBoundary(window.getLast());
+            scanned += window.size();
         }
-        List<EventEntity> rows = new ArrayList<>(events.findAllByIdIn(ids));
-        rows.sort((a, b) -> a.getStartsAt().compareTo(b.getStartsAt()));
-        return Page.last(projector.projectAll(actor, gate.visible(actor, rows)));
+        if (visible.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return ownEventContinuation(visible, actor.userId(), endpoint, filter);
+    }
+
+    private Page<EventView> ownEventContinuation(List<EventView> items, UUID viewerId, String endpoint, String filter) {
+        EventView tail = items.getLast();
+        return Page.of(items, nextCursor(new ListBoundary(tail.startsAt(), tail.id()), viewerId, endpoint, filter));
     }
 
     /** Upcoming events in a community, soonest first. Gated by the community's own read rule. */
