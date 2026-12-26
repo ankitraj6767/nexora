@@ -357,3 +357,86 @@ it('retired queue cannot append retries after an in-flight delivery fails', asyn
   expect(send).toHaveBeenCalledTimes(1);
   expect(queue.depth()).toBe(0);
 });
+
+it('foreground session receipt is one client ID, one positive end, and cannot replay or cross owner', async () => {
+  const { batches, send } = recorder();
+  const queue = new AnalyticsQueue(GRANTED, send);
+  const receipt = queue.beginForeground();
+  expect(receipt).not.toBeNull();
+  if (!receipt) throw Error('Missing synthetic foreground receipt');
+  expect(queue.beginForeground()).toBe(receipt);
+  opened(queue, 1);
+  queue.endForeground(receipt, 500, 2);
+  queue.endForeground(receipt, 500, 2);
+  await queue.flush();
+  expect(batches.flat().map((event) => event.name)).toEqual([
+    'session_started',
+    'post_opened',
+    'session_ended',
+  ]);
+  expect(batches.flat().every((event) => event.sessionId === receipt.id)).toBe(true);
+  expect(batches.flat().at(-1)?.properties).toEqual({ durationMs: 500, screenCount: 2 });
+  const next = queue.beginForeground();
+  expect(next?.id).not.toBe(receipt.id);
+  queue.configure({ ...GRANTED, scope: 'fixture-scope-b' });
+  if (next) queue.endForeground(next, 1000, 1);
+  await queue.flush();
+  expect(send).toHaveBeenCalledTimes(1);
+  queue.dispose();
+});
+
+it('observed GPC retires foreground ID and old R work even after GPC later returns false before a timer fires', async () => {
+  const { batches, send } = recorder();
+  const queue = new AnalyticsQueue(GRANTED, send);
+  const old = queue.beginForeground();
+  if (!old) throw Error('Missing old foreground fixture');
+  opened(queue, 1);
+  const gate = queue.foregroundGate();
+  vi.stubGlobal('navigator', { globalPrivacyControl: true, sendBeacon: vi.fn(() => true) });
+  queue.track('app_opened', { coldStart: false });
+  expect(queue.foregroundGate()).toBeNull();
+  vi.stubGlobal('navigator', { globalPrivacyControl: false, sendBeacon: vi.fn(() => true) });
+  expect(queue.foregroundGate()).not.toBe(gate);
+  queue.endForeground(old, 1000, 1);
+  const current = queue.beginForeground();
+  if (!current) throw Error('Missing current foreground fixture');
+  expect(current.id).not.toBe(old.id);
+  queue.endForeground(current, 100, 1);
+  await queue.flush();
+  expect(batches.flat().map((event) => event.name)).toEqual([
+    'app_opened',
+    'session_started',
+    'session_ended',
+  ]);
+  expect(batches.flat().every((event) => event.sessionId !== old.id)).toBe(true);
+  queue.dispose();
+});
+
+it('an in-flight R failure cannot resurrect after observed GPC and later regrant, even if storage retirement fails', async () => {
+  let finish!: (ok: boolean) => void;
+  const send = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const queue = new AnalyticsQueue(GRANTED, send);
+  const receipt = queue.beginForeground();
+  if (!receipt) throw Error('Missing synthetic foreground');
+  opened(queue, 1);
+  const delivery = queue.flush();
+  vi.spyOn(window.sessionStorage, 'removeItem').mockImplementation(() => {
+    throw Error('Storage refused');
+  });
+  vi.stubGlobal('navigator', { globalPrivacyControl: true, sendBeacon: vi.fn(() => true) });
+  expect(queue.foregroundGate()).toBeNull();
+  vi.stubGlobal('navigator', { globalPrivacyControl: false, sendBeacon: vi.fn(() => true) });
+  expect(queue.foregroundGate()).not.toBeNull();
+  finish(false);
+  await delivery;
+  queue.endForeground(receipt, 500, 1);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(queue.depth()).toBe(0);
+  queue.dispose();
+});

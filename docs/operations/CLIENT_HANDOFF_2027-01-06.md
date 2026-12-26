@@ -399,6 +399,30 @@ The dated follow-ups below record V1085 and V1086 separately.
   No real account/staff decision, production migration, flag activation or deployment
   was performed.
 
+### V1092 stable community rule numbering — coordinated backend rollout required
+
+- **27 December 2026 (IST).** Integrated additive
+  `V1092__community_rule_highwater.sql` (exact blob
+  `5e283a3ca7ffeed5d1f51708ba9ad601df63a5ad`) seeds each community's rule high-water
+  mark from the maximum **surviving** rule number, or zero for an empty collection.
+  Existing rule IDs and sort-order numbers are not rewritten. Numbers deleted before
+  this migration cannot be reconstructed; stable non-reuse applies from the compatible
+  rollout onward.
+- Disposable PostgreSQL evidence at [041ab0a](https://github.com/ankitraj6767/nexora/commit/041ab0a):
+  fresh 85 migrations and fresh PostgreSQL tests 4/4 passed; additive upgrade and focused
+  strict suite 61/61 passed. Seeded surviving rules numbered 2 and 17 retained their IDs
+  and numbers with high-water 17; empty scope initialized to zero. No live migration
+  or real rule mutation was performed.
+- The existing maximum of 20 active rules is unchanged. Exhausted stable numbering at
+  32,767 returns native 400 `VALIDATION_FAILED`, field `rules`, detail code
+  `NUMBER_EXHAUSTED`; do not reset the high-water mark or guess a deleted number.
+  Existing current owner/manager authority remains required.
+- Coordinate an authorized maintenance window: **freeze community rule writes throughout
+  mixed old/new replica rollout**, apply and verify V1092, confirm all writing API
+  replicas use the compatible serialization/number allocation, then independently
+  qualify writes before removing the freeze. Review migration lock and storage impact;
+  do not rewrite historical rule IDs or activate unrelated capabilities.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

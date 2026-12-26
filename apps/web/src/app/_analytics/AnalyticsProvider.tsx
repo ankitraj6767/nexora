@@ -10,6 +10,7 @@ import {
   type ConsentState,
 } from '@/lib/analytics/catalogue';
 import { AnalyticsQueue } from '@/lib/analytics/queue';
+import { ForegroundSession } from '@/lib/analytics/foreground-session';
 import { AnalyticsConsentFloor, ANALYTICS_PRIVACY_CHANNEL } from '@/lib/analytics/consent-floor';
 
 interface AnalyticsValue {
@@ -81,6 +82,9 @@ export function AnalyticsProvider({
   children: React.ReactNode;
 }) {
   const queue = useRef<AnalyticsQueue | null>(null);
+  const foreground = useRef<ForegroundSession | null>(null);
+  const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const observedPath = useRef<{ path: string; gate: string | null } | null>(null);
   const pathname = usePathname();
   const settings = useRef({ consent, minor, signedIn, scope, appVersion, locale });
   const floor = useRef(new AnalyticsConsentFloor());
@@ -123,6 +127,53 @@ export function AnalyticsProvider({
     return queue.current;
   }, [effective]);
 
+  const clearIdle = useCallback(() => {
+    if (idle.current !== null) clearTimeout(idle.current);
+    idle.current = null;
+  }, []);
+  const discardForeground = useCallback(() => {
+    clearIdle();
+    foreground.current?.discard();
+  }, [clearIdle]);
+
+  const syncForeground = useCallback(
+    function sync(activity: boolean, forcePause = false) {
+      clearIdle();
+      const current = ensure();
+      current.configure(effective());
+      foreground.current ??= new ForegroundSession(
+        () => current.beginForeground(),
+        (receipt, duration, screens) => current.endForeground(receipt, duration, screens),
+        (receipt) => current.abandonForeground(receipt),
+      );
+      const now = performance.now();
+      foreground.current.sync(
+        current.foregroundGate(),
+        !forcePause && document.visibilityState === 'visible' && document.hasFocus(),
+        now,
+        activity,
+      );
+      const deadline = foreground.current.deadline();
+      if (deadline !== null)
+        idle.current = setTimeout(
+          () => sync(false),
+          Math.max(1, Math.ceil(deadline - performance.now())),
+        );
+    },
+    [clearIdle, ensure, effective],
+  );
+
+  useEffect(() => {
+    syncForeground(true);
+  }, [syncForeground, consent, minor, signedIn, scope]);
+
+  useEffect(() => {
+    const gate = queue.current?.foregroundGate() ?? null;
+    if (gate && observedPath.current?.gate === gate && observedPath.current.path !== pathname)
+      foreground.current?.navigation();
+    observedPath.current = { path: pathname, gate };
+  }, [pathname, consent, minor, signedIn, scope]);
+
   useEffect(() => {
     const current = ensure();
     current.configure(effective());
@@ -137,24 +188,45 @@ export function AnalyticsProvider({
   }, [ensure, effective, consent, minor, signedIn, scope, appVersion, locale, pathname]);
 
   useEffect(() => {
-    const hide = () => {
+    const pagehide = () => {
+      clearIdle();
       queue.current?.configure(effective());
+      foreground.current?.pagehide(queue.current?.foregroundGate() ?? null, performance.now());
       queue.current?.flushOnHide();
     };
     const visibility = () => {
-      if (document.visibilityState === 'hidden') {
-        hide();
-      }
+      const visible = document.visibilityState === 'visible';
+      syncForeground(visible && document.hasFocus());
+      if (!visible) queue.current?.flushOnHide();
     };
-    window.addEventListener('pagehide', hide);
+    const focus = () => syncForeground(true);
+    const blur = () => syncForeground(false, true);
+    const activity = (event: Event) => {
+      // No key, coordinates, target or input value is retained or sent.
+      if (event.isTrusted && document.visibilityState === 'visible' && document.hasFocus())
+        syncForeground(true);
+    };
+    window.addEventListener('pagehide', pagehide);
+    window.addEventListener('pageshow', focus);
+    window.addEventListener('focus', focus);
+    window.addEventListener('blur', blur);
     document.addEventListener('visibilitychange', visibility);
+    for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart'])
+      document.addEventListener(event, activity, { passive: true });
     return () => {
-      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pagehide', pagehide);
+      window.removeEventListener('pageshow', focus);
+      window.removeEventListener('focus', focus);
+      window.removeEventListener('blur', blur);
       document.removeEventListener('visibilitychange', visibility);
+      for (const event of ['pointerdown', 'keydown', 'wheel', 'touchstart'])
+        document.removeEventListener(event, activity);
+      discardForeground();
+      foreground.current = null;
       queue.current?.dispose();
       queue.current = null;
     };
-  }, [effective]);
+  }, [effective, syncForeground, clearIdle, discardForeground]);
 
   useEffect(() => {
     // Same-origin, in-memory signal only. No new persistent identifier or event payload.
@@ -167,8 +239,10 @@ export function AnalyticsProvider({
     }
     channel.current = instance;
     const receive = (event: MessageEvent<unknown>) => {
-      if (floor.current.receive(event.data, settings.current))
+      if (floor.current.receive(event.data, settings.current)) {
+        discardForeground();
         queue.current?.configure(effective());
+      }
     };
     instance.addEventListener('message', receive);
     return () => {
@@ -176,18 +250,19 @@ export function AnalyticsProvider({
       instance.removeEventListener('message', receive);
       instance.close();
     };
-  }, [effective]);
+  }, [effective, discardForeground]);
 
   const withdrawAnalytics = useCallback(() => {
     const message = floor.current.withdraw(settings.current);
     if (!message) return;
+    discardForeground();
     queue.current?.configure(effective());
     try {
       channel.current?.postMessage(message);
     } catch {
       /* Same-document floor remains applied. */
     }
-  }, [effective]);
+  }, [effective, discardForeground]);
 
   const track = useCallback(
     <N extends AnalyticsEventName>(name: N, properties: AnalyticsEventProperties[N]) => {

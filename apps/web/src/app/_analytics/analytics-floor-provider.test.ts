@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { AnalyticsConsentFloor, ANALYTICS_PRIVACY_CHANNEL } from '@/lib/analytics/consent-floor';
 import { PENDING_EVENTS_COOKIE, readScopedPendingEvents } from '@/lib/analytics/catalogue';
+import { ForegroundSession } from '@/lib/analytics/foreground-session';
 import type { QueueSettings } from '@/lib/analytics/queue';
 const ownerA: QueueSettings = {
   scope: 'as_' + 'a'.repeat(64),
@@ -40,6 +41,10 @@ it('actual provider applies local withdrawal before any later event, ignores for
     configure(settings: QueueSettings) {
       configured.push(settings);
     }
+    foregroundGate = () => null;
+    beginForeground = vi.fn();
+    endForeground = vi.fn();
+    abandonForeground = vi.fn();
     track = tracker;
     flushOnHide = vi.fn();
     dispose = vi.fn();
@@ -61,6 +66,7 @@ it('actual provider applies local withdrawal before any later event, ignores for
     'next/navigation': { usePathname: () => '/settings/privacy' },
     '@/lib/analytics/catalogue': { PENDING_EVENTS_COOKIE, readScopedPendingEvents },
     '@/lib/analytics/queue': { AnalyticsQueue: MockQueue },
+    '@/lib/analytics/foreground-session': { ForegroundSession },
     '@/lib/analytics/consent-floor': { AnalyticsConsentFloor, ANALYTICS_PRIVACY_CHANNEL },
   };
   const code = ts.transpileModule(
@@ -98,7 +104,13 @@ it('actual provider applies local withdrawal before any later event, ignores for
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     },
-    { cookie: '', addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    {
+      cookie: '',
+      visibilityState: 'hidden',
+      hasFocus: () => false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    },
     MockChannel,
   );
   type Value = {

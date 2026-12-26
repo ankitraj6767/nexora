@@ -62,8 +62,8 @@ the event is rejected with `VALIDATION_FAILED` rather than silently accepted.
 | `receivedAt`          | Server             | Server clock. `receivedAt - occurredAt` is the honest offline-lag measure                                                                                                                                        |
 | `actorKey`            | Server             | `HMAC-SHA256(userId ‖ analyticsSalt)`, environment-scoped. **This is what the analytics schema joins on.** `ANALYST` never sees `userId` (`RBAC_MATRIX.md` §5.2)                                                 |
 | `userId`              | When authenticated | Stripped at ingestion after `actorKey` is derived. It is not stored in `analytics_event`                                                                                                                         |
-| `anonymousId`         | Always             | Device-scoped, rotates on logout and on app reinstall                                                                                                                                                            |
-| `sessionId`           | Yes                | New after 30 minutes of inactivity, or on app cold start                                                                                                                                                         |
+| `anonymousId`         | Always             | Device-scoped, rotates on logout and on app reinstall; web also rotates on authenticated session-scope change                                                                                                    |
+| `sessionId`           | Yes                | New after inactivity or on app cold start; web foreground measurement uses a fresh client-generated interval ID                                                                                                  |
 | `correlationId`       | When available     | Joins an event to the API request and its trace                                                                                                                                                                  |
 | `context.deviceClass` | Yes                | `low` (< 4 GiB) \| `mid` (4–6) \| `high` (> 6). Derived on device. Performance metrics are **always** segmented by this, because a p75 across all devices hides the experience of the market we are building for |
 | `context.isMetered`   | Yes                | Whether the connection is metered. Drives the autoplay and prefetch analysis                                                                                                                                     |
@@ -303,6 +303,39 @@ this subset is the only exception to that summary and is limited to the reliabil
 | Metered networks | On `isMetered`, the flush interval extends to 60 s and the batch cap to 100. We do not spend a user's data plan on our telemetry              |
 | Payload cap      | 32 KiB per batch                                                                                                                              |
 
+### 5.1 Web-specific delivery and current-consent boundaries
+
+- The web queue is **in-memory**, not an offline durable store. A tab may lose queued events
+  on interruption or navigation. Same-scope retries reuse the exact event ID within the
+  existing bounded attempt limit, and are re-filtered before every dispatch, retry or
+  background beacon. A withdrawn consent, changed minor policy or owner/session change
+  retires pending work, including failures that return after the change. Already-dispatched
+  requests cannot be recalled; the backend rechecks current consent and authority.
+- A one-way, nonsecret current authenticated session-scope marker is checked against the
+  current cookie by the same-origin browser relay. It is not authentication, a new event
+  property or a backend analytics join key. Only the existing `{events}` backend envelope
+  is forwarded after the check; unbound, mismatched and malformed scopes are discarded.
+  Pending server-action cookies are short-lived and similarly scoped to their originating
+  owner/session. Anonymous strictly-necessary events retain their separate anonymous scope.
+- A deliberate web analytics opt-out retires the current document queue before the privacy
+  write receipt, even if the receipt is ambiguous. A stale rendered grant cannot restore
+  it; a newly authorized document reads current consent. An ephemeral same-origin
+  broadcast can retire other open tabs of the exact same session scope where supported;
+  it stores no additional raw user/session identifier. It is not a cross-device or
+  guaranteed broadcast mechanism. Backend consent remains authoritative.
+- Web `session_started` and `session_ended` are consent-gated foreground-document
+  intervals: monotonic elapsed time while focused and visible, paused on blur or hidden,
+  terminated on pagehide or 30 minutes of observed inactivity. A policy/scope change,
+  observed Global Privacy Control opt-out or invalid/overlong measurement discards the
+  interval instead of claiming time. A positive end duration is capped by rejection above
+  12 hours, not by rounding an overlong interval down. Each interval has a new generated
+  analytics session ID, at most one qualifying end, and only the measured integer duration and count of
+  observed visible in-app screen transitions (including the initial screen). No path,
+  key, coordinate, interaction content or new raw identity is sent. The count and time
+  are partial observed browser foreground coverage, not proof of attention or complete
+  activity. No concurrent tab/device deduplication, native producer or real production
+  metric is inferred from this implementation.
+
 ## 6. Derived metrics
 
 `analytics_daily_metric` is computed nightly by `DailyMetricsWorker`. All primary and
@@ -313,21 +346,22 @@ external report all read the same table and cannot disagree.
 yet implemented; they are listed so the intended derivation is fixed, not so the table can be read as a
 description of what the dashboard shows.
 
-| Metric                          | Derivation                                                                                                                     | Status                                                          |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| DAU / WAU / MAU                 | Distinct `actorKey` with any `N`-bucket event                                                                                  | **Built**                                                       |
-| Activation                      | `registration_completed` → `onboarding_completed` → ≥3 connection events → ≥1 `post_created`\|`comment_created`, within 7 days | Not built — needs a multi-step funnel join                      |
-| D1/D7/D30 retention             | Cohort by `registration_completed` date                                                                                        | **Built** (`analytics_cohort`)                                  |
-| Meaningful interactions per DAU | `comment_created` + `message_sent` + `friend_request_accepted` + `community_post_created`                                      | **Built**                                                       |
-| Feed-composition share          | `feed_impression.sources[]` unnested: per source ÷ all items; `all` = `FOLLOW`+`FRIEND` (the ≥70 % floor)                      | **Built** (`feed_composition_share`, dimensioned by source)     |
-| Post success rate               | `post_created` ÷ `composer_opened`                                                                                             | **Built**                                                       |
-| Hide rate                       | (`post_hidden` + `post_not_interested`) per 1 000 `post_impression`                                                            | **Built**                                                       |
-| Report rate                     | `report_submitted` per 1 000 `post_impression`                                                                                 | **Built**                                                       |
-| Block rate                      | `user_blocked` per 100 DAU                                                                                                     | **Built**                                                       |
-| Notification CTR                | `notification_opened` ÷ `notification_received`, by category                                                                   | **Built** (dimensioned by category)                             |
-| Notification disable rate       | `notification_category_disabled` per 1 000 `notification_received`                                                             | **Built** — counter-metric                                      |
-| Video watch time                | per (session, `itemId`): max `watchedMs` of `video_*` progress, capped 10 min; ×0.5 when `video_started.autoplay`; ÷ viewers   | **Built** (`weighted_video_watch_minutes_per_viewer`) — context |
-| Upload success rate             | `media_upload_completed` ÷ `media_upload_started`                                                                              | **Built**                                                       |
+| Metric                          | Derivation                                                                                                                          | Status                                                                                                 |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| DAU / WAU / MAU                 | Distinct `actorKey` with any `N`-bucket event                                                                                       | **Built**                                                                                              |
+| Activation                      | `registration_completed` → `onboarding_completed` → ≥3 connection events → ≥1 `post_created`\|`comment_created`, within 7 days      | Not built — needs a multi-step funnel join                                                             |
+| D1/D7/D30 retention             | Cohort by `registration_completed` date                                                                                             | **Built** (`analytics_cohort`)                                                                         |
+| Meaningful interactions per DAU | `comment_created` + `message_sent` + `friend_request_accepted` + `community_post_created`                                           | **Built**                                                                                              |
+| Feed-composition share          | `feed_impression.sources[]` unnested: per source ÷ all items; `all` = `FOLLOW`+`FRIEND` (the ≥70 % floor)                           | **Built** (`feed_composition_share`, dimensioned by source)                                            |
+| Post success rate               | `post_created` ÷ `composer_opened`                                                                                                  | **Built**                                                                                              |
+| Hide rate                       | (`post_hidden` + `post_not_interested`) per 1 000 `post_impression`                                                                 | **Built**                                                                                              |
+| Report rate                     | `report_submitted` per 1 000 `post_impression`                                                                                      | **Built**                                                                                              |
+| Block rate                      | `user_blocked` per 100 DAU                                                                                                          | **Built**                                                                                              |
+| Notification CTR                | `notification_opened` ÷ `notification_received`, by category                                                                        | **Built** (dimensioned by category)                                                                    |
+| Notification disable rate       | `notification_category_disabled` per 1 000 `notification_received`                                                                  | **Built** — counter-metric                                                                             |
+| Video watch time                | per (session, `itemId`): max `watchedMs` of `video_*` progress, capped 10 min; ×0.5 when `video_started.autoplay`; ÷ viewers        | **Built** (`weighted_video_watch_minutes_per_viewer`) — context                                        |
+| Time spent (context only)       | Sum valid `session_ended.durationMs` ÷ 60,000 ÷ distinct actors with valid ended intervals; invalid or over-12-hour values excluded | **Built** (`TIME_SPENT_MINUTES_PER_ACTOR`); web foreground coverage only, not total person/device time |
+| Upload success rate             | `media_upload_completed` ÷ `media_upload_started`                                                                                   | **Built**                                                                                              |
 
 The worker recomputes a **trailing 3 days** on every run rather than only yesterday, because events
 arrive late by design: a client queues offline for up to 24 hours and the server accepts a `occurredAt`

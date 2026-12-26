@@ -1,5 +1,6 @@
 import {
   ANALYTICS_ENDPOINT,
+  EVENT_BUCKET,
   CONSENT_NOTICE_VERSION,
   MAX_BATCH_BYTES,
   MAX_BATCH_EVENTS,
@@ -113,6 +114,11 @@ export interface QueueSettings {
   locale: string;
 }
 
+export interface ForegroundReceipt {
+  readonly scope: string;
+  readonly id: string;
+}
+
 interface Pending {
   events: WireEvent[];
   attempt: number;
@@ -132,6 +138,8 @@ export class AnalyticsQueue {
   private anonymous: string;
   private generation = 0;
   private disposed = false;
+  private observedGpc = extras().globalPrivacyControl === true;
+  private foreground: ForegroundReceipt | null = null;
   private readonly send: (body: string) => Promise<boolean>;
 
   constructor(settings: QueueSettings, send?: (body: string) => Promise<boolean>) {
@@ -156,9 +164,11 @@ export class AnalyticsQueue {
     // Optional telemetry is deliberately dropped rather than reassigned or replayed under a new grant.
     if (gateChanged) this.retirePending();
     if (ownerChanged) this.anonymous = anonymousId(settings.scope);
+    this.observeGpc();
   }
 
   private retirePending(): void {
+    this.abandonForeground();
     this.generation++;
     this.queue = [];
     this.retry = [];
@@ -169,7 +179,32 @@ export class AnalyticsQueue {
     }
   }
 
-  private collectable(name: AnalyticsEventName): boolean {
+  /** Observed GPC changes must retire R work (including old in-flight retries) and
+   * the active foreground interval. Previously queued necessary events remain eligible
+   * under the same owner and current consent, never a different scope. */
+  private observeGpc(): boolean {
+    const gpc = extras().globalPrivacyControl === true;
+    if (gpc === this.observedGpc) return gpc;
+    this.observedGpc = gpc;
+    const necessary = (event: WireEvent) => EVENT_BUCKET[event.name] === 'N';
+    const queue = this.queue.filter(necessary);
+    const retry = this.retry
+      .map((pending) => ({ ...pending, events: pending.events.filter(necessary) }))
+      .filter((pending) => pending.events.length > 0);
+    this.retirePending();
+    if (!this.disposed) {
+      this.queue = queue;
+      this.retry = retry.map((pending) => ({ ...pending, generation: this.generation }));
+      if (queue.length > 0)
+        this.timer = setTimeout(() => void this.flush(), isMeteredConnection() ? 60_000 : 15_000);
+      if (this.retry.length > 0)
+        this.scheduleRetry(Math.min(...this.retry.map((pending) => pending.attempt)));
+    }
+    return gpc;
+  }
+
+  canCollect(name: AnalyticsEventName): boolean {
+    const gpc = this.observeGpc();
     const { scope, signedIn, consent, minor } = this.settings;
     return (
       !this.disposed &&
@@ -177,14 +212,15 @@ export class AnalyticsQueue {
       (signedIn ? scope !== 'anonymous' : scope === 'anonymous') &&
       mayCollect(name, !signedIn && consent === 'granted' ? 'unknown' : consent, {
         minor,
-        globalPrivacyControl: extras().globalPrivacyControl === true,
+        globalPrivacyControl: gpc,
       })
     );
   }
 
   private eligible(pending: Pending): WireEvent[] {
+    this.observeGpc();
     return pending.scope === this.settings.scope && pending.generation === this.generation
-      ? pending.events.filter((event) => this.collectable(event.name))
+      ? pending.events.filter((event) => this.canCollect(event.name))
       : [];
   }
 
@@ -194,7 +230,7 @@ export class AnalyticsQueue {
     occurredAt: number = Date.now(),
   ): void {
     const scope = this.settings.scope;
-    if (!scope || !this.collectable(name)) return;
+    if (!scope || !this.canCollect(name)) return;
     const metered = isMeteredConnection();
     this.queue.push({
       eventId: uuidv7(occurredAt),
@@ -202,7 +238,8 @@ export class AnalyticsQueue {
       schemaVersion: 1,
       occurredAt: new Date(occurredAt).toISOString(),
       anonymousId: this.anonymous,
-      sessionId: sessionId(Date.now(), scope),
+      sessionId:
+        this.foreground?.scope === scope ? this.foreground.id : sessionId(Date.now(), scope),
       context: this.context(metered),
       properties: { ...properties },
     });
@@ -215,8 +252,52 @@ export class AnalyticsQueue {
     this.timer = setTimeout(() => void this.flush(), metered ? 60_000 : 15_000);
   }
 
+  /** An actual foreground interval has its own client-generated analytics session ID.
+   * Starting a new interval never resurrects an ended receipt or touches auth session IDs. */
+  foregroundGate(): string | null {
+    return this.canCollect('session_ended') ? this.settings.scope + ':' + this.generation : null;
+  }
+
+  beginForeground(): ForegroundReceipt | null {
+    const scope = this.settings.scope;
+    if (!scope || !this.canCollect('session_started')) return null;
+    if (this.foreground) return this.foreground;
+    const id = uuidv7(Date.now());
+    this.foreground = { scope, id };
+    this.track('session_started', { screenCount: 1 });
+    return this.foreground;
+  }
+
+  endForeground(receipt: ForegroundReceipt, durationMs: number, screenCount: number): void {
+    if (receipt !== this.foreground) return;
+    if (
+      this.canCollect('session_ended') &&
+      Number.isSafeInteger(durationMs) &&
+      durationMs > 0 &&
+      durationMs <= 12 * 60 * 60 * 1000 &&
+      Number.isSafeInteger(screenCount) &&
+      screenCount >= 1
+    ) {
+      this.track('session_ended', { durationMs, screenCount });
+    }
+    this.abandonForeground(receipt);
+  }
+
+  abandonForeground(receipt?: ForegroundReceipt): void {
+    if (receipt && receipt !== this.foreground) return;
+    if (!this.foreground) return;
+    this.foreground = null;
+    // Subsequent non-foreground events must never reuse an ended interval's ID.
+    try {
+      storage('session')?.removeItem(SESSION_KEY);
+    } catch {
+      /* Retirement never depends on storage access. */
+    }
+  }
+
   /** Sends everything queued now. Never throws; a failure schedules a retry. */
   async flush(): Promise<void> {
+    this.observeGpc();
     this.clearTimer();
     const scope = this.settings.scope;
     if (this.queue.length === 0 || !scope || this.disposed) return;
@@ -230,6 +311,7 @@ export class AnalyticsQueue {
 
   /** Hand only current-scope eligible events to sendBeacon. No stale or withdrawn retries survive. */
   flushOnHide(): void {
+    this.observeGpc();
     this.clearTimer();
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
@@ -242,7 +324,7 @@ export class AnalyticsQueue {
     }
     const all = [
       ...this.retry.flatMap((pending) => this.eligible(pending)),
-      ...this.queue.filter((event) => this.collectable(event.name)),
+      ...this.queue.filter((event) => this.canCollect(event.name)),
     ];
     this.queue = [];
     this.retry = [];

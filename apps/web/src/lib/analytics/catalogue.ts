@@ -41,6 +41,8 @@ export type NavigationSource =
 /** Every event this app emits, with the §3 properties it carries. Optional fields are omitted when unknown. */
 export interface AnalyticsEventProperties {
   app_opened: { coldStart: boolean; startupMs?: number; fromNotification?: boolean };
+  session_started: { screenCount: number };
+  session_ended: { durationMs: number; screenCount: number };
   registration_started: { method: RegistrationMethod };
   registration_completed: { method: RegistrationMethod };
   login_completed: { method?: LoginMethod; mfaUsed: boolean };
@@ -108,6 +110,8 @@ export type AnalyticsEventName = keyof AnalyticsEventProperties;
  */
 export const EVENT_BUCKET: Readonly<Record<AnalyticsEventName, ConsentBucket>> = {
   app_opened: 'N',
+  session_started: 'R',
+  session_ended: 'R',
   registration_started: 'N',
   registration_completed: 'N',
   login_completed: 'N',
@@ -138,10 +142,14 @@ export const EVENT_BUCKET: Readonly<Record<AnalyticsEventName, ConsentBucket>> =
 
 /**
  * The consent-gated events a consenting 13–17 account may contribute (`EVENT_SCHEMA.md` §4.1). Of the names above
- * only `onboarding_completed` is in that subset; everything about what somebody looked at or engaged with is not.
+ * the session health events and `onboarding_completed` are in that subset; everything about what somebody looked at or engaged with is not.
  * The server enforces this too — not sending is the stronger control.
  */
-const MINOR_ELIGIBLE: ReadonlySet<AnalyticsEventName> = new Set(['onboarding_completed']);
+const MINOR_ELIGIBLE: ReadonlySet<AnalyticsEventName> = new Set([
+  'onboarding_completed',
+  'session_started',
+  'session_ended',
+]);
 
 export function isEventName(value: unknown): value is AnalyticsEventName {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(EVENT_BUCKET, value);

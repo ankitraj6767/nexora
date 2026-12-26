@@ -35,6 +35,12 @@ describe('mayCollect', () => {
   it('limits a consenting minor to the eligible subset', () => {
     const minor = { minor: true, globalPrivacyControl: false };
     expect(mayCollect('onboarding_completed', 'granted', minor)).toBe(true);
+    expect(mayCollect('session_started', 'granted', minor)).toBe(true);
+    expect(mayCollect('session_ended', 'granted', minor)).toBe(true);
+    expect(mayCollect('session_ended', 'unknown', minor)).toBe(false);
+    expect(mayCollect('session_ended', 'granted', { ...minor, globalPrivacyControl: true })).toBe(
+      false,
+    );
     expect(mayCollect('post_impression', 'granted', minor)).toBe(false);
     expect(mayCollect('search_performed', 'granted', minor)).toBe(false);
   });
