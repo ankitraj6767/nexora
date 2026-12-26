@@ -2588,6 +2588,8 @@ jobs:
         if: steps.probe.outputs.found == 'true'
         env:
           BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+          # The synthetic Creator browser authenticator is scoped to this isolated origin.
+          NEXORA_WEBAUTHN_ORIGINS: http://localhost:3000,http://localhost:3100,http://localhost:3301
         run: |
           set -euo pipefail
           jar="$RUNNER_TEMP/nexora-browser-api/nexora-api.jar"

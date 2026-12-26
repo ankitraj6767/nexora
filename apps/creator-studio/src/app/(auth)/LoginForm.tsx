@@ -2,67 +2,26 @@
 
 import { useActionState } from 'react';
 import { brand } from '@nexora/design-tokens';
-import { signIn, completeMfa, type AuthFormState } from './actions';
+import { signIn, type AuthFormState } from './actions';
+import type { CreatorFactor } from '@/lib/creator-mfa';
+import { CreatorMfaForm } from './CreatorMfaForm';
 
-/**
- * Creator sign-in, in two steps.
- *
- * One component rather than two routes, so the single-use, device-bound MFA ticket never lands in a
- * URL (and its history and referrer) or in a store a refresh would empty. It stays in memory for
- * exactly as long as it is valid.
- */
-export function LoginForm() {
+/** The first step stores the short-lived, device-bound challenge in the Studio's
+ * separate httpOnly pending cookie. Only enrolled-factor metadata reaches the browser. */
+export function LoginForm({
+  passkeysAvailable,
+  initialMfa,
+}: {
+  passkeysAvailable: boolean;
+  initialMfa?: { methods: readonly CreatorFactor[] };
+}) {
   const [passwordState, passwordAction, passwordPending] = useActionState<AuthFormState, FormData>(
     signIn,
     {},
   );
-  const [mfaState, mfaAction, mfaPending] = useActionState<AuthFormState, FormData>(
-    completeMfa,
-    {},
-  );
-
-  const ticket = mfaState.mfaTicket ?? passwordState.mfaTicket;
-
-  if (ticket) {
-    return (
-      <form action={mfaAction} className="space-y-16" noValidate>
-        <input type="hidden" name="mfaTicket" value={ticket} />
-
-        <div>
-          <h1 className="text-xl">Confirm it&rsquo;s you</h1>
-          <p className="mt-4 text-sm text-text-muted">This account has a second factor enrolled.</p>
-        </div>
-
-        {mfaState.error ? (
-          <p role="alert" className="rounded-md bg-danger-subtle px-12 py-8 text-sm text-danger">
-            {mfaState.error}
-          </p>
-        ) : null}
-
-        <div>
-          <label htmlFor="code" className="nx-label">
-            Authentication code
-          </label>
-          <input
-            id="code"
-            name="code"
-            className="nx-input"
-            autoComplete="one-time-code"
-            inputMode="numeric"
-            autoFocus
-            required
-          />
-          <p className="mt-4 text-xs text-text-subtle">
-            Enter the six-digit code from your authenticator, or one of your recovery codes.
-          </p>
-        </div>
-
-        <button type="submit" className="nx-btn-primary w-full" disabled={mfaPending}>
-          {mfaPending ? 'Verifying…' : 'Verify'}
-        </button>
-      </form>
-    );
-  }
+  const methods = passwordState.mfaRequired ? passwordState.methods : initialMfa?.methods;
+  if (methods?.length)
+    return <CreatorMfaForm methods={methods} passkeysAvailable={passkeysAvailable} />;
 
   return (
     <form action={passwordAction} className="space-y-16" noValidate>
