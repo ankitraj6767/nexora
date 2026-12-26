@@ -149,6 +149,23 @@ class AppealTerminalStateTest {
     }
 
     @Test
+    @DisplayName("assignment retry is a no-op and a different reviewer cannot overwrite the in-review owner")
+    void assignedOwnerCannotBeReplaced() {
+        service.assign(senior(REVIEWER), APPEAL_ID);
+        service.assign(senior(REVIEWER), APPEAL_ID);
+        assertConflict(() -> service.assign(senior(OTHER_REVIEWER), APPEAL_ID));
+
+        assertThat(appeal.getStatus()).isEqualTo(AppealEntity.Status.IN_REVIEW);
+        assertThat(appeal.getAssigneeId()).isEqualTo(REVIEWER);
+        verify(appeals, times(3)).findByIdForUpdate(APPEAL_ID);
+        verify(appeals).save(appeal);
+        verifyNoInteractions(enforcement, audit);
+        assertThatThrownBy(() -> appeal.assignTo(OTHER_REVIEWER)).isInstanceOf(IllegalStateException.class);
+        appeal.assignTo(REVIEWER);
+        assertThat(appeal.getAssigneeId()).isEqualTo(REVIEWER);
+    }
+
+    @Test
     @DisplayName("both writes use a repository lookup with a database write lock")
     void lockingContract() throws NoSuchMethodException {
         Lock lock = AppealRepository.class.getMethod("findByIdForUpdate", UUID.class).getAnnotation(Lock.class);

@@ -207,7 +207,7 @@ public class AppealService {
      * Assigns an appeal to a reviewer.
      *
      * @throws NexoraException {@code FORBIDDEN} when the reviewer made the original decision,
-     *         {@code CONFLICT} when the appeal is already decided
+     *         {@code CONFLICT} when the appeal is already decided or assigned to another reviewer
      */
     @Transactional
     public void assign(NexoraPrincipal reviewer, UUID appealId) {
@@ -218,6 +218,15 @@ public class AppealService {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
         requireNotOriginalDecider(reviewer, appeal);
+
+        // The queue offers assignment only on RECEIVED appeals. A stale control must not
+        // overwrite a colleague's in-review assignment after the row lock is acquired.
+        if (appeal.getStatus() == AppealEntity.Status.IN_REVIEW) {
+            if (reviewer.userId().equals(appeal.getAssigneeId())) {
+                return; // Retry by the same reviewer, with no second state write.
+            }
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
 
         appeal.assignTo(reviewer.userId());
         appeals.save(appeal);

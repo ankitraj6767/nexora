@@ -34,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -160,6 +161,135 @@ class AppealLifecycleDbTest {
         } finally {
             jdbc.update("DELETE FROM moderation_case WHERE id = ?", caseId);
         }
+    }
+
+    @Test
+    @DisplayName("concurrent assignments preserve the first reviewer, same-owner retry and independent decision")
+    void assignmentDoesNotReplaceCurrentReviewer() throws Exception {
+        var dataSource = ThrowawayPostgres.dataSource();
+        var jdbc = new JdbcTemplate(dataSource);
+        var configuration = new Configuration()
+                .addAnnotatedClass(AppealEntity.class)
+                .addAnnotatedClass(DecisionEntity.class);
+        configuration.getProperties().put("hibernate.connection.datasource", dataSource);
+        configuration.setProperty("hibernate.hbm2ddl.auto", "validate");
+
+        UUID caseId = UUID.randomUUID();
+        UUID appellant = UUID.randomUUID();
+        UUID originalDecider = UUID.randomUUID();
+        UUID decisionId = UUID.randomUUID();
+        UUID appealId = UUID.randomUUID();
+        NexoraPrincipal first = senior(UUID.randomUUID());
+        NexoraPrincipal second = senior(UUID.randomUUID());
+        jdbc.update("""
+                INSERT INTO moderation_case (id, reason, severity, queue_name, status, subject_user_id,
+                                             sla_deadline, created_at)
+                VALUES (?, 'SPAM', 2, 'SEV_STANDARD', 'DECIDED', ?, ?, ?)
+                """, caseId, appellant, Timestamp.from(NOW.plus(Duration.ofDays(7))), Timestamp.from(NOW));
+
+        try (EntityManagerFactory emf = configuration.buildSessionFactory()) {
+            var manager = new JpaTransactionManager(emf);
+            manager.setJpaDialect(new HibernateJpaDialect());
+            manager.setDataSource(dataSource);
+            manager.afterPropertiesSet();
+            var tx = new TransactionTemplate(manager);
+            var em = SharedEntityManagerCreator.createSharedEntityManager(emf);
+            var factory = new JpaRepositoryFactory(em);
+            var appeals = factory.getRepository(AppealRepository.class);
+            var decisions = factory.getRepository(DecisionRepository.class);
+            var enforcement = mock(EnforcementService.class);
+            var audit = mock(DecisionService.ModerationAuditPort.class);
+            var service = new AppealService(appeals, decisions, mock(CaseRepository.class), enforcement,
+                    audit, Clock.fixed(NOW, ZoneOffset.UTC));
+            tx.executeWithoutResult(status -> {
+                em.persist(new DecisionEntity(decisionId, caseId, originalDecider,
+                        DecisionEntity.Action.WARNING, 1, POLICY, "Private synthetic rationale", null, 1,
+                        appellant, null, NOW));
+                em.persist(new AppealEntity(appealId, decisionId, appellant, "Synthetic statement", "OTHER",
+                        NOW, NOW.plus(Duration.ofDays(7))));
+            });
+
+            CountDownLatch firstAssigned = new CountDownLatch(1);
+            CountDownLatch releaseFirst = new CountDownLatch(1);
+            CountDownLatch secondStarted = new CountDownLatch(1);
+            AtomicInteger secondPid = new AtomicInteger();
+            var executor = Executors.newFixedThreadPool(2);
+            try {
+                var winning = executor.submit(() -> tx.executeWithoutResult(status -> {
+                    service.assign(first, appealId);
+                    em.flush();
+                    firstAssigned.countDown();
+                    try {
+                        if (!releaseFirst.await(30, TimeUnit.SECONDS)) {
+                            throw new AssertionError("Test did not release the assignment transaction");
+                        }
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(interrupted);
+                    }
+                }));
+                assertThat(firstAssigned.await(30, TimeUnit.SECONDS)).isTrue();
+                var racing = executor.submit(() -> {
+                    try {
+                        tx.executeWithoutResult(status -> {
+                            secondPid.set(java.util.Objects.requireNonNull(jdbc.queryForObject(
+                                    "SELECT pg_backend_pid()", Integer.class)));
+                            secondStarted.countDown();
+                            service.assign(second, appealId);
+                        });
+                        return null;
+                    } catch (NexoraException error) {
+                        return error.code();
+                    }
+                });
+                assertThat(secondStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                awaitBlockingPid(jdbc, secondPid.get());
+                releaseFirst.countDown();
+                winning.get(30, TimeUnit.SECONDS);
+                assertThat(racing.get(30, TimeUnit.SECONDS)).isEqualTo(ErrorCode.CONFLICT);
+            } finally {
+                releaseFirst.countDown();
+                executor.shutdownNow();
+                executor.awaitTermination(30, TimeUnit.SECONDS);
+            }
+
+            assertThat(jdbc.queryForObject("SELECT status FROM moderation_appeal WHERE id = ?",
+                    String.class, appealId)).isEqualTo("IN_REVIEW");
+            assertThat(jdbc.queryForObject("SELECT assignee_id FROM moderation_appeal WHERE id = ?",
+                    UUID.class, appealId)).isEqualTo(first.userId());
+            String assignedVersion = jdbc.queryForObject("SELECT xmin::text FROM moderation_appeal WHERE id = ?",
+                    String.class, appealId);
+            tx.executeWithoutResult(status -> service.assign(first, appealId));
+            assertThat(jdbc.queryForObject("SELECT xmin::text FROM moderation_appeal WHERE id = ?",
+                    String.class, appealId)).isEqualTo(assignedVersion);
+            // Assignment does not change the documented independent decision authority.
+            AppealService.Decided result = tx.execute(status -> service.decide(second, appealId, "UPHELD", "Synthetic answer."));
+            assertThat(result).isEqualTo(new AppealService.Decided(appealId, "UPHELD", false));
+            assertThat(jdbc.queryForObject("SELECT status FROM moderation_appeal WHERE id = ?",
+                    String.class, appealId)).isEqualTo("DECIDED");
+            assertThat(jdbc.queryForObject("SELECT assignee_id FROM moderation_appeal WHERE id = ?",
+                    UUID.class, appealId)).isEqualTo(first.userId());
+            assertThat(jdbc.queryForObject("SELECT decided_by FROM moderation_appeal WHERE id = ?",
+                    UUID.class, appealId)).isEqualTo(second.userId());
+            verify(audit, times(1)).recordAppealOutcome(any(), any(), any());
+        } finally {
+            jdbc.update("DELETE FROM moderation_case WHERE id = ?", caseId);
+        }
+    }
+
+    private static void awaitBlockingPid(JdbcTemplate jdbc, int pid) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < until) {
+            jdbc.execute("SELECT pg_stat_clear_snapshot()");
+            Boolean waiting = jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                        WHERE pid = ? AND wait_event_type = 'Lock'
+                          AND cardinality(pg_blocking_pids(pid)) > 0)
+                    """, Boolean.class, pid);
+            if (Boolean.TRUE.equals(waiting)) return;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("Second assignment never waited on the appeal row");
     }
 
     private static NexoraPrincipal senior(UUID userId) {

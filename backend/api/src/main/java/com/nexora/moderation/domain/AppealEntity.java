@@ -116,6 +116,12 @@ public class AppealEntity {
 
     public void assignTo(UUID reviewerId) {
         requireOpen();
+        if (getStatus() == Status.IN_REVIEW) {
+            if (reviewerId.equals(assigneeId)) {
+                return;
+            }
+            throw new IllegalStateException("An in-review appeal cannot be reassigned.");
+        }
         this.assigneeId = reviewerId;
         this.status = Status.IN_REVIEW.name();
     }
