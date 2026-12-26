@@ -101,6 +101,7 @@ function fixture() {
     './useCommentSubmission': {},
     './useCommentRowOperation': {},
     './CommentEditControl': {},
+    './CommentGif': { CommentGif: () => null, CommentGifAttachment: () => null },
     '@/lib/comment-receipt': {},
   };
   const exports = {} as typeof import('./CommentThread');

@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { compileFunction } from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import type { CommentView } from '@/lib/types';
-import { confirmedCommentCreate } from '@/lib/comment-receipt';
+import type { CommentView, MediaView } from '@/lib/types';
+import { confirmedCommentCreate, exactCommentGif } from '@/lib/comment-receipt';
 
 const postId = '11111111-1111-4111-8111-111111111111';
 const viewer = '22222222-2222-4222-8222-222222222222';
@@ -46,12 +46,14 @@ const source = ts.transpileModule(
   readFileSync(new URL('./useCommentSubmission.ts', import.meta.url), 'utf8'),
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
 ).outputText;
-function mount() {
+function mount(gifAllowed = false) {
   let cursor = 0;
   let activeViewer = viewer;
   const slots: unknown[] = [];
   const createComment = vi.fn<(...args: unknown[]) => Promise<Result>>();
   const onConfirmed = vi.fn();
+  const importGif = vi.fn<(...args: unknown[]) => Promise<MediaView | null>>();
+  const readGif = vi.fn<(...args: unknown[]) => Promise<MediaView | null>>();
   const deps: Record<string, unknown> = {
     react: {
       useState(initial: unknown) {
@@ -76,7 +78,13 @@ function mount() {
     },
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/app/_post/reactions': { useReactionViewer: () => activeViewer },
-    '@/lib/comment-receipt': { confirmedCommentCreate },
+    '@/lib/comment-receipt': { confirmedCommentCreate, exactCommentGif },
+    './comment-gif-actions': {
+      startCommentGif: vi.fn(),
+      finishCommentGif: vi.fn(),
+      importCommentGif: importGif,
+      readCommentGif: readGif,
+    },
     './comment-actions': { createComment },
   };
   const exports = {} as typeof import('./useCommentSubmission');
@@ -94,12 +102,15 @@ function mount() {
       postId,
       viewerId: viewer,
       parentCommentId: parent,
+      gifAllowed,
       onConfirmed,
     });
   }
   return {
     render,
     createComment,
+    importGif,
+    readGif,
     onConfirmed,
     retire: () => {
       activeViewer = other;
@@ -161,4 +172,65 @@ it('malformed success is uncertain, and a retired owner cannot clear or disclose
   expect(g.onConfirmed).not.toHaveBeenCalled();
   g.render().submit();
   expect(g.createComment).toHaveBeenCalledTimes(1);
+});
+
+const gif: MediaView = {
+  id: other,
+  kind: 'GIF',
+  status: 'READY',
+  renditions: [
+    {
+      variant: 'ORIGINAL',
+      contentType: 'image/gif',
+      url: 'https://media.example.invalid/synthetic',
+      expiresAt: '2027-01-01T00:00:00Z',
+      width: 32,
+      height: 32,
+      byteSize: 12,
+    },
+  ],
+};
+it('default off blocks preparation even if the detached control is invoked directly', () => {
+  const f = mount();
+  f.render().acquireGif(undefined, 'fixture');
+  expect(f.importGif).not.toHaveBeenCalled();
+});
+it('processing media never sends a text fallback; exact read enables GIF-only once and lost receipt freezes asset', async () => {
+  const f = mount(true);
+  f.importGif.mockResolvedValueOnce({ ...gif, status: 'PROCESSING' });
+  f.render().acquireGif(undefined, 'fixture');
+  await settle();
+  expect(f.render()).toMatchObject({ gifAssetId: other, gifReady: false, canSubmit: false });
+  f.render().change('Exact reply');
+  f.render().submit();
+  expect(f.createComment).not.toHaveBeenCalled();
+  f.readGif.mockResolvedValueOnce(gif);
+  f.render().checkGif();
+  await settle();
+  expect(f.render().gifReady).toBe(true);
+  f.render().change('');
+  f.createComment.mockRejectedValueOnce(new Error('lost receipt'));
+  f.render().submit();
+  await settle();
+  expect(f.createComment).toHaveBeenCalledExactlyOnceWith(postId, '', parent, viewer, other);
+  expect(f.render()).toMatchObject({ gifAssetId: other, unconfirmed: true, frozen: true });
+  f.render().removeGif();
+  f.render().discard();
+  f.render().submit();
+  expect(f.render().gifAssetId).toBe(other);
+  expect(f.createComment).toHaveBeenCalledTimes(1);
+  expect(f.onConfirmed).not.toHaveBeenCalled();
+});
+it('retired owner does not receive a late prepared GIF or send it', async () => {
+  const f = mount(true);
+  const response = deferred<MediaView>();
+  f.importGif.mockReturnValueOnce(response.promise);
+  f.render().acquireGif(undefined, 'fixture');
+  f.retire();
+  response.resolve(gif);
+  await settle();
+  expect(f.render().gifAssetId).toBeNull();
+  expect(f.render().ownerMatches).toBe(false);
+  f.render().submit();
+  expect(f.createComment).not.toHaveBeenCalled();
 });

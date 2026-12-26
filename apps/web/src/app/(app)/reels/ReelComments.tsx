@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
-import type { CommentView } from '@/lib/types';
+import type { CommentView, CommentGifConfig } from '@/lib/types';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
@@ -11,6 +11,7 @@ import { Avatar } from '../Avatar';
 import { deleteComment, reactToComment } from '@/app/(public)/p/[postId]/comment-actions';
 import { reelComments } from './reel-comment-actions';
 import { useCommentSubmission } from '@/app/(public)/p/[postId]/useCommentSubmission';
+import { CommentGif, CommentGifAttachment } from '@/app/(public)/p/[postId]/CommentGif';
 import {
   useCommentReaction,
   useCommentRowOperation,
@@ -58,12 +59,14 @@ export function ReelComments({
   postId,
   viewerId,
   editWindowSeconds,
+  gifConfig,
   open,
   onClose,
 }: {
   postId: string;
   viewerId?: string;
   editWindowSeconds?: number;
+  gifConfig?: CommentGifConfig | null;
   open: boolean;
   onClose: () => void;
 }) {
@@ -78,6 +81,7 @@ export function ReelComments({
     postId,
     viewerId,
     parentCommentId: replyTo?.id,
+    gifAllowed: Boolean(gifConfig),
     onConfirmed: (comment, submittedParent) => {
       setReplyTo((current) => (current?.id === submittedParent ? null : current));
       added(comment);
@@ -275,6 +279,8 @@ export function ReelComments({
             {canComment && submission.ownerMatches ? (
               <ReelCommentComposer
                 postId={postId}
+                viewerId={viewerId}
+                gifConfig={gifConfig}
                 replyTo={replyTo}
                 submission={submission}
                 onCancelReply={() => setReplyTo(null)}
@@ -305,11 +311,15 @@ export function ReelComments({
 
 function ReelCommentComposer({
   postId,
+  viewerId,
+  gifConfig,
   replyTo,
   onCancelReply,
   submission,
 }: {
   postId: string;
+  viewerId?: string;
+  gifConfig?: CommentGifConfig | null;
   replyTo: { id: string; handle: string } | null;
   onCancelReply: () => void;
   submission: ReturnType<typeof useCommentSubmission>;
@@ -355,6 +365,12 @@ function ReelCommentComposer({
         rows={2}
         className="nx-input resize-y"
       />
+      <CommentGifAttachment
+        postId={postId}
+        viewerId={viewerId}
+        submission={submission}
+        capabilities={gifConfig}
+      />
       {error ? (
         <p role="alert" className="text-sm text-danger">
           {error}
@@ -392,7 +408,7 @@ function ReelCommentComposer({
         <button
           type="button"
           onClick={submission.submit}
-          disabled={frozen || text.trim() === '' || over}
+          disabled={!submission.canSubmit}
           className="nx-btn-primary px-20"
         >
           <span aria-live="polite">
@@ -495,6 +511,13 @@ function ReelComment({
                 <p className="mt-4 text-2xs text-warning">{t('comments.pendingOwn')}</p>
               ) : null}
               <p className="mt-4 whitespace-pre-wrap text-sm text-text">{comment.body}</p>
+              {!comment.collapsed ? (
+                <CommentGif
+                  key={comment.gif?.id ?? comment.id}
+                  media={comment.gif}
+                  unavailable={comment.gifUnavailable}
+                />
+              ) : null}
               {operation.unconfirmed ? (
                 <div className="mt-4 space-y-4">
                   <p role="alert" className="text-xs text-danger">

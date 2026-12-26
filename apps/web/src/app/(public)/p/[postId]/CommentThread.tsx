@@ -6,7 +6,7 @@ import { ReportDialog } from '@/app/(app)/ReportDialog';
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import type { CommentView } from '@/lib/types';
+import type { CommentView, CommentGifConfig, MediaView } from '@/lib/types';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
 import { Avatar } from '@/app/(app)/Avatar';
 import { useAnalytics } from '@/app/_analytics/AnalyticsProvider';
@@ -24,6 +24,7 @@ import { Translatable } from '@/app/_post/Translatable';
 import { commentThreadFingerprint } from './comment-thread-fingerprint';
 import { readSortedComments } from './comment-sort-actions';
 import { useCommentSubmission } from './useCommentSubmission';
+import { CommentGif, CommentGifAttachment } from './CommentGif';
 import { useCommentReaction, useCommentRowOperation } from './useCommentRowOperation';
 import { confirmedCommentReaction } from '@/lib/comment-receipt';
 import { CommentEditControl, useCommentEditProjection } from './CommentEditControl';
@@ -75,6 +76,7 @@ export function CommentThread({
   comments,
   viewerId,
   editWindowSeconds,
+  gifConfig,
   reportOptions = [],
   canComment,
   /** Copy for why commenting is closed, straight from the server's refusal. */
@@ -98,6 +100,7 @@ export function CommentThread({
   comments: CommentView[];
   viewerId?: string;
   editWindowSeconds?: number;
+  gifConfig?: CommentGifConfig | null;
   reportOptions?: ReasonOption[];
   canComment: boolean;
   closedReason?: React.ReactNode;
@@ -311,7 +314,7 @@ export function CommentThread({
       ) : null}
 
       {canComment && viewerId ? (
-        <CommentComposer postId={postId} viewerId={viewerId} />
+        <CommentComposer postId={postId} viewerId={viewerId} gifConfig={gifConfig} />
       ) : (
         // Stated rather than a disabled box. A greyed-out textarea does not explain itself, and the
         // server already wrote the reason.
@@ -335,6 +338,7 @@ export function CommentThread({
                 comment={comment}
                 viewerId={viewerId}
                 editWindowSeconds={editWindowSeconds}
+                gifConfig={gifConfig}
                 reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}
@@ -362,12 +366,14 @@ function CommentComposer({
   parentCommentId,
   onDone,
   focusRequested = false,
+  gifConfig,
 }: {
   postId: string;
   viewerId: string;
   parentCommentId?: string;
   onDone?: () => void;
   focusRequested?: boolean;
+  gifConfig?: CommentGifConfig | null;
 }) {
   const { t } = useLocale();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -379,6 +385,7 @@ function CommentComposer({
     postId,
     viewerId,
     parentCommentId,
+    gifAllowed: Boolean(gifConfig),
     onConfirmed: (comment) => {
       track('comment_created', {
         postId,
@@ -410,6 +417,12 @@ function CommentComposer({
         className="nx-input resize-y"
       />
 
+      <CommentGifAttachment
+        postId={postId}
+        viewerId={viewerId}
+        submission={submission}
+        capabilities={gifConfig}
+      />
       {error ? (
         <p role="alert" className="mt-8 text-sm text-danger">
           {error}
@@ -464,7 +477,7 @@ function CommentComposer({
         <button
           type="button"
           onClick={submission.submit}
-          disabled={frozen || text.trim() === '' || over}
+          disabled={!submission.canSubmit}
           className="nx-btn-primary px-20"
         >
           <span aria-live="polite">
@@ -486,6 +499,7 @@ function CommentItem({
   comment: sourceComment,
   viewerId,
   editWindowSeconds,
+  gifConfig,
   reportOptions,
   interactive,
   canPin,
@@ -499,6 +513,7 @@ function CommentItem({
   comment: CommentView;
   viewerId?: string;
   editWindowSeconds?: number;
+  gifConfig?: CommentGifConfig | null;
   reportOptions: ReasonOption[];
   interactive: boolean;
   canPin: boolean;
@@ -522,8 +537,23 @@ function CommentItem({
   const [replyMounted, setReplyMounted] = useState(false);
   const [removed, setRemoved] = useState(false);
   const [hidden, setHidden] = useState(false);
-  const [revealed, setRevealed] = useState<string | null>(null);
-  const body = comment.body ?? revealed;
+  const [revealed, setRevealed] = useState<{
+    source: string;
+    body: string;
+    gif?: MediaView;
+    gifUnavailable?: true;
+  } | null>(null);
+  const revealSource = JSON.stringify([
+    viewerId,
+    comment.id,
+    comment.createdAt,
+    comment.editedAt,
+    comment.collapsed,
+    comment.body,
+    comment.state,
+  ]);
+  const selectedReveal = revealed?.source === revealSource ? revealed : null;
+  const body = comment.body ?? selectedReveal?.body ?? null;
   const liked = Boolean(reaction.own);
   const indent = Math.min(comment.depth, MAX_VISUAL_DEPTH);
   const isPending = operation.frozen || revealPending || editOpen;
@@ -563,7 +593,13 @@ function CommentItem({
     void (async () => {
       try {
         const result = await revealMutedComment(postId, comment.id, sort, pageSize, viewerId);
-        if (result.ok && result.body !== undefined) setRevealed(result.body);
+        if (result.ok && typeof result.body === 'string')
+          setRevealed({
+            source: revealSource,
+            body: result.body,
+            gif: result.gif,
+            gifUnavailable: result.gifUnavailable,
+          });
         else setRevealError(result.error ?? t('comments.revealFailed'));
       } catch {
         setRevealError(t('comments.revealFailed'));
@@ -683,6 +719,18 @@ function CommentItem({
               ) : (
                 <p className="mt-4 whitespace-pre-wrap text-base text-text">{body}</p>
               )}
+
+              {!hidden && (!comment.collapsed || selectedReveal) ? (
+                <CommentGif
+                  key={
+                    (comment.collapsed ? selectedReveal?.gif?.id : comment.gif?.id) ?? comment.id
+                  }
+                  media={comment.collapsed ? selectedReveal?.gif : comment.gif}
+                  unavailable={
+                    comment.collapsed ? selectedReveal?.gifUnavailable : comment.gifUnavailable
+                  }
+                />
+              ) : null}
 
               {operation.unconfirmed ? (
                 <div className="mt-8 space-y-4">
@@ -850,6 +898,7 @@ function CommentItem({
               {replyMounted && viewerId && comment.canReply ? (
                 <div hidden={!replying} className={replying ? undefined : 'hidden'}>
                   <CommentComposer
+                    gifConfig={gifConfig}
                     postId={postId}
                     viewerId={viewerId}
                     parentCommentId={comment.id}
@@ -873,6 +922,7 @@ function CommentItem({
                 comment={reply}
                 viewerId={viewerId}
                 editWindowSeconds={editWindowSeconds}
+                gifConfig={gifConfig}
                 reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}

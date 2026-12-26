@@ -1,4 +1,4 @@
-import type { CommentView, ReactionState } from './types';
+import type { CommentView, MediaView, ReactionState } from './types';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export type CommentCreateScope = {
@@ -6,6 +6,7 @@ export type CommentCreateScope = {
   viewerId: string;
   parentCommentId?: string;
   body: string;
+  gifMediaId?: string;
 };
 
 /** Mirror the API's normalizing write after the web client has trimmed its input. */
@@ -21,8 +22,35 @@ export function validCommentScope(scope: CommentCreateScope): boolean {
     (scope.parentCommentId === undefined ||
       (typeof scope.parentCommentId === 'string' && UUID.test(scope.parentCommentId))) &&
     typeof scope.body === 'string' &&
-    canonicalCommentBody(scope.body) !== '' &&
+    (canonicalCommentBody(scope.body) !== '' || scope.gifMediaId !== undefined) &&
+    (scope.gifMediaId === undefined ||
+      (typeof scope.gifMediaId === 'string' && UUID.test(scope.gifMediaId))) &&
     Array.from(canonicalCommentBody(scope.body)).length <= 2000
+  );
+}
+
+/** A GIF attachment is usable only after the API provides its own sanitized animated ORIGINAL. */
+export function exactCommentGif(
+  media: MediaView | null | undefined,
+  id: string,
+): media is MediaView {
+  return (
+    !!media &&
+    typeof id === 'string' &&
+    UUID.test(id) &&
+    media.id === id &&
+    media.kind === 'GIF' &&
+    media.status === 'READY' &&
+    Array.isArray(media.renditions) &&
+    media.renditions.some(
+      (rendition) =>
+        !!rendition &&
+        rendition.variant === 'ORIGINAL' &&
+        rendition.contentType === 'image/gif' &&
+        typeof rendition.url === 'string' &&
+        /^https?:\/\//.test(rendition.url) &&
+        Number.isFinite(Date.parse(rendition.expiresAt)),
+    )
   );
 }
 
@@ -55,6 +83,10 @@ export function confirmedCommentCreate(
     Number.isInteger(comment.depth) &&
     (scope.parentCommentId ? comment.depth > 0 : comment.depth === 0) &&
     comment.body === canonicalCommentBody(scope.body) &&
+    comment.gifUnavailable !== true &&
+    (scope.gifMediaId === undefined
+      ? comment.gif == null
+      : exactCommentGif(comment.gif, scope.gifMediaId)) &&
     ((comment.state === 'PUBLISHED' && comment.pendingReview === false) ||
       (comment.state === 'HELD' && comment.pendingReview === true)) &&
     typeof comment.createdAt === 'string' &&

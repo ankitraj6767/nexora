@@ -505,6 +505,15 @@
     }
   },
   "comments": {
+    "gifUnavailable": "This GIF isn’t available.",
+    "gifLabel": "Animated GIF",
+    "gifPause": "Pause GIF",
+    "gifPlay": "Play GIF",
+    "gifAdd": "Add GIF",
+    "gifRemove": "Remove GIF",
+    "gifCheck": "Check GIF readiness",
+    "gifPreparing": "Preparing GIF…",
+    "gifUnconfirmed": "We couldn’t confirm this GIF. Check its status or remove it before posting.",
     "edit": "Edit comment",
     "editText": "Edit comment text",
     "editWindowClosed": "The edit window has closed. Your draft is still here.",

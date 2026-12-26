@@ -1,5 +1,7 @@
 'use client';
 
+import type { CommentGifConfig } from '@/lib/types';
+
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ReelComments } from './ReelComments';
@@ -36,11 +38,13 @@ export function ReelCard({
   video,
   viewerId,
   editWindowSeconds,
+  gifConfig,
   reportOptions,
 }: {
   video: ShortVideoView;
   viewerId?: string;
   editWindowSeconds?: number;
+  gifConfig?: CommentGifConfig | null;
   reportOptions: ReasonOption[];
 }) {
   const t = useT();
@@ -173,6 +177,7 @@ export function ReelCard({
         postId={video.postId}
         viewerId={viewerId}
         editWindowSeconds={editWindowSeconds}
+        gifConfig={gifConfig}
         open={commentsOpen}
         onClose={() => setCommentsOpen(false)}
       />

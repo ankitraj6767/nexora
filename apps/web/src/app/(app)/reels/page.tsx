@@ -6,7 +6,7 @@ import { ReelCard } from './ReelCard';
 import { videoUploadAvailable } from '@/lib/capabilities';
 import { brand } from '@nexora/design-tokens';
 import { getT } from '@/i18n/server';
-import { getCommentEditWindow } from '@/lib/meta';
+import { getCommentEditWindow, getCommentGifConfig } from '@/lib/meta';
 import { reportReasons } from '../report-actions';
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -26,10 +26,11 @@ export default async function ReelsPage({
   searchParams: Promise<{ cursor?: string }>;
 }) {
   const { cursor } = await searchParams;
-  const [canUpload, editWindowSeconds, reportOptions] = await Promise.all([
+  const [canUpload, editWindowSeconds, reportOptions, gifConfig] = await Promise.all([
     videoUploadAvailable(),
     getCommentEditWindow(),
     reportReasons(),
+    getCommentGifConfig(),
   ]);
   const t = await getT();
 
@@ -93,6 +94,7 @@ export default async function ReelsPage({
                   video={video}
                   viewerId={viewerId}
                   editWindowSeconds={editWindowSeconds}
+                  gifConfig={gifConfig}
                   reportOptions={reportOptions}
                 />
               </li>

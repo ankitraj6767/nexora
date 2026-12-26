@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { apiAs } from './helpers/api';
 import { tokenFor, userIdFor } from './helpers/graph';
-import type { CommentView } from '@/lib/types';
+import type { CommentView, MetaConfig } from '@/lib/types';
 
 test('a committed lost comment receipt keeps the draft locked and independent thread review; confirmed reply retains exact parent', async ({
   page,
@@ -24,7 +24,12 @@ test('a committed lost comment receipt keeps the draft locked and independent th
   const text = 'Synthetic committed comment receipt ' + Date.now();
   await signIn(page, account);
   await page.goto(`/p/${post.id}`);
-  const main = page.getByRole('main');
+  const main = page.locator('main#main');
+  const config = await apiAs<MetaConfig>(null, 'GET', '/api/v1/meta/config');
+  // This fixture never enables GIF writes; an existing capability governs whether the picker is actually offered.
+  const addGif = main.getByRole('button', { name: 'Add GIF', exact: true });
+  if (config.capabilities?.gifComments === true) await expect(addGif).toBeVisible();
+  else await expect(addGif).toHaveCount(0);
   const field = main.getByRole('textbox', { name: 'Write a comment' });
   await field.fill(text);
   let writes = 0;
@@ -75,6 +80,9 @@ test('a committed lost comment receipt keeps the draft locked and independent th
   await row.getByRole('button', { name: 'Reply', exact: true }).click();
   const replyField = row.getByRole('textbox', { name: 'Write a reply' });
   const reply = 'Exact synthetic reply ' + Date.now();
+  const replyGif = row.getByRole('button', { name: 'Add GIF', exact: true });
+  if (config.capabilities?.gifComments === true) await expect(replyGif).toBeVisible();
+  else await expect(replyGif).toHaveCount(0);
   await replyField.fill(reply);
   await replyField.locator('..').getByRole('button', { name: 'Reply', exact: true }).click();
   await expect(row.getByText(reply, { exact: true })).toBeVisible();

@@ -2,12 +2,14 @@
 
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import type { CommentView, ReactionState } from '@/lib/types';
+import type { CommentView, MediaView, ReactionState } from '@/lib/types';
 import type { ActionResult } from '@/app/(app)/actions';
 import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
+import { readyCommentGif } from './comment-gif-actions';
 import {
   canonicalCommentBody,
   confirmedCommentCreate,
+  exactCommentGif,
   validCommentScope,
   validCommentTarget,
   confirmedCommentReaction,
@@ -48,13 +50,17 @@ export async function createComment(
   body: string,
   parentCommentId: string | undefined,
   expectedViewerId: string,
+  gifMediaId?: string,
 ): Promise<ActionResult & { comment?: CommentView }> {
-  const scope = { postId, viewerId: expectedViewerId, parentCommentId, body };
+  const scope = { postId, viewerId: expectedViewerId, parentCommentId, body, gifMediaId };
   if (!validCommentScope(scope)) return { ok: false, code: 'COMMENT_SCOPE_CHANGED' };
   // This verifies only the current authenticated actor and exact post id. The comment API, not
   // this client, decides whether that actor may reply and whether the parent is visible.
   if (!(await verifyCurrentPostOwner(postId, expectedViewerId)))
     return { ok: false, code: 'COMMENT_SCOPE_CHANGED' };
+
+  if (gifMediaId && !(await readyCommentGif(postId, expectedViewerId, gifMediaId)))
+    return { ok: false, code: 'COMMENT_GIF_UNAVAILABLE' };
 
   let created: CommentView;
   try {
@@ -63,6 +69,7 @@ export async function createComment(
       body: {
         body: canonicalCommentBody(body),
         ...(parentCommentId ? { parentCommentId } : {}),
+        ...(gifMediaId ? { gifMediaId } : {}),
       },
       expectedStatus: 201,
       rejectRedirect: true,
@@ -255,7 +262,7 @@ export async function revealMutedComment(
   sort: string,
   limit: number,
   viewerId: string,
-): Promise<ActionResult & { body?: string }> {
+): Promise<ActionResult & { body?: string; gif?: MediaView; gifUnavailable?: true }> {
   if (
     !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort) ||
     !Number.isInteger(limit) ||
@@ -282,7 +289,15 @@ export async function revealMutedComment(
     // Deleted or hidden since the page rendered, or moved off this page by the sort.
     return { ok: false, code: 'NOT_FOUND' };
   }
-  return { ok: true, body };
+  return {
+    ok: true,
+    body,
+    ...(match?.gifUnavailable === true
+      ? { gifUnavailable: true as const }
+      : match?.gif && exactCommentGif(match.gif, match.gif.id)
+        ? { gif: match.gif }
+        : {}),
+  };
 }
 
 function findComment(comments: CommentView[], id: string): CommentView | undefined {

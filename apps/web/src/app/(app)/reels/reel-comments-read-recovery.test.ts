@@ -107,6 +107,10 @@ function setup() {
     },
     '@/app/(public)/p/[postId]/useCommentRowOperation': {},
     '@/app/(public)/p/[postId]/CommentEditControl': {},
+    '@/app/(public)/p/[postId]/CommentGif': {
+      CommentGif: () => null,
+      CommentGifAttachment: () => null,
+    },
     '@/lib/comment-receipt': {},
     '@/app/(public)/p/[postId]/useCommentSubmission': {
       useCommentSubmission: () => ({ ownerMatches: true, frozen: false }),

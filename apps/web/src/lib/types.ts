@@ -449,6 +449,9 @@ export interface CommentView {
    * viewer muted rather than sending them for the client to hide.
    */
   body: string | null;
+  /** Sanitized viewer-authorized GIF, omitted when withheld. */
+  gif?: MediaView;
+  gifUnavailable?: true;
   reactionCount: number;
   replyCount: number;
   /** The viewer's own reaction key, absent when they have not reacted. */
@@ -477,6 +480,8 @@ export interface CommentView {
   /** Populated on a thread read, empty on a flat list. */
   replies?: CommentView[];
 }
+
+export type CommentGifConfig = { searchEnabled: boolean; provider: string | null };
 
 /** `GET /api/v1/meta/config` — product limits, needed to render the composer honestly. */
 export interface MetaConfig {
@@ -528,6 +533,8 @@ export interface MetaConfig {
      * GIF picker offers file upload only.
      */
     gifSearch?: boolean;
+    /** Explicit opt-in for new GIF comments; absent/false never permits a new attachment. */
+    gifComments?: boolean;
     /**
      * Passwordless "Sign in with a passkey" (`POST /auth/webauthn/login/options` and `/login`) works here. Same
      * derivation as `webauthn`; absent on a server that only knows passkeys as a second factor.

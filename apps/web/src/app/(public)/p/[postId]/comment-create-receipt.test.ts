@@ -117,3 +117,84 @@ it('retired viewer, malformed input and lost write fail closed', async () => {
   expect(api).toHaveBeenCalledTimes(2);
   expect(revalidatePath).not.toHaveBeenCalled();
 });
+
+const gifId = '55555555-5555-4555-8555-555555555555';
+const gif = {
+  id: gifId,
+  kind: 'GIF',
+  status: 'READY',
+  renditions: [
+    {
+      variant: 'ORIGINAL',
+      contentType: 'image/gif',
+      url: 'https://media.example.invalid/synthetic',
+      expiresAt: '2027-01-01T00:00:00Z',
+      width: 32,
+      height: 32,
+      byteSize: 12,
+    },
+  ],
+};
+it.each([undefined, false, 'true', 1])(
+  'default off or malformed capability never posts a GIF comment: %s',
+  async (value) => {
+    vi.mocked(api)
+      .mockResolvedValueOnce(current)
+      .mockResolvedValueOnce(current)
+      .mockResolvedValueOnce({ capabilities: { gifComments: value } });
+    expect(await createComment(postId, '', undefined, viewer, gifId)).toEqual({
+      ok: false,
+      code: 'COMMENT_GIF_UNAVAILABLE',
+    });
+    expect(api).toHaveBeenCalledTimes(3);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  },
+);
+it('confirms GIF-only exact native own attachment, no caption substitution', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce({ capabilities: { gifComments: true } })
+    .mockResolvedValueOnce(gif)
+    .mockResolvedValueOnce({ ...receipt, body: '', gif });
+  expect(await createComment(postId, '', undefined, viewer, gifId)).toEqual({
+    ok: true,
+    comment: { ...receipt, body: '', gif },
+  });
+  expect(api).toHaveBeenNthCalledWith(5, `/api/v1/posts/${postId}/comments`, {
+    method: 'POST',
+    body: { body: '', gifMediaId: gifId },
+    expectedStatus: 201,
+    rejectRedirect: true,
+    noRetry: true,
+  });
+});
+it.each([
+  undefined,
+  { ...gif, id: parent },
+  { ...gif, status: 'PROCESSING' },
+  { ...gif, renditions: [] },
+  { ...gif, renditions: [{ ...gif.renditions[0], contentType: 'image/jpeg' }] },
+])('never confirms the wrong or flattened receipt, even with exact own text %j', async (bad) => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce({ capabilities: { gifComments: true } })
+    .mockResolvedValueOnce(gif)
+    .mockResolvedValueOnce({ ...receipt, gif: bad });
+  expect(await createComment(postId, scope.body, undefined, viewer, gifId)).toEqual(unknown);
+  expect(api).toHaveBeenCalledTimes(5);
+  expect(revalidatePath).not.toHaveBeenCalled();
+});
+it('a processing or foreign/unavailable asset cannot make a text-only comment by omission', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce(current)
+    .mockResolvedValueOnce({ capabilities: { gifComments: true } })
+    .mockResolvedValueOnce({ ...gif, status: 'PROCESSING' });
+  expect(await createComment(postId, scope.body, undefined, viewer, gifId)).toEqual({
+    ok: false,
+    code: 'COMMENT_GIF_UNAVAILABLE',
+  });
+  expect(api).toHaveBeenCalledTimes(4);
+});

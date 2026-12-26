@@ -1,5 +1,5 @@
 import { api } from './api';
-import type { FeelingOption, MetaConfig } from './types';
+import type { FeelingOption, MetaConfig, CommentGifConfig } from './types';
 
 /**
  * Static product catalogues from the anonymous meta endpoints, for server components.
@@ -47,5 +47,25 @@ export async function getCommentEditWindow(): Promise<number | undefined> {
       : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** The default-off GIF comment flag must be a fresh exact Boolean, never cached or inferred. */
+export async function getCommentGifConfig(): Promise<CommentGifConfig | null> {
+  try {
+    const config = await api<MetaConfig>('/api/v1/meta/config', {
+      anonymous: true,
+      cache: 'no-store',
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    return config?.capabilities?.gifComments === true
+      ? {
+          searchEnabled: config.capabilities.gifSearch === true,
+          provider: typeof config.gifProvider === 'string' ? config.gifProvider : null,
+        }
+      : null;
+  } catch {
+    return null;
   }
 }

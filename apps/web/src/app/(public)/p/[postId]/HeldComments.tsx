@@ -9,6 +9,7 @@ import { absoluteTime, relativeTime } from '@/lib/format';
 import { Avatar } from '@/app/(app)/Avatar';
 import { useLocale } from '@/i18n/client';
 import { approveComment, hideComment } from './comment-actions';
+import { CommentGif } from './CommentGif';
 
 /**
  * The post author's approval queue — `GET /posts/{id}/comments/held`.
@@ -119,6 +120,13 @@ function HeldComment({
         </p>
         <p className="mt-4 whitespace-pre-wrap text-base text-text">{comment.body ?? ''}</p>
 
+        {comment.body !== null && !comment.collapsed ? (
+          <CommentGif
+            key={comment.gif?.id ?? comment.id}
+            media={comment.gif}
+            unavailable={comment.gifUnavailable}
+          />
+        ) : null}
         {unconfirmed ? (
           <div className="mt-8 space-y-4">
             <p role="alert" className="text-xs text-danger">

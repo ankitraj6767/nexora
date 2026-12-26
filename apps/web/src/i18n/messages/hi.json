@@ -505,6 +505,15 @@
     }
   },
   "comments": {
+    "gifUnavailable": "यह GIF उपलब्ध नहीं है।",
+    "gifLabel": "एनिमेटेड GIF",
+    "gifPause": "GIF रोकें",
+    "gifPlay": "GIF चलाएँ",
+    "gifAdd": "GIF जोड़ें",
+    "gifRemove": "GIF हटाएँ",
+    "gifCheck": "GIF की तैयारी जाँचें",
+    "gifPreparing": "GIF तैयार हो रहा है…",
+    "gifUnconfirmed": "इस GIF की पुष्टि नहीं हो सकी। पोस्ट करने से पहले इसकी स्थिति जाँचें या इसे हटाएँ।",
     "edit": "टिप्पणी बदलें",
     "editText": "टिप्पणी का टेक्स्ट बदलें",
     "editWindowClosed": "बदलाव करने की समय-सीमा खत्म हो गई है। आपका ड्राफ़्ट अभी भी यहाँ है।",
