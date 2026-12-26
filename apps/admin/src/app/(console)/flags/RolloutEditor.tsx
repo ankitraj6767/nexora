@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ActionResult } from '@/lib/action-result';
 import type { FlagView } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../Confirm';
-import { setRollout } from './actions';
+import { reloadFlag, setRollout } from './actions';
 
 /**
  * Edits one flag's switch and percentage.
@@ -21,7 +22,14 @@ import { setRollout } from './actions';
  * The same route serves both; the server requires `flags:killswitch:write` on top of `flags:write`.
  */
 export function RolloutEditor({ flag }: { flag: FlagView }) {
-  const [current, setCurrent] = useState(flag);
+  const [reviewed, setReviewed] = useState<{ source: FlagView; flag: FlagView } | null>(null);
+  const current = reviewed?.source === flag ? reviewed.flag : flag;
+  const router = useRouter();
+  const locked = useRef(false),
+    inFlight = useRef(false);
+  const [blocked, setBlocked] = useState(false),
+    [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<ActionResult | null>(null);
   const [enabled, setEnabled] = useState(flag.enabled);
   const [percent, setPercent] = useState(String(flag.rolloutPercent));
   const [note, setNote] = useState('');
@@ -34,23 +42,78 @@ export function RolloutEditor({ flag }: { flag: FlagView }) {
 
   const describe = (on: boolean, pct: number) => (on ? `on at ${pct}%` : 'off');
 
-  const apply = async (nextEnabled: boolean, nextPercent: number) => {
-    setResult(null);
-    const outcome = await setRollout(
-      current.key,
-      current.killSwitch,
-      nextEnabled,
-      nextPercent,
-      note,
-    );
-    setResult(outcome);
-    if (outcome.flag) {
-      setCurrent(outcome.flag);
-      setEnabled(outcome.flag.enabled);
-      setPercent(String(outcome.flag.rolloutPercent));
-      setNote('');
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    try {
+      const response = await reloadFlag(current);
+      if (!response.flag) {
+        setReview({ error: response.error ?? 'Current flag could not be read.' });
+        return;
+      }
+      setReviewed({ source: flag, flag: response.flag });
+      setReview({
+        success: `Current ${response.flag.key}: ${describe(response.flag.enabled, response.flag.rolloutPercent)}. Review your retained note and draft before deciding.`,
+      });
+      locked.current = false;
+      setBlocked(false);
+      router.refresh();
+    } catch {
+      setReview({ error: 'Current flag could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
   };
+  const apply = async (nextEnabled: boolean, nextPercent: number) => {
+    if (inFlight.current || locked.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    setResult(null);
+    try {
+      const outcome = await setRollout(current, nextEnabled, nextPercent, note);
+      setResult(outcome);
+      if (outcome.check) {
+        locked.current = true;
+        setBlocked(true);
+      }
+      if (outcome.flag && outcome.success) {
+        setReviewed({ source: flag, flag: outcome.flag });
+        setEnabled(outcome.flag.enabled);
+        setPercent(String(outcome.flag.rolloutPercent));
+        setNote('');
+        router.refresh();
+      }
+    } catch {
+      locked.current = true;
+      setBlocked(true);
+      setResult({
+        error:
+          'The flag change could not be confirmed. Read current configuration before another decision.',
+      });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+  const readback = (
+    <>
+      {review ? <Feedback result={review} /> : null}
+      {blocked ? (
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={busy}
+          onClick={() => void readCurrent()}
+        >
+          Read current flag
+        </button>
+      ) : null}
+    </>
+  );
 
   const noteField = (
     <div>
@@ -76,6 +139,7 @@ export function RolloutEditor({ flag }: { flag: FlagView }) {
     return (
       <div className="space-y-12">
         <Feedback result={result} />
+        {readback}
         <p className="text-xs text-text-muted">
           Kill switch — currently <strong>{current.enabled ? 'on' : 'OFF'}</strong>. Needs{' '}
           <code>flags:killswitch:write</code>.
@@ -87,13 +151,13 @@ export function RolloutEditor({ flag }: { flag: FlagView }) {
           title={nextEnabled ? `Restore ${current.key}?` : `Pull the ${current.key} kill switch?`}
           confirmLabel={nextEnabled ? 'Restore' : 'Pull switch'}
           pendingLabel="Publishing…"
-          disabled={!noteReady}
+          disabled={!noteReady || blocked || busy}
           onConfirm={() => apply(nextEnabled, current.rolloutPercent)}
         >
           <p>
             {nextEnabled
               ? `The feature comes back for everybody it applied to before (${current.rolloutPercent}%).`
-              : 'The feature stops for every user on every instance as soon as the cache is invalidated — which happens before this request returns.'}
+              : 'The stored master switch is turned off; the server publishes the change before returning a successful receipt.'}
           </p>
           <p className="whitespace-pre-wrap rounded-md bg-surface-sunken p-8 text-xs">
             {note.trim()}
@@ -106,6 +170,7 @@ export function RolloutEditor({ flag }: { flag: FlagView }) {
   return (
     <div className="space-y-12">
       <Feedback result={result} />
+      {readback}
       <div className="flex flex-wrap items-end gap-16">
         <label className="flex min-h-tap items-center gap-8 text-sm">
           <input
@@ -147,14 +212,14 @@ export function RolloutEditor({ flag }: { flag: FlagView }) {
         title={`Change ${current.key}?`}
         confirmLabel="Apply"
         pendingLabel="Publishing…"
-        disabled={!changed || !percentValid || !noteReady}
+        disabled={blocked || busy || !changed || !percentValid || !noteReady}
         onConfirm={() => apply(enabled, parsed)}
       >
         <p>
           <strong>{current.key}</strong> goes from{' '}
           <strong>{describe(current.enabled, current.rolloutPercent)}</strong> to{' '}
-          <strong>{percentValid ? describe(enabled, parsed) : '—'}</strong>, on every instance, as
-          soon as this request returns.
+          <strong>{percentValid ? describe(enabled, parsed) : '—'}</strong>, using the server’s
+          existing publication path.
         </p>
         {current.ruleCount > 0 ? (
           <p>

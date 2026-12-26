@@ -1,156 +1,174 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
-import { JUSTIFICATION_MIN } from '@/lib/limits';
-import type {
-  FlagRule,
-  FlagRuleDimension,
-  FlagRuleOperator,
-  FlagRules,
-  FlagView,
-} from '@/lib/types';
+import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
+import type { FlagRule, FlagRules, FlagView } from '@/lib/types';
+import {
+  canonicalRules,
+  exactRollout,
+  flagFromList,
+  flagView,
+  ruleList,
+  rulesView,
+  sameFlag,
+  sameRules,
+} from './receipt';
 
-/** Flag keys as the store writes them: lower-case, dotted, hyphenated. Anything else is not a key. */
-const FLAG_KEY = /^[a-z0-9][a-z0-9.-]{0,99}$/;
-
-/**
- * Sets a flag's master switch and rollout percentage.
- *
- * <h2>The audit note travels as the justification header</h2>
- * `PUT /admin/flags/{key}/rollout` is `audited = true` but has no justification requirement and no note
- * field in its body. The audit backstop (`AuditEnforcementInterceptor`) records the
- * `X-Nexora-Justification` header on the row it writes, so that is where the operator's note goes — the
- * one place it is actually persisted. The console requires it even though the server does not, because a
- * rollout change with no stated reason is the first thing an incident review asks about.
- *
- * <h2>Kill switches are the same route with a stricter permission</h2>
- * The handler additionally requires `flags:killswitch:write` when the stored flag is a kill switch. The
- * permission named in a refusal is chosen accordingly.
- *
- * <h2>Success means published</h2>
- * The server invalidates the flag cache before responding and fails the request if it cannot, so a `200`
- * here means every instance will see the change — the console does not need to hedge its success message.
- */
+const PATH = '/api/v1/admin/flags';
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+type FlagResult = ActionResult & { flag?: FlagView; saved?: FlagRules; check?: true };
+function unconfirmed(written: boolean): FlagResult {
+  return {
+    check: true,
+    error: written
+      ? 'The flag change could not be confirmed. Read the current configuration before another decision.'
+      : 'The current flag configuration could not be confirmed. No write was attempted. Read the flag first.',
+  };
+}
+function refusal(error: unknown, permission: string, written: boolean): FlagResult {
+  if (
+    error instanceof ApiError &&
+    ((error.status === 400 && error.code === 'VALIDATION_FAILED' && error.fieldErrors.length > 0) ||
+      (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+      (error.status === 403 && ['FORBIDDEN', 'MFA_REQUIRED'].includes(error.code)) ||
+      (error.status === 422 && error.code === 'UNPROCESSABLE'))
+  )
+    return describeFailure(error, permission);
+  return unconfirmed(written);
+}
+function noteProblem(note: string): ActionResult | null {
+  if (
+    typeof note !== 'string' ||
+    note.trim().length < JUSTIFICATION_MIN ||
+    note.trim().length > REASON_MAX
+  )
+    return {
+      error: `Write ${JUSTIFICATION_MIN} to ${REASON_MAX} characters saying why. It is recorded on the audit row for this change.`,
+    };
+  return null;
+}
+async function readFlag(key: string): Promise<FlagView | null> {
+  return flagFromList(await api<unknown>(PATH, READ), key);
+}
+export async function reloadFlag(displayed: FlagView): Promise<FlagResult> {
+  const target = flagView(displayed);
+  if (!target) return { error: 'That is not a valid current flag.' };
+  try {
+    const flag = await readFlag(target.key);
+    if (flag?.type !== target.type || flag.killSwitch !== target.killSwitch)
+      return unconfirmed(false);
+    return { flag };
+  } catch (error) {
+    return refusal(error, 'flags:read', false);
+  }
+}
+export async function reloadFlagRules(displayed: FlagView): Promise<FlagResult> {
+  const target = flagView(displayed);
+  if (!target) return { error: 'That is not a valid current flag.' };
+  try {
+    const flag = await readFlag(target.key);
+    if (flag?.type !== target.type || flag.killSwitch !== target.killSwitch)
+      return unconfirmed(false);
+    const saved = rulesView(
+      await api<unknown>(`${PATH}/${encodeURIComponent(flag.key)}/rules`, READ),
+      flag,
+    );
+    if (saved?.rules.length !== flag.ruleCount) return unconfirmed(false);
+    return { flag, saved };
+  } catch (error) {
+    return refusal(error, 'flags:read', false);
+  }
+}
+/** The note stays on the existing audited header; the server is the permission and publication authority. */
 export async function setRollout(
-  flagKey: string,
-  killSwitch: boolean,
+  displayed: FlagView,
   enabled: boolean,
   rolloutPercent: number,
   note: string,
-): Promise<ActionResult & { flag?: FlagView }> {
-  if (!FLAG_KEY.test(flagKey)) {
-    return { error: 'That is not a flag key.' };
-  }
-  if (!Number.isInteger(rolloutPercent) || rolloutPercent < 0 || rolloutPercent > 100) {
+): Promise<FlagResult> {
+  const prior = flagView(displayed);
+  if (!prior || typeof enabled !== 'boolean')
+    return { error: 'That is not a valid flag or switch value.' };
+  if (!Number.isInteger(rolloutPercent) || rolloutPercent < 0 || rolloutPercent > 100)
     return { error: 'The rollout has to be a whole number from 0 to 100.' };
-  }
-  if (note.trim().length < JUSTIFICATION_MIN) {
-    return {
-      error: `Write at least ${JUSTIFICATION_MIN} characters saying why. It is recorded on the audit row for this change.`,
-    };
-  }
-  let flag: FlagView;
+  const invalid = noteProblem(note);
+  if (invalid) return invalid;
+  const permission = prior.killSwitch ? 'flags:killswitch:write' : 'flags:write';
   try {
-    flag = await api<FlagView>(`/api/v1/admin/flags/${encodeURIComponent(flagKey)}/rollout`, {
-      method: 'PUT',
-      body: { enabled, rolloutPercent },
-      justification: note.trim(),
-    });
+    const current = await readFlag(prior.key);
+    if (!current || !sameFlag(current, prior)) return unconfirmed(false);
   } catch (error) {
-    return describeFailure(error, killSwitch ? 'flags:killswitch:write' : 'flags:write');
+    return refusal(error, permission, false);
   }
-  revalidatePath('/flags');
-  return {
-    flag,
-    success: flag.enabled
-      ? `${flag.key} is on for ${flag.rolloutPercent}% of evaluations. Published to every instance.`
-      : `${flag.key} is off. Published to every instance.`,
-  };
+  try {
+    const flag = flagView(
+      await api<unknown>(`${PATH}/${encodeURIComponent(prior.key)}/rollout`, {
+        method: 'PUT',
+        expectedStatus: 200,
+        body: { enabled, rolloutPercent },
+        justification: note.trim(),
+      }),
+    );
+    if (!flag || !exactRollout(flag, prior, enabled, rolloutPercent)) return unconfirmed(true);
+    return {
+      flag,
+      success: flag.enabled
+        ? `${flag.key} is on for ${flag.rolloutPercent}% of evaluations. Configuration saved.`
+        : `${flag.key} is off. Configuration saved.`,
+    };
+  } catch (error) {
+    return refusal(error, permission, true);
+  }
 }
-
-/** Mirrors `FlagRuleValidator`: the server re-checks all of it and its field errors come back keyed `rules[i].…`. */
-const RULE_LIMITS = { rules: 50, accountIds: 500, values: 250 } as const;
-const DIMENSIONS: readonly FlagRuleDimension[] = [
-  'USER_ID',
-  'PLATFORM',
-  'COUNTRY',
-  'APP_VERSION',
-  'ROLE',
-  'TRUST_LEVEL',
-  'REGION',
-];
-const OPERATORS: readonly FlagRuleOperator[] = ['IN', 'NOT_IN', 'GTE', 'LT'];
-
-/**
- * Replaces a flag's targeting rules — the whole ordered list, which is the unit the server stores.
- *
- * `PUT /admin/flags/{key}/rules` needs `flags:targeting:write` (and `flags:killswitch:write` for a release flag
- * marked kill switch). Like the rollout, the operator's note travels as the justification header and is the
- * reason on the audit row, and a `200` means the change was published to every instance.
- */
 export async function saveRules(
-  flagKey: string,
-  killSwitch: boolean,
+  displayed: FlagView,
+  displayedRules: FlagRule[],
   rules: FlagRule[],
   note: string,
-): Promise<ActionResult & { saved?: FlagRules }> {
-  if (!FLAG_KEY.test(flagKey)) {
-    return { error: 'That is not a flag key.' };
-  }
-  if (note.trim().length < JUSTIFICATION_MIN) {
-    return {
-      error: `Write at least ${JUSTIFICATION_MIN} characters saying why. It is recorded on the audit row for this change.`,
-    };
-  }
-  if (!Array.isArray(rules) || rules.length > RULE_LIMITS.rules) {
-    return { error: `A flag can have at most ${RULE_LIMITS.rules} targeting rules.` };
-  }
-  const fieldErrors: Record<string, string> = {};
-  rules.forEach((rule, index) => {
-    const cap = rule.dimension === 'USER_ID' ? RULE_LIMITS.accountIds : RULE_LIMITS.values;
-    if (!DIMENSIONS.includes(rule.dimension)) {
-      fieldErrors[`rules[${index}].dimension`] = 'Choose what the rule matches on.';
-    }
-    if (!OPERATORS.includes(rule.operator)) {
-      fieldErrors[`rules[${index}].operator`] = 'Choose how it compares.';
-    }
-    if (!Array.isArray(rule.values) || rule.values.length === 0) {
-      fieldErrors[`rules[${index}].values`] = 'A rule needs at least one value.';
-    } else if (rule.values.length > cap) {
-      fieldErrors[`rules[${index}].values`] = `A rule can list at most ${cap} values.`;
-    }
-  });
-  if (Object.keys(fieldErrors).length > 0) {
-    return { error: 'Fix the highlighted rules.', fieldErrors };
-  }
-  let saved: FlagRules;
+): Promise<FlagResult> {
+  const prior = flagView(displayed),
+    previous = ruleList(displayedRules);
+  if (!prior || prior.type === 'KILL_SWITCH' || previous?.length !== prior.ruleCount)
+    return { error: 'Review the current targeting configuration before editing.' };
+  const invalid = noteProblem(note);
+  if (invalid) return invalid;
+  const draft = ruleList(rules);
+  if (!draft)
+    return { error: 'The targeting rule draft is invalid. Check each rule and its values.' };
+  // Never silently discard a supplied blank or invalid value. The server still validates all business rules.
+  const expected = canonicalRules(draft);
+  const path = `${PATH}/${encodeURIComponent(prior.key)}/rules`;
+  const permission = prior.killSwitch
+    ? 'flags:targeting:write and flags:killswitch:write'
+    : 'flags:targeting:write';
   try {
-    saved = await api<FlagRules>(`/api/v1/admin/flags/${encodeURIComponent(flagKey)}/rules`, {
-      method: 'PUT',
-      body: {
-        rules: rules.map((rule) => ({
-          dimension: rule.dimension,
-          operator: rule.operator,
-          values: rule.values.map((value) => value.trim()).filter(Boolean),
-          result: rule.result,
-        })),
-      },
-      justification: note.trim(),
-    });
+    const current = await readFlag(prior.key);
+    if (!current || !sameFlag(current, prior)) return unconfirmed(false);
+    const fresh = rulesView(await api<unknown>(path, READ), current);
+    if (!fresh || !sameRules(fresh.rules, previous)) return unconfirmed(false);
   } catch (error) {
-    return describeFailure(
-      error,
-      killSwitch ? 'flags:targeting:write and flags:killswitch:write' : 'flags:targeting:write',
-    );
+    return refusal(error, permission, false);
   }
-  revalidatePath('/flags');
-  return {
-    saved,
-    success:
-      saved.rules.length === 0
-        ? `${saved.flagKey} has no targeting rules now; the percentage decides for everybody. Published to every instance.`
-        : `${saved.flagKey} now has ${saved.rules.length} targeting rule(s). Published to every instance.`,
-  };
+  try {
+    const saved = rulesView(
+      await api<unknown>(path, {
+        method: 'PUT',
+        expectedStatus: 200,
+        body: { rules: draft.map((r) => ({ ...r, values: r.values.map((v) => v.trim()) })) },
+        justification: note.trim(),
+      }),
+      prior,
+    );
+    if (!saved || !sameRules(saved.rules, expected)) return unconfirmed(true);
+    return {
+      saved,
+      success:
+        saved.rules.length === 0
+          ? `${saved.flagKey} has no targeting rules now; the percentage decides for everybody. Configuration saved.`
+          : `${saved.flagKey} now has ${saved.rules.length} targeting rule(s). Configuration saved.`,
+    };
+  } catch (error) {
+    return refusal(error, permission, true);
+  }
 }

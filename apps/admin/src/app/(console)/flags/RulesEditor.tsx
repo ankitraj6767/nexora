@@ -1,11 +1,12 @@
 'use client';
 
 import { useId, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ActionResult } from '@/lib/action-result';
 import type { FlagRule, FlagRuleDimension, FlagRuleOperator, FlagView } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../Confirm';
-import { saveRules } from './actions';
+import { reloadFlagRules, saveRules } from './actions';
 import {
   DIMENSIONS,
   OPERATOR_LABELS,
@@ -53,7 +54,20 @@ const ruleOf = (draft: Draft): FlagRule => ({
  */
 export function RulesEditor({ flag, initial }: { flag: FlagView; initial: FlagRule[] }) {
   const baseId = useId();
-  const [saved, setSaved] = useState<FlagRule[]>(initial);
+  const [reviewed, setReviewed] = useState<{
+    source: FlagView;
+    flag: FlagView;
+    initial: FlagRule[];
+    rules: FlagRule[];
+  } | null>(null);
+  const current = reviewed?.source === flag ? reviewed.flag : flag;
+  const saved = reviewed?.initial === initial ? reviewed.rules : initial;
+  const router = useRouter();
+  const inFlight = useRef(false),
+    locked = useRef(false);
+  const [blocked, setBlocked] = useState(false),
+    [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<ActionResult | null>(null);
   // Row keys are positions at first render (identical on server and client, so the ids hydrate), then a
   // counter for rows added or reloaded afterwards.
   const nextKey = useRef(initial.length);
@@ -101,14 +115,67 @@ export function RulesEditor({ flag, initial }: { flag: FlagView; initial: FlagRu
     setDrafts((current) => [...current, draft]);
   };
 
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    try {
+      const response = await reloadFlagRules(current);
+      if (!response.flag || !response.saved) {
+        setReview({ error: response.error ?? 'Current targeting rules could not be read.' });
+        return;
+      }
+      setReviewed({ source: flag, flag: response.flag, initial, rules: response.saved.rules });
+      setReview({
+        success:
+          'Current targeting rules read. Compare the stored list and retained draft before deciding.',
+      });
+      locked.current = false;
+      setBlocked(false);
+      router.refresh();
+    } catch {
+      setReview({ error: 'Current targeting rules could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
   const apply = async () => {
+    if (inFlight.current || locked.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
     setResult(null);
-    const outcome = await saveRules(flag.key, flag.killSwitch, rules, note);
-    setResult(outcome);
-    if (outcome.saved) {
-      setSaved(outcome.saved.rules);
-      setDrafts(outcome.saved.rules.map(fresh));
-      setNote('');
+    try {
+      const outcome = await saveRules(current, saved, rules, note);
+      setResult(outcome);
+      if (outcome.check) {
+        locked.current = true;
+        setBlocked(true);
+      }
+      if (outcome.saved && outcome.success) {
+        const stored = outcome.saved.rules;
+        const updated = {
+          ...current,
+          ruleCount: stored.length,
+          fullyRolledOut: current.enabled && current.rolloutPercent === 100 && stored.length === 0,
+        };
+        setReviewed({ source: flag, flag: updated, initial, rules: stored });
+        setDrafts(stored.map(fresh));
+        setNote('');
+        router.refresh();
+      }
+    } catch {
+      locked.current = true;
+      setBlocked(true);
+      setResult({
+        error:
+          'The targeting change could not be confirmed. Read current targeting rules before another decision.',
+      });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
     }
   };
 
@@ -128,9 +195,34 @@ export function RulesEditor({ flag, initial }: { flag: FlagView; initial: FlagRu
   return (
     <div className="space-y-12">
       <Feedback result={result} />
+      {review ? <Feedback result={review} /> : null}
+      {blocked ? (
+        <button
+          className="nx-btn-secondary"
+          type="button"
+          disabled={busy}
+          onClick={() => void readCurrent()}
+        >
+          Read current targeting rules
+        </button>
+      ) : null}
+      {reviewed && review?.success ? (
+        <div className="rounded-md border border-border p-12 text-xs text-text-muted">
+          <p>Current stored rules, in evaluation order:</p>
+          {saved.length === 0 ? (
+            <p>No targeting rules.</p>
+          ) : (
+            <ol className="list-decimal pl-16">
+              {saved.map((rule, index) => (
+                <li key={index}>{describeRule(rule)}</li>
+              ))}
+            </ol>
+          )}
+        </div>
+      ) : null}
       <p className="text-xs text-text-muted">
         Evaluated top to bottom; the first rule that matches decides. When none matches, the rollout
-        percentage ({flag.rolloutPercent}%) decides. The master switch overrides everything.
+        percentage ({current.rolloutPercent}%) decides. The master switch overrides everything.
       </p>
 
       {drafts.length === 0 ? (
@@ -310,12 +402,12 @@ export function RulesEditor({ flag, initial }: { flag: FlagView; initial: FlagRu
         title={`Replace the targeting rules on ${flag.key}?`}
         confirmLabel="Save and publish"
         pendingLabel="Publishing…"
-        disabled={!changed || !valid || !noteReady}
+        disabled={blocked || busy || !changed || !valid || !noteReady}
         onConfirm={apply}
       >
         <p>
-          {saved.length} rule(s) become {rules.length}, on every instance, as soon as this request
-          returns. In order:
+          {saved.length} rule(s) become {rules.length}, using the server’s existing publication
+          path. In order:
         </p>
         {rules.length === 0 ? (
           <p>No rules: the rollout percentage decides for everybody.</p>
