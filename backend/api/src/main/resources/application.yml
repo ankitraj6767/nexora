@@ -757,10 +757,11 @@ nexora:
   # origin it did not publish. A wildcard here, or an rp-id broader than the site, leaves the ceremony
   # succeeding while the guarantee it exists to provide is gone.
   #
-  # Two origins locally: 3000 is `next dev`, 3100 is the port Playwright serves the production build on.
-  # A staff console will need its own entry added here when apps/admin exists; it is deliberately not
-  # pre-listed, because an origin permitted to run a ceremony for an application that does not exist is
-  # a standing grant with nothing to justify it.
+  # The default local origins are 3000 (public app dev) and 3100 (public app Playwright).
+  # Staff console passkey sign-in requires its exact console origin in NEXORA_WEBAUTHN_ORIGINS and
+  # an RP id that is a valid domain suffix of it. The staff Playwright job adds only its localhost
+  # origin; production operators must explicitly configure their actual HTTPS console origin.
+  # Do not widen the default origin list or use a wildcard to make a ceremony work.
   #
   # Absent rp-id or origins leaves the capability off rather than guessed — see
   # NexoraProperties.Webauthn#configured(), which every surface offering a passkey button consults.

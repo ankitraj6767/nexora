@@ -235,7 +235,9 @@ function FactorRequired({ message, status }: { message: string; status: MfaStatu
             Your role needs a hardware-backed factor, so a password and an authenticator code are
             not enough.{' '}
             {passkeysSupported
-              ? 'Enrol a passkey on your account, then sign in again.'
+              ? (status?.webauthnCredentials ?? 0) > 0
+                ? 'Sign out, then sign in to the console using your registered passkey.'
+                : 'Enrol a passkey in your Nexora account security settings, then sign in to the console with it.'
               : 'Passkeys are not configured in this deployment, so this role cannot currently be used here — ask an administrator.'}{' '}
             Alternatively, ask for a role that does not require one.
           </p>

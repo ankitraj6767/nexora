@@ -5,6 +5,8 @@ import { hasSession } from '@/lib/session';
 import { sessionRefreshUnavailable, sessionUnavailableError } from '@/lib/api';
 import { safeReturnPath } from '@/lib/validate';
 import { LoginForm } from '../LoginForm';
+import { staffPasskeysAvailable } from '@/lib/staff-passkey-capability';
+import { readStaffMfa } from '@/lib/staff-mfa';
 
 export const metadata: Metadata = { title: 'Sign in' };
 
@@ -28,6 +30,10 @@ export default async function LoginPage({
   if (await sessionRefreshUnavailable()) {
     throw sessionUnavailableError();
   }
+  const [pending, passkeysAvailable] = await Promise.all([
+    readStaffMfa(),
+    staffPasskeysAvailable(),
+  ]);
   return (
     <>
       {expired ? (
@@ -35,7 +41,11 @@ export default async function LoginPage({
           Your session ended. Sign in again to continue.
         </p>
       ) : null}
-      <LoginForm returnTo={returnTo ?? undefined} />
+      <LoginForm
+        returnTo={pending?.returnTo ?? returnTo ?? undefined}
+        passkeysAvailable={passkeysAvailable}
+        initialMfa={pending ? { methods: pending.methods } : undefined}
+      />
     </>
   );
 }

@@ -82,9 +82,9 @@ export default async function AcceptInvitationPage() {
           </li>
         </ul>
         <p className="mt-8 text-xs text-text-subtle">
-          This console signs in with an authenticator code; passkey sign-in is not wired up here
-          yet, so a passkey-only role cannot be accepted from this console until it is. Factors are
-          enrolled from your account&rsquo;s security settings in the {brand.name} app.
+          Sign in to this console using the registered passkey when your role requires one and this
+          origin is configured for passkeys. Factors are enrolled from your account&rsquo;s security
+          settings in the {brand.name} app.
         </p>
         {factors ? (
           <dl className="mt-8 space-y-2 text-xs text-text-muted">
