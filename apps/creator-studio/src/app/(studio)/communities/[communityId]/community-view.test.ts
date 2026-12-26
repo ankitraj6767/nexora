@@ -135,6 +135,8 @@ it('exact own moderator queue cards keep route-community and exact request/post 
   expect(result.html).toContain('Synthetic held');
   expect(result.html).toContain('Join ' + id + ' ' + request);
   expect(result.html).toContain('Held ' + id + ' ' + post);
+  expect(result.html).toContain('/communities/' + id + '/activity');
+  expect(result.html).toContain('Members and activity');
 });
 it('unavailable or denied queue independent and does not render mutation controls/empty success', async () => {
   const result = await render({

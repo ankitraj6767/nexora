@@ -21,9 +21,8 @@ export const metadata: Metadata = { title: 'Community' };
  * demoted since the list loaded gets a per-panel notice rather than a broken page.
  *
  * <h2>What is not here</h2>
- * Member management, bans, rules and the moderation log all have endpoints and are managed in the web
- * app's community moderation screen; this studio screen is deliberately the two queues that need a
- * decision, so the count on the list page and the work on this page are the same thing.
+ * Role changes, bans and rules are managed in the main app. This screen shows decision queues and links
+ * to the separate read-only roster and community moderation activity.
  */
 export default async function CommunityModerationPage({
   params,
@@ -62,9 +61,17 @@ export default async function CommunityModerationPage({
         title={community.name}
         description={`c/${community.slug} · ${community.visibility.toLowerCase()} · you are ${community.viewerRole?.toLowerCase() ?? 'not a member'}`}
         action={
-          <Link href="/communities" className="nx-btn-secondary">
-            All communities
-          </Link>
+          <div className="flex flex-wrap gap-8">
+            <Link
+              href={`/communities/${encodeURIComponent(community.id)}/activity`}
+              className="nx-btn-secondary"
+            >
+              Members and activity
+            </Link>
+            <Link href="/communities" className="nx-btn-secondary">
+              All communities
+            </Link>
+          </div>
         }
       />
 
