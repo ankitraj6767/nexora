@@ -153,6 +153,15 @@ public interface PageRepository extends JpaRepository<PageEntity, UUID> {
             """, nativeQuery = true)
     void recountFollowers(@Param("pageId") UUID pageId);
 
+    /** Follow must still target a live published page when the counter row is updated. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+            UPDATE pages_page
+               SET follower_count = GREATEST(0, follower_count + 1)
+             WHERE id = :pageId AND deleted_at IS NULL AND state = 'PUBLISHED'
+            """, nativeQuery = true)
+    int incrementPublishedFollowerCount(@Param("pageId") UUID pageId);
+
     /**
      * Adjusts the follower count by a delta.
      *

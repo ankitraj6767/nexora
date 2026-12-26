@@ -4,6 +4,7 @@ import com.nexora.pages.domain.PageFollowerEntity;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -19,6 +20,19 @@ public interface PageFollowerRepository
 
     @Query("SELECT f FROM PageFollowerEntity f WHERE f.pageId = :pageId AND f.userId = :userId")
     Optional<PageFollowerEntity> find(@Param("pageId") UUID pageId, @Param("userId") UUID userId);
+
+    /** Atomic desired-state edge; only the transaction inserting the row adjusts the count. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+            INSERT INTO pages_follower (page_id, user_id, created_at)
+            VALUES (:pageId, :userId, :now)
+            ON CONFLICT (page_id, user_id) DO NOTHING
+            """, nativeQuery = true)
+    int insertIfAbsent(@Param("pageId") UUID pageId, @Param("userId") UUID userId, @Param("now") Instant now);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = "DELETE FROM pages_follower WHERE page_id = :pageId AND user_id = :userId", nativeQuery = true)
+    int deleteOwn(@Param("pageId") UUID pageId, @Param("userId") UUID userId);
 
     @Query("SELECT COUNT(f) FROM PageFollowerEntity f WHERE f.pageId = :pageId")
     long countByPage(@Param("pageId") UUID pageId);

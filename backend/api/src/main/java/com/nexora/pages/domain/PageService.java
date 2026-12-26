@@ -630,21 +630,23 @@ public class PageService implements PageAccess {
      */
     @Transactional
     public PageView follow(NexoraPrincipal actor, UUID pageId) {
-        PageAuthority.Resolved resolved = authority.resolve(actor, pageId);
-        PageEntity page = resolved.page();
-        if (!page.getState().isPublic()) {
+        if (!authority.resolve(actor, pageId).page().getState().isPublic()) {
             throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
         }
         UUID userId = actor.userId();
-        if (followers.find(pageId, userId).isPresent()) {
-            return projector.project(actor, resolved);
-        }
-
         Instant now = clock.instant();
+        if (followers.insertIfAbsent(pageId, userId, now) == 0) {
+            PageAuthority.Resolved current = authority.resolve(actor, pageId);
+            if (!current.page().getState().isPublic()) {
+                throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
+            }
+            return projector.project(actor, current);
+        }
+        // A concurrent unpublish must roll back the new edge before budget or notification side effects.
+        if (pages.incrementPublishedFollowerCount(pageId) != 1) {
+            throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
+        }
         rateLimiter.consumeOrThrow(RateLimitPolicy.FOLLOW_WRITE_DAILY, RateLimiter.userKey(userId));
-        followers.save(PageFollowerEntity.of(pageId, userId, now));
-        // Targeted increment for the hot path. The recount exists for the erasure path, which must be idempotent.
-        pages.adjustFollowerCount(pageId, 1);
 
         List<UUID> notify = roles.findRoster(pageId, Limit.of(MAX_FOLLOW_NOTIFY)).stream()
                 .map(PageRoleEntity::getUserId)
@@ -658,14 +660,10 @@ public class PageService implements PageAccess {
     /** Unfollows. Idempotent. */
     @Transactional
     public PageView unfollow(NexoraPrincipal actor, UUID pageId) {
-        PageAuthority.Resolved resolved = authority.resolve(actor, pageId);
-        UUID userId = actor.userId();
-        Optional<PageFollowerEntity> existing = followers.find(pageId, userId);
-        if (existing.isEmpty()) {
-            return projector.project(actor, resolved);
+        authority.resolve(actor, pageId);
+        if (followers.deleteOwn(pageId, actor.userId()) != 0) {
+            pages.adjustFollowerCount(pageId, -1);
         }
-        followers.delete(existing.get());
-        pages.adjustFollowerCount(pageId, -1);
         return projector.project(actor, authority.resolve(actor, pageId));
     }
 
