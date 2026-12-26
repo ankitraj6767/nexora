@@ -557,6 +557,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/posts/mine`                                                    | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/mine/pending`                                            | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/page/{pageId}`                                           | _anonymous_                                                          |
+| GET    | `/api/v1/posts/page/{pageId}/page`                                      | _anonymous_                                                          |
 | GET    | `/api/v1/posts/public`                                                  | _anonymous_                                                          |
 | GET    | `/api/v1/posts/scheduled`                                               | `posts:post:read`                                                    |
 | GET    | `/api/v1/posts/tagged/{userId}`                                         | _anonymous_                                                          |
@@ -724,7 +725,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**497 routes.** Regenerate with `scripts/list-routes.sh`.
+**498 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 
@@ -1153,6 +1154,16 @@ somebody goes looking for who ran it.
 | Method | Path                                  | Perm        | Notes                                                                                                                                   |
 | ------ | ------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | GET    | `/posts/page/{pageId}?before=&limit=` | _anonymous_ | A page's own timeline. `404` for a draft, unpublished or deleted page — so an empty list means the page has genuinely published nothing |
+
+The signed-cursor timeline `GET /posts/page/{pageId}/page?cursor=&limit=` is additive;
+the older timestamp route is unchanged. The response is
+`{ items: PostView[], nextCursor: string | null, totalCount: null }`, newest first by
+the complete timestamp/UUID tuple. The signed continuation is scoped to the page, filter
+and current viewer (including anonymous), and represents an authorized visible boundary,
+not an unseen post or private operator. A short page can still have a continuation.
+If the bounded scan of at most 500 candidates cannot find a visible boundary or prove
+exhaustion, the endpoint returns explicit unavailable (503), not a false empty end.
+A missing, unpublished or no-longer-current page identity returns not found.
 
 Deleting a page post is permitted to the account that published it **or** to an `ADMIN` of the page; editing
 stays with the publisher alone. A page that cannot take down a post by a departed editor has no way to correct

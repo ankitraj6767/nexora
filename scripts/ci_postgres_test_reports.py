@@ -76,6 +76,7 @@ REQUIRED = {
     "com.nexora.posts.domain.CommunityPostRemovalDbTest": 2,
     "com.nexora.posts.domain.EventDiscussionCursorDbTest": 4,
     "com.nexora.posts.domain.OrdinaryPostWriteDbTest": 2,
+    "com.nexora.posts.domain.PageTimelineCursorDbTest": 4,
     "com.nexora.posts.domain.ScheduledCaptionReceiptDbTest": 1,
     "com.nexora.posts.domain.TextPostCreateOnceDbTest": 3,
     "com.nexora.posts.infrastructure.DuplicateClusterStoreDbTest": 3,
