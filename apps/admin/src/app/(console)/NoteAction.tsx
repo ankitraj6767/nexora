@@ -33,6 +33,7 @@ export function NoteAction({
   consequence,
   run,
   onDone,
+  onSettled,
 }: {
   label: string;
   title: string;
@@ -50,6 +51,8 @@ export function NoteAction({
   run: (note: string) => Promise<ActionResult>;
   /** Called with the result once the action settled successfully. */
   onDone?: (result: ActionResult) => void;
+  /** Optional observer for all outcomes, including transport uncertainty returned by step-up. */
+  onSettled?: (result: ActionResult) => void;
 }) {
   const id = useId();
   const [note, setNote] = useState('');
@@ -91,6 +94,7 @@ export function NoteAction({
           const trimmed = note.trim();
           const outcome = stepUp ? await guard(() => run(trimmed)) : await run(trimmed);
           setResult(outcome);
+          onSettled?.(outcome);
           if (outcome.success) {
             setNote('');
             onDone?.(outcome);

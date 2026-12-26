@@ -1,12 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import type { ActionResult } from '@/lib/action-result';
 import { humanise, shortId } from '@/lib/format';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { Role, StaffDisabled, StaffEnabled } from '@/lib/types';
 import { NoteAction } from '../NoteAction';
-import { disableStaff, enableStaff } from './actions';
+import { disableStaff, enableStaff, reloadStaffRoles } from './actions';
+import { Feedback } from '../Confirm';
 
 type Outcome =
   | { kind: 'disabled'; result: StaffDisabled }
@@ -24,7 +27,7 @@ type Outcome =
  * because that is identity rather than role.
  *
  * <h2>The result is kept here, not in the action's feedback line</h2>
- * The action revalidates the page, which flips the grants and with them which control renders — so the
+ * An independent current-grants read refreshes the page and flips which control renders — so the
  * structured answer (roles removed and sessions ended; restored, waiting for approval, not restored) lives
  * in this component and survives the swap.
  */
@@ -42,6 +45,78 @@ export function StaffAccessControls({
   self: boolean;
 }) {
   const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const [reviewed, setReviewed] = useState<{ source: Role[]; roles: Role[] } | null>(null);
+  const currentRoles = reviewed?.source === activeStaffRoles ? reviewed.roles : activeStaffRoles;
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<ActionResult | null>(null);
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const router = useRouter();
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    try {
+      const fresh = await reloadStaffRoles(userId);
+      if (!fresh.roles) {
+        setReview({ error: fresh.error ?? 'Current grants could not be read.' });
+        return;
+      }
+      setReviewed({ source: activeStaffRoles, roles: fresh.roles });
+      setReview({
+        success:
+          'Current staff grants read. This read does not attribute an earlier uncertain action.',
+      });
+      locked.current = false;
+      setBlocked(false);
+      router.refresh();
+    } catch {
+      setReview({ error: 'Current grants could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
+  const observe = (result: ActionResult) => {
+    if (result.actionUnconfirmed || result.success) {
+      locked.current = true;
+      setBlocked(true);
+    }
+    if (result.success) void readCurrent();
+  };
+  const run = async (kind: 'disabled' | 'enabled', note: string): Promise<ActionResult> => {
+    if (inFlight.current || locked.current)
+      return { error: 'Read current grants before another decision.' };
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    try {
+      const result =
+        kind === 'disabled'
+          ? await disableStaff(userId, currentRoles, note)
+          : await enableStaff(userId, currentRoles, note);
+      if (result.disabled) setOutcome({ kind: 'disabled', result: result.disabled });
+      if (result.enabled) setOutcome({ kind: 'enabled', result: result.enabled });
+      if (result.actionUnconfirmed || result.success) {
+        locked.current = true;
+        setBlocked(true);
+      }
+      return result;
+    } catch {
+      locked.current = true;
+      setBlocked(true);
+      return {
+        actionUnconfirmed: true,
+        error:
+          'The staff access change could not be confirmed. Read the current grants before another decision.',
+      };
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   if (self) {
     return (
@@ -55,8 +130,19 @@ export function StaffAccessControls({
   return (
     <div className="space-y-12">
       {outcome ? <OutcomeSummary outcome={outcome} userId={userId} handle={handle} /> : null}
+      {review ? <Feedback result={review} /> : null}
+      {blocked ? (
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={busy}
+          onClick={() => void readCurrent()}
+        >
+          Read current grants
+        </button>
+      ) : null}
 
-      {activeStaffRoles.length > 0 ? (
+      {currentRoles.length > 0 ? (
         <NoteAction
           label="Disable staff access"
           title={`Disable staff access for @${handle}?`}
@@ -72,8 +158,8 @@ export function StaffAccessControls({
             <>
               <p>
                 @{handle} loses every staff role they hold (
-                {activeStaffRoles.map((role) => humanise(role)).join(', ')}) and every session ends
-                now. The account itself stays usable as a person, with no staff capability.
+                {currentRoles.map((role) => humanise(role)).join(', ')}) and every session ends now.
+                The account itself stays usable as a person, with no staff capability.
               </p>
               <p>
                 Re-enabling restores what was removed where a fresh grant would be allowed; super
@@ -81,13 +167,9 @@ export function StaffAccessControls({
               </p>
             </>
           }
-          run={async (note) => {
-            const result = await disableStaff(userId, note);
-            if (result.disabled) {
-              setOutcome({ kind: 'disabled', result: result.disabled });
-            }
-            return result;
-          }}
+          disabled={blocked || busy}
+          run={(note) => run('disabled', note)}
+          onSettled={observe}
         />
       ) : (
         <NoteAction
@@ -109,13 +191,9 @@ export function StaffAccessControls({
               admin. The result lists each.
             </p>
           }
-          run={async (note) => {
-            const result = await enableStaff(userId, note);
-            if (result.enabled) {
-              setOutcome({ kind: 'enabled', result: result.enabled });
-            }
-            return result;
-          }}
+          disabled={blocked || busy}
+          run={(note) => run('enabled', note)}
+          onSettled={observe}
         />
       )}
     </div>

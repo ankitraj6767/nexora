@@ -8,6 +8,13 @@ import { humanise, timestamp } from '@/lib/format';
 import { GRANT_MAX_DAYS, INVITATION_EMAIL_MAX, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ProfileView, Role, StaffDisabled, StaffEnabled, StaffInvitation } from '@/lib/types';
 import { exactInvitation } from './invite-receipt';
+import {
+  currentRoles,
+  displayedRoles,
+  sameRoles,
+  disabledReceipt,
+  enabledReceipt,
+} from './access-receipt';
 import { grantExpiryOf, isUuid, looksLikeEmail } from '@/lib/validate';
 
 /**
@@ -186,74 +193,124 @@ function unconfirmedInvitationWithdrawal(): ActionResult {
   };
 }
 
-/**
- * Disables a staff account: every active staff role grant removed, every session ended.
- * `POST /admin/staff/{userId}/disable`, step-up protected and justification-required.
- */
-export async function disableStaff(
-  userId: string,
-  justification: string,
-): Promise<ActionResult & { disabled?: StaffDisabled }> {
-  if (!isUuid(userId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  const invalid = justified(justification);
-  if (invalid) {
-    return invalid;
-  }
-  let disabled: StaffDisabled;
-  try {
-    disabled = await api<StaffDisabled>(
-      `/api/v1/admin/staff/${encodeURIComponent(userId)}/disable`,
-      { method: 'POST', justification: justification.trim() },
-    );
-  } catch (error) {
-    return describeFailure(error, 'admin:staff:disable');
-  }
-  revalidatePath(`/users/${userId}`);
-  revalidatePath('/staff');
+type AccessResult = ActionResult & {
+  disabled?: StaffDisabled;
+  enabled?: StaffEnabled;
+  roles?: Role[];
+};
+const ACCESS_READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+function unconfirmedAccess(written: boolean): AccessResult {
   return {
-    disabled,
-    success: `Staff access disabled: ${disabled.rolesRemoved.length} role(s) removed, ${disabled.sessionsRevoked} session(s) ended.`,
+    actionUnconfirmed: true,
+    error: written
+      ? 'The staff access change could not be confirmed. Read the current grants before another decision.'
+      : 'The current staff grants could not be confirmed. No change was attempted. Read the current grants.',
   };
 }
-
-/**
- * Re-enables a disabled staff account, restoring what the disable removed where a fresh grant would be
- * allowed. `POST /admin/staff/{userId}/enable`, step-up protected and justification-required.
- */
+function accessFailure(error: unknown, written: boolean): AccessResult {
+  if (
+    error instanceof ApiError &&
+    ((error.status === 400 && error.code === 'VALIDATION_FAILED' && error.fieldErrors.length > 0) ||
+      (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+      (error.status === 403 &&
+        ['FORBIDDEN', 'MFA_REQUIRED', 'STEP_UP_REQUIRED'].includes(error.code)))
+  )
+    return describeFailure(error, 'admin:staff:disable');
+  return unconfirmedAccess(written);
+}
+export async function reloadStaffRoles(userId: string): Promise<AccessResult> {
+  if (!isUuid(userId)) return { error: 'That is not a valid id.' };
+  try {
+    const roles = currentRoles(
+      await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, ACCESS_READ),
+      userId,
+    );
+    return roles ? { roles } : unconfirmedAccess(false);
+  } catch (error) {
+    return describeFailure(error, 'admin:user:read');
+  }
+}
+export async function disableStaff(
+  userId: string,
+  displayed: Role[],
+  justification: string,
+): Promise<AccessResult> {
+  if (!isUuid(userId) || typeof justification !== 'string')
+    return { error: 'That is not a valid account or justification.' };
+  const invalid = justified(justification);
+  if (invalid) return invalid;
+  const reviewed = displayedRoles(displayed);
+  if (!reviewed || reviewed.length === 0)
+    return { error: 'Review the account’s active staff roles first.' };
+  try {
+    const fresh = currentRoles(
+      await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, ACCESS_READ),
+      userId,
+    );
+    if (!fresh || !sameRoles(fresh, reviewed)) return unconfirmedAccess(false);
+  } catch (error) {
+    return accessFailure(error, false);
+  }
+  try {
+    const disabled = disabledReceipt(
+      await api<unknown>(`/api/v1/admin/staff/${encodeURIComponent(userId)}/disable`, {
+        method: 'POST',
+        expectedStatus: 200,
+        justification: justification.trim(),
+      }),
+      userId,
+    );
+    if (!disabled) return unconfirmedAccess(true);
+    return {
+      disabled,
+      success: `Staff access disabled: ${disabled.rolesRemoved.length} role(s) removed, ${disabled.sessionsRevoked} session(s) ended.`,
+    };
+  } catch (error) {
+    return accessFailure(error, true);
+  }
+}
 export async function enableStaff(
   userId: string,
+  displayed: Role[],
   justification: string,
-): Promise<ActionResult & { enabled?: StaffEnabled }> {
-  if (!isUuid(userId)) {
-    return { error: 'That is not a valid id.' };
-  }
+): Promise<AccessResult> {
+  if (!isUuid(userId) || typeof justification !== 'string')
+    return { error: 'That is not a valid account or justification.' };
   const invalid = justified(justification);
-  if (invalid) {
-    return invalid;
-  }
-  let enabled: StaffEnabled;
+  if (invalid) return invalid;
+  const reviewed = displayedRoles(displayed);
+  if (reviewed?.length !== 0) return { error: 'Review the account’s current active roles first.' };
   try {
-    enabled = await api<StaffEnabled>(`/api/v1/admin/staff/${encodeURIComponent(userId)}/enable`, {
-      method: 'POST',
-      justification: justification.trim(),
-    });
+    const fresh = currentRoles(
+      await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}`, ACCESS_READ),
+      userId,
+    );
+    if (!fresh || !sameRoles(fresh, reviewed)) return unconfirmedAccess(false);
   } catch (error) {
-    const failure = describeFailure(error, 'admin:staff:disable');
-    // `404` here means there is no open disablement: the account was never disabled, or was re-enabled.
-    return failure.code === 'NOT_FOUND'
-      ? {
-          ...failure,
-          error:
-            `${failure.error ?? ''} This account has no open staff disablement to lift.`.trim(),
-        }
-      : failure;
+    return accessFailure(error, false);
   }
-  revalidatePath(`/users/${userId}`);
-  revalidatePath('/staff');
-  return {
-    enabled,
-    success: `Staff access re-enabled: ${enabled.restored.length} role(s) restored, ${enabled.pendingApprovals.length} waiting for approval, ${enabled.skipped.length} not restored.`,
-  };
+  try {
+    const enabled = enabledReceipt(
+      await api<unknown>(`/api/v1/admin/staff/${encodeURIComponent(userId)}/enable`, {
+        method: 'POST',
+        expectedStatus: 200,
+        justification: justification.trim(),
+      }),
+      userId,
+    );
+    if (!enabled) return unconfirmedAccess(true);
+    return {
+      enabled,
+      success: `Staff access re-enabled: ${enabled.restored.length} role(s) restored, ${enabled.pendingApprovals.length} waiting for approval, ${enabled.skipped.length} not restored.`,
+    };
+  } catch (error) {
+    // Server refuses when there is no open disablement; no other role action is implied.
+    if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND')
+      return {
+        actionUnconfirmed: true,
+        error:
+          'No open staff disablement could be confirmed. Read the current grants before another decision.',
+      };
+    return accessFailure(error, true);
+  }
 }
