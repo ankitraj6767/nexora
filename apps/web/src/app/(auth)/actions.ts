@@ -21,6 +21,11 @@ import { applyLoginOutcome } from '@/lib/login-outcome';
 import { clearInviteToken, readInviteToken, setInviteToken } from '@/lib/invite-cookie';
 import { queueAnalyticsEvent } from '@/lib/analytics/pending';
 import type { LoginMethod } from '@/lib/analytics/catalogue';
+import {
+  completeAuthJson,
+  confirmedEmailPending,
+  confirmedEmailSession,
+} from './email-registration-receipts';
 
 /** Shown when the API could not be reached at all: a network failure, not a refusal. */
 const UNREACHABLE = `We could not reach ${brand.name}. Check your connection and try again.`;
@@ -100,7 +105,30 @@ async function finishLogin(outcome: LoginResponse, method: LoginMethod): Promise
   redirect(applied.next);
 }
 
-export async function register(_previous: FormState, data: FormData): Promise<FormState> {
+const REGISTRATION_REVIEW = 'REGISTRATION_REVIEW';
+const VERIFICATION_REVIEW = 'VERIFICATION_REVIEW';
+function verifyEmailPath(email: string): string {
+  return `/verify?email=${encodeURIComponent(email)}`;
+}
+function registrationReview(email: string): FormState {
+  return {
+    code: REGISTRATION_REVIEW,
+    error:
+      'We could not confirm registration. Check your email for a verification code before trying to register again, or sign in if you already have an account.',
+    next: verifyEmailPath(email),
+  };
+}
+function verificationReview(email: string): FormState {
+  return {
+    code: VERIFICATION_REVIEW,
+    error:
+      'We could not confirm verification. Try signing in, or check for a fresh verification code before trying again. Do not repeat the same uncertain code.',
+    next: verifyEmailPath(email),
+  };
+}
+
+export async function register(previous: FormState, data: FormData): Promise<FormState> {
+  if (previous.code === REGISTRATION_REVIEW) return previous;
   const handle = field(data, 'handle');
   const displayName = field(data, 'displayName');
   const email = field(data, 'email');
@@ -121,9 +149,16 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
   const inviteToken = await readInviteToken();
 
   try {
-    await api<void>('/api/v1/auth/register', {
+    let whole = false;
+    const receipt = await api<unknown>('/api/v1/auth/register', {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 202,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
       body: {
         handle,
         displayName,
@@ -140,11 +175,12 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
         ...(inviteToken ? { inviteToken } : {}),
       },
     });
+    if (!whole || !confirmedEmailPending(receipt, email)) return registrationReview(email);
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return registrationReview(email);
   }
 
   // The server now holds the redemption as pending and completes it on verification, so the browser has no
@@ -154,7 +190,7 @@ export async function register(_previous: FormState, data: FormData): Promise<Fo
 
   // 202, always, whether or not the address was already taken — the response is identical by
   // design. So the next screen asks for the code rather than claiming an account was created.
-  redirect(`/verify?email=${encodeURIComponent(email)}`);
+  redirect(verifyEmailPath(email));
 }
 
 /**
@@ -169,43 +205,53 @@ export async function acceptInvite(token: string): Promise<void> {
   redirect('/register');
 }
 
-export async function verifyEmail(_previous: FormState, data: FormData): Promise<FormState> {
+export async function verifyEmail(previous: FormState, data: FormData): Promise<FormState> {
+  if (previous.code === VERIFICATION_REVIEW) return previous;
   const email = field(data, 'email');
   const code = field(data, 'code');
 
-  if (!email || !code) {
+  if (!email || !code || !/^\d{6}$/.test(code)) {
     return { error: 'Enter the six-digit code from your email.' };
   }
 
-  let envelope: TokenResponse;
+  let envelope: unknown;
+  let whole = false;
   try {
     // Flat here, unlike login: verify-email returns the token envelope directly.
-    envelope = await api<TokenResponse>('/api/v1/auth/verify-email', {
+    envelope = await api<unknown>('/api/v1/auth/verify-email', {
       method: 'POST',
       anonymous: true,
       body: { email, code },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return verificationReview(email);
   }
 
+  if (!whole || !confirmedEmailSession(envelope)) return verificationReview(email);
   const tokens = toSessionTokens(envelope);
-  if (!tokens) {
-    return {
-      error: `Your email was verified but ${brand.name} did not return a session. Try signing in.`,
-      code: 'TOKENS_MISSING',
-    };
-  }
+  if (!tokens) return verificationReview(email);
 
-  // Outside the try, so a cookie-write problem is not reported as "we could not reach Nexora".
-  // Attributing a local failure to the network sends people to debug their connection.
-  if (!(await setSession(tokens))) {
+  // An exact native receipt was returned. A local cookie failure is not a reason to
+  // consume the verification code again or announce an authenticated session.
+  let persisted = false;
+  try {
+    persisted = await setSession(tokens);
+  } catch {
+    /* review the known native outcome */
+  }
+  if (!persisted) {
     return {
-      error: 'Verified, but the session could not be saved. Check that cookies are enabled.',
-      code: 'SESSION_NOT_PERSISTED',
+      error: 'Your email was verified, but the session could not be saved. Try signing in again.',
+      code: VERIFICATION_REVIEW,
     };
   }
 
@@ -514,7 +560,7 @@ const resetRequestReview: FormState = {
 };
 
 /** Only a native, explicit refusal permits correction and resubmission in this form. */
-function knownRecoveryRefusal(error: unknown): error is ApiError {
+function knownAuthRefusal(error: unknown): error is ApiError {
   return (
     error instanceof ApiError &&
     error.status >= 400 &&
@@ -573,7 +619,7 @@ export async function requestPasswordReset(
     });
     if (receipt !== undefined) return resetRequestReview;
   } catch (error) {
-    if (knownRecoveryRefusal(error)) {
+    if (knownAuthRefusal(error)) {
       // Rate limiting is the one refusal worth passing through: it tells the user to wait rather than
       // retry, and it is the same for every address, so it reveals nothing.
       return { error: error.message, code: error.code };
@@ -618,7 +664,7 @@ export async function resetPassword(previous: FormState, data: FormData): Promis
       noRetry: true,
     });
   } catch (error) {
-    if (knownRecoveryRefusal(error)) {
+    if (knownAuthRefusal(error)) {
       return { error: error.message, code: error.code };
     }
     return resetReview;
@@ -629,22 +675,40 @@ export async function resetPassword(previous: FormState, data: FormData): Promis
 }
 
 /** Sends a fresh verification code. Uniform response, like registration. */
-export async function resendVerification(_previous: FormState, data: FormData): Promise<FormState> {
+export async function resendVerification(previous: FormState, data: FormData): Promise<FormState> {
+  if (previous.code === VERIFICATION_REVIEW) return previous;
   const email = field(data, 'email');
   if (!email?.includes('@')) {
     return { error: 'Enter the email address you signed up with.' };
   }
   try {
-    await api<void>('/api/v1/auth/resend-verification', {
+    let whole = false;
+    const receipt = await api<unknown>('/api/v1/auth/resend-verification', {
       method: 'POST',
       anonymous: true,
       body: { email },
+      expectedStatus: 202,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
+    if (!whole || !confirmedEmailPending(receipt, email))
+      return {
+        ...verificationReview(email),
+        error:
+          'We could not confirm the verification request. Check your inbox before requesting a fresh code.',
+      };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return {
+      ...verificationReview(email),
+      error:
+        'We could not confirm the verification request. Check your inbox before requesting a fresh code.',
+    };
   }
   return {
     notice:
@@ -873,7 +937,7 @@ export async function requestPhonePasswordReset(phone: string): Promise<{
     if (receipt !== undefined) return { ok: false, ...resetRequestReview };
     return { ok: true, phone: number };
   } catch (error) {
-    if (knownRecoveryRefusal(error)) {
+    if (knownAuthRefusal(error)) {
       return { ok: false, error: error.fieldMessage('phone') ?? error.message, code: error.code };
     }
     return { ok: false, ...resetRequestReview };
@@ -914,7 +978,7 @@ export async function resetPasswordByPhone(
       noRetry: true,
     });
   } catch (error) {
-    if (knownRecoveryRefusal(error)) {
+    if (knownAuthRefusal(error)) {
       return { error: error.message, code: error.code };
     }
     return resetReview;

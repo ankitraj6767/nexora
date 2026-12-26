@@ -60,7 +60,12 @@ export function AuthForm({
 }: AuthFormProps) {
   const [state, formAction] = useActionState(action, {});
   const t = useT();
-  const review = state.code === 'RECOVERY_REVIEW';
+  const recoveryReview = state.code === 'RECOVERY_REVIEW';
+  const verificationReview =
+    state.code === 'REGISTRATION_REVIEW' || state.code === 'VERIFICATION_REVIEW';
+  const review = recoveryReview || verificationReview;
+  const verifyHref =
+    verificationReview && state.next?.startsWith('/verify?email=') ? state.next : undefined;
 
   return (
     <form action={formAction} className="space-y-16" noValidate>
@@ -88,9 +93,15 @@ export function AuthForm({
           <a href="/login" className="nx-btn-primary w-full">
             {t('auth.backToSignIn')}
           </a>
-          <a href="/forgot-password" className="nx-btn-secondary w-full">
-            {t('auth.resetPassword.requestNew')}
-          </a>
+          {recoveryReview ? (
+            <a href="/forgot-password" className="nx-btn-secondary w-full">
+              {t('auth.resetPassword.requestNew')}
+            </a>
+          ) : verifyHref ? (
+            <a href={verifyHref} className="nx-btn-secondary w-full">
+              {t('auth.verify.title')}
+            </a>
+          ) : null}
         </div>
       ) : (
         <>

@@ -64,3 +64,25 @@ it.each([{ error: 'Could not confirm' }, { notice: 'Password was changed' }])(
     expect(html).not.toContain('Confirm recovery');
   },
 );
+it.each(['REGISTRATION_REVIEW', 'VERIFICATION_REVIEW'])(
+  'retires the signup/code form and offers only read-only verification/sign-in navigation on %s',
+  (code) => {
+    const html = render({
+      code,
+      error: 'Could not confirm',
+      next: '/verify?email=fixture%40example.invalid',
+    });
+    expect(html).toContain('href="/login"');
+    expect(html).toContain('href="/verify?email=fixture%40example.invalid"');
+    expect(html).not.toContain('href="/forgot-password"');
+    expect(html).not.toContain('name="token"');
+    expect(html).not.toContain('name="password"');
+    expect(html).not.toContain('Confirm recovery');
+  },
+);
+it('does not offer a fresh verification action after native verification with local session failure', () => {
+  const html = render({ code: 'VERIFICATION_REVIEW', error: 'Email verified, sign in' });
+  expect(html).toContain('href="/login"');
+  expect(html).not.toContain('href="/verify');
+  expect(html).not.toContain('Confirm recovery');
+});
