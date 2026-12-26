@@ -1,6 +1,7 @@
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
 import '../models/comment.dart';
+import '../models/app_config.dart';
 import '../models/cursor_page.dart';
 
 /// Comments and replies.
@@ -147,6 +148,64 @@ class CommentService {
     return Comment.fromJson(json as Map<String, dynamic>);
   }
 
+  /// New GIF writes are default-off. A cached startup flag, an unknown
+  /// response or a previous session cannot authorize an upload or a create.
+  Future<AppConfig?> currentGifConfig() async {
+    if (!_api.hasSession) return null;
+    final epoch = _api.credentialEpoch;
+    try {
+      var complete = false;
+      final raw = await _api.readExactSession(
+        '/api/v1/meta/config',
+        fresh: true,
+        onHeaders: (headers) => complete = _freshWholeJson(headers),
+      );
+      if (!complete ||
+          !_api.hasSession ||
+          epoch != _api.credentialEpoch ||
+          raw is! Map<String, dynamic> ||
+          raw['capabilities'] is! Map<String, dynamic> ||
+          (raw['capabilities'] as Map<String, dynamic>)['gifComments'] !=
+              true) {
+        return null;
+      }
+      return AppConfig.fromJson(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// GET media/{id} is the owner's own live asset read, not a public
+  /// rendition lookup. The server still atomically checks unclaimed status
+  /// during creation; the client cannot infer that from a READY view alone.
+  Future<CommentGif?> readOwnReadyGif(String assetId) async {
+    if (!_api.hasSession || !_commentId.hasMatch(assetId)) return null;
+    final epoch = _api.credentialEpoch;
+    try {
+      var complete = false;
+      final raw = await _api.readExactSession(
+        '/api/v1/media/${Uri.encodeComponent(assetId)}',
+        fresh: true,
+        onHeaders: (headers) => complete = _freshWholeJson(headers),
+      );
+      if (!complete ||
+          !_api.hasSession ||
+          epoch != _api.credentialEpoch ||
+          raw is! Map<String, dynamic> ||
+          raw['id'] != assetId) {
+        return null;
+      }
+      return CommentGif.fromJson(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _freshWholeJson(Map<String, String> headers) =>
+      _wholeModerationJson(headers) &&
+      (headers['age'] == null || headers['age'] == '0') &&
+      !headers.containsKey('warning');
+
   /// A one-attempt, session-bound comment creation receipt. A reply's parent
   /// must match the requested current thread; an unexpected clamp is review-only.
   Future<Comment> createExact(
@@ -155,13 +214,32 @@ class CommentService {
     String? parentCommentId,
     required String owner,
     required String idempotencyKey,
+    String? gifMediaId,
   }) async {
+    if (gifMediaId != null) {
+      final epoch = _api.credentialEpoch;
+      if (!_api.hasSession ||
+          await currentGifConfig() == null ||
+          !_api.hasSession ||
+          epoch != _api.credentialEpoch ||
+          await readOwnReadyGif(gifMediaId) == null ||
+          !_api.hasSession ||
+          epoch != _api.credentialEpoch) {
+        // No create was dispatched. Callers can retain the draft, but must
+        // not confuse this with a transport/503 response after dispatch.
+        throw const CommentGifPreflightUnavailable();
+      }
+    }
     var complete = false;
     final raw = await _api.postExactSession(
       '/api/v1/posts/${Uri.encodeComponent(postId)}/comments',
       expectedStatus: 201,
       idempotencyKey: idempotencyKey,
-      body: {'body': body, 'parentCommentId': ?parentCommentId},
+      body: {
+        'body': body,
+        'parentCommentId': ?parentCommentId,
+        'gifMediaId': ?gifMediaId,
+      },
       onHeaders: (headers) {
         final type = headers['content-type'];
         complete =
@@ -193,7 +271,13 @@ class CommentService {
       throw _commentUnconfirmed();
     }
     try {
-      return Comment.fromJson(raw);
+      final parsed = Comment.fromJson(raw);
+      if (parsed.gifUnavailable ||
+          parsed.gif?.id != gifMediaId ||
+          (gifMediaId == null && raw['gif'] != null)) {
+        throw _commentUnconfirmed();
+      }
+      return parsed;
     } catch (_) {
       throw _commentUnconfirmed();
     }
@@ -322,6 +406,12 @@ class CommentService {
         .map((row) => Comment.fromJson(row, showMuted: showMuted))
         .toList();
   }
+}
+
+/// Local pre-dispatch refusal. No attempt reached the comment create route;
+/// a server/proxy error after dispatch must never be mapped to this type.
+class CommentGifPreflightUnavailable implements Exception {
+  const CommentGifPreflightUnavailable();
 }
 
 /// Reactions, over any target type.
