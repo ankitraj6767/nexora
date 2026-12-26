@@ -207,7 +207,7 @@ void main() {
             ))
         ..on('POST', '/api/v1/posts', (request) {
           sent = jsonDecode(request.body) as Map<String, dynamic>;
-          return post('new');
+          return FakeBackend.json({...post('00000000-0000-4000-8000-000000000020'), 'authorId':'u-me','state':'PUBLISHED','pendingApproval':false,'body':(jsonDecode(request.body) as Map)['body'],'audience':(jsonDecode(request.body) as Map)['audience'],'media':[]},201);
         });
       await harness.boot();
       await harness.services.store.writeDraft({
@@ -266,7 +266,7 @@ void main() {
           })
           ..on('POST', '/api/v1/posts', (request) {
             posted = jsonDecode(request.body) as Map<String, dynamic>;
-            return post('new');
+            return FakeBackend.json({...post('00000000-0000-4000-8000-000000000020'), 'authorId':'u-me','state':'PUBLISHED','pendingApproval':false,'body':(jsonDecode(request.body) as Map)['body'],'audience':(jsonDecode(request.body) as Map)['audience'],'media':[]},201);
           });
         await harness.boot();
         await harness.services.store.writeDraft({
@@ -413,15 +413,14 @@ void main() {
       held.complete(FakeBackend.json(asset('unverified')));
       await tester.pumpAndSettle();
       expect(find.text('now-verified.jpg'), findsNothing);
-      expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsOneWidget);
-      expect(again, findsOneWidget);
-      // A token swap alone is not proof of identity. Don't use the
-      // replacement credentials for this private asset before /users/me.
-      await tester.tap(again);
-      await tester.pumpAndSettle();
+      expect(find.text(l10n.deleteAccountScreenSessionChanged), findsOneWidget);
+      expect(again, findsNothing);
+      // A token swap alone is not proof of identity. Hide the private draft until /users/me.
       expect(reads, 2);
       await harness.services.session.refreshProfile();
       await tester.pumpAndSettle();
+      expect(find.text(l10n.composerDraftAttachmentUnconfirmed), findsOneWidget);
+      expect(again, findsOneWidget);
       await tester.tap(again);
       await tester.pumpAndSettle();
       expect(reads, 3);
@@ -445,7 +444,7 @@ void main() {
             ])
         ..on('POST', '/api/v1/posts', (request) {
           sent = jsonDecode(request.body) as Map<String, dynamic>;
-          return post('new');
+          return FakeBackend.json({...post('00000000-0000-4000-8000-000000000020'), 'authorId':'u-me','state':'PUBLISHED','pendingApproval':false,'body':(jsonDecode(request.body) as Map)['body'],'audience':(jsonDecode(request.body) as Map)['audience'],'media':[]},201);
         });
       await harness.boot();
       final l10n = await english();

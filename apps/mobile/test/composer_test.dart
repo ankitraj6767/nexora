@@ -93,11 +93,13 @@ void main() {
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     final l10n = await english();
+    harness.services.network.reportDevice(false);
     harness.backend.offline = true;
     await tester.enterText(find.byType(TextField).first, 'Written in a tunnel');
     await tester.pump();
     await tester.tap(find.widgetWithText(FilledButton, l10n.actionPost));
     await tester.pumpAndSettle();
+    expect(harness.backend.calls('POST','/api/v1/posts'),isEmpty);
     expect(harness.services.outbox.pendingPostCount, 1);
     expect(harness.services.outbox.entries.single.body, 'Written in a tunnel');
   });

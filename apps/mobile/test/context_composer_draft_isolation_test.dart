@@ -105,7 +105,7 @@ void main() {
             'body': _contextualBody,
             'authorId': 'u-me',
             'communityId': _communityId,
-            'state': 'PUBLISHED',
+            'state': 'PUBLISHED', 'pendingApproval': false,
             'audience': 'PUBLIC',
             'isOwn': true,
           }, 201),
@@ -113,6 +113,7 @@ void main() {
         await bootApp(tester, h);
         final result = _open(tester, extra: _community);
         await tester.pumpAndSettle();
+        if (queued) h.services.network.reportDevice(false);
         h.backend.offline = queued;
         final words = await english();
         await tester.enterText(_body(), _contextualBody);
@@ -122,13 +123,15 @@ void main() {
         expect(await result, queued ? isNull : _createdId);
         expect(h.storage[_draftKey], _ordinaryDraft);
         final requests = h.backend.calls('POST', _posts);
-        expect(requests, hasLength(1));
-        expect(jsonDecode(requests.single.body), {
+        expect(requests, hasLength(queued ? 0 : 1));
+        if (!queued) {
+          expect(jsonDecode(requests.single.body), {
           'body': _contextualBody,
           'audience': 'PUBLIC',
           'communityId': _communityId,
           'replySettings': 'EVERYONE',
-        });
+          });
+        }
         if (queued) {
           final entry = h.services.outbox.entries.single;
           expect(entry.body, _contextualBody);
@@ -147,8 +150,9 @@ void main() {
     const pageId = 'f833ff47-4ffe-4f90-9ee7-000000000007';
     const page = <String, dynamic>{'authorPageId': pageId, 'authorPageName': 'Synthetic public page'};
     h.backend.on('POST', _posts, (_) => FakeBackend.json({
-      'id': _createdId, 'body': _contextualBody, 'authorId': 'u-me', 'authorPageId': pageId,
-      'state': 'PUBLISHED', 'audience': 'PUBLIC', 'isOwn': true,
+      'id': _createdId, 'body': _contextualBody, 'authorId': null,
+      'authorPage': {'pageId': pageId, 'slug':'synthetic-page','name':'Synthetic public page','verified':false},
+      'state': 'PUBLISHED', 'pendingApproval':false, 'audience': 'PUBLIC', 'isOwn': true,
     }, 201));
     await bootApp(tester, h);
     final closed = _open(tester, extra: page);

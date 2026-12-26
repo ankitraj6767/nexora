@@ -159,8 +159,16 @@ void main() {
       final h = await _ready(tester, (_) => response);
       await _postOnce(tester);
       await tester.pumpAndSettle();
-      expect(find.byType(ComposerScreen), findsNothing);
-      expect(find.text(shown), findsOneWidget);
+      final unconfirmed = name == 'different purported post owner' || name == 'different success status';
+      if (unconfirmed) {
+        expect(find.byType(ComposerScreen), findsOneWidget);
+        expect(find.text((await english()).composerPublishUnconfirmed), findsOneWidget);
+        expect(find.text(_body), findsOneWidget);
+        expect(h.services.outbox.entries, isEmpty);
+      } else {
+        expect(find.byType(ComposerScreen), findsNothing);
+        expect(find.text(shown), findsOneWidget);
+      }
       for (final other in [_posted, _notAll, _processing, _unavailable]) {
         if (other != shown) expect(find.text(other), findsNothing);
       }

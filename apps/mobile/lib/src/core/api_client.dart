@@ -186,6 +186,8 @@ class NexoraApiClient {
     String path, {
     required int expectedStatus,
     Object? body,
+    String? idempotencyKey,
+    PostResponseObservation? observation,
     void Function(Map<String, String> headers)? onHeaders,
     int? maxResponseBytes,
     void Function(Map<String, String> headers)? onErrorHeaders,
@@ -196,6 +198,8 @@ class NexoraApiClient {
       'POST',
       path,
       body: body,
+      idempotencyKey: idempotencyKey,
+      observation: observation,
       expectedStatus: expectedStatus,
       retrying: true,
       exactSession: true,

@@ -77,15 +77,12 @@ class PostService {
     String? feeling,
     DateTime? scheduledFor,
     PostAttachmentObservation? attachmentObservation,
+    String? exactOwner,
   }) async {
     final observed = attachmentObservation == null
         ? null
         : PostResponseObservation();
-    final json = await _api.post(
-      '/api/v1/posts',
-      idempotencyKey: idempotencyKey,
-      observation: observed,
-      body: {
+    final payload = <String,Object?>{
         'body': body,
         // A page post is always PUBLIC and the server refuses any other audience rather than reconciling
         // it, so the caller's audience is not sent when publishing as a page. Sending it would turn "post
@@ -108,9 +105,28 @@ class PostService {
         // for page, community and poll posts; the composer reports either rather than guessing.
         if (scheduledFor != null)
           'scheduledFor': scheduledFor.toUtc().toIso8601String(),
-      },
-    );
+    };
+    final Object? json;
+    if (exactOwner == null) {
+      json = await _api.post('/api/v1/posts', idempotencyKey: idempotencyKey,
+          observation: observed, body: payload);
+    } else {
+      var complete = false;
+      try {
+        json = await _api.postExactSession('/api/v1/posts', expectedStatus: 201,
+            idempotencyKey: idempotencyKey, observation: observed,
+            onHeaders: (h) => complete = _wholeScheduledJson(h), body: payload);
+      } on ApiException {
+        rethrow;
+      } catch (_) {
+        throw _unconfirmedCreate();
+      }
+      if (!_exactCreateReceipt(json, complete, exactOwner, authorPageId, communityId, scheduledFor, audience, body)) {
+        throw _unconfirmedCreate();
+      }
+    }
     final raw = json as Map<String, dynamic>;
+
     final post = Post.fromJson(raw);
     if (observed != null && attachmentObservation != null) {
       attachmentObservation._result = _postAttachmentReceipt(
@@ -121,6 +137,53 @@ class PostService {
       );
     }
     return post;
+  }
+
+  static ApiException _unconfirmedCreate() => ApiException(
+    status: 0, code: 'POST_CREATE_UNCONFIRMED',
+    message: 'Post creation could not be confirmed.',
+  );
+
+  /// The controller returns one 201 PostView. A page post intentionally
+  /// withholds its underlying operator UUID; match the opaque page instead.
+  static bool _exactCreateReceipt(Object? raw, bool complete, String owner,
+      String? pageId, String? communityId, DateTime? scheduledFor, String requestedAudience, String requestedBody) {
+    if (!complete || raw is! Map<String,dynamic> || raw['id'] is! String ||
+        !_scheduledId.hasMatch(raw['id'] as String) || raw['isOwn'] != true ||
+        raw['communityId'] != communityId || raw['pendingApproval'] is! bool ||
+        raw['archivedAt'] != null) {
+      return false;
+    }
+    final actualBody = raw['body'];
+    final expectedBody = requestedBody.trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    if (actualBody != expectedBody && !(expectedBody.isEmpty && actualBody == null)) return false;
+    final page = raw['authorPage'];
+    if (pageId == null) {
+      if (raw['authorId'] != owner || page != null) return false;
+    } else if (raw['authorId'] != null || page is! Map<String,dynamic> || page['pageId'] != pageId) {
+      return false;
+    }
+    final actualAudience = raw['audience'];
+    // The server may narrow the audience to account ceilings. Never confirm
+    // a broader or unknown audience as the requested own publication.
+    const order = ['PRIVATE','CLOSE_FRIENDS','FRIENDS','FOLLOWERS','PUBLIC'];
+    if (pageId != null) {
+      if (actualAudience != 'PUBLIC') return false;
+    } else if (requestedAudience == 'CUSTOM') {
+      if (actualAudience != 'CUSTOM') return false;
+    } else if (actualAudience is! String || !order.contains(actualAudience) ||
+        !order.contains(requestedAudience) || order.indexOf(actualAudience) > order.indexOf(requestedAudience)) {
+      return false;
+    }
+    final pending = raw['pendingApproval'] as bool;
+    final time = raw['scheduledFor'];
+    if (scheduledFor != null) {
+      return !pending && raw['state'] == 'SCHEDULED' && time is String &&
+          _scheduledInstant.hasMatch(time) && DateTime.tryParse(time) == scheduledFor.toUtc();
+    }
+    return time == null && (pending
+        ? communityId != null && raw['state'] == 'PENDING_APPROVAL'
+        : raw['state'] == 'PUBLISHED');
   }
 
   static PostAttachmentReceipt _postAttachmentReceipt(

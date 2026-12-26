@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:go_router/go_router.dart';
@@ -197,6 +200,20 @@ class _ComposerScreenState extends State<ComposerScreen> {
   bool _pollEnabled = false;
   Timer? _draftTimer;
   late final String? _editorOwner;
+  late final Services _editorServices;
+  StreamSubscription<void>? _credentials;
+  bool _reviewOnly = false;
+  bool _reservedAttempt = false;
+  int? _submitEpoch;
+
+  void _credentialChanged() {
+    if (!mounted) return;
+    if (_submitEpoch != null && _submitEpoch != _editorServices.api.credentialEpoch) {
+      if (_reservedAttempt || _submitting) _reviewOnly = true;
+      _submitting = false;
+    }
+    setState(() {});
+  }
 
   /// A key from `GET /meta/feelings`, a typed place name, and a publication time — each optional.
   String? _feeling;
@@ -232,10 +249,17 @@ class _ComposerScreenState extends State<ComposerScreen> {
   bool get _usesOrdinaryDraft =>
       widget.quotePostId == null && widget.communityId == null && widget.authorPageId == null;
 
+  String? get _reviewContext => widget.quotePostId != null ? 'quote:${widget.quotePostId}'
+      : widget.authorPageId != null ? 'page:${widget.authorPageId}'
+      : widget.communityId != null ? 'community:${widget.communityId}' : null;
+
   @override
   void initState() {
     super.initState();
-    _editorOwner = NexoraScope.of(context).session.profileCacheOwner;
+    _editorServices = NexoraScope.of(context);
+    _editorOwner = _editorServices.session.profileCacheOwner;
+    _editorServices.session.addListener(_credentialChanged);
+    _credentials = _editorServices.api.credentialEpochChanges.listen((_) => _credentialChanged());
     _body.addListener(_scheduleDraftSave);
     _body.addListener(_onBodyChanged);
     _restoreDraft();
@@ -243,6 +267,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   @override
   void dispose() {
+    _editorServices.session.removeListener(_credentialChanged);
+    _credentials?.cancel();
     _draftTimer?.cancel();
     _suggestTimer?.cancel();
     for (final attachment in _attachments) {
@@ -265,27 +291,40 @@ class _ComposerScreenState extends State<ComposerScreen> {
   /// reaped or rejected, so each is re-read (`GET /media/{id}`) on restore. An unverifiable outcome, including
   /// an opaque missing response, retains the private reference without rendering or publishing it.
   Future<void> _restoreDraft() async {
-    if (!_usesOrdinaryDraft) return;
+    final reviewContext = _reviewContext;
     final services = NexoraScope.of(context);
     final sameOwner = _sameValidatedDraftOwner(services);
     final validScope = _draftReadScope(services);
     final owner = _editorOwner;
     if (owner == null || !validScope()) return;
     _restoring = true;
-    final draft = await services.store.readDraft(viewerId: owner);
+    final Map<String,dynamic>? draft;
+    try {
+      draft = reviewContext == null ? await services.store.readDraft(viewerId: owner)
+          : await services.store.readPostContextReview(reviewContext, viewerId: owner);
+    } catch (_) {
+      if (mounted && sameOwner()) {
+        setState(() {
+          _restoring = false;
+          _reviewOnly = true;
+        });
+      }
+      return;
+    }
     if (!mounted || !sameOwner()) return;
-    if (draft == null) {
+    final loadedDraft = draft;
+    if (loadedDraft == null) {
       setState(() => _restoring = false);
       if (_body.text.isNotEmpty) _scheduleDraftSave();
       return;
     }
-    final body = draft['body'] as String? ?? '';
-    final saved = parseDraftAttachments(draft['attachments']);
-    final members = (draft['customAudience'] as List<dynamic>? ?? const [])
+    final body = loadedDraft['body'] as String? ?? '';
+    final saved = parseDraftAttachments(loadedDraft['attachments']);
+    final members = (loadedDraft['customAudience'] as List<dynamic>? ?? const [])
         .map(AudienceMember.tryParse)
         .whereType<AudienceMember>()
         .toList(growable: false);
-    if (body.trim().isEmpty && saved.isEmpty) {
+    if (body.trim().isEmpty && saved.isEmpty && loadedDraft['reviewOnly'] != true) {
       setState(() => _restoring = false);
       if (_body.text.isNotEmpty) _scheduleDraftSave();
       return;
@@ -296,10 +335,33 @@ class _ComposerScreenState extends State<ComposerScreen> {
     // never briefly rewritten without them.
     setState(() {
       if (_body.text.isEmpty) _body.text = body;
-      _audience = Audience.fromWire(draft['audience'] as String?);
+      _audience = Audience.fromWire(loadedDraft['audience'] as String?);
       _customAudience = members;
+      if (loadedDraft['replySettings'] is String) {
+        _replySettings = ReplySettings.values.firstWhere(
+          (value) => value.wire == loadedDraft['replySettings'], orElse: () => ReplySettings.everyone);
+      }
+      _feeling = loadedDraft['feeling'] as String?;
+      _place = loadedDraft['place'] as String?;
+      _scheduledFor = DateTime.tryParse(loadedDraft['scheduledFor'] as String? ?? '');
+      final savedPoll = loadedDraft['pollOptions'];
+      if (savedPoll is List && savedPoll.whereType<String>().length >= 2) {
+        _pollEnabled = true;
+        for (final option in _pollOptions) { option.dispose(); }
+        _pollOptions
+          ..clear()
+          ..addAll(savedPoll.whereType<String>().map((value) => TextEditingController(text: value)));
+      }
     });
 
+    if (loadedDraft['reviewOnly'] == true) {
+      setState(() {
+        _reviewOnly = true;
+        _restoring = false;
+        _attachments.addAll(saved.map(_Attachment.awaitingDraftCheck));
+      });
+      return;
+    }
     final restored = <_Attachment>[];
     for (final entry in saved) {
       if (!validScope()) break;
@@ -408,7 +470,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   bool _restoring = false;
 
   void _scheduleDraftSave() {
-    if (_restoring) return;
+    if (_restoring || _submitting || _reviewOnly) return;
     if (!_usesOrdinaryDraft) {
       // Context editors still update validation and controls as the user types.
       setState(() {});
@@ -725,6 +787,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   /// Moves an attachment to [to], for the drag handle and the Move earlier / later buttons alike. The order
   /// here is the order `mediaAssetIds` is sent in, which is the order readers see.
   void _moveAttachment(int from, int to) {
+    if (_reviewOnly || _submitting) return;
     final moved = _attachments[from];
     var changed = false;
     setState(() => changed = moveItem(_attachments, from, to));
@@ -743,6 +806,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   }
 
   void _removeAttachment(_Attachment attachment) {
+    if (_reviewOnly || _submitting || !_sameValidatedDraftOwner(_editorServices)()) return;
     attachment.subscription?.cancel();
     final assetId = attachment.assetId;
     setState(() => _attachments.remove(attachment));
@@ -755,6 +819,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   }
 
   Future<void> _editAltText(_Attachment attachment) async {
+    if (_reviewOnly || _submitting || !_sameValidatedDraftOwner(_editorServices)()) return;
     final controller = TextEditingController(text: attachment.altText);
     final result = await showDialog<String>(
       context: context,
@@ -799,7 +864,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
   // ---------------------------------------------------------------- publishing
 
   bool get _canSubmit {
-    if (_submitting ||
+    if (_submitting || _reviewOnly || !_sameValidatedDraftOwner(_editorServices)() ||
         _restoring ||
         _attachments.any((row) => row.draftVerificationPending)) {
       return false;
@@ -818,182 +883,251 @@ class _ComposerScreenState extends State<ComposerScreen> {
 
   Future<void> _submit() async {
     if (!_canSubmit) return;
-    setState(() => _submitting = true);
-
-    final services = NexoraScope.of(context);
-    final clearDraft = _captureDraftClear(services);
-    final submitSession = services.api.sessionGeneration;
-    if (_editorOwner == null || _editorOwner != services.session.profileCacheOwner) {
-      setState(() => _submitting = false);
+    // This context must never fall through to creation of an unrelated post.
+    if (widget.quotePostId != null) {
+      showMessage(context, L10n.of(context).postUnavailableTitle, isError: true);
       return;
     }
-    final mediaIds = _attachments
-        .where((a) => a.isUsable)
-        .map((a) => a.assetId!)
-        .toList(growable: false);
-
-    final owner = services.session.me?.userId;
-    final receiptScope = _draftReadScope(services);
-    final attachmentObservation =
-        owner != null &&
-            receiptScope() &&
-            mediaIds.isNotEmpty &&
-            _usesOrdinaryDraft &&
-            widget.authorPageId == null &&
-            _scheduledFor == null
-        ? PostAttachmentObservation(owner, services.api.credentialEpoch)
+    final services = _editorServices;
+    final scope = _draftReadScope(services);
+    final owner = _editorOwner;
+    if (owner == null || !scope()) return;
+    final clearDraft = _captureDraftClear(services);
+    final generation = services.store.privatePageGeneration;
+    _draftTimer?.cancel();
+    _submitEpoch = services.api.credentialEpoch;
+    setState(() => _submitting = true);
+    final text = _body.text.trim();
+    final audience = _audience.wire;
+    final replySettings = _replySettings.wire;
+    final mediaIds = List<String>.unmodifiable(
+      _attachments.where((a) => a.isUsable).map((a) => a.assetId!),
+    );
+    final custom = _audience == Audience.custom
+        ? List<String>.unmodifiable(_customAudience.map((member) => member.userId))
         : null;
-
-    Map<String, Object?>? poll;
+    final feeling = _feeling;
+    final place = _place;
+    final scheduled = _canSchedule ? _scheduledFor : null;
+    final hasAltText = _attachments.any((a) => a.altText.trim().isNotEmpty);
+    Map<String,Object?>? poll;
     if (_pollEnabled) {
-      final options = _pollOptions
-          .map((option) => option.text.trim())
-          .where((label) => label.isNotEmpty)
-          .toList(growable: false);
+      final options = _pollOptions.map((option) => option.text.trim())
+          .where((label) => label.isNotEmpty).toList(growable: false);
       if (options.length >= 2) poll = {'options': options};
     }
+    final queueable = mediaIds.isEmpty && poll == null &&
+        widget.authorPageId == null && scheduled == null && custom == null;
+    // Only a physical interface known absent before any dispatch proves
+    // there has been no attempt. An unreachable API or lost response does not.
+    final offlineBeforeDispatch = services.network.deviceOffline;
+    if (offlineBeforeDispatch && !queueable) {
+      setState(() => _submitting = false);
+      showMessage(context, describeError(ApiException.network()), isError: true);
+      return;
+    }
+    final fingerprint = sha256.convert(utf8.encode(jsonEncode({
+      'body': text, 'audience': audience, 'media': mediaIds,
+      'community': widget.communityId, 'page': widget.authorPageId,
+      'reply': replySettings, 'custom': custom, 'poll': poll,
+      'feeling': feeling, 'place': place, 'scheduled': scheduled?.toUtc().toIso8601String(),
+    }))).toString();
+    final key = 'post-${DateTime.now().toUtc().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1<<32).toRadixString(36)}';
+    Future<void> clearReview() => services.store.clearPostCreateReview(
+      fingerprint, key, viewerId: owner, generation: generation,
+    );
+    final contextReview = _reviewContext;
+    Future<void> clearAttemptDraft() async {
+      if (!scope()) return;
+      if (contextReview == null) {
+        await clearDraft();
+      } else {
+        await services.store.writePostContextReview(contextReview, null, viewerId: owner, generation: generation);
+      }
+    }
+    Future<void> persistAttemptDraft(bool review) async {
+      if (!scope()) return;
+      final draft = <String,dynamic>{
+        'body': text, 'audience': audience, 'replySettings': replySettings,
+        'feeling': feeling, 'place': place, 'scheduledFor': scheduled?.toUtc().toIso8601String(),
+        if (poll != null) 'pollOptions': poll['options'],
+        'attachments': [for (final item in _attachments)
+          if (item.assetId != null) item.toDraft()],
+        if (_customAudience.isNotEmpty)
+          'customAudience': [for (final member in _customAudience) member.toJson()],
+        if (review) 'reviewOnly': true,
+      };
+      if (contextReview == null) {
+        await services.store.writeDraft(draft, viewerId: owner, generation: generation);
+      } else {
+        await services.store.writePostContextReview(contextReview, review ? draft : null,
+            viewerId: owner, generation: generation);
+      }
+    }
+    void unconfirmed() {
+      if (!mounted) return;
+      setState(() {
+        _reviewOnly = true;
+        _submitting = false;
+      });
+    }
+    try {
+      // A failed local read/write is not proof there was no earlier attempt.
+      final reserved = await services.store.reservePostCreateReview(
+        fingerprint, key, viewerId: owner, generation: generation,
+      );
+      if (!mounted) return;
+      if (!reserved || !scope()) {
+        unconfirmed();
+        return;
+      }
+      _reservedAttempt = true;
+      await persistAttemptDraft(true);
+      if (!scope()) {
+        unconfirmed();
+        return;
+      }
+    } catch (_) {
+      unconfirmed();
+      return;
+    }
 
+    if (offlineBeforeDispatch) {
+      try {
+        await services.outbox.enqueue(body: text, audience: audience,
+          replySettings: replySettings, communityId: widget.communityId,
+          communityName: widget.communityName, feeling: feeling, locationName: place);
+        if (!scope()) return;
+        _draftTimer?.cancel();
+        await clearAttemptDraft();
+        if (!scope()) return;
+        await clearReview();
+        if (!mounted || !scope()) return;
+        final l10n = L10n.of(context);
+        Navigator.of(context).pop();
+        showMessage(context, l10n.composerQueuedOffline);
+      } catch (_) {
+        unconfirmed();
+      }
+      return;
+    }
+    final attachmentObservation = mediaIds.isNotEmpty && _usesOrdinaryDraft &&
+        widget.authorPageId == null && scheduled == null
+        ? PostAttachmentObservation(owner, _submitEpoch!) : null;
     try {
       final created = await services.posts.create(
-        body: _body.text.trim(),
-        audience: _audience.wire,
+        body: text, audience: audience,
         mediaAssetIds: mediaIds.isEmpty ? null : mediaIds,
-        communityId: widget.communityId,
-        authorPageId: widget.authorPageId,
-        customAudienceUserIds: _audience == Audience.custom
-            ? [for (final member in _customAudience) member.userId]
-            : null,
-        replySettings: _replySettings.wire,
-        poll: poll,
-        feeling: _feeling,
-        location: _place == null ? null : PostLocation(name: _place),
-        scheduledFor: _canSchedule ? _scheduledFor : null,
-        attachmentObservation: attachmentObservation,
+        communityId: widget.communityId, authorPageId: widget.authorPageId,
+        customAudienceUserIds: custom, replySettings: replySettings, poll: poll,
+        feeling: feeling, location: place == null ? null : PostLocation(name: place),
+        scheduledFor: scheduled, attachmentObservation: attachmentObservation,
+        exactOwner: owner, idempotencyKey: key,
       );
-      await clearDraft();
-      // A scheduled post is not created until it publishes, which does not happen on this device. The shape of
-      // the post only: lengths and counts, never its text (`EVENT_SCHEMA.md` §3.3).
-      if (!created.isScheduled) {
-        services.analytics.record(
-          'post_created',
-          properties: {
-            'postId': created.id,
-            'kind': created.kind,
-            // The page post's audience is PUBLIC whatever the picker last held, and recording the picker's
-            // value would put a number in the analytics that never reached the server.
-            'audience': widget.authorPageId == null ? _audience.wire : 'PUBLIC',
-            'mediaCount': mediaIds.length,
-            'bodyLength': _body.text.trim().runes.length,
-            'hasAltText': _attachments.any(
-              (attachment) => attachment.altText.trim().isNotEmpty,
-            ),
-          },
-        );
+      if (!scope()) {
+        unconfirmed();
+        return;
+      }
+      // Exact own 201: clear the attempted marker, then only this same draft.
+      _draftTimer?.cancel();
+      await clearAttemptDraft();
+      if (!scope()) return;
+      await clearReview();
+      if (!scope()) return;
+      if (!created.isScheduled && !created.pendingApproval) {
+        services.analytics.record('post_created', properties: {
+          'postId': created.id, 'kind': created.kind, 'audience': created.audience,
+          'mediaCount': created.media.length, 'bodyLength': text.runes.length,
+          'hasAltText': hasAltText,
+        });
       }
       if (!mounted) return;
       final l10n = L10n.of(context);
-      final scheduledFor = created.scheduledFor;
-      final attachmentMessage = switch (receiptScope()
-          ? attachmentObservation?.result
-          : null) {
-        PostAttachmentReceipt.notAllConfirmed =>
-          l10n.composerAttachmentsNotConfirmed,
+      final time = created.scheduledFor;
+      final attachmentMessage = switch (attachmentObservation?.result) {
+        PostAttachmentReceipt.notAllConfirmed => l10n.composerAttachmentsNotConfirmed,
         PostAttachmentReceipt.processing => l10n.composerAttachmentsProcessing,
-        PostAttachmentReceipt.unavailable =>
-          l10n.composerAttachmentsStatusUnavailable,
+        PostAttachmentReceipt.unavailable => l10n.composerAttachmentsStatusUnavailable,
         _ => l10n.composerPosted,
       };
+      final narrowed = widget.authorPageId == null && created.audience != audience;
       Navigator.of(context).pop(created.id);
-      showMessage(
-        context,
-        created.isScheduled && scheduledFor != null
-            ? l10n.composerScheduledFor(dateTimeOf(context, scheduledFor))
-            : created.pendingApproval
-            ? l10n.composerSentForApproval
-            : attachmentMessage,
-      );
+      final outcome = created.isScheduled && time != null
+        ? l10n.composerScheduledFor(dateTimeOf(context, time))
+        : created.pendingApproval ? l10n.composerSentForApproval : attachmentMessage;
+      showMessage(context, narrowed
+          ? '$outcome\n${l10n.postAudienceNarrowed(audienceLabelOf(l10n, created.audience))}'
+          : outcome);
     } on ApiException catch (error) {
-      // A transport failure means the request never reached the server, so nothing was created and the
-      // post can be queued and retried safely. Anything the server *answered* is a refusal on the merits —
-      // a body over the limit, a restricted account — and retrying that would fail identically for ever, so
-      // it is reported instead.
-      //
-      // Media cannot be queued: the bytes would have to be persisted and the asset ids may be reaped
-      // before the queue drains. So a post with attachments reports the error and keeps its draft.
-      //
-      // A page post is also not queued, and that is a deliberate third exclusion rather than an oversight.
-      // Publish rights are checked when the request lands, and a queued page post could drain days later —
-      // after the operator's role was removed, or after the page was unpublished. It would then be refused
-      // by the server with nobody watching, and the queue's only honest option would be to discard text the
-      // user believed was sent. Failing now, while they are looking at it, keeps the draft in their hands.
-      //
-      // A scheduled post is not queued either: its time is a promise the queue cannot keep while offline.
-      //
-      // Nor is a custom-audience post: the outbox carries no member list, and draining it as anything wider
-      // than the people chosen would show it to somebody who was not.
-      if (error.isNetwork &&
-          submitSession == services.api.sessionGeneration &&
-          _editorOwner == services.session.profileCacheOwner &&
-          mediaIds.isEmpty &&
-          poll == null &&
-          widget.authorPageId == null &&
-          _scheduledFor == null &&
-          _audience != Audience.custom) {
-        await _queueForLater();
+      if (!scope()) {
+        unconfirmed();
         return;
       }
-      if (!mounted) return;
-      if (error.status == 403 && _scheduledFor != null) {
-        // Scheduling is a creator permission. The post itself is fine: drop the time so it can be posted
-        // now, and say so, rather than leaving a control that will be refused again.
+      // Only an explicit, non-conflicting client refusal permits a corrected
+      // new intent. A timeout, lost response, malformed receipt, conflict or
+      // upstream error retains the original immutable attempt marker.
+      final refused = error.status >= 400 && error.status < 500 &&
+          !const [408,409,425,429].contains(error.status);
+      if (!refused) {
+        unconfirmed();
+        return;
+      }
+      try {
+        await clearReview();
+        await persistAttemptDraft(false);
+      } catch (_) {
+        unconfirmed();
+        return;
+      }
+      if (!scope() || !mounted) return;
+      _reservedAttempt = false;
+      if (error.status == 403 && scheduled != null) {
         setState(() {
           _submitting = false;
           _scheduledFor = null;
         });
-        showMessage(
-          context,
-          L10n.of(context).composerScheduleNotAllowed,
-          isError: true,
-        );
+        showMessage(context, L10n.of(context).composerScheduleNotAllowed, isError: true);
         return;
       }
       setState(() => _submitting = false);
       showMessage(context, describeError(error), isError: true);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      showMessage(context, describeError(error), isError: true);
+    } catch (_) {
+      unconfirmed();
     }
   }
 
-  /// Hands the post to the outbox, which retries it with a server-deduplicated idempotency key.
-  Future<void> _queueForLater() async {
-    final services = NexoraScope.of(context);
-    final clearDraft = _captureDraftClear(services);
-    if (_editorOwner == null || _editorOwner != services.session.profileCacheOwner) return;
+  Future<void> _discardReviewedDraft() async {
+    final scope = _draftReadScope(_editorServices);
+    if (!scope()) return;
+    final l10n = L10n.of(context);
+    final clear = _captureDraftClear(_editorServices);
+    final contextReview = _reviewContext;
+    final generation = _editorServices.store.privatePageGeneration;
+    final owner = _editorOwner;
+    final ok = await confirmDestructive(context, title: l10n.composerDiscard,
+      message: l10n.composerPublishUnconfirmed, confirmLabel: l10n.composerDiscard);
+    if (!ok || !mounted || !scope()) return;
     try {
-      await services.outbox.enqueue(
-        body: _body.text.trim(),
-        audience: _audience.wire,
-        replySettings: _replySettings.wire,
-        communityId: widget.communityId,
-        communityName: widget.communityName,
-        feeling: _feeling,
-        locationName: _place,
-      );
-      // Clear only a draft owned by this composer; context posts have no saved
-      // draft slot, even when their existing outbox entry is durable.
-      await clearDraft();
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      showMessage(context, L10n.of(context).composerQueuedOffline);
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      // The queue itself failed to persist, which is the one case where the text really could be lost. Say
-      // so plainly rather than claiming it was saved.
-      showMessage(context, L10n.of(context).composerQueueFailed, isError: true);
+      if (contextReview == null) {
+        await clear();
+      } else if (owner != null) {
+        await _editorServices.store.writePostContextReview(contextReview, null,
+          viewerId: owner, generation: generation);
+      }
+      if (mounted && scope()) Navigator.of(context).pop();
+    } catch (error) {
+      if (mounted && scope()) showMessage(context, describeError(error), isError: true);
     }
+  }
+
+  void _reviewPosts() {
+    if (!_sameValidatedDraftOwner(_editorServices)()) return;
+    final page = widget.authorPageId;
+    final community = widget.communityId;
+    final route = _scheduledFor != null ? '/posts/scheduled'
+        : page != null ? '/pages/${Uri.encodeComponent(page)}'
+        : community != null ? '/c/${Uri.encodeComponent(community)}' : '/me';
+    context.push(route);
   }
 
   Future<void> _chooseFeeling() async {
@@ -1132,6 +1266,28 @@ class _ComposerScreenState extends State<ComposerScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    if (!_sameValidatedDraftOwner(_editorServices)()) {
+      return Scaffold(appBar: AppBar(), body: Padding(
+        padding: const EdgeInsets.all(Space.x16),
+        child: Text(l10n.deleteAccountScreenSessionChanged),
+      ));
+    }
+    if (_reviewOnly) {
+      return Scaffold(
+        appBar: AppBar(title: Text(l10n.actionPost)),
+        body: ListView(padding: const EdgeInsets.all(Space.x16), children: [
+          Semantics(liveRegion: true, child: Text(l10n.composerPublishUnconfirmed)),
+          const SizedBox(height: Space.x16),
+          Text(_body.text),
+          for (final item in _attachments) Text(item.name),
+          for (final item in _pollOptions) if (item.text.isNotEmpty) Text(item.text),
+          if (_place != null) Text(_place!),
+          if (_scheduledFor != null) Text(dateTimeOf(context, _scheduledFor!)),
+          TextButton(onPressed: _reviewPosts, child: Text(l10n.composerReviewPosts)),
+          TextButton(onPressed: _discardReviewedDraft, child: Text(l10n.composerDiscard)),
+        ]),
+      );
+    }
     final remaining = _config.postBodyMaxChars - _body.text.characters.length;
 
     return PopScope(
@@ -1226,7 +1382,8 @@ class _ComposerScreenState extends State<ComposerScreen> {
             const SizedBox(height: Space.x12),
             TextField(
               controller: _body,
-              autofocus: true,
+              enabled: !_reviewOnly && !_submitting,
+              autofocus: !_reviewOnly,
               minLines: 5,
               maxLines: null,
               maxLength: _config.postBodyMaxChars,
@@ -1260,7 +1417,7 @@ class _ComposerScreenState extends State<ComposerScreen> {
                 // onReorderItem reports the final index (already adjusted for the removed item), which is what
                 // moveItem takes.
                 onReorderItem: (from, to) {
-                  if (!_submitting) _moveAttachment(from, to);
+                  if (!_submitting && !_reviewOnly) _moveAttachment(from, to);
                 },
                 itemBuilder: (context, index) {
                   final attachment = _attachments[index];

@@ -411,14 +411,14 @@ void main() {
           })
       ..on('POST', '/api/v1/posts', (request) {
         final body = jsonDecode(request.body) as Map<String, dynamic>;
-        return {
+        return FakeBackend.json({
           'id': '00000000-0000-4000-8000-000000000019',
           'authorId': 'u-me',
           'body': body['body'],
           'audience': body['audience'],
-          'isOwn': true,
+          'isOwn': true, 'state':'PUBLISHED','pendingApproval':false,
           'createdAt': DateTime.now().toUtc().toIso8601String(),
-        };
+        },201);
       });
     await bootApp(tester, harness);
     final l10n = await english();

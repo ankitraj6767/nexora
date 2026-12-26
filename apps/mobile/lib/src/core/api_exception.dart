@@ -14,7 +14,7 @@ class ApiException implements Exception {
     this.details,
   });
 
-  /// HTTP status. 0 means the request never reached the server (network failure, timeout).
+  /// HTTP status. 0 means no confirmed response (network failure, timeout or retired request).
   final int status;
   final String code;
   final String message;
@@ -57,7 +57,7 @@ class ApiException implements Exception {
 
   bool get isNotFound => status == 404;
 
-  /// The request never reached the server. Distinct from a 5xx, which did.
+  /// No confirmed HTTP response. This is not proof a write never reached the server.
   bool get isNetwork => status == 0;
 
   factory ApiException.network() => ApiException(

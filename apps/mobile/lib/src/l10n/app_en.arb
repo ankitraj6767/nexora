@@ -255,6 +255,8 @@
       }
     }
   },
+  "composerPublishUnconfirmed": "Couldn’t confirm that your post was created. Review your posts before trying again.",
+  "composerReviewPosts": "Review your posts",
   "composerPosted": "Posted.",
   "composerAttachmentsNotConfirmed": "Posted. Not all attachments were confirmed.",
   "composerAttachmentsProcessing": "Posted. Media is still processing.",

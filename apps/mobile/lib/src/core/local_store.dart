@@ -37,6 +37,8 @@ class LocalStore {
   static const _queueKey = 'nx_mutation_queue';
   static const _draftKey = 'nx_composer_draft';
   static const _storyRepliesKey = 'nx_story_reply_reviews';
+  static const _postCreateReviewKey = 'nx_post_create_reviews';
+  static const _postContextReviewKey = 'nx_post_context_review_drafts';
   static const _recentSearchKey = 'nx_recent_searches';
   static const _profileCacheKey = 'nx_cached_profiles';
   static const _dataSaverKey = 'nx_data_saver';
@@ -174,6 +176,93 @@ class LocalStore {
         })
       : _writePrivatePage(_draftKey, viewerId, draft, generation);
 
+  /// Context-specific attempted drafts never use the ordinary composer slot.
+  /// A failed secure read is unknown, not an empty draft.
+  Future<Map<String,dynamic>?> readPostContextReview(String contextId, {
+    required String viewerId,
+  }) async {
+    final generation = _privatePageGeneration;
+    await _privatePageQueue;
+    if (!_privatePagesReadable || generation != _privatePageGeneration) throw StateError('Review unavailable');
+    final raw = await _storage.read(key: _postContextReviewKey);
+    if (!_privatePagesReadable || generation != _privatePageGeneration) throw StateError('Review retired');
+    if (raw == null) return null;
+    final envelope = jsonDecode(raw);
+    if (envelope is! Map<String,dynamic>) throw const FormatException();
+    if (envelope['viewerId'] != viewerId) return null;
+    final data = envelope['data'];
+    if (data is! Map<String,dynamic>) throw const FormatException();
+    final draft = data[contextId];
+    if (draft == null) return null;
+    if (draft is! Map<String,dynamic> || draft['reviewOnly'] != true || draft['body'] is! String) {
+      throw const FormatException();
+    }
+    return draft;
+  }
+
+  Future<void> writePostContextReview(String contextId, Map<String,dynamic>? draft, {
+    required String viewerId, required int generation,
+  }) => _serialPrivatePages(() async {
+    if (!_privatePagesReadable || generation != _privatePageGeneration || viewerId.isEmpty) {
+      throw StateError('Review retired');
+    }
+    final raw = await _storage.read(key: _postContextReviewKey);
+    final envelope = raw == null ? null : jsonDecode(raw);
+    if (raw != null && envelope is! Map<String,dynamic>) throw const FormatException();
+    final existing = envelope is Map<String,dynamic> && envelope['viewerId'] == viewerId
+        ? envelope['data'] : null;
+    if (existing != null && existing is! Map<String,dynamic>) throw const FormatException();
+    if (draft == null && existing == null) return;
+    final data = <String,dynamic>{if (existing is Map<String,dynamic>) ...existing};
+    if (draft == null) {
+      data.remove(contextId);
+    } else {
+      if (data.containsKey(contextId) || data.length >= 50) throw StateError('Review already exists');
+      data[contextId] = draft;
+    }
+    if (generation != _privatePageGeneration) throw StateError('Review retired');
+    await _storage.write(key: _postContextReviewKey,
+        value: jsonEncode({'viewerId':viewerId,'data':data}));
+  });
+
+  /// A post response can be lost after the server has accepted the request.
+  /// Persist the exact request fingerprint and attempt key before dispatch,
+  /// not raw content or a reusable replay instruction.
+  Future<bool> reservePostCreateReview(String fingerprint, String attemptKey, {
+    required String viewerId, required int generation,
+  }) async {
+    var reserved = false;
+    await _serialPrivatePages(() async {
+      if (!_privatePagesReadable || viewerId.isEmpty || generation != _privatePageGeneration) return;
+      final raw = await _storage.read(key: _postCreateReviewKey);
+      final envelope = raw == null ? null : jsonDecode(raw);
+      if (raw != null && envelope is! Map<String,dynamic>) return;
+      final existing = envelope is Map<String,dynamic> && envelope['viewerId'] == viewerId
+          ? envelope['data'] : null;
+      if (existing != null && existing is! Map<String,dynamic>) return;
+      final data = <String,dynamic>{if (existing is Map<String,dynamic>) ...existing};
+      if (data.containsKey(fingerprint) || data.length >= 50 || generation != _privatePageGeneration) return;
+      data[fingerprint] = attemptKey;
+      await _storage.write(key: _postCreateReviewKey,
+          value: jsonEncode({'viewerId': viewerId, 'data': data}));
+      reserved = generation == _privatePageGeneration;
+    });
+    return reserved;
+  }
+
+  Future<void> clearPostCreateReview(String fingerprint, String attemptKey, {
+    required String viewerId, required int generation,
+  }) => _serialPrivatePages(() async {
+    if (generation != _privatePageGeneration || !_privatePagesReadable) return;
+    final envelope = await _readJsonObject(_postCreateReviewKey);
+    if (envelope?['viewerId'] != viewerId || envelope?['data'] is! Map<String,dynamic>) return;
+    final data = Map<String,dynamic>.from(envelope!['data'] as Map<String,dynamic>);
+    if (data[fingerprint] != attemptKey || generation != _privatePageGeneration) return;
+    data.remove(fingerprint);
+    await _storage.write(key: _postCreateReviewKey,
+        value: jsonEncode({'viewerId': viewerId, 'data': data}));
+  });
+
   /// A story reply has no conversation ID before its first receipt. Keep
   /// attempted text/key per own story locally, never in the automatic outbox.
   Future<Map<String,dynamic>?> readStoryReplyReview(String storyId, {required String viewerId}) async {
@@ -303,7 +392,7 @@ class LocalStore {
     return _serialPrivatePages(() async {
       _privatePagesReadable = false;
       var cleared = true;
-      for (final key in [_inboxKey, _notificationsKey, _draftKey, _recentSearchKey, _storyRepliesKey]) {
+      for (final key in [_inboxKey, _notificationsKey, _draftKey, _recentSearchKey, _storyRepliesKey, _postCreateReviewKey, _postContextReviewKey]) {
         try {
           await _storage.delete(key: key);
         } catch (_) {
