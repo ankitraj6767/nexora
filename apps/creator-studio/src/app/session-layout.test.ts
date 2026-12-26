@@ -9,6 +9,7 @@ import * as apiModule from '@/lib/api';
 import * as sessionModule from '@/lib/session';
 import { brand } from '@nexora/design-tokens';
 import { signOut } from './(auth)/actions';
+import { ownAuthorId } from './(studio)/content/post-receipt';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { redirect } from 'next/navigation';
 import { api, ApiError, redirectUnauthenticated, sessionRefreshUnavailable } from '@/lib/api';
@@ -38,6 +39,7 @@ const dependencies: Record<string, unknown> = {
   '@/lib/api': apiModule,
   '@/lib/session': sessionModule,
   '../(auth)/actions': { signOut },
+  './content/post-receipt': { ownAuthorId },
 };
 function loadDefault<T>(path: string): T {
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {

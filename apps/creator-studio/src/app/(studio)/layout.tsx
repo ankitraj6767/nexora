@@ -10,7 +10,7 @@ import {
   sessionUnavailableError,
 } from '@/lib/api';
 import { signOut } from '../(auth)/actions';
-import type { ProfileView } from '@/lib/types';
+import { ownAuthorId } from './content/post-receipt';
 
 /**
  * The studio shell, and the real auth gate.
@@ -46,6 +46,11 @@ const NAVIGATION: NavItem[] = [
   { href: '/monetization', label: 'Monetization' },
 ];
 
+function accountUnavailable(): ApiError {
+  const message = 'Your current account could not be confirmed. Try again.';
+  return new ApiError(503, { error: { code: 'DEPENDENCY_UNAVAILABLE', message } }, message);
+}
+
 export default async function StudioLayout({ children }: { children: React.ReactNode }) {
   if (!(await hasSession())) {
     if (await sessionRefreshUnavailable()) {
@@ -54,9 +59,19 @@ export default async function StudioLayout({ children }: { children: React.React
     redirect('/login');
   }
 
-  let me: ProfileView;
+  let handle: string | null = null;
   try {
-    me = await api<ProfileView>('/api/v1/users/me');
+    const raw = await api<unknown>('/api/v1/users/me', { expectedStatus: 200, cache: 'no-store' });
+    if (!ownAuthorId(raw)) {
+      // A malformed/non-self 200 is not a revoked session. Fail closed at the existing retry
+      // boundary rather than rendering someone else's shell or clearing otherwise valid cookies.
+      throw accountUnavailable();
+    }
+    const current = raw as Record<string, unknown>;
+    if (current.handle != null && typeof current.handle !== 'string') {
+      throw accountUnavailable();
+    }
+    handle = typeof current.handle === 'string' ? current.handle : null;
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.isUnauthenticated) {
@@ -80,9 +95,7 @@ export default async function StudioLayout({ children }: { children: React.React
           </Link>
 
           <div className="ml-auto flex items-center gap-12">
-            <span className="text-sm text-text-muted">
-              {me.handle ? `@${me.handle}` : 'signed in'}
-            </span>
+            <span className="text-sm text-text-muted">{handle ? `@${handle}` : 'signed in'}</span>
             <form action={signOut}>
               <button type="submit" className="nx-btn-ghost px-12">
                 Sign out
