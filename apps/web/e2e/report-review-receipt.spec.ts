@@ -76,10 +76,14 @@ test('uncertain synthetic report stays locked and reporter alone can review thei
     const authorPage = await authorContext.newPage();
     await signIn(authorPage, author);
     await authorPage.goto('/settings/reports');
-    await expect(
-      authorPage.getByText('There are no reports in this history.', { exact: true }),
-    ).toBeVisible();
-    await expect(authorPage.getByRole('main').getByRole('listitem')).toHaveCount(0);
+    // Scope to the committed main region, never the hidden streaming fallback.
+    const authorMain = authorPage.locator('main#main');
+    const emptyHistory = authorMain.getByText('There are no reports in this history.', {
+      exact: true,
+    });
+    await expect(emptyHistory).toHaveCount(1);
+    await expect(emptyHistory).toBeVisible();
+    await expect(authorMain.getByRole('listitem')).toHaveCount(0);
   } finally {
     await authorContext.close();
   }
