@@ -114,7 +114,10 @@ void main() {
       final harness = TestHarness();
       final shared = <Uri>[];
       final original = SystemShare.shareUri;
-      SystemShare.shareUri = (uri, {subject, origin}) async => shared.add(uri);
+      SystemShare.shareUri = (uri, {subject, origin}) async {
+        shared.add(uri);
+        return SystemShareOutcome.shared;
+      };
       addTearDown(() => SystemShare.shareUri = original);
       String? copied;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {

@@ -3,6 +3,8 @@ import 'package:share_plus/share_plus.dart';
 
 import '../config/environment.dart';
 
+enum SystemShareOutcome { shared, dismissed, unavailable }
+
 /// The platform share sheet, behind a seam.
 ///
 /// A plain function slot rather than a service, because the only thing a test needs is to see *what* was
@@ -10,11 +12,27 @@ import '../config/environment.dart';
 class SystemShare {
   const SystemShare._();
 
-  /// Replaced in tests. Returns normally when the sheet was shown, whatever the person then chose.
-  static Future<void> Function(Uri uri, {String? subject, Rect? origin}) shareUri = _platform;
+  /// Replaced in tests. A shown sheet alone is not a confirmed share.
+  static Future<SystemShareOutcome> Function(
+    Uri uri, {
+    String? subject,
+    Rect? origin,
+  })
+  shareUri = _platform;
 
-  static Future<void> _platform(Uri uri, {String? subject, Rect? origin}) async {
-    await SharePlus.instance.share(ShareParams(uri: uri, subject: subject, sharePositionOrigin: origin));
+  static Future<SystemShareOutcome> _platform(
+    Uri uri, {
+    String? subject,
+    Rect? origin,
+  }) async {
+    final result = await SharePlus.instance.share(
+      ShareParams(uri: uri, subject: subject, sharePositionOrigin: origin),
+    );
+    return switch (result.status) {
+      ShareResultStatus.success => SystemShareOutcome.shared,
+      ShareResultStatus.dismissed => SystemShareOutcome.dismissed,
+      ShareResultStatus.unavailable => SystemShareOutcome.unavailable,
+    };
   }
 
   /// Where the sheet should anchor on an iPad: the widget that opened it. iPadOS throws without one.

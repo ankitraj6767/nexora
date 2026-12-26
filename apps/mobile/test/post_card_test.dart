@@ -246,7 +246,10 @@ void main() {
     final harness = await ready();
     final shared = <Uri>[];
     final original = SystemShare.shareUri;
-    SystemShare.shareUri = (uri, {subject, origin}) async => shared.add(uri);
+    SystemShare.shareUri = (uri, {subject, origin}) async {
+        shared.add(uri);
+        return SystemShareOutcome.shared;
+      };
     addTearDown(() => SystemShare.shareUri = original);
     await pumpCard(tester, harness, samplePost());
     final l10n = await english();

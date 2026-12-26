@@ -453,9 +453,11 @@ class _PostCardState extends State<PostCard> {
 
     switch (action) {
       case 'copy':
-        await _copyLink();
+        await _copyLink(selected, owner, epoch);
       case 'system':
-        if (anchor.mounted) await _systemShare(anchor);
+        if (anchor.mounted) {
+          await _systemShare(anchor, selected, owner, epoch);
+        }
       case 'repost':
         if (owner != null && selected.allowReshare) {
           await _repost(selected, owner, epoch);
@@ -470,20 +472,41 @@ class _PostCardState extends State<PostCard> {
 
   /// The platform share sheet with the post's web link. Only the link: the body may be narrower-audience
   /// than wherever it is pasted, and the web page applies the audience check the paste cannot.
-  Future<void> _systemShare(BuildContext anchor) async {
+  bool _shareCurrent(Post selected, String? owner, int epoch) =>
+      _privateCurrent &&
+      owner != null &&
+      _currentOwner() == owner &&
+      _services.api.credentialEpoch == epoch &&
+      _post.id == selected.id;
+
+  Future<void> _systemShare(
+    BuildContext anchor,
+    Post selected,
+    String? owner,
+    int epoch,
+  ) async {
+    if (!_shareCurrent(selected, owner, epoch)) return;
     final origin = SystemShare.originOf(anchor);
+    final services = _services;
+    final subject = _authorTitle;
     try {
-      await SystemShare.shareUri(
-        postWebUri(_post.id),
-        subject: _authorTitle,
+      final outcome = await SystemShare.shareUri(
+        postWebUri(selected.id),
+        subject: subject,
         origin: origin,
       );
-      _services.analytics.record(
+      if (!_shareCurrent(selected, owner, epoch) ||
+          outcome != SystemShareOutcome.shared) {
+        return;
+      }
+      services.analytics.record(
         'share_created',
-        properties: {'postId': _post.id, 'channel': 'external'},
+        properties: {'postId': selected.id, 'channel': 'external'},
       );
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _shareCurrent(selected, owner, epoch)) {
+        showMessage(context, describeError(error), isError: true);
+      }
     }
   }
 
@@ -576,16 +599,25 @@ class _PostCardState extends State<PostCard> {
     }
   }
 
-  Future<void> _copyLink() async {
+  Future<void> _copyLink(Post selected, String? owner, int epoch) async {
+    if (!_shareCurrent(selected, owner, epoch)) return;
     final l10n = L10n.of(context);
-    await Clipboard.setData(
-      ClipboardData(text: postWebUri(_post.id).toString()),
-    );
-    _services.analytics.record(
-      'share_created',
-      properties: {'postId': _post.id, 'channel': 'copy_link'},
-    );
-    if (mounted) showMessage(context, l10n.postLinkCopied);
+    final services = _services;
+    try {
+      await Clipboard.setData(
+        ClipboardData(text: postWebUri(selected.id).toString()),
+      );
+      if (!mounted || !_shareCurrent(selected, owner, epoch)) return;
+      services.analytics.record(
+        'share_created',
+        properties: {'postId': selected.id, 'channel': 'copy_link'},
+      );
+      showMessage(context, l10n.postLinkCopied);
+    } catch (error) {
+      if (mounted && _shareCurrent(selected, owner, epoch)) {
+        showMessage(context, describeError(error), isError: true);
+      }
+    }
   }
 
   /// Whether the edit option is worth offering. The server enforces the window; this only avoids a control
@@ -844,6 +876,9 @@ class _PostCardState extends State<PostCard> {
 
   Future<void> _openOverflow(BuildContext anchor) async {
     if (!_privateCurrent) return;
+    final selected = _post;
+    final owner = _currentOwner();
+    final epoch = _services.api.credentialEpoch;
     final l10n = L10n.of(context);
     final isOwn = _post.isOwn;
     final canEdit = _canEdit;
@@ -1012,9 +1047,11 @@ class _PostCardState extends State<PostCard> {
       case 'collection':
         await _saveToCollection();
       case 'copy':
-        await _copyLink();
+        await _copyLink(selected, owner, epoch);
       case 'system':
-        if (anchor.mounted) await _systemShare(anchor);
+        if (anchor.mounted) {
+          await _systemShare(anchor, selected, owner, epoch);
+        }
       case 'edit':
         await _edit();
       case 'audience':
