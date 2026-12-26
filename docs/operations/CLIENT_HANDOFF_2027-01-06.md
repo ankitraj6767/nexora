@@ -210,6 +210,49 @@ The dated follow-ups below record V1085 and V1086 separately.
   HTTP status alone. This is a compatibility sequence, not a production migration
   or deployment performed by the coding workstream.
 
+### V1087 keyed personal text creation compatibility gate
+
+- **26 December 2026 (IST).** The additive `V1087__keyed_text_post_create.sql`
+  migration creates the new `posts_text_create_receipt` table with an
+  owner/key primary key, expiry index and digest length constraints. Exact migration
+  blob `48f8b9fff1979431a645de4bb89b8e67e190babe`. It does
+  not rewrite or backfill existing posts, generic idempotency receipts or
+  post content. Review migration shape, ordinary index/storage impact,
+  backup/restore and erasure/retention behavior on protected staging before
+  any approved production change; do not drop duplicate history or recreate
+  posts during rollback. No production migration or flag change has been made.
+- **Default off and backend first:** leave
+  `NEXORA_KEYED_TEXT_POST_CREATE_ENABLED=false` (the default) until V1087 is
+  applied, the expected schema is valid, and every API replica is compatible.
+  The startup capability checks the receipt-table shape and valid required
+  indexes; the API exposes `capabilities.keyedTextPostCreate` through
+  `GET /api/v1/meta/config`. Missing or false means clients remain
+  review-only, not that the normal post route is a safe fallback. Only an
+  authorized operator may enable and restart the compatible API after
+  those checks; confirm the capability on every serving replica before
+  distributing or enabling a client that relies on it.
+- The separate personal text endpoint `POST /api/v1/posts/create-once`
+  has a 24-hour immutable owner/key window measured from UUIDv7 issue time
+  (at most five minutes future skew). Changed or absent original content
+  cannot be replayed as a replacement; the old key expires even if its
+  receipt is purged. Verify a single unchanged request/replay returns the
+  original exact post, different/edited/removed content is review-only,
+  expired keys cannot create a replacement, and other compose contexts
+  cannot use this route. Do not automatically repeat the request or use a
+  new key after uncertainty.
+- The bounded worker removes at most 500 expired receipts per default
+  one-minute run. Retention and owner erasure must dispose of receipt
+  metadata; exports include retained own IDs/date only, not request bodies,
+  digest or cached response data. Verify representative growth, backlog
+  and current erasure/export behavior in the authorized staging environment.
+  Disposable PostgreSQL verification reported 32/32 targeted tests plus 3/3 independent
+  fresh-database tests; the upgrade from V1086 applied one migration and fresh setup
+  applied all 80. Same-key concurrent writes produced one post, receipt and outbox;
+  rollback, expiry cleanup, owner export and erasure were covered. This is synthetic
+  evidence only. Monitor cleanup backlog and review cadence under representative load;
+  no universal retention SLA is inferred. Hosted exact-source and external operator
+  runtime qualification remain necessary; this note is not release approval.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,
