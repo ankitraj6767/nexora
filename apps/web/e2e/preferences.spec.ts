@@ -120,22 +120,54 @@ test.describe('preferences', () => {
     await signIn(page, account);
 
     await page.goto('/settings/appearance');
-    // Retried as a unit: a click that lands before hydration toggles the native radio but not React's
-    // state, which is a property of the test's timing rather than of the page.
-    // Hydration then re-renders the radio from React state, unchecking it, so checking again is the retry.
-    await expect(async () => {
-      await page.getByLabel('Dark', { exact: false }).check();
-      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark', { timeout: 2_000 });
-    }).toPass({ timeout: 15_000 });
-
-    // The attribute is applied optimistically; the cookie is what survives a reload, so wait for the save.
-    await expect
-      .poll(async () => (await page.context().cookies()).find((c) => c.name === 'nx_theme')?.value)
-      .toBe('dark');
+    const main = page.locator('main#main');
+    const dark = main.getByRole('radio', { name: /^Dark/ });
+    await expect(dark).toBeEnabled();
+    await dark.click();
+    await expect(main.getByText('Saved.', { exact: true })).toBeVisible();
+    await expect(dark).toBeChecked();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    expect((await page.context().cookies()).find((c) => c.name === 'nx_theme')?.value).toBe('dark');
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(dark).toBeChecked();
 
-    await page.getByLabel(/^System/).check();
+    const system = main.getByRole('radio', { name: /^System/ });
+    await expect(system).toBeEnabled();
+    await system.click();
+    await expect(main.getByText('Saved.', { exact: true })).toBeVisible();
+    await expect(system).toBeChecked();
+    expect((await page.context().cookies()).some((c) => c.name === 'nx_theme')).toBe(false);
+    await page.reload();
     await expect(page.locator('html')).not.toHaveAttribute('data-theme', /./);
+    await expect(system).toBeChecked();
+  });
+
+  test('data saver applies only after the confirmed cookie and a document reload', async ({
+    page,
+  }) => {
+    const account = await createVerifiedAccount('e2edatasaver');
+    await signIn(page, account);
+    await page.goto('/settings/data-saver');
+    const main = page.locator('main#main');
+    const on = main.getByRole('radio', { name: /^Always on/ });
+    await expect(on).toBeEnabled();
+    await Promise.all([
+      page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
+      on.click(),
+    ]);
+    await expect(on).toBeEnabled();
+    await expect(on).toBeChecked();
+    expect((await page.context().cookies()).find((c) => c.name === 'nx_data_saver')?.value).toBe(
+      'on',
+    );
+    const system = main.getByRole('radio', { name: /^Follow my browser/ });
+    await Promise.all([
+      page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() }),
+      system.click(),
+    ]);
+    await expect(system).toBeEnabled();
+    await expect(system).toBeChecked();
+    expect((await page.context().cookies()).some((c) => c.name === 'nx_data_saver')).toBe(false);
   });
 });

@@ -1,11 +1,6 @@
 'use server';
 
-import { cookies } from 'next/headers';
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
-import { cookieSecure } from '@/lib/session';
-import { THEME_COOKIE, isTheme, type Theme } from '@/lib/theme';
-import { DATA_SAVER_COOKIE, isDataSaverChoice, type DataSaverChoice } from '@/lib/data-saver';
 import { rememberLocale } from '../../locale-actions';
 import { isLanguageTag } from '@/i18n/config';
 import type { ActionResult } from '../actions';
@@ -211,54 +206,4 @@ export async function mirrorOwnedLocale(
   } catch {
     return LANGUAGE_REVIEW;
   }
-}
-
-/**
- * Appearance is a per-device choice, kept in a cookie rather than on the account: somebody may want dark mode on
- * their phone at night and light on a bright office monitor. Read by the root layout on the server, so the right
- * theme is in the first byte of HTML and nothing flashes.
- */
-export async function saveTheme(theme: Theme): Promise<ActionResult> {
-  if (!isTheme(theme)) {
-    return { ok: false, error: 'Choose light, dark or system.' };
-  }
-  const jar = await cookies();
-  if (theme === 'system') {
-    jar.delete(THEME_COOKIE);
-  } else {
-    jar.set(THEME_COOKIE, theme, {
-      httpOnly: false,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 400,
-      secure: cookieSecure(),
-    });
-  }
-  revalidatePath('/', 'layout');
-  return { ok: true };
-}
-
-/**
- * Saves the data-saver choice on this device. See `lib/data-saver.ts`: a per-device cookie like the theme, since
- * the API has no account field for it and the right answer depends on the connection. "Follow my browser" is the
- * default and deletes the cookie, so the `Save-Data` signal is what applies.
- */
-export async function saveDataSaver(choice: DataSaverChoice): Promise<ActionResult> {
-  if (!isDataSaverChoice(choice)) {
-    return { ok: false, error: 'That is not one of the choices.' };
-  }
-  const jar = await cookies();
-  if (choice === 'system') {
-    jar.delete(DATA_SAVER_COOKIE);
-  } else {
-    jar.set(DATA_SAVER_COOKIE, choice, {
-      httpOnly: false,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 400,
-      secure: cookieSecure(),
-    });
-  }
-  revalidatePath('/', 'layout');
-  return { ok: true };
 }

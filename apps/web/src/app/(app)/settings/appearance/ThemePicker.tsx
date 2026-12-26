@@ -1,43 +1,91 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Theme } from '@/lib/theme';
-import { saveTheme } from '../preferences-actions';
+import { saveDevicePreference } from '@/lib/device-preference-client';
+import { useT } from '@/i18n/client';
+import type { MessageKey } from '@/i18n/translate';
 
-const OPTIONS: { value: Theme; label: string; description: string }[] = [
-  { value: 'system', label: 'System', description: 'Match this device’s setting.' },
-  { value: 'light', label: 'Light', description: 'Always light.' },
-  { value: 'dark', label: 'Dark', description: 'Always dark.' },
+const OPTIONS: { value: Theme; label: MessageKey; description: MessageKey }[] = [
+  {
+    value: 'system',
+    label: 'settings.appearancePage.system',
+    description: 'settings.appearancePage.systemDesc',
+  },
+  {
+    value: 'light',
+    label: 'settings.appearancePage.light',
+    description: 'settings.appearancePage.lightDesc',
+  },
+  {
+    value: 'dark',
+    label: 'settings.appearancePage.dark',
+    description: 'settings.appearancePage.darkDesc',
+  },
 ];
 
-export function ThemePicker({ initial }: { initial: Theme }) {
-  const [theme, setTheme] = useState<Theme>(initial);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+type Trial = { html: HTMLElement; before: string | null; applied: string | null };
+function restoreTrial(trial: Trial) {
+  if (
+    document.documentElement !== trial.html ||
+    trial.html.getAttribute('data-theme') !== trial.applied
+  )
+    return;
+  if (trial.before === null) trial.html.removeAttribute('data-theme');
+  else trial.html.setAttribute('data-theme', trial.before);
+}
 
-  const choose = (next: Theme) => {
+export function ThemePicker({ initial }: { initial: Theme }) {
+  const t = useT();
+  const [theme, setTheme] = useState<Theme>(initial);
+  const [ready, setReady] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [outcome, setOutcome] = useState<'saved' | 'review' | null>(null);
+  const mounted = useRef(false);
+  const locked = useRef(false);
+  const retired = useRef(false);
+  const trial = useRef<Trial | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    setReady(true);
+    return () => {
+      mounted.current = false;
+      if (trial.current) restoreTrial(trial.current);
+      trial.current = null;
+    };
+  }, []);
+
+  const choose = async (next: Theme) => {
+    if (!mounted.current || locked.current || retired.current || next === theme) return;
+    locked.current = true;
     const previous = theme;
+    const html = document.documentElement;
+    const applied = next === 'system' ? null : next;
+    const attempt = { html, before: html.getAttribute('data-theme'), applied };
+    trial.current = attempt;
     setTheme(next);
-    setError(null);
-    // Applied at once, so the choice is visible before the round trip; the server render after revalidation
-    // then agrees. Rolled back if the cookie could not be written.
-    if (next === 'system') {
-      document.documentElement.removeAttribute('data-theme');
-    } else {
-      document.documentElement.setAttribute('data-theme', next);
+    setOutcome(null);
+    setPending(true);
+    if (applied === null) html.removeAttribute('data-theme');
+    else html.setAttribute('data-theme', applied);
+    const confirmed = await saveDevicePreference('theme', next);
+    if (!mounted.current || trial.current !== attempt) return;
+    trial.current = null;
+    setPending(false);
+    if (!confirmed) {
+      retired.current = true;
+      restoreTrial(attempt);
+      setTheme(previous);
+      setOutcome('review');
+      return;
     }
-    startTransition(async () => {
-      const result = await saveTheme(next);
-      if (!result.ok) {
-        setTheme(previous);
-        setError(result.error ?? 'We could not save that.');
-      }
-    });
+    locked.current = false;
+    setOutcome('saved');
   };
 
   return (
-    <fieldset className="nx-card p-16" disabled={pending}>
-      <legend className="sr-only">Theme</legend>
+    <fieldset className="nx-card p-16" disabled={!ready || pending || outcome === 'review'}>
+      <legend className="sr-only">{t('settings.appearancePage.legend')}</legend>
       <div className="space-y-8">
         {OPTIONS.map((option) => (
           <label
@@ -49,21 +97,28 @@ export function ThemePicker({ initial }: { initial: Theme }) {
               name="theme"
               value={option.value}
               checked={theme === option.value}
-              onChange={() => choose(option.value)}
+              onChange={() => void choose(option.value)}
               className="nx-focusable mt-2 h-16 w-16 accent-accent"
             />
             <span>
-              <span className="block text-sm font-medium text-text">{option.label}</span>
-              <span className="block text-xs text-text-muted">{option.description}</span>
+              <span className="block text-sm font-medium text-text">{t(option.label)}</span>
+              <span className="block text-xs text-text-muted">{t(option.description)}</span>
             </span>
           </label>
         ))}
       </div>
-      {error ? (
-        <p role="alert" className="mt-8 text-sm text-danger">
-          {error}
-        </p>
-      ) : null}
+      <div aria-live="polite">
+        {pending ? <p>{t('common.saving')}</p> : null}
+        {outcome === 'saved' ? <p>{t('common.saved')}</p> : null}
+        {outcome === 'review' ? (
+          <p role="alert" className="mt-8 text-sm text-danger">
+            {t('settings.devicePreference.unconfirmed')}{' '}
+            <a href="/settings/appearance" className="underline">
+              {t('settings.devicePreference.reload')}
+            </a>
+          </p>
+        ) : null}
+      </div>
     </fieldset>
   );
 }

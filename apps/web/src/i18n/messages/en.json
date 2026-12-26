@@ -619,6 +619,21 @@
     }
   },
   "settings": {
+    "appearancePage": {
+      "lead": "Saved on this device only. Reduced motion follows your system setting automatically.",
+      "legend": "Theme",
+      "system": "System",
+      "systemDesc": "Match this device’s setting.",
+      "light": "Light",
+      "lightDesc": "Always light.",
+      "dark": "Dark",
+      "darkDesc": "Always dark."
+    },
+    "devicePreference": {
+      "unconfirmed": "We couldn’t confirm this device choice. Review the current setting before changing it again.",
+      "reload": "Reload settings",
+      "savedReload": "Your device choice was saved. Reload this page to apply it."
+    },
     "handleEditor": {
       "title": "Change your handle",
       "current": "Current handle: @{handle}",
