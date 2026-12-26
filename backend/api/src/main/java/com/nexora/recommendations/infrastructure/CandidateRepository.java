@@ -51,6 +51,15 @@ public interface CandidateRepository extends JpaRepository<CandidateEntity, UUID
             nativeQuery = true)
     int deleteForDomain(@Param("userId") UUID userId, @Param("domain") String domain);
 
+    /** Deletes only this owner's exact candidate, including stale or expired cache rows. */
+    @Modifying
+    @Query(value = """
+            DELETE FROM recommendations_candidate
+             WHERE user_id = :userId AND domain = :domain AND candidate_id = :candidateId
+            """, nativeQuery = true)
+    int deleteOwnCandidate(@Param("userId") UUID userId, @Param("domain") String domain,
+                           @Param("candidateId") UUID candidateId);
+
     /**
      * Drops expired rows.
      *

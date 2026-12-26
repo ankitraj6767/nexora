@@ -1,5 +1,6 @@
 package com.nexora.recommendations.domain;
 
+import com.nexora.identity.api.AccountDirectory;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
@@ -70,6 +71,7 @@ public class RecommendationService {
     /** Recently-shown candidates read back. */
     private static final int RECENT_SCAN = 200;
 
+    private final AccountDirectory accounts;
     private final CandidateRepository candidates;
     private final ImpressionRepository impressions;
     private final PeopleCandidateGenerator people;
@@ -89,7 +91,8 @@ public class RecommendationService {
     /** Where a POSTS dismissal lands as well: feed's "not interested", so Discover honours it too. */
     private final com.nexora.feed.api.FeedNegativeSignals feedSignals;
 
-    public RecommendationService(CandidateRepository candidates,
+    public RecommendationService(AccountDirectory accounts,
+                                 CandidateRepository candidates,
                                  ImpressionRepository impressions,
                                  PeopleCandidateGenerator people,
                                  CommunityCandidateGenerator communityGenerator,
@@ -102,6 +105,7 @@ public class RecommendationService {
                                  com.nexora.posts.api.HashtagFollows hashtagFollows,
                                  PostCandidateGenerator postGenerator,
                                  com.nexora.feed.api.FeedNegativeSignals feedSignals) {
+        this.accounts = accounts;
         this.postGenerator = postGenerator;
         this.feedSignals = feedSignals;
         this.reachLimits = reachLimits;
@@ -155,7 +159,12 @@ public class RecommendationService {
             return List.of();
         }
 
-        List<CandidateEntity> permitted = filter(viewer, domain, live);
+        // Generation's bounded suppression history is an optimisation. Check every returned candidate
+        // against current durable dismissals, including a cache generated concurrently with feedback.
+        Set<UUID> dismissed = dismissedAmong(viewerId, domain,
+                live.stream().map(CandidateEntity::getCandidateId).toList());
+        List<CandidateEntity> permitted = filter(viewer, domain, live.stream()
+                .filter(candidate -> !dismissed.contains(candidate.getCandidateId())).toList());
         com.nexora.moderation.api.ContentSafety.ContentType limitType = reachLimitTypeFor(domain);
         if (limitType != null && !permitted.isEmpty()) {
             // Checked live as well as at generation, because a cached set outlives the moment a moderator limits
@@ -201,8 +210,13 @@ public class RecommendationService {
         List<RecommendationView> items = new ArrayList<>(result.picks().size());
         List<ImpressionEntity> shown = new ArrayList<>(result.picks().size());
         Instant now = clock.instant();
-        for (int position = 0; position < result.picks().size(); position++) {
-            PostCandidateGenerator.Pick pick = result.picks().get(position);
+        Set<UUID> dismissed = dismissedAmong(viewer.userId(), RecommendationDomain.POSTS,
+                result.picks().stream().map(PostCandidateGenerator.Pick::postId).toList());
+        for (PostCandidateGenerator.Pick pick : result.picks()) {
+            if (dismissed.contains(pick.postId())) {
+                continue;
+            }
+            int position = items.size();
             items.add(new RecommendationView(pick.postId(), RecommendationDomain.POSTS, pick.score(),
                     pick.reasonCode(), pick.reasonDetail()));
             shown.add(ImpressionEntity.of(Uuid7.generate(), viewer.userId(), RecommendationDomain.POSTS,
@@ -338,8 +352,8 @@ public class RecommendationService {
     private List<RecommendationView> topics(UUID viewerId, int size) {
         List<com.nexora.profiles.api.InterestProfile.Topic> vocabulary = interests.vocabulary();
         Set<String> chosen = interests.chosenTopicKeys(viewerId);
-        Set<UUID> dismissed = new LinkedHashSet<>(impressions.findDismissed(viewerId,
-                RecommendationDomain.TOPICS.name(), Limit.of(DISMISSAL_SCAN)));
+        Set<UUID> dismissed = dismissedAmong(viewerId, RecommendationDomain.TOPICS,
+                vocabulary.stream().map(com.nexora.profiles.api.InterestProfile.Topic::id).toList());
 
         Set<String> allTags = new LinkedHashSet<>();
         vocabulary.forEach(topic -> allTags.addAll(topic.hashtags()));
@@ -511,6 +525,7 @@ public class RecommendationService {
      */
     @Transactional
     public void accept(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId) {
+        requireFeedbackOwner(viewer, candidateId);
         resolve(viewer, domain, candidateId, ImpressionEntity.Outcome.ACCEPTED);
     }
 
@@ -522,7 +537,8 @@ public class RecommendationService {
      */
     @Transactional
     public void dismiss(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId) {
-        if (domain == RecommendationDomain.POSTS && candidateId != null) {
+        requireFeedbackOwner(viewer, candidateId);
+        if (domain == RecommendationDomain.POSTS) {
             // A post dismissal is also feed's "not interested" (feedKind DISCOVER): the author stops being
             // recommended on Discover and here, and Home demotes them. Resolved through the privacy gate first, so a
             // post the viewer cannot see is a 404 rather than a recorded signal.
@@ -536,9 +552,7 @@ public class RecommendationService {
         // "not interested" in somebody under one heading reappearing under the other a second later reads as the
         // control being ignored.
         for (RecommendationDomain sibling : siblingsOf(domain)) {
-            candidates.findLive(viewer.userId(), sibling.name(), clock.instant(), Limit.of(200)).stream()
-                    .filter(candidate -> candidate.getCandidateId().equals(candidateId))
-                    .forEach(candidates::delete);
+            candidates.deleteOwnCandidate(viewer.userId(), sibling.name(), candidateId);
         }
     }
 
@@ -550,23 +564,50 @@ public class RecommendationService {
                 .toList();
     }
 
-    private void resolve(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId,
-                         ImpressionEntity.Outcome outcome) {
+    private Set<UUID> dismissedAmong(UUID viewerId, RecommendationDomain domain, List<UUID> candidateIds) {
+        if (candidateIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(impressions.findDismissedAmong(viewerId,
+                siblingsOf(domain).stream().map(RecommendationDomain::name).toList(), candidateIds));
+    }
+
+    private void requireFeedbackOwner(NexoraPrincipal viewer, UUID candidateId) {
         if (candidateId == null) {
             throw new NexoraException(ErrorCode.UNPROCESSABLE);
         }
-        Instant now = clock.instant();
-        impressions.findLatest(viewer.userId(), domain.name(), candidateId)
-                .ifPresentOrElse(
-                        impression -> {
-                            impression.resolve(outcome);
-                            impressions.save(impression);
-                        },
-                        // No impression exists — the client is reporting feedback on something it was shown before a
-                        // retention pass, or on a candidate it surfaced from elsewhere. Recorded anyway, at position
-                        // zero, because a dismissal must suppress whether or not we remember showing it.
-                        () -> impressions.save(ImpressionEntity.of(Uuid7.generate(), viewer.userId(),
-                                domain, candidateId, 0, outcome, now)));
+        // Even without an impression row, concurrent feedback has one durable owner to lock.
+        var state = accounts.lockStateForSecurityChange(viewer.userId())
+                .orElseThrow(() -> new NexoraException(ErrorCode.SESSION_REVOKED));
+        if (!state.canAuthenticate()) {
+            throw new NexoraException(ErrorCode.SESSION_REVOKED);
+        }
+        if (!state.canWrite()) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+    }
+
+    private void resolve(NexoraPrincipal viewer, RecommendationDomain domain, UUID candidateId,
+                         ImpressionEntity.Outcome outcome) {
+        boolean dismissal = outcome == ImpressionEntity.Outcome.DISMISSED;
+        // Preserve a terminal acceptance as an historical metric, but do not let it prevent a later
+        // explicit dismissal from suppressing future suggestions. Repeating a dismissal in the same
+        // domain cannot add another synthetic impression.
+        if (dismissal && !impressions.findDismissedAmong(viewer.userId(), List.of(domain.name()),
+                List.of(candidateId)).isEmpty()) {
+            return;
+        }
+
+        var latest = impressions.findLatest(viewer.userId(), domain.name(), candidateId);
+        if (latest.isPresent() && latest.get().getOutcome() == ImpressionEntity.Outcome.SHOWN) {
+            latest.get().resolve(outcome);
+            impressions.save(latest.get());
+        } else if (latest.isEmpty() || dismissal) {
+            // Existing historical/no-impression reporting convention: position zero. The previous
+            // acceptance remains intact while a new explicit dismissal becomes durable.
+            impressions.save(ImpressionEntity.of(Uuid7.generate(), viewer.userId(),
+                    domain, candidateId, 0, outcome, clock.instant()));
+        }
     }
 
     /**

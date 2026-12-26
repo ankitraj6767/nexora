@@ -9,6 +9,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -36,6 +37,16 @@ public interface ImpressionRepository extends JpaRepository<ImpressionEntity, UU
                              @Param("domain") String domain,
                              Limit limit);
 
+    /** Exact suppression for a bounded candidate page; never scan a viewer's entire history in Java. */
+    @Query("""
+            SELECT DISTINCT i.candidateId FROM ImpressionEntity i
+             WHERE i.userId = :userId AND i.domain IN :domains AND i.outcome = 'DISMISSED'
+               AND i.candidateId IN :candidateIds
+            """)
+    List<UUID> findDismissedAmong(@Param("userId") UUID userId,
+                                  @Param("domains") Collection<String> domains,
+                                  @Param("candidateIds") Collection<UUID> candidateIds);
+
     /**
      * Candidates shown recently, so a refresh does not repeat the same faces.
      *
@@ -55,7 +66,7 @@ public interface ImpressionRepository extends JpaRepository<ImpressionEntity, UU
     @Query("""
             SELECT i FROM ImpressionEntity i
              WHERE i.userId = :userId AND i.domain = :domain AND i.candidateId = :candidateId
-             ORDER BY i.createdAt DESC
+             ORDER BY i.createdAt DESC, i.id DESC
             """)
     List<ImpressionEntity> findFor(@Param("userId") UUID userId,
                                    @Param("domain") String domain,
