@@ -4347,5 +4347,7 @@
   "pageRolesTransferConfirmed": "Page ownership transferred to {name}. You remain an admin.",
   "@pageRolesTransferTitle": {"placeholders": {"name": {"type": "String"}}},
   "@pageRolesTransferType": {"placeholders": {"handle": {"type": "String"}}},
-  "@pageRolesTransferConfirmed": {"placeholders": {"name": {"type": "String"}}}
+  "@pageRolesTransferConfirmed": {"placeholders": {"name": {"type": "String"}}},
+  "pageDetailEmptyContinuation": "No visible posts were returned on this page; more results may be available.",
+  "pageDetailMoreUnavailable": "More posts could not be loaded. Retry the same continuation."
 }

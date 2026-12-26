@@ -2258,5 +2258,7 @@
   "pageRolesTransferTitle": "نقل ملكية الصفحة إلى {name}؟",
   "pageRolesTransferBody": "سيصبح هذا الشخص مالك الصفحة وسيتحكم في ملكيتها. ستظل مشرفًا، لكن المالك الجديد وحده يمكنه نقل الملكية مجددًا.",
   "pageRolesTransferType": "اكتب {handle} للتأكيد",
-  "pageRolesTransferConfirmed": "نُقلت ملكية الصفحة إلى {name}. ستظل مشرفًا."
+  "pageRolesTransferConfirmed": "نُقلت ملكية الصفحة إلى {name}. ستظل مشرفًا.",
+  "pageDetailEmptyContinuation": "لم تُعد هذه الصفحة منشورات مرئية؛ قد تتوفر نتائج أخرى.",
+  "pageDetailMoreUnavailable": "تعذر تحميل المزيد من المنشورات. أعد المحاولة من موضع المتابعة نفسه."
 }

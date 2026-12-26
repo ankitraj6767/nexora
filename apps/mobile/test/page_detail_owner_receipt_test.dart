@@ -17,7 +17,13 @@ const otherId = '00000000-0000-4000-8000-000000000842';
 const requestId = '00000000-0000-4000-8000-000000000843';
 const postId = '00000000-0000-4000-8000-000000000844';
 const path = '/api/v1/pages/$id';
-const timeline = '/api/v1/posts/page/$id';
+const legacyTimeline = '/api/v1/posts/page/$id';
+const timeline = '/api/v1/posts/page/$id/page';
+Map<String, Object?> timelinePage(List<Object?> items, {String? next}) => {
+  'items': items,
+  'nextCursor': next,
+  'totalCount': null,
+};
 const link = 'https://example.invalid/old-fixture';
 const changed = 'https://example.invalid/new-fixture';
 const evidence = 'https://example.invalid/synthetic-evidence';
@@ -91,7 +97,7 @@ Future<TestHarness> fixture({Map<String, Object?>? current}) async {
   final h = TestHarness();
   h.backend
     ..on('GET', path, (_) => current ?? page())
-    ..on('GET', timeline, (_) => <Object>[])
+    ..on('GET', timeline, (_) => timelinePage(<Object>[]))
     ..on('GET', '$path/verification', (_) => <Object>[]);
   await h.boot();
   return h;
@@ -190,18 +196,22 @@ void main() {
     'page timeline exact bounded author page identity, never guessed before',
     () async {
       final h = await fixture();
-      h.backend.on('GET', timeline, (r) {
+      h.backend.on('GET', legacyTimeline, (r) {
         expect(r.url.queryParameters, {'limit': '20'});
         return [post('Current page post')];
       });
       expect((await h.services.posts.byPage(id)).single.authorPage?.pageId, id);
       h.backend.on(
         'GET',
-        timeline,
+        legacyTimeline,
         (_) => [post('Wrong page', target: otherId)],
       );
       await expectLater(h.services.posts.byPage(id), throwsA(anything));
-      h.backend.on('GET', timeline, (_) => {'items': [], 'nextCursor': null});
+      h.backend.on(
+        'GET',
+        legacyTimeline,
+        (_) => {'items': [], 'nextCursor': null},
+      );
       await expectLater(h.services.posts.byPage(id), throwsA(anything));
     },
   );
@@ -369,7 +379,7 @@ void main() {
       await t.pumpAndSettle();
       expect(copied, isEmpty);
       // Allow the previous changed-value notice to finish before the next deliberate action.
-      await t.pump(const Duration(seconds:5));
+      await t.pump(const Duration(seconds: 5));
       await t.pumpAndSettle();
       await t.tap(find.byKey(const Key('page-cta')));
       await t.pumpAndSettle();
@@ -434,10 +444,10 @@ void main() {
       h.backend.on('GET', timeline, (_) => held.future);
       await pumpScreen(t, h, const PageDetailScreen(pageId: id));
       await t.pump();
-      h.backend.on('GET', timeline, (_) => <Object>[]);
+      h.backend.on('GET', timeline, (_) => timelinePage(<Object>[]));
       await replace(h);
       await t.pumpAndSettle();
-      held.complete([post('Old private page timeline fixture')]);
+      held.complete(timelinePage([post('Old private page timeline fixture')]));
       await t.pumpAndSettle();
       expect(find.text('Replacement current page'), findsWidgets);
       expect(find.text('Old private page timeline fixture'), findsNothing);

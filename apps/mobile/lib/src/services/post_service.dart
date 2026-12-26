@@ -863,8 +863,48 @@ class PostService {
       fresh: true,
       onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
     );
-    if (!complete || raw is! List || raw.length > limit) {
-      throw const FormatException('Unconfirmed page timeline');
+    if (!complete) throw const FormatException('Unconfirmed page timeline');
+    return _pagePostRows(raw, pageId, limit);
+  }
+
+  /// Current published page timeline uses an opaque signed continuation. No
+  /// legacy timestamp fallback when the selected current response is uncertain.
+  Future<CursorPage<Post>> byPagePaged(
+    String pageId, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    if (limit < 1 || limit > 50 || (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid page timeline request');
+    }
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/posts/page/${Uri.encodeComponent(pageId)}/page?$query',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed current page timeline');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid page timeline continuation');
+    }
+    final posts = _pagePostRows(raw['items'], pageId, limit);
+    return CursorPage<Post>(items: posts, nextCursor: next as String?);
+  }
+
+  static List<Post> _pagePostRows(Object? raw, String pageId, int limit) {
+    if (raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed page timeline rows');
     }
     final posts = <Post>[], ids = <String>{};
     for (final row in raw) {
@@ -875,6 +915,11 @@ class PostService {
           row['authorId'] != null ||
           row['authorPage'] is! Map<String, dynamic> ||
           (row['authorPage'] as Map)['pageId'] != pageId ||
+          (row['authorPage'] as Map)['slug'] is! String ||
+          ((row['authorPage'] as Map)['slug'] as String).isEmpty ||
+          (row['authorPage'] as Map)['name'] is! String ||
+          ((row['authorPage'] as Map)['name'] as String).trim().isEmpty ||
+          (row['authorPage'] as Map)['verified'] is! bool ||
           row['communityId'] != null ||
           row['state'] != 'PUBLISHED' ||
           row['audience'] != 'PUBLIC' ||
@@ -896,7 +941,7 @@ class PostService {
       }
       posts.add(Post.fromJson(row));
     }
-    return posts;
+    return List.unmodifiable(posts);
   }
 
   /// The moderation queue for a community: posts held for approval.
