@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/comment.dart';
+import '../../models/cursor_page.dart';
 import '../../models/post.dart';
 import '../../services/outbox.dart';
 import '../../services/reaction_intent.dart';
@@ -41,6 +42,29 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   Post? _post;
   List<Comment> _comments = const [];
+  String? _nextCursor;
+  bool _loadingMore = false;
+  Object? _moreError;
+  Object? _threadError;
+  final Map<String, String?> _commentPageCursors = {};
+
+  void _rememberPage(
+    List<Comment> roots,
+    String? cursor, {
+    bool reset = false,
+  }) {
+    if (reset) _commentPageCursors.clear();
+    void index(Comment row) {
+      _commentPageCursors.putIfAbsent(row.id, () => cursor);
+      for (final reply in row.replies) {
+        index(reply);
+      }
+    }
+
+    for (final root in roots) {
+      index(root);
+    }
+  }
 
   /// The post author's approval queue. Empty for anybody else, who is never asked for it.
   List<Comment> _held = const [];
@@ -104,6 +128,11 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     _composer.clear();
     _post = null;
     _comments = const [];
+    _nextCursor = null;
+    _loadingMore = false;
+    _moreError = null;
+    _threadError = null;
+    _commentPageCursors.clear();
     _held = const [];
     _replyingTo = null;
     _sending = false;
@@ -119,6 +148,11 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     setState(() {
       _post = null;
       _comments = const [];
+      _nextCursor = null;
+      _loadingMore = false;
+      _moreError = null;
+      _threadError = null;
+      _commentPageCursors.clear();
       _held = const [];
       _replyingTo = null;
       _error = null;
@@ -161,18 +195,27 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     setState(() {
       _loading = true;
       _error = null;
+      _loadingMore = false;
+      _moreError = null;
+      _threadError = null;
     });
     try {
       final results = await Future.wait([
         _services.posts.byId(id),
-        _services.comments.forPost(id, sort: sort),
+        _services.comments.threadPage(id, sort: sort),
       ]);
       if (!_readCurrent(generation, id, sort)) return;
       final post = results[0] as Post;
       if (post.id != id) throw StateError('Unexpected post receipt');
       setState(() {
         _post = post;
-        _comments = results[1] as List<Comment>;
+        final page = results[1] as CursorPage<Comment>;
+        _comments = page.items;
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+        _moreError = null;
+        _threadError = null;
+        _rememberPage(page.items, null, reset: true);
         _loading = false;
       });
       _services.analytics.record('post_opened', properties: {'postId': id});
@@ -191,23 +234,72 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     final generation = ++_readGeneration;
     final id = widget.postId;
     final sort = _sort;
+    setState(() {
+      _loadingMore = false;
+      _moreError = null;
+    });
     try {
       final results = await Future.wait([
-        _services.comments.forPost(id, sort: sort),
+        _services.comments.threadPage(id, sort: sort),
         _services.posts.readCommentCount(id),
       ]);
       if (!_readCurrent(generation, id, sort)) return;
       final count = results[1] as int?;
       setState(() {
-        _comments = results[0] as List<Comment>;
+        final page = results[0] as CursorPage<Comment>;
+        _comments = page.items;
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+        _moreError = null;
+        _threadError = null;
+        _rememberPage(page.items, null, reset: true);
         if (count != null && _post?.id == id) _post!.commentCount = count;
+        _loading = false;
       });
     } catch (error) {
       if (mounted && _readCurrent(generation, id, sort)) {
+        setState(() {
+          _loading = false;
+          if (_comments.isEmpty) _threadError = error;
+        });
         showMessage(context, describeError(error), isError: true);
       }
     }
     await _loadHeld(generation, id, sort);
+  }
+
+  Future<void> _loadMore() async {
+    final cursor = _nextCursor;
+    if (!_current || _loading || _loadingMore || cursor == null) return;
+    final generation = _readGeneration, id = widget.postId, sort = _sort;
+    setState(() {
+      _loadingMore = true;
+      _moreError = null;
+    });
+    try {
+      final page = await _services.comments.threadPage(
+        id,
+        sort: sort,
+        cursor: cursor,
+      );
+      if (!_readCurrent(generation, id, sort) || _nextCursor != cursor) return;
+      final seen = _comments.map((row) => row.id).toSet();
+      final added = page.items
+          .where((row) => seen.add(row.id))
+          .toList(growable: false);
+      setState(() {
+        _comments = [..._comments, ...added];
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+        _rememberPage(added, cursor);
+      });
+    } catch (error) {
+      if (!_readCurrent(generation, id, sort) || _nextCursor != cursor) return;
+      setState(() {
+        _loadingMore = false;
+        _moreError = error;
+      });
+    }
   }
 
   Future<void> _loadHeld(int generation, String id, CommentSort sort) async {
@@ -225,13 +317,16 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   Future<String?> _revealMuted(Comment comment) async {
     if (!_current) return null;
     final generation = _readGeneration, id = widget.postId, sort = _sort;
-    final thread = await _services.comments.forPost(
+    if (!_commentPageCursors.containsKey(comment.id)) return null;
+    final cursor = _commentPageCursors[comment.id];
+    final page = await _services.comments.threadPage(
       id,
       sort: sort,
+      cursor: cursor,
       showMuted: true,
     );
     if (!_readCurrent(generation, id, sort)) return null;
-    for (final root in thread) {
+    for (final root in page.items) {
       final found = root.find(comment.id);
       if (found != null && !found.bodyWithheld) return found.body;
     }
@@ -239,8 +334,17 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   }
 
   Future<void> _changeSort(CommentSort sort) async {
-    if (!_current) return;
-    setState(() => _sort = sort);
+    if (!_current || sort == _sort) return;
+    setState(() {
+      _sort = sort;
+      _comments = const [];
+      _nextCursor = null;
+      _commentPageCursors.clear();
+      _loading = true;
+      _loadingMore = false;
+      _moreError = null;
+      _threadError = null;
+    });
     await _reloadComments();
   }
 
@@ -440,7 +544,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                             reviewed: true,
                             onDiscard: () => _discardReviewed(reviewed),
                           ),
-                        if (_comments.isEmpty)
+                        if (_threadError != null && _comments.isEmpty)
+                          ErrorStateView(
+                            error: _threadError!,
+                            onRetry: _reloadComments,
+                          )
+                        else if (_comments.isEmpty && _nextCursor == null)
                           Padding(
                             padding: const EdgeInsets.symmetric(
                               vertical: Space.x40,
@@ -462,6 +571,22 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                               onRevealMuted: _revealMuted,
                               postLanguage: post.language,
                             ),
+                        if (_nextCursor != null)
+                          if (_loadingMore || _moreError != null)
+                            PaginationFooter(
+                              isLoading: _loadingMore,
+                              error: _moreError,
+                              onRetry: _loadMore,
+                              hasMore: true,
+                            )
+                          else
+                            Center(
+                              child: TextButton(
+                                key: const Key('post-comments-more'),
+                                onPressed: _loadMore,
+                                child: Text(l10n.reelCommentsLoadMore),
+                              ),
+                            ),
                         const SizedBox(height: Space.x24),
                       ],
                     ),
@@ -475,7 +600,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   Widget _sortRow(BuildContext context) {
     final colors = context.colors;
-    if (_comments.isEmpty) return const SizedBox.shrink();
+    if (_comments.isEmpty && _nextCursor == null && _threadError == null) {
+      return const SizedBox.shrink();
+    }
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: Space.x12,
@@ -484,25 +611,28 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: colors.border)),
       ),
-      child: Row(
-        children: [
-          Icon(Icons.sort, size: 16, color: colors.textMuted),
-          const SizedBox(width: Space.x8),
-          for (final sort in CommentSort.values)
-            Padding(
-              padding: const EdgeInsetsDirectional.only(end: Space.x6),
-              child: ChoiceChip(
-                label: Text(
-                  commentSortLabel(L10n.of(context), sort),
-                  style: const TextStyle(fontSize: 12),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            Icon(Icons.sort, size: 16, color: colors.textMuted),
+            const SizedBox(width: Space.x8),
+            for (final sort in CommentSort.values)
+              Padding(
+                padding: const EdgeInsetsDirectional.only(end: Space.x6),
+                child: ChoiceChip(
+                  label: Text(
+                    commentSortLabel(L10n.of(context), sort),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  selected: _sort == sort,
+                  onSelected: (_) => _changeSort(sort),
+                  visualDensity: VisualDensity.compact,
+                  side: BorderSide(color: colors.border),
                 ),
-                selected: _sort == sort,
-                onSelected: (_) => _changeSort(sort),
-                visualDensity: VisualDensity.compact,
-                side: BorderSide(color: colors.border),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

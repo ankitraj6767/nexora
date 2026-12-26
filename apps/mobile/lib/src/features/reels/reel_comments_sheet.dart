@@ -58,6 +58,48 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
   CommentSort _sort = CommentSort.relevant;
   List<Comment> _comments = const [];
   String? _nextCursor;
+  final Map<String, String?> _commentPageCursors = {};
+
+  void _rememberPage(
+    List<Comment> roots,
+    String? cursor, {
+    bool reset = false,
+  }) {
+    if (reset) _commentPageCursors.clear();
+    void index(Comment row) {
+      _commentPageCursors.putIfAbsent(row.id, () => cursor);
+      for (final reply in row.replies) {
+        index(reply);
+      }
+    }
+
+    for (final root in roots) {
+      index(root);
+    }
+  }
+
+  Future<String?> _revealMuted(Comment selected) async {
+    if (!_current || !_commentPageCursors.containsKey(selected.id)) return null;
+    final seq = _seq,
+        id = widget.postId,
+        sort = _sort,
+        cursor = _commentPageCursors[selected.id];
+    final page = await _services.comments.threadPage(
+      id,
+      sort: sort,
+      cursor: cursor,
+      showMuted: true,
+    );
+    if (!_current || seq != _seq || widget.postId != id || _sort != sort) {
+      return null;
+    }
+    for (final root in page.items) {
+      final match = root.find(selected.id);
+      if (match != null && !match.bodyWithheld) return match.body;
+    }
+    return null;
+  }
+
   bool _loading = true;
   bool _loadingMore = false;
   Object? _error;
@@ -93,6 +135,8 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     _composer.clear();
     _focus.unfocus();
     _comments = const [];
+    _commentPageCursors.clear();
+    _nextCursor = null;
     _replyTo = null;
     _canComment = null;
     if (mounted) setState(() {});
@@ -184,6 +228,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       if (post.id != id) throw StateError('Unexpected companion post receipt');
       setState(() {
         _comments = List<Comment>.of(page.items);
+        _rememberPage(page.items, null, reset: true);
         _nextCursor = page.nextCursor;
         _canComment = post.canReply;
         _loading = false;
@@ -216,11 +261,12 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       );
       if (!mounted || !_current || seq != _seq) return;
       final seen = _comments.map((comment) => comment.id).toSet();
+      final added = page.items
+          .where((comment) => seen.add(comment.id))
+          .toList(growable: false);
       setState(() {
-        _comments = [
-          ..._comments,
-          ...page.items.where((comment) => !seen.contains(comment.id)),
-        ];
+        _comments = [..._comments, ...added];
+        _rememberPage(added, cursor);
         _nextCursor = page.nextCursor;
         _loadingMore = false;
       });
@@ -466,7 +512,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         ],
       );
     }
-    if (_comments.isEmpty && queued.isEmpty) {
+    if (_comments.isEmpty && queued.isEmpty && _nextCursor == null) {
       return ListView(
         controller: scrollController,
         children: [
@@ -516,6 +562,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
           comment: comment,
           onReply: _canComment == true ? _startReply : (_) {},
           onChanged: _loadFirst,
+          onRevealMuted: _revealMuted,
         );
       },
     );

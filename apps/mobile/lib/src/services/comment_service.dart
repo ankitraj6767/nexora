@@ -43,18 +43,53 @@ class CommentService {
   /// `after`, which the server refuses alongside `sort`.
   Future<CursorPage<Comment>> threadPage(
     String postId, {
-    CommentSort sort = CommentSort.relevant,
+    CommentSort sort=CommentSort.relevant,
     String? cursor,
-    int limit = 20,
+    int limit=20,
+    bool showMuted=false,
   }) async {
     String? next;
-    final json = await _api.get(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}/comments',
-      query: {'limit': limit, 'sort': sort.wire, 'cursor': cursor},
-      onHeaders: (headers) => next = headers['x-next-cursor'],
-    );
-    return CursorPage(items: _decode(json), nextCursor: (next?.isEmpty ?? true) ? null : next);
+    var complete=false;
+    final path=Uri(pathSegments:['','api','v1','posts',postId,'comments'],
+      queryParameters:{'limit':'$limit','sort':sort.wire,'cursor':?cursor,if(showMuted)'showMuted':'true'}).toString();
+    final raw=await _api.readExactSession(path,onHeaders:(headers) {
+      // HTTP header names are case-insensitive. Reject ambiguous duplicate
+      // spellings rather than losing a legitimate continuation or guessing one.
+      final normalized=<String,String>{};
+      var duplicate=false;
+      for(final entry in headers.entries) {
+        final name=entry.key.toLowerCase();
+        if (normalized.containsKey(name)) duplicate=true;
+        normalized[name]=entry.value;
+      }
+      complete=!duplicate && _wholeModerationJson(normalized);
+      next=normalized['x-next-cursor'];
+    });
+    if (!complete || raw is! List || raw.length>limit ||
+        (next!=null && (next!.isEmpty || next!.contains(',') || next==cursor))) {
+      throw _threadPageUnconfirmed();
+    }
+    final seen=<String>{};
+    bool valid(Object? row,[int depth=0]) {
+      if (depth>32 || row is! Map<String,dynamic> || row['id'] is! String ||
+          (row['id'] as String).isEmpty || !seen.add(row['id'] as String) ||
+          row['postId']!=postId || row['replies'] is! List) {
+        return false;
+      }
+      for(final reply in row['replies'] as List) {
+        if(!valid(reply,depth+1)) return false;
+      }
+      return true;
+    }
+    if (!raw.every(valid)) throw _threadPageUnconfirmed();
+    try {
+      return CursorPage(items:raw.cast<Map<String,dynamic>>().map(Comment.fromJson).toList(growable:false),
+          nextCursor:next);
+    } catch (_) {throw _threadPageUnconfirmed();}
   }
+
+  static ApiException _threadPageUnconfirmed()=>ApiException(status:409,code:'COMMENT_PAGE_UNCONFIRMED',
+      message:'Could not confirm this page of comments. Try reading it again.');
 
   /// Comments held for review on the caller's own post.
   ///
