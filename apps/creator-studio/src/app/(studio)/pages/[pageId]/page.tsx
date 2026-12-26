@@ -1,14 +1,12 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { api, apiOrForbidden, ApiError } from '@/lib/api';
 import { compactCount, relativeTime, shortDate } from '@/lib/format';
-import { PageHeader, PageStatePill, VerifiedBadge } from '@/components/ui';
+import { AccessNotice, ErrorNote, PageHeader, PageStatePill, VerifiedBadge } from '@/components/ui';
 import { EditPageForm } from './EditPageForm';
 import { PageStateControl } from './PageStateControl';
 import { VerificationForm } from './VerificationForm';
-import { managedPage } from '../page-receipt';
-import type { PageMemberView, PageView, VerificationRequestView } from '@/lib/types';
+import { readManagedPage } from './page-read';
 
 export const metadata: Metadata = { title: 'Manage page' };
 
@@ -16,35 +14,29 @@ function humaniseRole(role: string): string {
   return role.charAt(0) + role.slice(1).toLowerCase();
 }
 
-/**
- * Manage one page.
- *
- * The page read is required — a 404 means the page does not exist or the caller cannot see it, which
- * are deliberately indistinguishable. The roster and verification history are admin-gated, so they use
- * `apiOrForbidden`: an editor sees the page and its details but not the management sections, which
- * degrade to nothing rather than taking down the screen.
- */
+/** A role-scoped exact page and separately authorized roster/verification receipts. */
 export default async function ManagePagePage({ params }: { params: Promise<{ pageId: string }> }) {
   const { pageId } = await params;
-
-  let page: PageView;
-  try {
-    page = await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}`);
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
-      notFound();
-    }
-    throw error;
-  }
-
-  const roster = await apiOrForbidden<PageMemberView[]>(
-    `/api/v1/pages/${encodeURIComponent(pageId)}/roles`,
-  );
-  const verification = await apiOrForbidden<VerificationRequestView[]>(
-    `/api/v1/pages/${encodeURIComponent(pageId)}/verification`,
-  );
-
-  const editable = managedPage(page);
+  const result = await readManagedPage(pageId);
+  if (result.status === 'missing') notFound();
+  if (result.status !== 'ready')
+    return (
+      <>
+        <PageHeader title="Manage page" />
+        {result.status === 'denied' ? (
+          <AccessNotice what="page management" />
+        ) : (
+          <ErrorNote message="This page could not be confirmed. Try again." />
+        )}
+        <Link href="/pages" className="nx-btn-secondary">
+          All pages
+        </Link>
+      </>
+    );
+  const { page } = result;
+  const editable = page.editable;
+  const roster = result.roster.status === 'ready' ? result.roster.value : null;
+  const verification = result.verification?.status === 'ready' ? result.verification.value : null;
 
   return (
     <>
@@ -91,8 +83,8 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
         </>
       ) : (
         <p className="mb-24 text-sm text-text-muted">
-          You have a viewer or analyst role on this page, so you can see its performance but not
-          edit its details.
+          You have an {page.viewerRole === 'EDITOR' ? 'editor' : 'analyst'} role on this page, so
+          you can see its performance but not edit its details.
         </p>
       )}
 
@@ -124,9 +116,7 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
                         ) : null}
                       </td>
                       <td>{humaniseRole(member.role)}</td>
-                      <td className="text-text-subtle">
-                        {member.addedAt ? shortDate(member.addedAt) : '—'}
-                      </td>
+                      <td className="text-text-subtle">{shortDate(member.since)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -138,6 +128,8 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
             handle.
           </p>
         </section>
+      ) : result.roster.status === 'unavailable' ? (
+        <ErrorNote message="The page’s role roster could not be confirmed." />
       ) : null}
 
       {/* Verification */}
@@ -171,6 +163,10 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
             <VerificationForm pageId={page.id} />
           ) : null}
         </section>
+      ) : result.verification?.status === 'unavailable' ? (
+        <ErrorNote message="The page’s verification history could not be confirmed." />
+      ) : result.verification?.status === 'denied' ? (
+        <AccessNotice what="page verification" />
       ) : null}
     </>
   );
