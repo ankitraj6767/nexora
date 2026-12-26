@@ -24,6 +24,7 @@ import org.mockito.Mockito;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -164,6 +165,17 @@ class CommunityPostRemovalServiceTest {
         }
 
         @Test
+        @DisplayName("permission is rechecked after acquiring the scoped row lock")
+        void moderatorPermissionRechecked() {
+            PostEntity post = published(MEMBER, COMMUNITY);
+            when(communities.roleOf(COMMUNITY, MODERATOR))
+                    .thenReturn(Optional.of(CommunityRole.MODERATOR)).thenReturn(Optional.of(CommunityRole.MEMBER));
+            assertCode(() -> service.remove(principal(MODERATOR), COMMUNITY, post.getId(),
+                    CommunityRemovalReason.SPAM, null), ErrorCode.FORBIDDEN);
+            assertUntouched(post);
+        }
+
+        @Test
         @DisplayName("a community the caller cannot read is 404, not 403")
         void unreadableCommunity() {
             PostEntity post = published(MEMBER, COMMUNITY);
@@ -214,6 +226,7 @@ class CommunityPostRemovalServiceTest {
         void onlyPublishedAndUnarchived() {
             PostEntity held = PostEntity.publishToCommunity(Uuid7.generate(), MEMBER, PostEntity.Kind.TEXT, "hi",
                     Audience.PUBLIC, PostEntity.ReplySettings.EVERYONE, true, "en", null, COMMUNITY, true, NOW);
+            when(posts.lockCommunityPost(COMMUNITY, held.getId())).thenReturn(List.of(held.getId()));
             when(posts.findLive(held.getId())).thenReturn(Optional.of(held));
             PostEntity archived = published(MEMBER, COMMUNITY);
             archived.archive(NOW);
@@ -300,6 +313,7 @@ class CommunityPostRemovalServiceTest {
     private PostEntity published(UUID authorId, UUID communityId) {
         PostEntity post = PostEntity.publishToCommunity(Uuid7.generate(), authorId, PostEntity.Kind.TEXT, "hello",
                 Audience.PUBLIC, PostEntity.ReplySettings.EVERYONE, true, "en", null, communityId, false, NOW);
+        when(posts.lockCommunityPost(communityId, post.getId())).thenReturn(List.of(post.getId()));
         when(posts.findLive(post.getId())).thenReturn(Optional.of(post));
         return post;
     }

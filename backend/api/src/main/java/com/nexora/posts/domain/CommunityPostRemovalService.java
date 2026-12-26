@@ -110,6 +110,12 @@ public class CommunityPostRemovalService {
                     "A note can be up to %d characters.".formatted(NOTE_MAX));
         }
 
+        requireModerator(moderator, communityId);
+        // Serialize the terminal decision with other moderators and ordinary author edits/archive/delete.
+        // The lock query is scoped to this community; the current row is read only after it has been acquired.
+        if (posts.lockCommunityPost(communityId, postId).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.POST_NOT_FOUND);
+        }
         CommunityRole actorRole = requireModerator(moderator, communityId);
 
         PostEntity post = posts.findLive(postId)
