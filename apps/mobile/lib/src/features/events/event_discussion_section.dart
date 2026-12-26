@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/event.dart';
@@ -20,9 +21,11 @@ import '../home/post_card.dart';
 /// A host or co-host gets a visible **Remove** on other people's entries; an author gets **Delete** on their
 /// own (the same `DELETE /posts/{id}` the card's own menu uses). Both confirm first — neither can be undone.
 class EventDiscussionSection extends StatefulWidget {
-  const EventDiscussionSection({super.key, required this.event});
+  const EventDiscussionSection({super.key, required this.event,this.scopeCurrent,this.scopeRetired});
 
   final Event event;
+  final bool Function()? scopeCurrent;
+  final ValueListenable<bool>? scopeRetired;
 
   @override
   State<EventDiscussionSection> createState() => _EventDiscussionSectionState();
@@ -30,6 +33,7 @@ class EventDiscussionSection extends StatefulWidget {
 
 class _EventDiscussionSectionState extends State<EventDiscussionSection> {
   final _composer = TextEditingController();
+  bool get _current=>mounted && (widget.scopeCurrent?.call() ?? true);
 
   List<Post> _items = const [];
   String? _nextCursor;
@@ -50,7 +54,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
     super.initState();
     _composer.addListener(() => setState(() {}));
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _load();
+      if (_current) _load();
     });
   }
 
@@ -67,6 +71,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
   }
 
   Future<void> _load() async {
+    if (!_current) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -76,14 +81,14 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
       final page = await NexoraScope.of(context)
           .posts
           .eventDiscussion(widget.event.id, limit: _pageSize);
-      if (!mounted) return;
+      if (!_current) return;
       setState(() {
         _items = page.items;
         _nextCursor = page.nextCursor;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!_current) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -93,7 +98,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
 
   Future<void> _loadMore() async {
     final cursor = _nextCursor;
-    if (cursor == null || _loadingMore) return;
+    if (!_current || cursor == null || _loadingMore) return;
     setState(() {
       _loadingMore = true;
       _moreError = null;
@@ -102,7 +107,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
       final page = await NexoraScope.of(context)
           .posts
           .eventDiscussion(widget.event.id, cursor: cursor, limit: _pageSize);
-      if (!mounted) return;
+      if (!_current) return;
       final seen = _items.map((post) => post.id).toSet();
       setState(() {
         _items = [..._items, ...page.items.where((post) => !seen.contains(post.id))];
@@ -110,7 +115,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
         _loadingMore = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!_current) return;
       setState(() {
         _moreError = error;
         _loadingMore = false;
@@ -120,13 +125,13 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
 
   Future<void> _post() async {
     final body = _composer.text.trim();
-    if (body.isEmpty || _posting) return;
+    if (!_current || !widget.event.canDiscuss || body.isEmpty || _posting) return;
     final l10n = L10n.of(context);
     setState(() => _posting = true);
     try {
       final post =
           await NexoraScope.of(context).posts.postToEventDiscussion(widget.event.id, body);
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       _composer.clear();
       setState(() {
         _items = [post, ..._items.where((item) => item.id != post.id)];
@@ -134,7 +139,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
       });
       showMessage(context, l10n.eventDiscussionPosted);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       // The text stays in the composer, so a refused or dropped post is not lost.
       setState(() => _posting = false);
       showMessage(context, describeError(error), isError: true);
@@ -143,6 +148,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
 
   /// The author's own delete, or a host removing somebody else's entry.
   Future<void> _remove(Post post, {required bool asHost}) async {
+    if (!_current || !_items.contains(post) || (asHost ? !widget.event.canManage : !post.isOwn)) return;
     final l10n = L10n.of(context);
     final confirmed = await confirmDestructive(
       context,
@@ -150,7 +156,7 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
       message: asHost ? l10n.eventDiscussionRemoveBody : l10n.postDeleteBody,
       confirmLabel: asHost ? l10n.actionRemove : l10n.actionDelete,
     );
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !mounted || !_current) return;
     setState(() => _removing.add(post.id));
     final posts = NexoraScope.of(context).posts;
     try {
@@ -159,18 +165,19 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
       } else {
         await posts.delete(post.id);
       }
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       setState(() => _items = _items.where((item) => item.id != post.id).toList());
       showMessage(context, asHost ? l10n.eventDiscussionRemoved : l10n.postDeleted);
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (mounted && _current) showMessage(context, describeError(error), isError: true);
     } finally {
-      if (mounted) setState(() => _removing.remove(post.id));
+      if (_current) setState(() => _removing.remove(post.id));
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
     final l10n = L10n.of(context);
     final colors = context.colors;
     final event = widget.event;
@@ -322,9 +329,10 @@ class _EventDiscussionSectionState extends State<EventDiscussionSection> {
           PostCard(
             key: ValueKey('event-discussion-${post.id}'),
             post: post,
-            onChanged: () => setState(() {}),
-            onRemoved: () =>
-                setState(() => _items = _items.where((item) => item.id != post.id).toList()),
+            privateScopeCurrent:()=>_current,
+            privateScopeRetired:widget.scopeRetired,
+            onChanged: () { if (_current) setState(() {}); },
+            onRemoved: () { if (_current) setState(() => _items = _items.where((item) => item.id != post.id).toList()); },
           ),
           if (label != null)
             Align(

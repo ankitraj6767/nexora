@@ -988,6 +988,13 @@
     }
   },
   "eventDetailLinkCopied": "Joining link copied",
+  "eventDetailReviewTitle": "Event status unconfirmed",
+  "eventDetailReviewBody": "Refresh the event to review its current details before taking another action.",
+  "eventDetailReviewCurrent": "Refresh event",
+  "eventDetailLinkUnavailable": "Joining link unavailable.",
+  "eventDetailLinkChanged": "The joining link changed or is no longer available. Review the event before copying.",
+  "eventDetailLinkCopyFailed": "The joining link could not be copied.",
+  "eventDetailRosterUnavailable": "The current attendee roster could not be loaded.",
   "eventDetailHostedBy": "Hosted by {name}",
   "@eventDetailHostedBy": {
     "placeholders": {

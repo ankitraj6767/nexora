@@ -28,7 +28,7 @@ void main() {
 
   test('RSVP sends `status`, as RsvpRequest names it', () async {
     final harness = TestHarness();
-    harness.backend.on('POST', '/api/v1/events/*/rsvp', (_) => eventJson());
+    harness.backend.on('POST', '/api/v1/events/*/rsvp', (_) => {...eventJson(),'viewerRsvp':'GOING'});
     await harness.boot();
 
     await harness.services.events.rsvp(eventId, 'GOING');
@@ -39,7 +39,7 @@ void main() {
 
   test('cancelling sends the required reason', () async {
     final harness = TestHarness();
-    harness.backend.on('POST', '/api/v1/events/*/cancel', (_) => eventJson());
+    harness.backend.on('POST', '/api/v1/events/*/cancel', (_) => {...eventJson(),'state':'CANCELLED','cancelReason':'Rained out'});
     await harness.boot();
 
     await harness.services.events.cancel(eventId, reason: 'Rained out');

@@ -64,7 +64,7 @@ class Event {
   /// `PUBLIC` | `FOLLOWERS` | `FRIENDS` | `COMMUNITY` | `PRIVATE` | `PAGE`.
   final String visibility;
 
-  /// `SCHEDULED` | `CANCELLED` | `ENDED`.
+  /// `SCHEDULED` | `CANCELLED` | `COMPLETED`.
   final String state;
 
   /// `GOING` | `INTERESTED` | `NOT_GOING`, or null when the viewer has not answered.
@@ -89,12 +89,22 @@ class Event {
   bool get canDiscuss =>
       canManage ||
       (!isCancelled && (viewerInvited || viewerRsvp == 'GOING' || viewerRsvp == 'INTERESTED'));
-  bool get hasEnded =>
-      state == 'ENDED' || (endsAt ?? startsAt).isBefore(DateTime.now().toUtc());
+  // The server owns completion; a scheduled event with no end is not over
+  // merely because its start time arrived.
+  bool get hasEnded => state == 'COMPLETED' || state == 'ENDED';
 
   /// Whether the joining link is available to this viewer, which is a question about the response and
   /// not about the RSVP.
-  bool get hasJoinLink => onlineUrl != null && onlineUrl!.isNotEmpty;
+  bool get hasJoinLink {
+    final raw = onlineUrl;
+    if (!online || state != 'SCHEDULED' || !(canManage || isGoing) || raw == null ||
+        raw.isEmpty || RegExp(r'[\x00-\x20\x7f]').hasMatch(raw)) {
+      return false;
+    }
+    final url = Uri.tryParse(raw);
+    return url != null && (url.scheme == 'https' || url.scheme == 'http') &&
+        url.host.isNotEmpty && url.userInfo.isEmpty;
+  }
 
   String get hostTitle => (hostDisplayName != null && hostDisplayName!.isNotEmpty)
       ? hostDisplayName!

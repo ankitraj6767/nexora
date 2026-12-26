@@ -348,6 +348,55 @@ class EventService {
     return Event.fromJson(json as Map<String, dynamic>);
   }
 
+  static const _rsvpStates = {'GOING','INTERESTED','NOT_GOING'};
+  static const _eventStates = {'SCHEDULED','CANCELLED','COMPLETED'};
+  static const _eventVisibility = {'PUBLIC','FOLLOWERS','FRIENDS','CLOSE_FRIENDS','COMMUNITY','PRIVATE'};
+
+  static bool _wholeEventJson(Map<String,String> headers) {
+    final h = {for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
+    return h['content-type']?.split(';').first.trim().toLowerCase()=='application/json' &&
+        !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
+  }
+
+  static bool _eventDate(Object? value) => value is String &&
+      DateTime.tryParse(value)!=null;
+
+  /// The exact EventView is a private authorization projection, not a model
+  /// whose missing permission, status or identity may be guessed.
+  static Event _eventReceipt(Object? raw,{String? expectedId}) {
+    if (raw is! Map<String,dynamic> || raw['id'] is! String ||
+        (raw['id'] as String).isEmpty || (expectedId!=null && raw['id']!=expectedId) ||
+        raw['hostId'] is! String || (raw['hostId'] as String).isEmpty ||
+        raw['title'] is! String || (raw['title'] as String).trim().isEmpty ||
+        !_eventDate(raw['startsAt']) || (raw['endsAt']!=null && !_eventDate(raw['endsAt'])) ||
+        !_eventVisibility.contains(raw['visibility']) || !_eventStates.contains(raw['state']) ||
+        raw['online'] is! bool || raw['canManage'] is! bool || raw['viewerInvited'] is! bool ||
+        (raw['viewerRsvp']!=null && !_rsvpStates.contains(raw['viewerRsvp'])) ||
+        raw['goingCount'] is! int || (raw['goingCount'] as int)<0 ||
+        raw['interestedCount'] is! int || (raw['interestedCount'] as int)<0 ||
+        raw['cohostIds'] is! List || (raw['cohostIds'] as List).any((id)=>id is! String || id.isEmpty)) {
+      throw const FormatException('Unconfirmed event identity/standing');
+    }
+    final url=raw['onlineUrl'];
+    if (url!=null && (url is! String || raw['online']!=true ||
+        !(raw['canManage']==true || raw['viewerRsvp']=='GOING'))) {
+      throw const FormatException('Unconfirmed event joining link standing');
+    }
+    if (raw['cancelReason']!=null &&
+        (raw['cancelReason'] is! String || (raw['cancelReason'] as String).trim().isEmpty)) {
+      throw const FormatException('Unconfirmed cancellation reason');
+    }
+    return Event.fromJson(raw);
+  }
+
+  Future<Event> byIdExact(String eventId) async {
+    var whole=false;
+    final raw=await _api.readExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}',
+        fresh:true,onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole) throw const FormatException('Unconfirmed event response');
+    return _eventReceipt(raw,expectedId:eventId);
+  }
+
   Future<Event> create({
     required String title,
     required DateTime startsAt,
@@ -392,19 +441,30 @@ class EventService {
   /// local state: the joining link is withheld from anybody who has not answered `GOING`, so a client
   /// that flips its own state and reuses a link it already held would leak it after a withdrawal.
   Future<Event> rsvp(String eventId, String response) async {
-    // `status`, as `RsvpRequest` names it. This sent `response`, which the server's @NotNull refused with a 400 on
-    // every tap, so no answer could be given from the app.
-    final json = await _api
-        .post('/api/v1/events/${Uri.encodeComponent(eventId)}/rsvp', body: {'status': response});
-    return Event.fromJson(json as Map<String, dynamic>);
+    if (!_rsvpStates.contains(response)) throw const FormatException('Invalid RSVP');
+    var whole=false;
+    final raw=await _api.postExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/rsvp',
+        expectedStatus:200,body:{'status':response},
+        onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole) throw const FormatException('Unconfirmed RSVP');
+    final event=_eventReceipt(raw,expectedId:eventId);
+    if (event.viewerRsvp!=response) throw const FormatException('Unconfirmed RSVP standing');
+    return event;
   }
 
-  /// Cancels an event. The reason is required (`CancelRequest.reason` is `@NotBlank`, at most 500 characters) and is
-  /// shown to everybody who answered — which is the point of cancelling rather than deleting.
-  Future<void> cancel(String eventId, {required String reason}) => _api.post(
-        '/api/v1/events/${Uri.encodeComponent(eventId)}/cancel',
-        body: {'reason': reason},
-      );
+  /// A repeat cancellation returns the original current reason. Render only
+  /// that actual terminal view; do not claim the newly entered reason won.
+  Future<Event> cancel(String eventId,{required String reason}) async {
+    final text=reason.trim();
+    if (text.isEmpty || text.length>500) throw const FormatException('Invalid cancellation reason');
+    var whole=false;
+    final raw=await _api.postExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/cancel',
+        expectedStatus:200,body:{'reason':text},onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole) throw const FormatException('Unconfirmed event cancellation');
+    final event=_eventReceipt(raw,expectedId:eventId);
+    if (!event.isCancelled) throw const FormatException('Unconfirmed cancellation state');
+    return event;
+  }
 
   /// The first page of the roster, for the inline list on the event screen. Host and co-hosts only; 404 to
   /// anybody else.
@@ -421,6 +481,36 @@ class EventService {
       'cursor': ?cursor,
     });
     return CursorPage.fromJson(json as Map<String, dynamic>, EventAttendee.fromJson);
+  }
+
+  /// Manager-only exact current roster, with the actual opaque continuation.
+  Future<CursorPage<EventAttendee>> rosterExact(String eventId,
+      {String? status,String? cursor,int limit=50}) async {
+    if (status!=null && !_rsvpStates.contains(status)) throw const FormatException('Invalid roster filter');
+    final query=Uri(queryParameters:{'limit':'$limit','status':?status,'cursor':?cursor}).query;
+    var whole=false;
+    final raw=await _api.readExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/attendees?$query',
+        fresh:true,onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole || raw is! Map<String,dynamic> || raw['items'] is! List ||
+        (raw['items'] as List).length>limit) {
+      throw const FormatException('Unconfirmed attendee roster');
+    }
+    final next=raw['nextCursor'], total=raw['totalCount'];
+    if (next!=null && (next is! String || next.trim().isEmpty || next==cursor) ||
+        total!=null && (total is! int || total<0)) {
+      throw const FormatException('Invalid roster continuation');
+    }
+    final items=<EventAttendee>[], ids=<String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String,dynamic> || row['userId'] is! String ||
+          (row['userId'] as String).isEmpty || !ids.add(row['userId'] as String) ||
+          !_rsvpStates.contains(row['status']) || (status!=null && row['status']!=status) ||
+          row['invited'] is! bool || !_eventDate(row['respondedAt'])) {
+        throw const FormatException('Invalid attendee standing');
+      }
+      items.add(EventAttendee.fromJson(row));
+    }
+    return CursorPage(items:items,nextCursor:next as String?,totalCount:total as int?);
   }
 
   Future<void> invite(String eventId, List<String> userIds) => _api
