@@ -361,11 +361,16 @@ export async function signIn(page: Page, account: StaffAccount): Promise<void> {
     throw new Error('signIn needs a TOTP factor; call enrolTotp first');
   }
 
-  clearRateLimits();
-  await page.goto('/login');
-  await page.getByLabel('Email or username', { exact: true }).fill(account.email);
-  await page.getByLabel('Password', { exact: true }).fill(account.password);
-  await page.getByRole('button', { name: /continue/i }).click();
+  await signInPasswordOnly(page, account);
+  await completePendingTotpSignIn(page, account);
+}
+
+/** Complete the existing server-owned pending MFA, without navigating or starting another login. */
+export async function completePendingTotpSignIn(page: Page, account: StaffAccount): Promise<void> {
+  if (!account.totpSecret) {
+    throw new Error('completePendingTotpSignIn needs a TOTP factor; call enrolTotp first');
+  }
+  consoleFixture();
 
   // The second step. Waiting for the field rather than for a URL: both steps live at /login, so a URL
   // assertion would pass without the password step having succeeded.

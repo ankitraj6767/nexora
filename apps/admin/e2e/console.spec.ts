@@ -5,6 +5,7 @@ import {
   grantRole,
   signIn,
   signInPasswordOnly,
+  completePendingTotpSignIn,
   type StaffAccount,
 } from './helpers/staff';
 
@@ -75,7 +76,7 @@ test.describe('console sign-in', () => {
     // unenterable, which is the one path that matters when somebody has lost their phone.
     await expect(code).not.toHaveAttribute('pattern', /\[0-9\]/);
 
-    await signIn(page, account);
+    await completePendingTotpSignIn(page, account);
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
   });
 
