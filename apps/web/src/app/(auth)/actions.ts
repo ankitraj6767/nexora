@@ -5,7 +5,13 @@ import { redirect } from 'next/navigation';
 import { brand } from '@nexora/design-tokens';
 import { isCountryCode, preferredLocale } from '@/lib/locale-options';
 import { api, ApiError } from '@/lib/api';
-import { setSession, clearSession, getAccessToken, toSessionTokens } from '@/lib/session';
+import {
+  setSession,
+  clearSession,
+  getAccessToken,
+  getRefreshToken,
+  toSessionTokens,
+} from '@/lib/session';
 import { readMfaChallenge, clearMfaChallenge } from '@/lib/mfa-challenge';
 import {
   clearDeviceChallenge,
@@ -32,6 +38,7 @@ import {
 } from './phone-registration-receipts';
 import { confirmedPhoneSignInRequest } from './phone-signin-receipts';
 import { confirmedLoginReceipt } from '@/lib/login-receipts';
+import { localLogoutVerified, logoutPath } from '@/lib/logout-status';
 
 /** Shown when the API could not be reached at all: a network failure, not a refusal. */
 const UNREACHABLE = `We could not reach ${brand.name}. Check your connection and try again.`;
@@ -291,19 +298,31 @@ export async function verifyEmail(previous: FormState, data: FormData): Promise<
  * that the user believes they ended — the difference between signing out and appearing to.
  */
 export async function signOut(): Promise<void> {
-  const token = await getAccessToken();
-
-  if (token) {
-    try {
-      await api<void>('/api/v1/auth/logout', { method: 'POST' });
-    } catch {
-      // A failed revocation must not strand the user in a signed-in UI. The local cookies are
-      // cleared regardless; the server-side session expires on its own TTL.
+  let remoteConfirmed = false;
+  try {
+    const [access, refresh] = await Promise.all([getAccessToken(), getRefreshToken()]);
+    remoteConfirmed = !access && !refresh;
+    if (access) {
+      // Preserve the API helper's existing one refresh on explicit unauthenticated 401,
+      // not a retry on a lost response. No other successful status proves revocation.
+      await api<void>('/api/v1/auth/logout', {
+        method: 'POST',
+        expectedStatus: 204,
+        rejectRedirect: true,
+      });
+      remoteConfirmed = true;
     }
+  } catch {
+    // The remote outcome is uncertain; still remove this browser's credentials.
+    remoteConfirmed = false;
   }
-
-  await clearSession();
-  redirect('/login');
+  try {
+    await clearSession();
+  } catch {
+    /* verify both cookies independently below */
+  }
+  const localCleared = await localLogoutVerified();
+  redirect(logoutPath(remoteConfirmed, localCleared));
 }
 
 // ------------------------------------------------------------------ second factor
