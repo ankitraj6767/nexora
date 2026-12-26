@@ -14,8 +14,8 @@ repo="$(git rev-parse --show-toplevel)"
 app="$repo/apps/mobile/build/ios/iphonesimulator/Runner.app"
 private="$(mktemp -d "${RUNNER_TEMP:?}/nexora-first-screen.XXXXXXXX")"
 device=''
-# Leave time for bounded teardown before GitHub's unchanged eight-minute timeout.
-deadline=$((SECONDS + 425))
+# Leave time for bounded teardown before GitHub's eleven-minute timeout.
+deadline=$((SECONDS + 600))
 
 # macOS lacks GNU timeout. Do not print tool arguments, exit diagnostics, or captured output.
 run_bounded() {
@@ -68,6 +68,44 @@ def report_last_boot_phase(output):
     print("iOS smoke last recognized simulator boot phase: " + observed, file=sys.stderr)
 
 
+def report_last_build_phase(output):
+    # Only report fixed coarse stage labels; never emit source paths, build
+    # arguments, signing details, or captured output.
+    labels = (
+        (b"CreateBuildDescription", "build-description"),
+        (b"SwiftCompile ", "swift-compile"),
+        (b"SwiftEmitModule ", "swift-module"),
+        (b"CompileC ", "compile"),
+        (b"Ld ", "link"),
+        (b"CodeSign ", "signing"),
+        (b"Touch ", "product-finalization"),
+    )
+    observed = "unclassified"
+    try:
+        end = output.seek(0, os.SEEK_END)
+        start = max(0, end - 65536)
+        output.seek(start)
+        tail = output.read(end - start)
+        lines = tail.splitlines()
+        if start:
+            lines = lines[1:]
+        if tail and not tail.endswith((b"\n", b"\r")):
+            lines = lines[:-1]
+        observed = next(
+            (label for line in reversed(lines) for prefix, label in labels
+             if line.strip().startswith(prefix)),
+            observed,
+        )
+    except OSError:
+        pass
+    print("iOS smoke last recognized isolated build phase: " + observed, file=sys.stderr)
+
+
+observe_build = (
+    os.environ.get("NEXORA_SMOKE_OBSERVE_BUILD") == "1"
+    and sys.argv[2] == "xcodebuild"
+    and "build-for-testing" in sys.argv[3:]
+)
 observe_boot = (
     os.environ.get("NEXORA_SMOKE_OBSERVE_BOOT") == "1"
     and sys.argv[2:5] == ["xcrun", "simctl", "bootstatus"]
@@ -77,7 +115,7 @@ with tempfile.TemporaryFile() as output:
         child = subprocess.Popen(
             sys.argv[2:],
             stdout=output,
-            stderr=output if observe_boot else subprocess.DEVNULL,
+            stderr=output if observe_boot or observe_build else subprocess.DEVNULL,
             start_new_session=True,
         )
     except OSError:
@@ -94,6 +132,8 @@ with tempfile.TemporaryFile() as output:
         stop(child)
         if observe_boot:
             report_last_boot_phase(output)
+        elif observe_build:
+            report_last_build_phase(output)
         sys.exit(124)
     except KeyboardInterrupt:
         stop(child)
@@ -101,6 +141,8 @@ with tempfile.TemporaryFile() as output:
     if status:
         if observe_boot:
             report_last_boot_phase(output)
+        elif observe_build:
+            report_last_build_phase(output)
         sys.exit(125)
     output.seek(0)
     shutil.copyfileobj(output, sys.stdout.buffer)
@@ -152,9 +194,21 @@ proof="$(phase built-app-fingerprint 25 "$tool_dir/verify.py" manifest "$app")" 
   fail 'Not the expected unsigned Runner.app.'
 test -n "$proof" || fail 'Missing app fingerprint.'
 
-# Start the disposable simulator before building the isolated test runner. CoreSimulator
-# can perform its first-boot data migration while the independent generic build runs.
-# The readiness gate below is still required; no state-only fallback or retry is allowed.
+# This private project contains only a blank test host and XCTRunner. It has no Runner target or packages.
+# Do not fall back to signing, rebuilding the real app, or using a different runner.
+NEXORA_SMOKE_OBSERVE_BUILD=1 phase isolated-xctest-build 180 xcodebuild -project "$tool_dir/ArtifactSmoke.xcodeproj" -scheme ArtifactSmoke \
+  -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath "$private/DerivedData" -disableAutomaticPackageResolution \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= \
+  build-for-testing >/dev/null || fail 'The unsigned isolated XCUI runner did not build.'
+plan="$(phase isolated-xctest-plan 15 "$tool_dir/verify.py" test-config "$private/DerivedData/Build/Products")" ||
+  fail 'The generated XCUI runner is not isolated from the built app.'
+checked="$(phase built-app-retained 25 "$tool_dir/verify.py" manifest "$app")" ||
+  fail 'Could not fingerprint the unsigned Runner.app after the isolated test build.'
+[[ "$checked" == "$proof" ]] || fail 'The isolated test build changed the unsigned Runner.app.'
+
+# Start the fresh simulator only after the isolated build has finished. Do not
+# contend with CoreSimulator first-boot migration for the hosted runner's resources.
 runtimes="$(phase simulator-inventory 20 xcrun simctl list -j)" ||
   fail 'Could not list installed simulator runtimes.'
 selection="$(phase runtime-selection 10 "$tool_dir/verify.py" select <<< "$runtimes")" ||
@@ -169,20 +223,7 @@ fi
 phase simulator-boot-request 25 xcrun simctl boot "$device" >/dev/null ||
   fail 'Could not boot the disposable simulator.'
 
-# This private project contains only a blank test host and XCTRunner. It has no Runner target or packages.
-# Do not fall back to signing, rebuilding the real app, or using a different runner.
-phase isolated-xctest-build 100 xcodebuild -project "$tool_dir/ArtifactSmoke.xcodeproj" -scheme ArtifactSmoke \
-  -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath "$private/DerivedData" -disableAutomaticPackageResolution \
-  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= \
-  build-for-testing >/dev/null || fail 'The unsigned isolated XCUI runner did not build.'
-plan="$(phase isolated-xctest-plan 15 "$tool_dir/verify.py" test-config "$private/DerivedData/Build/Products")" ||
-  fail 'The generated XCUI runner is not isolated from the built app.'
-checked="$(phase built-app-retained 25 "$tool_dir/verify.py" manifest "$app")" ||
-  fail 'Could not fingerprint the unsigned Runner.app after the isolated test build.'
-[[ "$checked" == "$proof" ]] || fail 'The isolated test build changed the unsigned Runner.app.'
-
-if ! NEXORA_SMOKE_OBSERVE_BOOT=1 phase simulator-boot-ready 120 \
+if ! NEXORA_SMOKE_OBSERVE_BOOT=1 phase simulator-boot-ready 180 \
     xcrun simctl bootstatus "$device" -b >/dev/null; then
   # An inventory state is not readiness. Report only a fixed label for this
   # device, never dump the inventory or continue to install on this path.

@@ -77,6 +77,9 @@ elif tool == "xcrun":
         sys.exit(91)
 elif tool == "xcodebuild":
     if "build-for-testing" in args:
+        if scenario == "build-fail":
+            print("SwiftCompile secret fixture content", file=sys.stderr)
+            sys.exit(1)
         assert "CODE_SIGNING_ALLOWED=NO" in args and "CODE_SIGNING_REQUIRED=NO" in args
         products = Path(args[args.index("-derivedDataPath") + 1]) / "Build/Products"
         runner = products / "ArtifactSmokeUITests-Runner.app"
@@ -158,8 +161,9 @@ class SmokeGuard(unittest.TestCase):
         build = self.index(calls, ["xcodebuild"])
         ready = self.index(calls, ["xcrun", "simctl", "bootstatus"])
         install = self.index(calls, ["xcrun", "simctl", "install"])
-        self.assertLess(boot, build)
-        self.assertLess(build, ready)
+        self.assertLess(build, self.index(calls, ["xcrun", "simctl", "create"]))
+        self.assertLess(build, boot)
+        self.assertLess(boot, ready)
         self.assertLess(ready, install)
         self.assertEqual(sum(c[:3] == ["xcrun", "simctl", "get_app_container"] for c in calls), 2)
         self.assertEqual(calls[-2:], [["xcrun", "simctl", "shutdown", DEVICE],
@@ -173,6 +177,13 @@ class SmokeGuard(unittest.TestCase):
     def test_wrong_checkout_refused_before_simulator(self):
         result, calls = self.execute("wrong-commit")
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(c[0] == "xcrun" for c in calls))
+
+    def test_failed_host_build_does_not_boot_simulator(self):
+        result, calls = self.execute("build-fail")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("last recognized isolated build phase: swift-compile", result.stderr)
+        self.assertNotIn("secret fixture content", result.stderr)
         self.assertFalse(any(c[0] == "xcrun" for c in calls))
 
     def test_no_extra_app_in_isolated_plan(self):
