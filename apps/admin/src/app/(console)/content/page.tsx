@@ -232,7 +232,7 @@ export default async function ContentPage({
 
           <Panel
             title="Open a case"
-            description="Raise this target for review without a user report. Idempotent: an open case on the target is returned instead."
+            description="Raise this target for review without a user report. An existing open case is returned and your note is added to it."
           >
             {!(CASE_TARGET_TYPES as readonly string[]).includes(target.type) ? (
               <Empty hint="Short videos and media assets are looked up here, but a case is opened on the post they belong to — which is also what users report.">
@@ -256,6 +256,7 @@ export default async function ContentPage({
               />
             ) : (
               <OpenCaseForm
+                key={`${target.type}/${target.id}`}
                 targetType={target.type}
                 targetId={target.id}
                 reasons={[...reasons.data].sort(

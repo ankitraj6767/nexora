@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import { humanise } from '@/lib/format';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
@@ -51,6 +51,7 @@ export function CaseContentReveal({
   const [result, setResult] = useState<ActionResult | null>(null);
   const [snapshot, setSnapshot] = useState<ContentSnapshot | null>(null);
   const [pending, setPending] = useState(false);
+  const reading = useRef(false);
   const selectId = useId();
   const customId = useId();
   const hintId = useId();
@@ -82,9 +83,10 @@ export function CaseContentReveal({
       className="space-y-12 p-16"
       onSubmit={(event) => {
         event.preventDefault();
-        if (length < JUSTIFICATION_MIN || pending) {
+        if (length < JUSTIFICATION_MIN || reading.current) {
           return;
         }
+        reading.current = true;
         setPending(true);
         setResult(null);
         void readContent(targetType, targetId, justification)
@@ -94,7 +96,16 @@ export function CaseContentReveal({
               setSnapshot(outcome.snapshot);
             }
           })
-          .finally(() => setPending(false));
+          .catch(() =>
+            setResult({
+              error:
+                'We could not confirm the content read. Nothing has been displayed; the read may have been audited.',
+            }),
+          )
+          .finally(() => {
+            reading.current = false;
+            setPending(false);
+          });
       }}
     >
       <Feedback result={result} />

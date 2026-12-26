@@ -179,6 +179,7 @@ export default async function CasePage({
               description={`${humanise(summary.targetType)} · ${summary.targetId}. Read on request, with a reason; each read is audited.`}
             >
               <CaseContentReveal
+                key={JSON.stringify([summary.caseId, summary.targetType, summary.targetId])}
                 caseId={summary.caseId}
                 targetType={summary.targetType}
                 targetId={summary.targetId}

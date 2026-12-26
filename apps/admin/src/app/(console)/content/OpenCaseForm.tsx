@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { humanise, shortId } from '@/lib/format';
 import { CASE_NOTE_MAX, CASE_NOTE_MIN } from '@/lib/limits';
 import type { ReasonOption, StaffCaseOpened } from '@/lib/types';
@@ -32,6 +32,9 @@ export function OpenCaseForm({
   const [reason, setReason] = useState('');
   const [severity, setSeverity] = useState('');
   const [opened, setOpened] = useState<StaffCaseOpened | null>(null);
+  const [checkCase, setCheckCase] = useState(false);
+  const writing = useRef(false);
+  const reviewPath = `/content?targetType=${encodeURIComponent(targetType)}&targetId=${encodeURIComponent(targetId)}`;
 
   return (
     <div className="space-y-12 p-16">
@@ -61,6 +64,11 @@ export function OpenCaseForm({
             </p>
           ) : null}
         </div>
+      ) : null}
+      {opened || checkCase ? (
+        <a className="nx-btn-ghost" href={reviewPath} target="_blank" rel="noopener noreferrer">
+          Review cases about this target
+        </a>
       ) : null}
       <div className="flex flex-wrap gap-12">
         <div>
@@ -110,7 +118,7 @@ export function OpenCaseForm({
         hint={`Stored on the case and as the audit row's reason. At most ${CASE_NOTE_MAX} characters.`}
         minLength={CASE_NOTE_MIN}
         maxLength={CASE_NOTE_MAX}
-        disabled={reason === ''}
+        disabled={reason === '' || checkCase}
         pendingLabel="Opening…"
         consequence={
           <p>
@@ -120,17 +128,40 @@ export function OpenCaseForm({
           </p>
         }
         run={async (note) => {
-          const outcome = await openCase(
-            targetType,
-            targetId,
-            reason,
-            note,
-            severity === '' ? null : Number(severity),
-          );
-          if (outcome.opened) {
-            setOpened(outcome.opened);
+          if (writing.current) return { error: 'A case submission is already being reviewed.' };
+          writing.current = true;
+          setOpened(null);
+          try {
+            const outcome = await openCase(
+              targetType,
+              targetId,
+              reason,
+              note,
+              severity === '' ? null : Number(severity),
+            );
+            if (outcome.opened && outcome.success && !outcome.actionUnconfirmed) {
+              setOpened(outcome.opened);
+              writing.current = false;
+              return outcome;
+            }
+            if (outcome.actionUnconfirmed || !outcome.error) {
+              setCheckCase(true);
+              return {
+                actionUnconfirmed: true,
+                error:
+                  'We could not confirm this case or note was recorded. Review cases about this target and their notes before submitting again.',
+              };
+            }
+            writing.current = false;
+            return outcome;
+          } catch {
+            setCheckCase(true);
+            return {
+              actionUnconfirmed: true,
+              error:
+                'We could not confirm this case or note was recorded. Review cases about this target and their notes before submitting again.',
+            };
           }
-          return outcome;
         }}
       />
     </div>

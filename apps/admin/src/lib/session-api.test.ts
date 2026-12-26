@@ -185,4 +185,33 @@ describe('session recovery in the authenticated BFF', () => {
     expect(response).toHaveBeenCalledTimes(4);
     expect(response.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
   });
+  it('opt-in native status/body correlation rejects contradictory success without replay', async () => {
+    const response = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ created: true }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ created: false }, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ created: true }, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ created: false }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({}, { status: 201 }));
+    vi.stubGlobal('fetch', response);
+    const options = {
+      method: 'POST' as const,
+      expectedStatuses: [200, 201],
+      expectedStatusForBody: (body: unknown) =>
+        body && typeof body === 'object' && 'created' in body
+          ? body.created === true
+            ? 201
+            : body.created === false
+              ? 200
+              : undefined
+          : undefined,
+    };
+    await expect(api('/synthetic/case', options)).resolves.toEqual({ created: true });
+    await expect(api('/synthetic/case', options)).resolves.toEqual({ created: false });
+    await expect(api('/synthetic/case', options)).rejects.toMatchObject({ status: 200 });
+    await expect(api('/synthetic/case', options)).rejects.toMatchObject({ status: 201 });
+    await expect(api('/synthetic/case', options)).rejects.toMatchObject({ status: 201 });
+    expect(response).toHaveBeenCalledTimes(5);
+    expect(response.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
+  });
 });

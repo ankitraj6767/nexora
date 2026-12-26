@@ -125,6 +125,8 @@ interface RequestOptions {
   expectedStatus?: number;
   /** Exact alternatives; successful non-no-content statuses must carry JSON. */
   expectedStatuses?: readonly number[];
+  /** Optional exact status/body correlation for a receipt-bearing operation. */
+  expectedStatusForBody?: (body: unknown) => number | undefined;
   /**
    * Sent as `X-Nexora-Justification`. Required by routes declaring
    * `@RequiresPermission(requiresJustification = true)`; the interceptor rejects anything under 20
@@ -246,6 +248,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     justification,
     expectedStatus,
     expectedStatuses,
+    expectedStatusForBody,
   } = options;
 
   const headers: Record<string, string> = { ...CLIENT_HEADERS, ...(await edgeHeaders()) };
@@ -270,7 +273,9 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     // no-store on every console read. A cached page of moderation cases served to a different
     // reviewer is both a correctness and a confidentiality problem.
     cache,
-    ...(expectedStatus !== undefined || expectedStatuses !== undefined
+    ...(expectedStatus !== undefined ||
+    expectedStatuses !== undefined ||
+    expectedStatusForBody !== undefined
       ? { redirect: 'error' as const }
       : {}),
   });
@@ -322,6 +327,12 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   }
 
   if (response.status === 204 || response.status === 205) {
+    if (
+      expectedStatusForBody !== undefined &&
+      expectedStatusForBody(undefined) !== response.status
+    ) {
+      throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
+    }
     return undefined as T;
   }
 
@@ -330,12 +341,16 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   // request that succeeded. Read the text once and parse only what is there.
   const text = await response.text();
   if (text === '') {
-    if (expectedStatuses !== undefined) {
+    if (expectedStatuses !== undefined || expectedStatusForBody !== undefined) {
       throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
     }
     return undefined as T;
   }
-  return JSON.parse(text) as T;
+  const parsed: unknown = JSON.parse(text);
+  if (expectedStatusForBody !== undefined && expectedStatusForBody(parsed) !== response.status) {
+    throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
+  }
+  return parsed as T;
 }
 
 /**

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ContentSnapshot } from '@/lib/types';
@@ -27,6 +27,7 @@ export function ContentLookup({ targetType, targetId }: { targetType: string; ta
   const [result, setResult] = useState<ActionResult | null>(null);
   const [snapshot, setSnapshot] = useState<ContentSnapshot | null>(null);
   const [pending, setPending] = useState(false);
+  const reading = useRef(false);
   const length = justification.trim().length;
 
   if (snapshot) {
@@ -53,9 +54,10 @@ export function ContentLookup({ targetType, targetId }: { targetType: string; ta
       className="space-y-12 p-16"
       onSubmit={(event) => {
         event.preventDefault();
-        if (length < JUSTIFICATION_MIN || pending) {
+        if (length < JUSTIFICATION_MIN || reading.current) {
           return;
         }
+        reading.current = true;
         setPending(true);
         setResult(null);
         void readContent(targetType, targetId, justification)
@@ -66,7 +68,16 @@ export function ContentLookup({ targetType, targetId }: { targetType: string; ta
               setJustification('');
             }
           })
-          .finally(() => setPending(false));
+          .catch(() =>
+            setResult({
+              error:
+                'We could not confirm the content read. Nothing has been displayed; the read may have been audited.',
+            }),
+          )
+          .finally(() => {
+            reading.current = false;
+            setPending(false);
+          });
       }}
     >
       <Feedback result={result} />

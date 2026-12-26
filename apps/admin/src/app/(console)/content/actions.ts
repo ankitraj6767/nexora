@@ -1,7 +1,6 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { CASE_NOTE_MAX, CASE_NOTE_MIN, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import {
@@ -12,6 +11,7 @@ import {
   type StaffCaseOpened,
 } from '@/lib/types';
 import { isUuid } from '@/lib/validate';
+import { exactSnapshot, exactOpened, statusForOpenedBody } from './receipt';
 
 /**
  * The content lookup's two calls: the audited snapshot read and a staff-raised case.
@@ -79,10 +79,27 @@ export async function readContent(
   try {
     const snapshot = await api<ContentSnapshot>(
       `/api/v1/moderation/content/${encodeURIComponent(targetType)}/${encodeURIComponent(targetId)}`,
-      { justification: folded },
+      { justification: folded, expectedStatus: 200 },
     );
+    if (!exactSnapshot(snapshot, targetType, targetId)) {
+      return {
+        error:
+          'We could not confirm the exact content snapshot. Nothing has been displayed; the read may have been audited.',
+      };
+    }
     return { snapshot, success: 'Read and recorded in the audit trail with your reason.' };
   } catch (error) {
+    if (
+      !(error instanceof ApiError) ||
+      (error.status >= 200 && error.status < 300) ||
+      error.status === 408 ||
+      error.status >= 500
+    ) {
+      return {
+        error:
+          'We could not confirm the content read. Nothing has been displayed; the read may have been audited.',
+      };
+    }
     return describeFailure(error, readPermissionFor(targetType));
   }
 }
@@ -94,7 +111,7 @@ const REASON_PATTERN = /^[A-Z][A-Z_]{0,47}$/;
  * Opens a staff-raised case on a target, or joins the one already open there.
  *
  * `201` with `created: true` for a new case and `200` with `created: false` for an existing one; the body
- * says which, so the status is not needed here. `severity` may only raise the reason's policy severity.
+ * and native status must agree. `severity` may only raise the reason's policy severity.
  */
 export async function openCase(
   targetType: string,
@@ -128,6 +145,8 @@ export async function openCase(
   try {
     opened = await api<StaffCaseOpened>('/api/v1/moderation/cases', {
       method: 'POST',
+      expectedStatuses: [200, 201],
+      expectedStatusForBody: statusForOpenedBody,
       body: {
         targetType,
         targetId,
@@ -136,15 +155,30 @@ export async function openCase(
         ...(severity !== null ? { severity } : {}),
       },
     });
+    if (!exactOpened(opened, targetType, targetId, reason, severity)) return unconfirmedOpen();
   } catch (error) {
+    if (
+      !(error instanceof ApiError) ||
+      (error.status >= 200 && error.status < 300) ||
+      error.status === 408 ||
+      error.status === 409 ||
+      error.status >= 500
+    )
+      return unconfirmedOpen();
     return describeFailure(error, 'moderation:case:create');
   }
-  // The cases-by-target panel on this page now has a new row (or the note on an existing one).
-  revalidatePath('/content');
   return {
     opened,
     success: opened.created
       ? 'Case opened and queued for review.'
       : 'A case was already open on this target. Your note was added to it; no new case was created.',
+  };
+}
+
+function unconfirmedOpen(): ActionResult {
+  return {
+    actionUnconfirmed: true,
+    error:
+      'We could not confirm this case or note was recorded. Review cases about this target and their notes before submitting again.',
   };
 }
