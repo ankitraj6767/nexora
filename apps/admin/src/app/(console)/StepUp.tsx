@@ -28,6 +28,8 @@ export function useStepUp() {
   const retry = useRef<(() => Promise<ActionResult>) | null>(null);
   const settle = useRef<((result: ActionResult) => void) | null>(null);
   const field = useRef<HTMLInputElement>(null);
+  const active = useRef(false);
+  const submitting = useRef(false);
 
   // Focus follows the prompt: the dialogue that asked for it has just closed (see `guard`).
   useEffect(() => {
@@ -37,8 +39,21 @@ export function useStepUp() {
   }, [needed]);
 
   const guard = useCallback(async (action: () => Promise<ActionResult>): Promise<ActionResult> => {
-    const result = await action();
-    if (!result.needsStepUp) {
+    if (active.current)
+      return { error: 'Another confirmed action is already waiting for this check.' };
+    active.current = true;
+    let result: ActionResult;
+    try {
+      result = await action();
+    } catch {
+      active.current = false;
+      return {
+        actionUnconfirmed: true,
+        error: 'The action could not be confirmed. Review its current state before trying again.',
+      };
+    }
+    if (!result.needsStepUp || result.code !== 'STEP_UP_REQUIRED') {
+      active.current = false;
       return result;
     }
     retry.current = action;
@@ -59,28 +74,71 @@ export function useStepUp() {
   }, []);
 
   const finish = (result: ActionResult) => {
-    setNeeded(false);
-    settle.current?.(result);
+    const resolve = settle.current;
     settle.current = null;
     retry.current = null;
+    active.current = false;
+    setNeeded(false);
+    resolve?.(result);
   };
 
   const submit = () => {
+    if (submitting.current || !retry.current || code.trim().length < 6) return;
+    submitting.current = true;
     setError(null);
     startTransition(async () => {
-      const result = await stepUpWithCode(code);
-      if (result.error) {
-        setError(result.error);
-        return;
-      }
-      const action = retry.current;
-      if (action) {
-        finish(await action());
+      try {
+        let result: ActionResult;
+        try {
+          result = await stepUpWithCode(code);
+        } catch {
+          finish({
+            actionUnconfirmed: true,
+            error: 'The factor could not be confirmed. No action was retried.',
+          });
+          return;
+        }
+        if (result.actionUnconfirmed) {
+          finish(result);
+          return;
+        }
+        if (result.error) {
+          setError(result.error);
+          return;
+        }
+        if (!result.success) {
+          finish({
+            actionUnconfirmed: true,
+            error: 'The factor response could not be confirmed. No action was retried.',
+          });
+          return;
+        }
+        const action = retry.current;
+        // Consume the pending retry before invoking it. Enter/button duplicates or a rejected transport
+        // must not dispatch another potentially committed privileged action.
+        retry.current = null;
+        if (!action) {
+          finish({ error: 'The confirmed action is no longer pending.' });
+          return;
+        }
+        try {
+          finish(await action());
+        } catch {
+          finish({
+            actionUnconfirmed: true,
+            error:
+              'The action could not be confirmed after the factor check. Review its current state before trying again.',
+          });
+        }
+      } finally {
+        submitting.current = false;
       }
     });
   };
 
-  const cancel = () => finish({ error: 'Cancelled. Nothing was changed.' });
+  const cancel = () => {
+    if (!submitting.current) finish({ error: 'Cancelled. Nothing was changed.' });
+  };
 
   const prompt = needed ? (
     <div

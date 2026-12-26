@@ -230,8 +230,8 @@ export function AccountStateForm({
                 const outcome = await guard(() => changeAccountState(userId, before, target, note));
                 setResult(outcome);
                 if (
-                  'accountStateUnconfirmed' in outcome &&
-                  outcome.accountStateUnconfirmed === true
+                  outcome.actionUnconfirmed ||
+                  ('accountStateUnconfirmed' in outcome && outcome.accountStateUnconfirmed === true)
                 ) {
                   locked.current = true;
                   setBlocked(true);

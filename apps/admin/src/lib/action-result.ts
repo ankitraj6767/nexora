@@ -24,6 +24,8 @@ import type { LabeledInvitationRevocation } from './invitation-receipt';
 export interface ActionResult {
   error?: string;
   success?: string;
+  /** The factor or authorized retry transport did not yield an authoritative result; review before another decision. */
+  actionUnconfirmed?: true;
   /** Exact account and state returned by a successful account-state write. */
   confirmedAccountState?: { userId: string; state: AccountState };
   confirmedRoleChange?: ConfirmedRoleChange;

@@ -154,3 +154,16 @@ it('confirmed receipt with failed independent read does not enable another trans
   expect(f.render().read).toBeDefined();
   expect(change).toHaveBeenCalledTimes(1);
 });
+
+it('generic guarded transport uncertainty locks account actions without clearing the draft', async () => {
+  const f = fixture();
+  prepare(f);
+  guard.mockResolvedValue({
+    actionUnconfirmed: true,
+    error: 'Synthetic factor or retry transport uncertainty',
+  });
+  await f.render().confirm?.onConfirm?.();
+  expect(f.render().confirm?.disabled).toBe(true);
+  expect(f.render().reason?.value).toBe(reason);
+  expect(f.render().read).toBeDefined();
+});

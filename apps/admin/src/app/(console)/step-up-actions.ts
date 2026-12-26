@@ -1,6 +1,6 @@
 'use server';
 
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 
 /**
@@ -19,14 +19,38 @@ import { describeFailure, type ActionResult } from '@/lib/action-result';
  */
 export async function stepUpWithCode(code: string): Promise<ActionResult> {
   // Whitespace is stripped because authenticator apps display "123 456" and people type what they see.
-  const cleaned = code.replace(/\s/g, '');
+  const cleaned = typeof code === 'string' ? code.replace(/\s/g, '') : '';
   if (cleaned.length < 6) {
     return { error: 'Enter the code from your authenticator app, or a recovery code.' };
   }
   try {
-    await api<unknown>('/api/v1/auth/step-up', { method: 'POST', body: { code: cleaned } });
+    const receipt = await api<{ steppedUpAt?: unknown; validForSeconds?: unknown }>(
+      '/api/v1/auth/step-up',
+      { method: 'POST', expectedStatus: 200, body: { code: cleaned } },
+    );
+    if (
+      typeof receipt?.steppedUpAt !== 'string' ||
+      !Number.isFinite(Date.parse(receipt.steppedUpAt)) ||
+      typeof receipt.validForSeconds !== 'number' ||
+      !Number.isSafeInteger(receipt.validForSeconds) ||
+      receipt.validForSeconds <= 0
+    )
+      return {
+        actionUnconfirmed: true,
+        error: 'The factor response could not be confirmed. No action was retried.',
+      };
     return { success: 'Confirmed.' };
   } catch (error) {
-    return describeFailure(error, undefined, 'That code could not be checked.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![408, 429].includes(error.status)
+    )
+      return describeFailure(error, undefined, 'That code could not be checked.');
+    return {
+      actionUnconfirmed: true,
+      error: 'The factor could not be confirmed. No action was retried.',
+    };
   }
 }
