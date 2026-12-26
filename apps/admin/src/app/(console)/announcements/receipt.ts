@@ -60,6 +60,7 @@ export function announcementView(raw: unknown): Announcement | null {
     !instant(a.createdAt) ||
     (a.updatedBy != null && !isUuid(a.updatedBy)) ||
     !instant(a.updatedAt) ||
+    (a.dismissals != null && (!Number.isSafeInteger(a.dismissals) || a.dismissals < 0)) ||
     (a.withdrawnAt != null && !instant(a.withdrawnAt)) ||
     (a.status === 'WITHDRAWN') !== (a.withdrawnAt != null)
   )
@@ -79,6 +80,7 @@ export function announcementView(raw: unknown): Announcement | null {
     updatedAt: a.updatedAt,
     updatedBy: a.updatedBy ?? undefined,
     withdrawnAt: a.withdrawnAt ?? undefined,
+    dismissals: a.dismissals ?? undefined,
   };
 }
 export function sameAnnouncement(a: Announcement, b: Announcement): boolean {

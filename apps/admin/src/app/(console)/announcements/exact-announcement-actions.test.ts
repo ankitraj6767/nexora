@@ -92,7 +92,9 @@ it('create default now must match actual creation timestamp', async () => {
 it('edit retains untouched start/end precision and validates current actor and exact body/target receipt', async () => {
   const prior = { ...entry, endsAt: end, startsAt: '2027-01-01T12:00:00.123456Z' };
   current(prior);
-  vi.mocked(api).mockResolvedValueOnce({ ...prior, body: 'New synthetic body' });
+  vi.mocked(api)
+    .mockResolvedValueOnce({ ...prior, body: 'New synthetic body' })
+    .mockResolvedValueOnce({ ...prior, body: 'New synthetic body', dismissals: 3 });
   const result = await updateAnnouncement(prior, {
     ...draft,
     body: 'New synthetic body',
@@ -100,6 +102,9 @@ it('edit retains untouched start/end precision and validates current actor and e
     endsAt: undefined,
   });
   expect(result.success).toContain('Saved.');
+  expect(result.announcement?.dismissals).toBe(3);
+  expect(api).toHaveBeenCalledTimes(4);
+  expect(api).toHaveBeenNthCalledWith(4, `${path}/${id}`, read);
   expect(api).toHaveBeenNthCalledWith(3, `${path}/${id}`, {
     method: 'PATCH',
     expectedStatus: 200,
@@ -160,6 +165,35 @@ it.each([
   expect(result.check).toBe(true);
   expect(result.success).toBeUndefined();
   expect(api).toHaveBeenCalledTimes(3);
+});
+it.each([
+  { ...entry, id: other },
+  { ...entry, body: 'A different concurrent edit' },
+  { ...entry, updatedBy: other },
+  { ...entry, status: 'WITHDRAWN', withdrawnAt: now },
+  { ...entry, dismissals: -1 },
+  null,
+])('exact write with mismatched current independent read remains unconfirmed %j', async (raw) => {
+  current();
+  vi.mocked(api).mockResolvedValueOnce(entry).mockResolvedValueOnce(raw);
+  const result = await updateAnnouncement(entry, draft);
+  expect(result.check).toBe(true);
+  expect(result.announcement).toBeUndefined();
+  expect(result.success).toBeUndefined();
+  expect(api).toHaveBeenCalledTimes(4);
+  expect(api).toHaveBeenNthCalledWith(4, `${path}/${id}`, read);
+});
+it('exact write with failed post-write native read cannot be reported as write refusal or replay', async () => {
+  current();
+  vi.mocked(api)
+    .mockResolvedValueOnce(entry)
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: { code: 'FORBIDDEN', message: 'Read denied' } }, ''),
+    );
+  const result = await updateAnnouncement(entry, draft);
+  expect(result.check).toBe(true);
+  expect(result.success).toBeUndefined();
+  expect(api).toHaveBeenCalledTimes(4);
 });
 it('withdraw requires exact current entry, audited 204, and terminal readback before success', async () => {
   vi.mocked(api)

@@ -257,7 +257,19 @@ export async function updateAnnouncement(
       (input.endsAt === undefined && announcement.endsAt !== target.endsAt)
     )
       return unconfirmed(true);
-    return { announcement, success: 'Saved. Viewers see the change on their next fetch.' };
+    // The PATCH receipt proves the write, not that the current detail read agrees with it.
+    // Re-read through the native route before presenting the viewer preview to the operator.
+    try {
+      const current = announcementView(await api<unknown>(path, READ));
+      if (!current || !sameAnnouncement(current, announcement) || current.status === 'WITHDRAWN')
+        return unconfirmed(true);
+      return {
+        announcement: current,
+        success: 'Saved. Viewers see the change on their next fetch.',
+      };
+    } catch {
+      return unconfirmed(true);
+    }
   } catch (error) {
     return refusal(error, true);
   }

@@ -1,5 +1,12 @@
 import { test, expect, type Page, type Request } from '@playwright/test';
-import { createAccount, enrolTotp, grantRole, signIn, type StaffAccount } from './helpers/staff';
+import {
+  API_URL,
+  createAccount,
+  enrolTotp,
+  grantRole,
+  signIn,
+  type StaffAccount,
+} from './helpers/staff';
 
 /**
  * The operations screens added on top of the console: announcements, runtime configuration, the
@@ -130,6 +137,31 @@ test.describe('announcements', () => {
         .filter({ has: page.getByRole('heading', { name: 'As viewers see it', exact: true }) })
         .getByText(editedBody, { exact: true }),
     ).toBeVisible();
+
+    // Independent native read of this exact disposable announcement; the viewer preview
+    // must agree with durable storage, not merely the editor draft.
+    const cookies = await page.context().cookies();
+    const token = cookies.find((cookie) => cookie.name === 'nxs_at')?.value;
+    const device = cookies.find((cookie) => cookie.name === 'nx_did')?.value;
+    if (!token || !device) throw new Error('Synthetic bound console session missing');
+    const announcementId = new URL(page.url()).pathname.split('/').pop();
+    expect(announcementId).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+    const independent = await fetch(`${API_URL}/api/v1/admin/announcements/${announcementId}`, {
+      redirect: 'error',
+      headers: {
+        'X-Nexora-Platform': 'web',
+        'X-Nexora-App-Version': '0.1.0',
+        'X-Nexora-Device-Id': device,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    expect(independent.status).toBe(200);
+    expect(await independent.json()).toMatchObject({
+      id: announcementId,
+      body: editedBody,
+      updatedBy: operator.userId,
+      status: 'SCHEDULED',
+    });
 
     // Withdraw: disabled until the reason is long enough, then confirmed.
     await page

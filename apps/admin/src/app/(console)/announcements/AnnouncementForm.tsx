@@ -1,7 +1,6 @@
 'use client';
 
 import { useId, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
 import { ANNOUNCEMENT_BODY_MAX, ANNOUNCEMENT_TITLE_MAX } from '@/lib/limits';
 import type { Announcement, AnnouncementSeverity } from '@/lib/types';
@@ -75,10 +74,19 @@ function splitList(value: string): string[] {
  * `aria-describedby` its message, so a screen reader hears "The end has to be after the start." on the end
  * input rather than a generic failure at the top.
  */
-export function AnnouncementForm({ existing }: { existing?: Announcement }) {
+export function AnnouncementForm({
+  existing,
+  onCurrent,
+  onUnconfirmed,
+}: {
+  existing?: Announcement;
+  onCurrent?: (snapshot: Announcement) => void;
+  onUnconfirmed?: () => void;
+}) {
   const id = useId();
-  const router = useRouter();
-  const [current, setCurrent] = useState(existing);
+  const [local, setLocal] = useState({ source: existing, snapshot: existing });
+  const current = local.source === existing ? local.snapshot : existing;
+  const setCurrent = (snapshot: Announcement) => setLocal({ source: existing, snapshot });
   const [title, setTitle] = useState(existing?.title ?? '');
   const [body, setBody] = useState(existing?.body ?? '');
   const [severity, setSeverity] = useState<AnnouncementSeverity>(existing?.severity ?? 'INFO');
@@ -109,6 +117,7 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
       }
       const fresh = response.announcement;
       setCurrent(fresh);
+      onCurrent?.(fresh);
       setReviewedCurrent(true);
       if (!startEdited) setStartsAt(toLocalInput(fresh.startsAt));
       if (!endEdited) setEndsAt(toLocalInput(fresh.endsAt));
@@ -433,12 +442,13 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
             if (outcome.check) {
               editLocked.current = true;
               setEditBlocked(true);
+              onUnconfirmed?.();
             }
             if (outcome.announcement && outcome.success) {
               setCurrent(outcome.announcement);
               setStartEdited(false);
               setEndEdited(false);
-              router.refresh();
+              onCurrent?.(outcome.announcement);
             }
             return;
           }

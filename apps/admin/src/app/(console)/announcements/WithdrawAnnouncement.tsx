@@ -7,9 +7,17 @@ import { NoteAction } from '../NoteAction';
 import { readAnnouncement, withdrawAnnouncement, type AnnouncementActionResult } from './actions';
 
 /** One explicitly confirmed, audited terminal withdrawal. Unknown receipts require readback. */
-export function WithdrawAnnouncement({ item }: { item: Announcement }) {
-  const [reviewed, setReviewed] = useState<Announcement | null>(null);
-  const current = reviewed ?? item;
+export function WithdrawAnnouncement({
+  item,
+  onCurrent,
+}: {
+  item: Announcement;
+  onCurrent?: (snapshot: Announcement) => void;
+}) {
+  const [reviewed, setReviewed] = useState<{ source: Announcement; snapshot: Announcement } | null>(
+    null,
+  );
+  const current = reviewed?.source === item ? reviewed.snapshot : item;
   const [blocked, setBlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState('');
@@ -25,7 +33,8 @@ export function WithdrawAnnouncement({ item }: { item: Announcement }) {
         setReview(result.error ?? 'The current announcement could not be read.');
         return;
       }
-      setReviewed(result.announcement);
+      setReviewed({ source: item, snapshot: result.announcement });
+      onCurrent?.(result.announcement);
       if (result.announcement.status === 'WITHDRAWN') {
         setReview(
           'The current announcement is withdrawn. This does not prove who completed the earlier action.',
