@@ -1,13 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { api, apiOrForbidden } from '@/lib/api';
-import { PageHeader, EmptyState, ErrorNote } from '@/components/ui';
+import { PageHeader, EmptyState, ErrorNote, AccessNotice } from '@/components/ui';
+import { readOwnContent, type OwnContentRow } from './own-post-list';
 import { Composer, type PublishablePage } from './Composer';
 import { CreatorPostRow } from './PostRow';
 import { relativeTime } from '@/lib/format';
 import { EngagementPanel } from '@/components/EngagementPanel';
 import { readEngagementSeries } from '@/lib/engagement-receipt';
-import type { CreatorDashboard, MetaConfig, OwnProfileView, PostView } from '@/lib/types';
+import type { CreatorDashboard, MetaConfig, OwnProfileView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
 
@@ -23,8 +24,16 @@ export default async function ContentPage() {
   // The composer needs the server's real character limit to count against.
   const config = await api<MetaConfig>('/api/v1/meta/config', { anonymous: true });
 
-  const posts = (await apiOrForbidden<PostView[]>('/api/v1/posts/mine?limit=30')) ?? [];
-  const pending = (await apiOrForbidden<PostView[]>('/api/v1/posts/mine/pending?limit=25')) ?? [];
+  const me = await api<OwnProfileView>('/api/v1/users/me', {
+    expectedStatus: 200,
+    cache: 'no-store',
+  });
+  const [publishedRead, pendingRead] = await Promise.all([
+    readOwnContent(me.userId, false),
+    readOwnContent(me.userId, true),
+  ]);
+  const posts = publishedRead.status === 'ready' ? publishedRead.rows : null;
+  const pending = pendingRead.status === 'ready' ? pendingRead.rows : null;
 
   /*
    * Which identities this creator can publish as.
@@ -44,7 +53,6 @@ export default async function ContentPage() {
    * Whether to offer the scheduler. The server's own answer for this principal (`posts:schedule:write:own`),
    * so a plain account is never shown a control that would be refused. Absent counts as not allowed.
    */
-  const me = await api<OwnProfileView>('/api/v1/users/me');
   const canSchedule = me.canSchedulePosts === true;
 
   // Daily engagement across these posts, counted on the day it happened. Absent (403) for a personal account.
@@ -79,7 +87,18 @@ export default async function ContentPage() {
         maxMedia={config.mediaPerPostMax}
       />
 
-      {pending.length > 0 ? (
+      {pending === null ? (
+        <section className="mb-24">
+          <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
+            Awaiting approval
+          </h2>
+          {pendingRead.status === 'denied' ? (
+            <AccessNotice what="posts awaiting approval" />
+          ) : (
+            <ErrorNote message="Posts awaiting approval could not be confirmed." />
+          )}
+        </section>
+      ) : pending.length > 0 ? (
         <section className="mb-24">
           <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
             Awaiting approval
@@ -106,7 +125,13 @@ export default async function ContentPage() {
         Your posts
       </h2>
 
-      {posts.length === 0 ? (
+      {posts === null ? (
+        publishedRead.status === 'denied' ? (
+          <AccessNotice what="your published posts" />
+        ) : (
+          <ErrorNote message="Your published posts could not be confirmed." />
+        )
+      ) : posts.length === 0 ? (
         <EmptyState
           title="No posts yet"
           body="Once you publish a post it appears here with its reactions, comments and shares."
@@ -122,18 +147,18 @@ export default async function ContentPage() {
   );
 }
 
-function PostRow({ post, pending = false }: { post: PostView; pending?: boolean }) {
+function PostRow({ post, pending = false }: { post: OwnContentRow; pending?: boolean }) {
   return (
     <CreatorPostRow
       pending={pending}
       post={{
         id: post.id,
-        authorPage: post.authorPage
-          ? { pageId: post.authorPage.pageId, name: post.authorPage.name }
-          : undefined,
+        authorPage: post.authorPage,
+        pageUnavailable: post.pageUnavailable,
+        canDelete: post.canDelete,
         createdLabel: relativeTime(post.createdAt),
         audience: post.audience,
-        edited: Boolean(post.editedAt),
+        edited: post.edited,
         body: post.body,
         reactionCount: post.reactionCount,
         commentCount: post.commentCount,

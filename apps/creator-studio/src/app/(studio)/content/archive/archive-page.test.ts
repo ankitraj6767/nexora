@@ -95,6 +95,7 @@ it('offers the existing Content screen an explicit private archive link without 
       '@/lib/engagement-receipt': {
         readEngagementSeries: () => Promise.resolve({ status: 'denied' }),
       },
+      './own-post-list': { readOwnContent: () => Promise.resolve({ status: 'ready', rows: [] }) },
       '@/lib/format': format,
       '@/lib/api': {
         api: (endpoint: string) => {
@@ -272,6 +273,7 @@ it.each([
           EngagementPanel: () => createElement('p', null, 'Verified details chart'),
         },
         '@/lib/engagement-receipt': { readEngagementSeries: () => Promise.resolve(engagement) },
+        './own-post-list': { readOwnContent: () => Promise.resolve({ status: 'ready', rows: [] }) },
         '@/lib/format': format,
         '@/lib/api': {
           api: (path: string) =>

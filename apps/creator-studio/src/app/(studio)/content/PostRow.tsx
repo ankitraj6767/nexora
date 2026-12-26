@@ -19,6 +19,8 @@ const AUDIENCE_LABEL: Record<string, string> = {
 export type PostRowData = {
   id: string;
   authorPage?: { pageId: string; name: string };
+  pageUnavailable?: boolean;
+  canDelete?: boolean;
   createdLabel: string;
   audience: string;
   edited: boolean;
@@ -67,6 +69,11 @@ export function CreatorPostRow({
             </Link>
             <span aria-hidden>·</span>
           </>
+        ) : post.pageUnavailable ? (
+          <>
+            <span>Publishing page unavailable</span>
+            <span aria-hidden>·</span>
+          </>
         ) : null}
         <span>{post.createdLabel}</span>
         <span aria-hidden>·</span>
@@ -106,11 +113,13 @@ export function CreatorPostRow({
             <Link href={`/content/${post.id}`} className="nx-btn-ghost px-8 text-xs">
               Insights
             </Link>
-            <PostActions
-              postId={post.id}
-              pageId={post.authorPage?.pageId}
-              onDeleted={() => setDeleted(true)}
-            />
+            {post.canDelete ? (
+              <PostActions
+                postId={post.id}
+                pageId={post.authorPage?.pageId}
+                onDeleted={() => setDeleted(true)}
+              />
+            ) : null}
           </div>
         ) : null}
       </div>
