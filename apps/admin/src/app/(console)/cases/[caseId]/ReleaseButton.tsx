@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { releaseCase, type ReleaseState } from '../../queues/actions';
 
 /**
@@ -17,6 +17,7 @@ import { releaseCase, type ReleaseState } from '../../queues/actions';
 export function ReleaseButton({ caseId }: { caseId: string }) {
   const [pending, startTransition] = useTransition();
   const [result, setResult] = useState<ReleaseState | null>(null);
+  const locked = useRef(false);
 
   return (
     <div className="flex flex-col items-end gap-8">
@@ -25,9 +26,26 @@ export function ReleaseButton({ caseId }: { caseId: string }) {
         className="nx-btn-secondary"
         disabled={pending || result?.checkClaim}
         onClick={() => {
+          if (locked.current) return;
+          locked.current = true;
           setResult(null);
           startTransition(async () => {
-            setResult(await releaseCase(caseId));
+            try {
+              const receipt = await releaseCase(caseId);
+              if (receipt.released) {
+                window.location.assign('/queues');
+                return;
+              }
+              if (!receipt.error) throw new Error('Missing release receipt');
+              setResult(receipt);
+              if (!receipt.checkClaim) locked.current = false;
+            } catch {
+              setResult({
+                error:
+                  'We could not confirm the claim was released. Reload this case to check its assignment before trying again.',
+                checkClaim: true,
+              });
+            }
           });
         }}
       >

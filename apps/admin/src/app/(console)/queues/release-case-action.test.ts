@@ -1,11 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
 import { ApiError, api } from '@/lib/api';
 import { releaseCase } from './actions';
 
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
-vi.mock('next/navigation', () => ({ redirect: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   api: vi.fn(),
@@ -16,18 +12,13 @@ const path = `/api/v1/moderation/cases/${caseId}/release`;
 
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.mocked(redirect).mockImplementation(() => {
-    throw new Error('NEXT_REDIRECT');
-  });
 });
 
 describe('release claim', () => {
   it('returns to the queue only after the server accepts the release', async () => {
     vi.mocked(api).mockResolvedValueOnce(undefined);
-    await expect(releaseCase(caseId)).rejects.toThrow('NEXT_REDIRECT');
-    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
-    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith('/queues');
-    expect(redirect).toHaveBeenCalledExactlyOnceWith('/queues');
+    await expect(releaseCase(caseId)).resolves.toEqual({ released: true });
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST', expectedStatus: 204 });
   });
 
   it('keeps the case open after a permission refusal, with the reason and reference', async () => {
@@ -42,9 +33,7 @@ describe('release claim', () => {
     expect(result.error).toContain('moderation:case:release');
     expect(result.error).toContain('synthetic-request');
     expect(result.checkClaim).toBeUndefined();
-    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
-    expect(revalidatePath).not.toHaveBeenCalled();
-    expect(redirect).not.toHaveBeenCalled();
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST', expectedStatus: 204 });
   });
 
   it.each([
@@ -53,21 +42,29 @@ describe('release claim', () => {
   ])('asks to refresh the case after a lost assignment (%s)', async (error) => {
     vi.mocked(api).mockRejectedValueOnce(error);
     expect(await releaseCase(caseId)).toEqual({ error: error.message, checkClaim: true });
-    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
-    expect(revalidatePath).not.toHaveBeenCalled();
-    expect(redirect).not.toHaveBeenCalled();
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST', expectedStatus: 204 });
   });
 
-  it.each([new TypeError('offline'), new ApiError(503, undefined, 'Unavailable')])(
-    'does not retry or imply success after an uncertain release (%s)',
-    async (error) => {
-      vi.mocked(api).mockRejectedValueOnce(error);
-      const result = await releaseCase(caseId);
-      expect(result.error).toContain('could not confirm');
-      expect(result.checkClaim).toBe(true);
-      expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST' });
-      expect(revalidatePath).not.toHaveBeenCalled();
-      expect(redirect).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    new TypeError('offline'),
+    new ApiError(503, undefined, 'Unavailable'),
+    new ApiError(200, undefined, 'Unexpected'),
+    new ApiError(408, undefined, 'Timeout'),
+    new ApiError(409, undefined, 'Conflict'),
+  ])('does not retry or imply success after an uncertain release (%s)', async (error) => {
+    vi.mocked(api).mockRejectedValueOnce(error);
+    const result = await releaseCase(caseId);
+    expect(result.error).toContain('could not confirm');
+    expect(result.checkClaim).toBe(true);
+    expect(api).toHaveBeenCalledExactlyOnceWith(path, { method: 'POST', expectedStatus: 204 });
+  });
+  it('rejects an invalid case before any request', async () => {
+    expect(await releaseCase('../wrong')).toEqual({ error: 'Invalid case.' });
+    expect(api).not.toHaveBeenCalled();
+  });
+  it('does not navigate on a contradictory nonempty no-content receipt', async () => {
+    vi.mocked(api).mockResolvedValueOnce({ value: 1 });
+    expect(await releaseCase(caseId)).toMatchObject({ checkClaim: true });
+    expect(api).toHaveBeenCalledTimes(1);
+  });
 });

@@ -123,6 +123,8 @@ interface RequestOptions {
   noRetry?: boolean;
   /** Exact HTTP status for a receipt-bearing operation; unexpected 2xx is unconfirmed. */
   expectedStatus?: number;
+  /** Exact alternatives; successful non-no-content statuses must carry JSON. */
+  expectedStatuses?: readonly number[];
   /**
    * Sent as `X-Nexora-Justification`. Required by routes declaring
    * `@RequiresPermission(requiresJustification = true)`; the interceptor rejects anything under 20
@@ -243,6 +245,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     noRetry = false,
     justification,
     expectedStatus,
+    expectedStatuses,
   } = options;
 
   const headers: Record<string, string> = { ...CLIENT_HEADERS, ...(await edgeHeaders()) };
@@ -267,7 +270,9 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     // no-store on every console read. A cached page of moderation cases served to a different
     // reviewer is both a correctness and a confidentiality problem.
     cache,
-    ...(expectedStatus !== undefined ? { redirect: 'error' as const } : {}),
+    ...(expectedStatus !== undefined || expectedStatuses !== undefined
+      ? { redirect: 'error' as const }
+      : {}),
   });
 
   if (response.status === 401 && !anonymous) {
@@ -308,7 +313,10 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     throw new ApiError(response.status, parsed, `Request failed with status ${response.status}`);
   }
 
-  if (expectedStatus !== undefined && response.status !== expectedStatus) {
+  if (
+    (expectedStatus !== undefined && response.status !== expectedStatus) ||
+    (expectedStatuses !== undefined && !expectedStatuses.includes(response.status))
+  ) {
     void response.body?.cancel().catch(() => {});
     throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
   }
@@ -322,6 +330,9 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   // request that succeeded. Read the text once and parse only what is there.
   const text = await response.text();
   if (text === '') {
+    if (expectedStatuses !== undefined) {
+      throw new ApiError(response.status, undefined, 'Request outcome could not be confirmed');
+    }
     return undefined as T;
   }
   return JSON.parse(text) as T;

@@ -169,4 +169,20 @@ describe('session recovery in the authenticated BFF', () => {
     expect(response).toHaveBeenCalledTimes(1);
     expect(response.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
   });
+  it('exact status alternatives distinguish native 204 from empty 200, without replay', async () => {
+    const response = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(Response.json({ value: 1 }, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 205 }));
+    vi.stubGlobal('fetch', response);
+    const options = { method: 'POST' as const, expectedStatuses: [200, 204] };
+    await expect(api('/synthetic/claim', options)).resolves.toBeUndefined();
+    await expect(api('/synthetic/claim', options)).rejects.toMatchObject({ status: 200 });
+    await expect(api('/synthetic/claim', options)).resolves.toEqual({ value: 1 });
+    await expect(api('/synthetic/claim', options)).rejects.toMatchObject({ status: 205 });
+    expect(response).toHaveBeenCalledTimes(4);
+    expect(response.mock.calls[0]?.[1]).toHaveProperty('redirect', 'error');
+  });
 });
