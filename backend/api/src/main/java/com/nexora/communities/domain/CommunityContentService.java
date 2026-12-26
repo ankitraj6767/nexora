@@ -90,7 +90,7 @@ public class CommunityContentService {
     @Transactional
     public CommunityRuleView addRule(NexoraPrincipal actor, UUID communityId, String title,
                                      String description) {
-        authority.requireModerator(actor, communityId);
+        authority.requireCurrentModeratorForMutation(actor, communityId);
 
         String cleanTitle = title == null ? "" : title.trim();
         if (cleanTitle.isBlank()) {
@@ -113,7 +113,19 @@ public class CommunityContentService {
         }
 
         Short max = rules.findMaxSortOrder(communityId);
-        int next = max == null ? 1 : max + 1;
+        Integer highWater = rules.currentHighWater(communityId);
+        if (highWater == null) {
+            throw NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND);
+        }
+        int highest = Math.max(highWater, max == null ? 0 : max);
+        if (highest >= Short.MAX_VALUE) {
+            throw NexoraException.validation("rules", "NUMBER_EXHAUSTED",
+                    "This community has exhausted its stable rule numbers.");
+        }
+        int next = highest + 1;
+        if (rules.advanceHighWater(communityId, next) != 1) {
+            throw new NexoraException(ErrorCode.CONFLICT);
+        }
 
         RuleEntity rule = RuleEntity.of(Uuid7.generate(), communityId, next, cleanTitle,
                 trimToNull(description), clock.instant());
@@ -131,7 +143,7 @@ public class CommunityContentService {
     @Transactional
     public CommunityRuleView updateRule(NexoraPrincipal actor, UUID communityId, UUID ruleId,
                                         String title, String description) {
-        authority.requireModerator(actor, communityId);
+        authority.requireCurrentModeratorForMutation(actor, communityId);
 
         // Scoped lookup: the community id is in the query, so a moderator of one community cannot edit
         // another's rule by passing its id here.
@@ -169,7 +181,7 @@ public class CommunityContentService {
      */
     @Transactional
     public void removeRule(NexoraPrincipal actor, UUID communityId, UUID ruleId) {
-        authority.requireModerator(actor, communityId);
+        authority.requireCurrentModeratorForMutation(actor, communityId);
         RuleEntity rule = rules.findInCommunity(communityId, ruleId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         rules.delete(rule);

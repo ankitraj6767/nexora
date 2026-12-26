@@ -3,6 +3,7 @@ package com.nexora.communities.infrastructure;
 import com.nexora.communities.domain.RuleEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -50,4 +51,16 @@ public interface RuleRepository extends JpaRepository<RuleEntity, UUID> {
      */
     @Query("SELECT MAX(r.sortOrder) FROM RuleEntity r WHERE r.communityId = :communityId")
     Short findMaxSortOrder(@Param("communityId") UUID communityId);
+
+    /** Read after the live community lock, retaining the lifetime mark when the highest rule is removed. */
+    @Query(value = "SELECT rule_number_high_water FROM communities_community WHERE id=:communityId",
+            nativeQuery = true)
+    Integer currentHighWater(@Param("communityId") UUID communityId);
+
+    @Modifying
+    @Query(value = """
+            UPDATE communities_community SET rule_number_high_water=:next
+             WHERE id=:communityId AND deleted_at IS NULL AND rule_number_high_water < :next
+            """, nativeQuery = true)
+    int advanceHighWater(@Param("communityId") UUID communityId, @Param("next") int next);
 }

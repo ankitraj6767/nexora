@@ -205,6 +205,19 @@ public class CommunityAuthority {
         }
     }
 
+    /** Current moderator authority followed by the shared live community row lock. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void requireCurrentModeratorForMutation(NexoraPrincipal actor, UUID communityId) {
+        Resolved resolved = requireModerator(actor, communityId);
+        var locked = lockMembershipsForMutation(communityId, actor.userId());
+        requireUnchangedMembership(resolved.membership(), locked);
+        UUID currentOwner = communities.lockCurrentOwner(communityId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
+        if (resolved.roleOrNull() == CommunityRole.OWNER && !currentOwner.equals(actor.userId())) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+    }
+
     /** The actor's locked owner membership precedes this current community-owner lock. */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public void requireCurrentOwnerForMutation(Resolved resolved, boolean stopWhileQuarantined) {
