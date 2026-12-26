@@ -305,7 +305,13 @@ export default async function DiscoverPage() {
               <ul className="space-y-16">
                 {recommendedPosts.map((post) => (
                   <li key={post.id}>
-                    <RecommendedPost post={post} />
+                    <RecommendedPost
+                      key={
+                        (owner ? owner.userId + ':' + owner.binding : 'unavailable') + ':' + post.id
+                      }
+                      owner={owner}
+                      post={post}
+                    />
                   </li>
                 ))}
               </ul>

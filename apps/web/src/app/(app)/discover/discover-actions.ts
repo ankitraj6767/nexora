@@ -173,18 +173,24 @@ export async function dismissPerson(
  * 90 days, and demoted on Home. No revalidation, for the first reason above — the confirmation must stay on screen.
  * No English fallback either: the card supplies a localised one when the server sent no message.
  */
-export async function notInterestedInPost(postId: string): Promise<ActionResult> {
+export async function notInterestedInPost(
+  owner: OwnListScope,
+  postId: string,
+): Promise<ActionResult> {
+  if (!targetValid(postId) || !(await own(owner))) return personReview;
   try {
     await api<void>('/api/v1/feed/signals/NOT_INTERESTED', {
       method: 'POST',
       body: { postId, feedKind: 'DISCOVER' },
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
     });
-    return { ok: true };
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false };
+    // The native authority resolves the post and author; an empty bounded feed is
+    // never proof of a negative signal, and uncertain results are not replayed.
+    return (await own(owner)) ? { ok: true } : personReview;
+  } catch {
+    return personReview;
   }
 }
 
