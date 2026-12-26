@@ -327,6 +327,15 @@ The dated follow-ups below record V1085 and V1086 separately.
   TOTP and recovery codes do not satisfy hardware-required staff roles. Before manual
   rollout, verify the exact origins, role policy, enrollment/sign-in and supported
   authenticators in staging. Do not export credentials or log challenge responses.
+- Creator Studio WebAuthn: also explicitly include the deployed Studio's exact HTTPS
+  origin in `NEXORA_WEBAUTHN_ORIGINS`, and use a valid RP ID shared by that origin and
+  credential enrollment. The hosted synthetic Studio fixture can add
+  `http://localhost:3301` to its job-only origin list; this is not a default or a production
+  origin. Studio's pending-MFA credential stays in its separate server-side cookie, and
+  the ordinary Studio session cookie contract is unchanged. Verify the real available
+  enrollment and sign-in ceremony, required user verification and role eligibility in
+  staging before manual rollout; the new virtual-authenticator browser witness still
+  requires exact hosted qualification. Do not widen allowed origins or disclose credentials.
 - Real malware scanner in staging/production; do not substitute the local noop provider.
 - Web export downloads: configure `NEXORA_EXPORT_DOWNLOAD_ORIGIN` on the web process as
   the exact trusted private storage **HTTPS origin** (no path, user information, or query)
