@@ -1735,6 +1735,8 @@
     "empty": "There are no topics to choose from yet.",
     "saved": "Saved.",
     "saveFailed": "We could not save your interests.",
+    "saveUnconfirmed": "We couldn’t confirm your interests or this step. Review your selection before trying again.",
+    "reviewSelection": "Review selection",
     "count": "{count} of {max} chosen.",
     "full": "That is the most you can choose.",
     "saveAndContinue": "Save and continue",

@@ -21,6 +21,8 @@ export type GuideResult = { ok: true; next: string } | { ok: false; error: strin
 /** Record only explicit user actions; never call from a GET render or prefetch. */
 export async function recordGuideStep(step: GuideStep, skipped: boolean): Promise<GuideResult> {
   // Privacy progression requires the rendered owner/session scope, including legacy skip forms.
+  if (step === 'interests')
+    return { ok: false, error: (await getT())('interests.saveUnconfirmed') };
   if (step === 'privacy')
     return { ok: false, error: (await getT())('privacySettings.saveUnconfirmed') };
   const index = WEB_ONBOARDING.findIndex((entry) => entry.key === step);
@@ -133,6 +135,47 @@ export async function recordOwnedLanguageStep(
     if (!complete || !validOnboarding(view)) return await uncertain();
     if (view.state === 'COMPLETED') return { ok: true, next: '/feed' };
     if (view.completedSteps.includes(9)) return { ok: true, next: '/onboarding/profile' };
+    return await uncertain();
+  } catch {
+    return uncertain();
+  }
+}
+
+export async function recordOwnedInterestStep(
+  userId: string,
+  binding: string,
+  skipped: boolean,
+): Promise<GuideResult> {
+  const uncertain = async () => ({
+    ok: false as const,
+    error: (await getT())('interests.saveUnconfirmed'),
+  });
+  if (typeof skipped !== 'boolean' || !(await verifyCurrentStepUpScope(userId, binding)).ok)
+    return uncertain();
+  try {
+    let complete = false;
+    const view = await api<OnboardingView>('/api/v1/users/me/onboarding/steps/8', {
+      method: 'POST',
+      body: { skipped },
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      boundedJsonBytes: 65536,
+      onHeaders(headers) {
+        complete =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
+    });
+    if (
+      !complete ||
+      !validOnboarding(view) ||
+      !(await verifyCurrentStepUpScope(userId, binding)).ok
+    )
+      return await uncertain();
+    if (view.state === 'COMPLETED') return { ok: true, next: '/feed' };
+    if (view.completedSteps.includes(8) || (skipped && view.skippedSteps.includes(8)))
+      return { ok: true, next: '/onboarding/people' };
     return await uncertain();
   } catch {
     return uncertain();

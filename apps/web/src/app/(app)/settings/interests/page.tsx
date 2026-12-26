@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { api, ApiError } from '@/lib/api';
-import type { InterestTopic, MyInterests } from '@/lib/types';
+import { ownListScope } from '../own-list-scope';
+import { readOwnedInterests } from '../../interests-actions';
 import { getT } from '@/i18n/server';
 import { InterestPicker } from '../../InterestPicker';
 
@@ -15,17 +15,8 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 export default async function InterestsSettingsPage() {
   const t = await getT();
-  let topics: InterestTopic[] | null = null;
-  let mine: MyInterests | null = null;
-  let error: string | null = null;
-  try {
-    [topics, mine] = await Promise.all([
-      api<InterestTopic[]>('/api/v1/interests', { cache: 'force-cache' }),
-      api<MyInterests>('/api/v1/users/me/interests'),
-    ]);
-  } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('interests.loadError');
-  }
+  const owner = await ownListScope();
+  const data = owner ? await readOwnedInterests(owner) : null;
 
   return (
     <div className="space-y-16">
@@ -41,20 +32,22 @@ export default async function InterestsSettingsPage() {
         <p className="mt-4 text-sm text-text-muted">{t('interests.settingsLead')}</p>
       </div>
 
-      {error ? (
+      {!data || !owner ? (
         <div role="alert" className="nx-card p-24 text-center">
-          <p className="text-sm text-text">{error}</p>
+          <p className="text-sm text-text">{t('interests.loadError')}</p>
           <Link href="/settings/interests" className="nx-btn-secondary mt-16">
             {t('common.retry')}
           </Link>
         </div>
-      ) : topics?.length === 0 ? (
+      ) : data.topics.length === 0 ? (
         <p className="nx-card p-24 text-center text-sm text-text-muted">{t('interests.empty')}</p>
-      ) : topics && mine ? (
+      ) : data && owner ? (
         <InterestPicker
-          topics={topics}
-          chosen={mine.interests.map((row) => row.key)}
-          max={mine.maxInterests}
+          key={owner.userId + ':' + owner.binding}
+          owner={owner}
+          topics={data.topics}
+          chosen={data.view.interests.map((row) => row.key)}
+          max={data.view.maxInterests}
         />
       ) : null}
     </div>
