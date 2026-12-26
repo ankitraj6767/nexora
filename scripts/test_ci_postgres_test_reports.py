@@ -68,6 +68,29 @@ class PostgresEvidenceTests(unittest.TestCase):
         with self.assertRaises(EvidenceError):
             discover(self.directory, {CLASS: 9})
 
+    def test_literal_boolean_parameterized_source_counts_both_real_executions(self):
+        self.source(CLASS, 3)
+        path = self.directory / "FixtureDbTest.java"
+        existing = path.read_text(encoding="utf-8")
+        parameterized = (
+            '    @ParameterizedTest\n'
+            '    @ValueSource(booleans = {false, true})\n'
+            '    void check(boolean value) {}\n'
+        )
+        path.write_text(existing[:-1] + parameterized + "}", encoding="utf-8")
+        selected = discover(self.directory, {CLASS: 5})
+        self.assertEqual(selected, {CLASS: 5})
+        self.xml(CLASS, report(CLASS, 5))
+        self.assertEqual(verify(self.directory, selected), 5)
+        self.xml(CLASS, report(CLASS, 4))
+        with self.assertRaises(EvidenceError):
+            verify(self.directory, selected)
+        for replacement in ("false", "false, false", "false, unresolved", '"false", true'):
+            with self.subTest(replacement=replacement), self.assertRaises(EvidenceError):
+                path.write_text(existing[:-1] + parameterized.replace("false, true", replacement)
+                                + "}", encoding="utf-8")
+                discover(self.directory, {CLASS: 5})
+
     def test_parameterized_sources_fail_closed_on_duplicates_or_unsupported_forms(self):
         self.source(CLASS, 1)
         path = self.directory / "FixtureDbTest.java"

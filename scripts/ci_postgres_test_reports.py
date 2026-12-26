@@ -67,6 +67,7 @@ REQUIRED = {
     "com.nexora.notifications.infrastructure.NotificationCursorDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationGroupOrphanDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationUnreadBadgeDbTest": 2,
+    "com.nexora.pages.domain.PageOwnershipRoleDbTest": 5,
     "com.nexora.pages.domain.PageVerificationConcurrencyDbTest": 1,
     "com.nexora.posts.domain.BookmarkPreserveDbTest": 2,
     "com.nexora.posts.domain.CommunityHeldDecisionDbTest": 1,
@@ -107,13 +108,18 @@ CONDITIONAL = re.compile(
 PACKAGE = re.compile(r'^package\s+([a-zA-Z_][\w.]*)\s*;', re.MULTILINE)
 TEST_METHOD = re.compile(r'^\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b',
                          re.MULTILINE)
-# Expand only the explicitly supported, literal JUnit @ValueSource string list.
+# Expand only the explicitly supported, literal JUnit @ValueSource string/boolean lists.
 # Unsupported sources fail closed rather than silently counting a parameterized
 # method as one execution and accepting incomplete Surefire evidence.
 PARAMETERIZED_STRING_SOURCE = re.compile(
     r'[ \t]*\r?\n[ \t]*@ValueSource\(\s*strings\s*=\s*'
     r'\{\s*(?P<values>"(?:\\.|[^"\\\r\n])*"(?:\s*,\s*'
     r'"(?:\\.|[^"\\\r\n])*")*)\s*\}\s*\)[ \t]*$',
+    re.MULTILINE,
+)
+PARAMETERIZED_BOOLEAN_SOURCE = re.compile(
+    r'[ \t]*\r?\n[ \t]*@ValueSource\(\s*booleans\s*=\s*'
+    r'\{\s*(?P<values>(?:true|false)(?:\s*,\s*(?:true|false))*)\s*\}\s*\)[ \t]*$',
     re.MULTILINE,
 )
 # JUnit 6 retains the Java name for the XML suite but may phrase each
@@ -193,12 +199,16 @@ def declared_case_count(text):
             count += 1
             continue
         source = PARAMETERIZED_STRING_SOURCE.match(text, method.end())
+        expected_type = str
+        if source is None:
+            source = PARAMETERIZED_BOOLEAN_SOURCE.match(text, method.end())
+            expected_type = bool
         require(source is not None, "unsupported PostgreSQL parameterized test source")
         try:
             values = json.loads("[" + source["values"] + "]")
         except ValueError as error:
             raise EvidenceError("malformed PostgreSQL parameterized test source") from error
-        require(bool(values) and all(isinstance(value, str) for value in values)
+        require(bool(values) and all(type(value) is expected_type for value in values)
                 and len(values) == len(set(values)),
                 "duplicate or empty PostgreSQL parameterized test source")
         count += len(values)
