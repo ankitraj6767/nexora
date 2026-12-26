@@ -7,6 +7,14 @@ import { expect, it, vi } from 'vitest';
 import * as receipt from '@/lib/community-rule-receipt';
 import type { CommunityRuleView } from '@/lib/types';
 type Editor = typeof import('./RulesEditor').RulesEditor;
+type ReviewEvent = {
+  button: number;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  preventDefault: () => void;
+};
 type Props = {
   children?: ReactNode;
   id?: string;
@@ -16,7 +24,7 @@ type Props = {
   href?: string;
   'aria-label'?: string;
   type?: string;
-  onClick?: () => void;
+  onClick?: (event?: ReviewEvent) => void;
   onChange?: (event: { target: { value: string } }) => void;
   onSubmit?: (event: { preventDefault: () => void }) => void;
 };
@@ -69,6 +77,8 @@ function fixture(original: CommunityRuleView[] | null = base) {
   );
   const removeRule = vi.fn(() => Promise.resolve({ ok: true }));
   const refresh = vi.fn();
+  const reload = vi.fn(),
+    replaceState = vi.fn();
   const manage = {
     begin: () => {
       if (manageLock) return false;
@@ -112,19 +122,29 @@ function fixture(original: CommunityRuleView[] | null = base) {
   };
   const exports = {} as { RulesEditor: Editor };
   (
-    compileFunction(code, ['exports', 'require']) as (
+    compileFunction(code, ['exports', 'require', 'window']) as (
       mod: typeof exports,
       require: (key: string) => unknown,
+      win: {
+        history: { state: unknown; replaceState: typeof replaceState };
+        location: { reload: typeof reload };
+      },
     ) => void
-  )(exports, (key) => {
-    if (!(key in deps)) throw Error('Unexpected fixture ' + key);
-    return deps[key];
-  });
+  )(
+    exports,
+    (key) => {
+      if (!(key in deps)) throw Error('Unexpected fixture ' + key);
+      return deps[key];
+    },
+    { history: { state: null, replaceState }, location: { reload } },
+  );
   return {
     addRule,
     editRule,
     removeRule,
     refresh,
+    reload,
+    replaceState,
     swap: () => {
       active = 'other';
     },
@@ -148,6 +168,13 @@ function fixture(original: CommunityRuleView[] | null = base) {
           (el) =>
             el.type === 'a' && el.props.href === '/c/fixture-rules/manage#rules-editor-heading',
         ),
+        reviewClick: (event: ReviewEvent) =>
+          all
+            .find(
+              (el) =>
+                el.type === 'a' && el.props.href === '/c/fixture-rules/manage#rules-editor-heading',
+            )
+            ?.props.onClick?.(event),
         setTitle: (value: string) => field('rule-title')?.onChange?.({ target: { value } }),
         edit: () => button('communityManage.rules.editLabel:3,Third')?.onClick?.(),
         submit: async () => {
@@ -202,4 +229,34 @@ it('unavailable read does not render fake empty list or create controls', () => 
   const f = fixture(null);
   expect(f.render()).toMatchObject({ list: [], alert: true, review: true, value: undefined });
   expect(f.addRule).not.toHaveBeenCalled();
+});
+
+it('explicit uncertain review triggers an ordinary fresh reload with the same review fragment and never replays', async () => {
+  const f = fixture();
+  f.editRule.mockResolvedValueOnce({ ok: false, unconfirmed: true });
+  f.render().edit();
+  f.render().setTitle('Third lost');
+  await f.render().submit();
+  const preventDefault = vi.fn(),
+    event = {
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      preventDefault,
+    };
+  f.render().reviewClick({ ...event, ctrlKey: true });
+  expect(f.reload).not.toHaveBeenCalled();
+  expect(preventDefault).not.toHaveBeenCalled();
+  f.render().reviewClick(event);
+  expect(preventDefault).toHaveBeenCalledTimes(1);
+  expect(f.replaceState).toHaveBeenCalledExactlyOnceWith(
+    null,
+    '',
+    '/c/fixture-rules/manage#rules-editor-heading',
+  );
+  expect(f.reload).toHaveBeenCalledTimes(1);
+  expect(f.editRule).toHaveBeenCalledTimes(1);
+  expect(f.render().locked).toBe(true);
 });

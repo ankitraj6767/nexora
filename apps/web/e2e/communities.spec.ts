@@ -899,7 +899,15 @@ test.describe('communities', () => {
     });
     expect(committed.find((r) => r.id === first.id)).toMatchObject(first);
     expect(committed.find((r) => r.id === third.id)).toMatchObject(third);
+    const reviewDocument = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'GET' &&
+        response.request().isNavigationRequest() &&
+        response.request().resourceType() === 'document' &&
+        new URL(response.url()).pathname === path,
+    );
     await rules.getByRole('link', { name: 'Review current rules', exact: true }).click();
+    expect((await reviewDocument).status()).toBe(200);
     await expect(
       rules.getByRole('heading', { name: 'Rule 4: Fourth committed lost', exact: true }),
     ).toBeVisible();
@@ -1142,9 +1150,19 @@ test.describe('communities', () => {
       });
       await confirm.click();
       if (lost) {
-        await expect(main.getByRole('alert')).toHaveText(
+        const closureAlert = main.getByRole('alert');
+        const message = closureAlert.getByText(
           'We couldn’t confirm whether the community was closed. Review your current communities before taking another action.',
+          { exact: true },
         );
+        await expect(message).toHaveCount(1);
+        await expect(message).toBeVisible();
+        const review = closureAlert.getByRole('link', {
+          name: 'Review your communities',
+          exact: true,
+        });
+        await expect(review).toBeVisible();
+        await expect(review).toHaveAttribute('href', '/communities#mine-heading');
         await expect(main.getByRole('button', { name: 'Save settings', exact: true })).toHaveCount(
           0,
         );

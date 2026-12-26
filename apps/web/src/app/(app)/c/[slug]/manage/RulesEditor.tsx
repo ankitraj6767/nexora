@@ -189,7 +189,28 @@ export function RulesEditor({
                 ? t('communityManage.rules.changed')
                 : t('communityManage.rules.unconfirmed')}
           </p>
-          <a href={reviewHref} className="nx-btn-secondary">
+          <a
+            href={reviewHref}
+            className="nx-btn-secondary"
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              event.preventDefault();
+              // A same-page hash change is not a read. Preserve the intended review target and explicitly
+              // reload the ordinary document, without releasing the uncertain write lock or repeating it.
+              try {
+                window.history.replaceState(window.history.state, '', reviewHref);
+              } finally {
+                window.location.reload();
+              }
+            }}
+          >
             {t('communityManage.rules.review')}
           </a>
         </div>
