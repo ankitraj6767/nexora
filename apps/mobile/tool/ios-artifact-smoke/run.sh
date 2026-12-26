@@ -49,6 +49,7 @@ def report_last_boot_phase(output):
         b"Waiting on System App": "system-app",
     }
     observed = "unclassified"
+    migration_plugin = "not-observed"
     try:
         end = output.seek(0, os.SEEK_END)
         start = max(0, end - 65536)
@@ -63,9 +64,22 @@ def report_last_boot_phase(output):
             (labels[line.strip()] for line in reversed(lines) if line.strip() in labels),
             observed,
         )
+        if observed == "data-migration":
+            # Emit only an allowlisted label or a fixed other/absent category.
+            plugin = next(
+                (line.strip() for line in reversed(lines)
+                 if line.strip().startswith(b"Reason: Running plugin ")),
+                None,
+            )
+            if plugin == b"Reason: Running plugin com.apple.PreferencesMigrator":
+                migration_plugin = "preferences-migrator"
+            elif plugin is not None:
+                migration_plugin = "other-plugin"
     except OSError:
         pass
     print("iOS smoke last recognized simulator boot phase: " + observed, file=sys.stderr)
+    if observed == "data-migration":
+        print("iOS smoke last recognized migration plugin: " + migration_plugin, file=sys.stderr)
 
 
 def report_last_build_phase(output):
@@ -223,7 +237,7 @@ fi
 phase simulator-boot-request 25 xcrun simctl boot "$device" >/dev/null ||
   fail 'Could not boot the disposable simulator.'
 
-if ! NEXORA_SMOKE_OBSERVE_BOOT=1 phase simulator-boot-ready 180 \
+if ! NEXORA_SMOKE_OBSERVE_BOOT=1 phase simulator-boot-ready 300 \
     xcrun simctl bootstatus "$device" -b >/dev/null; then
   # An inventory state is not readiness. Report only a fixed label for this
   # device, never dump the inventory or continue to install on this path.

@@ -56,6 +56,10 @@ elif tool == "xcrun":
         if scenario == "boot-fail":
             print("Waiting on BackBoard")
             sys.exit(1)
+        if scenario in ("migration-preferences", "migration-other"):
+            print("Waiting on Data Migration")
+            print("Reason: Running plugin " + ("com.apple.PreferencesMigrator" if scenario == "migration-preferences" else "private synthetic detail"))
+            sys.exit(1)
     elif args[:2] == ["simctl", "install"]:
         assert args[2] == device
         src = repo / "apps/mobile/build/ios/iphonesimulator/Runner.app"
@@ -195,6 +199,21 @@ class SmokeGuard(unittest.TestCase):
         result, calls = self.execute("boot-fail")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("booting", result.stderr)
+        self.assertFalse(any(c[:3] == ["xcrun", "simctl", "install"] for c in calls))
+
+    def test_recognized_migration_plugin_is_a_fixed_diagnostic_not_readiness(self):
+        result, calls = self.execute("migration-preferences")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("last recognized simulator boot phase: data-migration", result.stderr)
+        self.assertIn("last recognized migration plugin: preferences-migrator", result.stderr)
+        self.assertNotIn("com.apple.PreferencesMigrator", result.stderr)
+        self.assertFalse(any(c[:3] == ["xcrun", "simctl", "install"] for c in calls))
+
+    def test_unknown_migration_plugin_is_redacted_and_never_installs(self):
+        result, calls = self.execute("migration-other")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("last recognized migration plugin: other-plugin", result.stderr)
+        self.assertNotIn("private synthetic detail", result.stderr)
         self.assertFalse(any(c[:3] == ["xcrun", "simctl", "install"] for c in calls))
 
     def test_wrong_installed_artifact_stops_ui_test(self):
