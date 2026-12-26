@@ -1,6 +1,6 @@
 'use server';
 
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -19,10 +19,29 @@ export async function confirmDecision(decisionId: string): Promise<ActionResult>
     return { error: 'That is not a valid decision id.' };
   }
   try {
-    await api<void>(`/api/v1/moderation/decisions/${encodeURIComponent(decisionId)}/confirm`, {
-      method: 'POST',
-    });
+    const receipt = await api<void>(
+      `/api/v1/moderation/decisions/${encodeURIComponent(decisionId)}/confirm`,
+      {
+        method: 'POST',
+        expectedStatus: 204,
+      },
+    );
+    if (receipt !== undefined) throw new ApiError(204, undefined, 'Unexpected receipt');
   } catch (error) {
+    if (error instanceof ApiError && error.code === 'CONFLICT')
+      return describeFailure(error, 'moderation:decision:create:severe');
+    if (
+      !(error instanceof ApiError) ||
+      error.status >= 500 ||
+      (error.status >= 200 && error.status < 300) ||
+      [408, 409].includes(error.status)
+    ) {
+      return {
+        actionUnconfirmed: true,
+        error:
+          'We could not confirm the decision approval. Refresh the confirmation queue and review the case before trying again.',
+      };
+    }
     return describeFailure(error, 'moderation:decision:create:severe');
   }
   /*

@@ -35,7 +35,11 @@ describe('case note authoritative readback', () => {
   it('returns a verified append and the exact authorized notes read, in server order', async () => {
     vi.mocked(api).mockResolvedValueOnce(note).mockResolvedValueOnce(page);
     const result = await addCaseNote(caseId, ` ${body} `, {});
-    expect(api).toHaveBeenNthCalledWith(1, path, { method: 'POST', body: { body } });
+    expect(api).toHaveBeenNthCalledWith(1, path, {
+      method: 'POST',
+      body: { body },
+      expectedStatus: 201,
+    });
     expect(api).toHaveBeenNthCalledWith(2, `${path}?limit=50`);
     expect(api).toHaveBeenCalledTimes(2);
     expect(result).toMatchObject({ recorded: true, notes: { status: 'ok', data: page } });
@@ -100,5 +104,15 @@ describe('case note authoritative readback', () => {
     expect(api).toHaveBeenCalledTimes(1);
     expect(await addCaseNote(caseId, body, {})).toEqual({ unconfirmed: true });
     expect(api).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    { ...note, body: 'A different synthetic note.' },
+    new ApiError(200, undefined, 'Unexpected success'),
+    new ApiError(408, undefined, 'Uncertain timeout'),
+  ])('does not confirm or reread after a contradictory note receipt (%s)', async (receipt) => {
+    if (receipt instanceof ApiError) vi.mocked(api).mockRejectedValueOnce(receipt);
+    else vi.mocked(api).mockResolvedValueOnce(receipt);
+    expect(await addCaseNote(caseId, body, {})).toEqual({ unconfirmed: true });
+    expect(api).toHaveBeenCalledOnce();
   });
 });

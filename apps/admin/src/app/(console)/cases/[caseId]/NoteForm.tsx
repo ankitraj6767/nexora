@@ -29,6 +29,7 @@ export function NoteForm({
   const requestInFlight = useRef(false);
   const mounted = useRef(false);
   const [uncertain, setUncertain] = useState(false);
+  const uncertainReceipt = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -45,13 +46,14 @@ export function NoteForm({
       className="space-y-8 border-t border-border p-16"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!valid || requestInFlight.current || uncertain) {
+        if (!valid || requestInFlight.current || uncertainReceipt.current || uncertain) {
           return;
         }
         const location = window.location.href;
         const isCurrent = () => mounted.current && window.location.href === location;
         const markUnconfirmed = () => {
           if (!isCurrent()) return;
+          uncertainReceipt.current = true;
           setUncertain(true);
           setResult({
             error:
@@ -64,7 +66,7 @@ export function NoteForm({
         void addCaseNote(caseId, body, pageRequest)
           .then((outcome) => {
             if (!isCurrent()) return;
-            if (outcome.unconfirmed) {
+            if (outcome.unconfirmed || (!outcome.recorded && !outcome.error)) {
               markUnconfirmed();
               return;
             }

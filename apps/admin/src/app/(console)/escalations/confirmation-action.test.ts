@@ -16,7 +16,7 @@ describe('independent confirmation receipt', () => {
     const result = await confirmDecision(decisionId);
     expect(api).toHaveBeenCalledExactlyOnceWith(
       `/api/v1/moderation/decisions/${decisionId}/confirm`,
-      { method: 'POST' },
+      { method: 'POST', expectedStatus: 204 },
     );
     expect(result.success).toContain('approved for enforcement');
     expect(result.success).toContain('an appeal may still reverse it');
@@ -40,5 +40,17 @@ describe('independent confirmation receipt', () => {
   it('rejects an invalid decision reference without another write', async () => {
     expect((await confirmDecision('invalid')).error).toBeTruthy();
     expect(api).not.toHaveBeenCalled();
+  });
+  it.each([
+    new TypeError('Lost connection'),
+    new ApiError(200, undefined, 'Unexpected success'),
+    new ApiError(408, undefined, 'Uncertain timeout'),
+    new ApiError(503, undefined, 'Unavailable'),
+  ])('never reports or retries an uncertain approval (%s)', async (error) => {
+    vi.mocked(api).mockRejectedValueOnce(error);
+    const result = await confirmDecision(decisionId);
+    expect(result.actionUnconfirmed).toBe(true);
+    expect(result.success).toBeUndefined();
+    expect(api).toHaveBeenCalledOnce();
   });
 });

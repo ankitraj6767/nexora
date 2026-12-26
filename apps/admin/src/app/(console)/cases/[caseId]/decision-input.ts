@@ -1,4 +1,5 @@
 import { formInteger, formString } from '@/lib/form';
+import { isUuid } from '@/lib/validate';
 import {
   DECISION_ACTIONS,
   DURATION_REQUIRED,
@@ -38,7 +39,7 @@ export function readDecisionInput(formData: FormData): DecisionInput {
   const policyRule = formString(formData, 'policyRule');
   const rationale = formString(formData, 'rationale');
 
-  if (!caseId || !lockToken) {
+  if (!isUuid(caseId) || !isUuid(lockToken)) {
     return {
       ok: false,
       lockLost: true,

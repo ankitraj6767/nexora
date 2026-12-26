@@ -63,6 +63,7 @@ describe('decision preview and command', () => {
     expect(await decide({}, form())).toEqual({ outcome: receipt });
     expect(api).toHaveBeenCalledExactlyOnceWith(path, {
       method: 'POST',
+      expectedStatus: 201,
       body: {
         action: 'FEATURE_RESTRICTION',
         lockToken,
@@ -74,6 +75,14 @@ describe('decision preview and command', () => {
     // The verified receipt must reach the client before a fresh case/history fetch.
     expect(revalidatePath).not.toHaveBeenCalled();
   });
+
+  it.each<Record<string, string>>([{ caseId: '../wrong' }, { lockToken: 'bad' }])(
+    'refuses a malformed claim reference before any write',
+    async (override) => {
+      expect(await decide({}, form(override))).toMatchObject({ lockLost: true });
+      expect(api).not.toHaveBeenCalled();
+    },
+  );
 
   it('ignores duration and blank rationale when the selected action does not use them', () => {
     expect(readDecisionInput(form({ action: 'NO_ACTION', rationale: '' }))).toEqual({
@@ -163,17 +172,20 @@ describe('decision receipt and stale claim', () => {
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 
-  it.each([new TypeError('offline'), new ApiError(503, undefined, 'Unavailable')])(
-    'does not replay or claim success after uncertain transmission (%s)',
-    async (error) => {
-      vi.mocked(api).mockRejectedValueOnce(error);
-      const result = await decide({}, form());
-      expect(result.unconfirmed).toBe(true);
-      expect(result.outcome).toBeUndefined();
-      expect(api).toHaveBeenCalledTimes(1);
-      expect(revalidatePath).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    new TypeError('offline'),
+    new ApiError(503, undefined, 'Unavailable'),
+    new ApiError(200, undefined, 'Unexpected success'),
+    new ApiError(408, undefined, 'Uncertain timeout'),
+    new ApiError(409, undefined, 'Uncertain conflict'),
+  ])('does not replay or claim success after uncertain transmission (%s)', async (error) => {
+    vi.mocked(api).mockRejectedValueOnce(error);
+    const result = await decide({}, form());
+    expect(result.unconfirmed).toBe(true);
+    expect(result.outcome).toBeUndefined();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
 
   it('preserves the server awaiting-confirmation flag for severe enforcement', async () => {
     vi.mocked(api).mockResolvedValueOnce({

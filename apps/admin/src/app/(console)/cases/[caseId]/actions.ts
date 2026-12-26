@@ -12,6 +12,7 @@ import {
 } from '@/lib/limits';
 import type { CaseMessages, CaseNote, DecisionOutcome } from '@/lib/types';
 import { checkedDecisionOutcome, readDecisionInput } from './decision-input';
+import { isUuid } from '@/lib/validate';
 
 export interface DecisionState {
   error?: string;
@@ -39,7 +40,7 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
   try {
     const receipt = await api<unknown>(
       `/api/v1/moderation/cases/${encodeURIComponent(caseId)}/decision`,
-      { method: 'POST', body: command },
+      { method: 'POST', body: command, expectedStatus: 201 },
     );
     const outcome = checkedDecisionOutcome(receipt, command);
     if (!outcome) {
@@ -59,7 +60,12 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
       ) {
         return { lockLost: true, error: error.message };
       }
-      if (error.status < 500) {
+      if (
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408 &&
+        error.status !== 409
+      ) {
         const correction = error.fieldErrors.find(
           (field) =>
             field.code === 'APPEAL_REDUCTION_REQUIRED' ||
@@ -87,7 +93,7 @@ export async function decide(_previous: DecisionState, formData: FormData): Prom
 export type EscalateState = ActionResult & { checkClaim?: boolean };
 
 export async function escalateCase(caseId: string, note?: string): Promise<EscalateState> {
-  if (!/^[0-9a-f-]{36}$/i.test(caseId)) {
+  if (!isUuid(caseId)) {
     return { error: 'That is not a valid case id.' };
   }
   const trimmed = note?.trim() ?? '';
@@ -95,20 +101,33 @@ export async function escalateCase(caseId: string, note?: string): Promise<Escal
     return { error: `An escalation note can be at most ${ESCALATION_NOTE_MAX} characters.` };
   }
   try {
-    await api<void>(`/api/v1/moderation/cases/${encodeURIComponent(caseId)}/escalate`, {
-      method: 'POST',
-      body: trimmed ? { note: trimmed } : {},
-    });
+    const receipt = await api<void>(
+      `/api/v1/moderation/cases/${encodeURIComponent(caseId)}/escalate`,
+      {
+        method: 'POST',
+        body: trimmed ? { note: trimmed } : {},
+        expectedStatus: 204,
+      },
+    );
+    if (receipt !== undefined) throw new ApiError(204, undefined, 'Unexpected receipt');
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status >= 500) {
+    if (
+      error instanceof ApiError &&
+      ['CASE_LOCKED', 'CASE_NOT_ASSIGNED', 'CASE_NOT_FOUND'].includes(error.code)
+    ) {
+      return { error: error.message, code: error.code, checkClaim: true };
+    }
+    if (
+      !(error instanceof ApiError) ||
+      error.status >= 500 ||
+      (error.status >= 200 && error.status < 300) ||
+      [408, 409].includes(error.status)
+    ) {
       return {
         error:
           'We could not confirm the escalation. Reload the case and check its claim and notes before trying again.',
         checkClaim: true,
       };
-    }
-    if (['CASE_LOCKED', 'CASE_NOT_ASSIGNED', 'CASE_NOT_FOUND'].includes(error.code)) {
-      return { error: error.message, code: error.code, checkClaim: true };
     }
     return describeFailure(error, 'moderation:case:escalate');
   }
@@ -136,7 +155,7 @@ export async function addCaseNote(
   body: string,
   pageRequest?: { cursor?: string },
 ): Promise<ActionResult & { recorded?: true; unconfirmed?: true; notes?: CaseNotesRead }> {
-  if (!CASE_ID_PATTERN.test(caseId)) {
+  if (!isUuid(caseId)) {
     return { error: 'That is not a valid case id.' };
   }
   const trimmed = body.trim();
@@ -150,9 +169,16 @@ export async function addCaseNote(
     note = await api<CaseNote>(`/api/v1/moderation/cases/${encodeURIComponent(caseId)}/notes`, {
       method: 'POST',
       body: { body: trimmed },
+      expectedStatus: 201,
     });
   } catch (error) {
-    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.status !== 409
+    ) {
       return describeFailure(error, 'moderation:case:comment');
     }
     return { unconfirmed: true };
@@ -166,7 +192,7 @@ export async function addCaseNote(
     note.byYou !== true ||
     note.kind !== 'COMMENT' ||
     typeof note.body !== 'string' ||
-    !note.body ||
+    note.body !== trimmed ||
     typeof note.createdAt !== 'string' ||
     !Number.isFinite(Date.parse(note.createdAt))
   ) {

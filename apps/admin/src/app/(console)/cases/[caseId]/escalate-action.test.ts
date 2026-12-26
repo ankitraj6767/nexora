@@ -17,6 +17,7 @@ describe('escalation ownership transition', () => {
     const result = await escalateCase(caseId, ' Synthetic routing note. ');
     expect(api).toHaveBeenCalledExactlyOnceWith(`/api/v1/moderation/cases/${caseId}/escalate`, {
       method: 'POST',
+      expectedStatus: 204,
       body: { note: 'Synthetic routing note.' },
     });
     expect(result.success).toContain('Escalated');
@@ -37,14 +38,17 @@ describe('escalation ownership transition', () => {
     },
   );
 
-  it.each([new Error('Lost connection'), new ApiError(503, undefined, 'Unavailable')])(
-    'does not encourage a duplicate escalation note after an uncertain write',
-    async (error) => {
-      vi.mocked(api).mockRejectedValueOnce(error);
-      const result = await escalateCase(caseId);
-      expect(result.checkClaim).toBe(true);
-      expect(result.error).toContain('check its claim and notes');
-      expect(result.success).toBeUndefined();
-    },
-  );
+  it.each([
+    new Error('Lost connection'),
+    new ApiError(503, undefined, 'Unavailable'),
+    new ApiError(200, undefined, 'Unexpected success'),
+    new ApiError(408, undefined, 'Uncertain timeout'),
+    new ApiError(409, undefined, 'Uncertain conflict'),
+  ])('does not encourage a duplicate escalation note after an uncertain write', async (error) => {
+    vi.mocked(api).mockRejectedValueOnce(error);
+    const result = await escalateCase(caseId);
+    expect(result.checkClaim).toBe(true);
+    expect(result.error).toContain('check its claim and notes');
+    expect(result.success).toBeUndefined();
+  });
 });

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { startTransition, useActionState, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { DECISION_ACTIONS, DURATION_REQUIRED, type DecisionAction } from '@/lib/types';
 import { exactCount, humanise } from '@/lib/format';
 import { decide, type DecisionState } from './actions';
@@ -46,7 +46,9 @@ export function DecisionForm({
   targetLabel: string;
   assignedToYou: boolean;
 }) {
-  const [state, formAction, pending] = useActionState<DecisionState, FormData>(decide, {});
+  const [state, setState] = useState<DecisionState>({});
+  const [pending, setPending] = useState(false);
+  const writing = useRef(false);
   const [action, setAction] = useState<DecisionAction | ''>('');
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [candidate, setCandidate] = useState<{ data: FormData; command: DecisionCommand } | null>(
@@ -140,7 +142,7 @@ export function DecisionForm({
       method="post"
       onSubmit={(event) => {
         event.preventDefault();
-        if (unavailable) {
+        if (unavailable || writing.current) {
           return;
         }
         const data = new FormData(event.currentTarget);
@@ -346,13 +348,30 @@ export function DecisionForm({
               }
               disabled={!candidate || unavailable}
               onClick={() => {
-                if (!candidate || unavailable) {
+                if (!candidate || unavailable || writing.current) {
                   return;
                 }
+                writing.current = true;
+                setPending(true);
                 const data = candidate.data;
                 dialog.current?.close();
                 setCandidate(null);
-                startTransition(() => formAction(data));
+                void decide({}, data)
+                  .then((outcome) => {
+                    if (!outcome.outcome && !outcome.error)
+                      throw new Error('Missing decision receipt');
+                    setState(outcome);
+                    if (!outcome.outcome && !outcome.lockLost && !outcome.unconfirmed)
+                      writing.current = false;
+                  })
+                  .catch(() => {
+                    setState({
+                      unconfirmed: true,
+                      error:
+                        'We could not confirm the decision was recorded. Reload the case and check its prior decisions before trying again.',
+                    });
+                  })
+                  .finally(() => setPending(false));
               }}
             >
               Record decision

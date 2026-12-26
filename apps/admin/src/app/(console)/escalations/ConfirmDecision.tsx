@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { humanise } from '@/lib/format';
 import type { ActionResult } from '@/lib/action-result';
 import { ConfirmButton, Feedback } from '../Confirm';
@@ -22,8 +22,9 @@ export function ConfirmDecision({
   policyRule: string;
 }) {
   const [result, setResult] = useState<ActionResult | null>(null);
+  const writing = useRef(false);
 
-  if (result?.success || result?.code === 'CONFLICT') {
+  if (result?.success || result?.code === 'CONFLICT' || result?.actionUnconfirmed) {
     return (
       <div className="flex flex-col items-end gap-8">
         <Feedback result={result} />
@@ -43,8 +44,22 @@ export function ConfirmDecision({
         confirmLabel="Confirm decision"
         pendingLabel="Confirming…"
         onConfirm={async () => {
+          if (writing.current) return;
+          writing.current = true;
           setResult(null);
-          setResult(await confirmDecision(decisionId));
+          try {
+            const receipt = await confirmDecision(decisionId);
+            if (!receipt.success && !receipt.error) throw new Error('Missing confirmation receipt');
+            setResult(receipt);
+            if (!receipt.success && !receipt.actionUnconfirmed && receipt.code !== 'CONFLICT')
+              writing.current = false;
+          } catch {
+            setResult({
+              actionUnconfirmed: true,
+              error:
+                'We could not confirm the decision approval. Refresh the confirmation queue and review the case before trying again.',
+            });
+          }
         }}
       >
         <p>
