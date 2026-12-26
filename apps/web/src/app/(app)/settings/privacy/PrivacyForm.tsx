@@ -205,11 +205,13 @@ export function PrivacyForm({
   const [saved, setSaved] = useState(false);
   const draftRevision = useRef(0);
   const active = useRef(false);
-  const mounted = useRef(true);
+  const mounted = useRef(false);
+  const [ready, setReady] = useState(false);
   const retired = useRef(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   useEffect(() => {
     mounted.current = true;
+    setReady(true);
     return () => {
       mounted.current = false;
     };
@@ -230,7 +232,7 @@ export function PrivacyForm({
   const changedCount = edits.size;
 
   function set(setting: SettingValue, value: string) {
-    if (isLocked(setting) || retired.current) return;
+    if (!mounted.current || isLocked(setting) || retired.current) return;
     draftRevision.current += 1;
     setSaved(false);
     setDraft((previous) => {
@@ -308,7 +310,7 @@ export function PrivacyForm({
                     value={edits.get(setting.key)?.value ?? setting.value}
                     onChange={(next) => set(setting, next)}
                     locked={isLocked(setting)}
-                    disabled={unconfirmed}
+                    disabled={!ready || unconfirmed}
                   />
                 </li>
               ))}
@@ -330,7 +332,7 @@ export function PrivacyForm({
                   value={edits.get(setting.key)?.value ?? setting.value}
                   onChange={(next) => set(setting, next)}
                   locked={isLocked(setting)}
-                  disabled={unconfirmed}
+                  disabled={!ready || unconfirmed}
                 />
               </li>
             ))}
@@ -364,7 +366,7 @@ export function PrivacyForm({
         <button
           type="button"
           onClick={save}
-          disabled={isPending || unconfirmed || changedCount === 0}
+          disabled={!ready || isPending || unconfirmed || changedCount === 0}
           className="nx-btn-primary px-20"
         >
           <span aria-live="polite">

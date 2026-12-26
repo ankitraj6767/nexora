@@ -67,12 +67,13 @@ function elements(node: ReactNode): ReactElement<Props>[] {
   return [node, ...Children.toArray(node.props.children).flatMap(elements)];
 }
 
-function mount(actionImpl?: typeof saveSettingsAction) {
+function mount(actionImpl?: typeof saveSettingsAction, deferMount = false) {
   const slots: unknown[] = [];
   let index = 0;
   let changed = false;
   let pending: Promise<void> | undefined;
   let cleanup: (() => void) | undefined;
+  let hydrateEffect: (() => () => void) | undefined;
   const updatePrivacySettings = vi.fn<
     (
       userId: string,
@@ -106,7 +107,8 @@ function mount(actionImpl?: typeof saveSettingsAction) {
         return slots[at];
       },
       useEffect: (effect: () => () => void) => {
-        cleanup ??= effect();
+        if (deferMount) hydrateEffect ??= effect;
+        else cleanup ??= effect();
       },
       useMemo: (derive: () => unknown) => derive(),
       useTransition: () => [
@@ -135,6 +137,9 @@ function mount(actionImpl?: typeof saveSettingsAction) {
   return {
     updatePrivacySettings,
     detach: () => cleanup?.(),
+    hydrate: () => {
+      cleanup ??= hydrateEffect?.();
+    },
     render(settings: Setting[], minor = false) {
       let nodes: ReactElement<Props>[] = [];
       // React immediately discards a render that reconciles local state during render.
@@ -161,6 +166,7 @@ function mount(actionImpl?: typeof saveSettingsAction) {
       if (!button) throw new Error('Missing save button');
       return {
         current: (key: string) => setting(key).value,
+        disabled: (key: string) => setting(key).disabled,
         edit: (key: string, value: string) => setting(key).onChange?.(value),
         canSave: !button.disabled,
         error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
@@ -175,6 +181,30 @@ function mount(actionImpl?: typeof saveSettingsAction) {
     },
   };
 }
+
+it('SSR native privacy controls and save are disabled until the current owner mounts', async () => {
+  const form = mount(undefined, true);
+  const current = [bool(suggestions, true), level(search, 'FRIENDS')];
+  const ssr = form.render(current);
+  expect(ssr.disabled(suggestions)).toBe(true);
+  expect(ssr.disabled(search)).toBe(true);
+  expect(ssr.canSave).toBe(false);
+  ssr.edit(suggestions, 'false');
+  ssr.rawSubmit?.();
+  expect(form.updatePrivacySettings).not.toHaveBeenCalled();
+  expect(form.render(current).current(suggestions)).toBe('true');
+  form.hydrate();
+  const ready = form.render(current);
+  expect(ready.disabled(suggestions)).toBe(false);
+  expect(ready.disabled(search)).toBe(false);
+  ready.edit(search, 'NO_ONE');
+  await form.render(current).submit();
+  expect(form.updatePrivacySettings).toHaveBeenCalledExactlyOnceWith(
+    'fixture-owner',
+    'fixture-binding',
+    { [search]: 'NO_ONE' },
+  );
+});
 
 describe('privacy settings submit a deliberate, current draft only', () => {
   it('shows a new untouched server default without inventing a pending edit', () => {

@@ -35,16 +35,19 @@ test('synthetic owner saves one privacy change and retains unrelated inherited s
 
   await signIn(page, account);
   await page.goto('/settings/privacy');
-  const main = page.getByRole('main');
+  const main = page.locator('main#main');
   const control = main
     .getByLabel('Who can find you in search', { exact: true })
     .filter({ visible: true });
   await expect(control).toHaveValue(search?.value ?? '');
+  await expect(control).toBeEnabled();
   await control.selectOption(next);
-  await main
+  await expect(control).toHaveValue(next);
+  const save = main
     .getByRole('button', { name: 'Save changes', exact: true })
-    .filter({ visible: true })
-    .click();
+    .filter({ visible: true });
+  await expect(save).toBeEnabled();
+  await save.click();
   await expect(main.getByText('Saved.', { exact: true }).filter({ visible: true })).toBeVisible();
   await page.reload();
   await expect(control).toHaveValue(next);

@@ -128,6 +128,7 @@ describe('privacy form native control descriptions', () => {
     const markup = render(false);
     const tag = control(markup, 'input', 0);
     expect(tag).toContain('checked=""');
+    expect(tag).toContain('disabled=""');
     expect(describedText(markup, tag)).toEqual([
       htmlText(en.privacySettings.copy.profile_suggest_to_others.hint),
       htmlText(en.privacySettings.usingDefault),
@@ -142,7 +143,7 @@ describe('privacy form native control descriptions', () => {
       htmlText(en.privacySettings.copy.profile_searchability.hint),
     ]);
     expect(markup).toContain('<option value="FRIENDS" selected=""');
-    expect(tag).not.toContain('disabled');
+    expect(tag).toContain('disabled=""'); // pre-hydration gate; the mounted editor tests enable it.
   });
 
   it('retains minor lock copy and inherited state on the disabled birthday control', () => {
