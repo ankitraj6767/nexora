@@ -9,6 +9,7 @@ import '../../models/post.dart';
 import '../../models/search.dart';
 import '../../models/user_summary.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
@@ -35,12 +36,64 @@ class DiscoverScreen extends StatefulWidget {
 }
 
 class _DiscoverScreenState extends State<DiscoverScreen> {
-  final _listKey = GlobalKey<PagedListViewState<Post>>();
+  var _listKey = GlobalKey<PagedListViewState<Post>>();
+  late final Services _services;
+  String? _owner;
+  late int _epoch, _session;
+  int _generation = 0;
+  ValueNotifier<bool> _retired = ValueNotifier(false);
+  final List<ValueNotifier<bool>> _oldSignals = [];
+  StreamSubscription<void>? _credentials;
+
+  String? get _actor => _services.api.hasSession && _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn ? _services.session.profileCacheOwner : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _epoch = _services.api.credentialEpoch;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_sync);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _sync());
+  }
+
+  void _sync() {
+    if (!mounted) return;
+    final owner = _actor, epoch = _services.api.credentialEpoch,
+        session = _services.api.sessionGeneration;
+    if (owner == _owner && epoch == _epoch && session == _session) return;
+    _retired.value = true;
+    setState(() {
+      _oldSignals.add(_retired);
+      _retired = ValueNotifier(false);
+      _owner = owner;
+      _epoch = epoch;
+      _session = session;
+      _generation++;
+      _listKey = GlobalKey<PagedListViewState<Post>>();
+    });
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_sync);
+    _credentials?.cancel();
+    _retired.value = true;
+    _retired.dispose();
+    for (final signal in _oldSignals) { signal.dispose(); }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final services = NexoraScope.of(context);
+    final owner = _owner, epoch = _epoch, session = _session,
+        generation = _generation, signal = _retired, key = _listKey;
+    bool current() => mounted && owner != null && owner == _actor &&
+        owner == _owner && epoch == _services.api.credentialEpoch &&
+        session == _services.api.sessionGeneration && generation == _generation;
 
     return Scaffold(
       appBar: AppBar(
@@ -53,34 +106,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
         ],
       ),
-      body: PagedListView<Post>(
-        key: _listKey,
+      body: !current() ? const SizedBox.shrink() : PagedListView<Post>(
+        key: key,
         header: const Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [_DiscoverHeader(), _RecommendedPostsHeading()],
         ),
         loader: (cursor) async {
-          var before = cursor is DateTime ? cursor : null;
-          // A page can be empty and still not be the end: the privacy gate and the server's exclusions drop
-          // candidates, and `nextCursor` — not a short page — is the only end signal. A few empty windows are
-          // stepped over here, so an empty first window does not read as "nothing to recommend".
-          for (var attempt = 0; attempt < 3; attempt++) {
-            final page = await services.feed.discover(before: before, limit: 20);
-            if (page.items.isNotEmpty || page.nextCursor == null || attempt == 2) {
-              return PageResult(page.items, nextCursor: page.nextCursor);
-            }
-            before = page.nextCursor;
-          }
-          return const PageResult(<Post>[]);
+          if (!current()) throw StateError('Discover scope retired');
+          final before = cursor is DateTime ? cursor : null;
+          final page = await _services.feed.discover(before: before, limit:20);
+          if (!current()) throw StateError('Discover scope retired');
+          return PageResult(page.items, nextCursor:page.nextCursor);
         },
+        emptyContinuationLabel: l10n.ownListLoadMore,
         emptyTitle: l10n.discoverRecommendedEmptyTitle,
         emptyMessage: l10n.discoverRecommendedEmptyBody,
         emptyIcon: Icons.explore_outlined,
-        itemBuilder: (context, post, index) => PostCard(
+        itemBuilder: (context, post, index) => !current() ? const SizedBox.shrink() : PostCard(
+          key: ValueKey(post.id),
           post: post,
+          privateScopeCurrent: current,
+          privateScopeRetired: signal,
           onChanged: () {},
-          onRemoved: () => _listKey.currentState?.removeWhere((item) => item.id == post.id),
+          onRemoved: () { if (current()) key.currentState?.removeWhere((item) => item.id == post.id); },
+          onEdited: (post) { if (current()) key.currentState?.replaceWhere((item) => item.id == post.id,post); },
         ),
       ),
     );
@@ -102,21 +153,24 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   bool _loaded = false;
   final _followBusy = <String>{};
   late final Services _services;
-  late int _scopeSession;
+  late int _scopeSession, _scopeEpoch;
   String? _scopeOwner;
   int _loadSequence = 0;
   StreamSubscription<void>? _credentials;
 
   bool get _ownsScope => _scopeOwner != null &&
       _scopeOwner == _services.session.profileCacheOwner &&
-      _scopeSession == _services.api.sessionGeneration;
+      _scopeSession == _services.api.sessionGeneration &&
+      _scopeEpoch == _services.api.credentialEpoch &&
+      _services.session.isValidated && _services.api.hasSession;
 
   void _syncScope() {
     final owner = _services.session.profileCacheOwner;
-    final session = _services.api.sessionGeneration;
-    if (!mounted || (owner == _scopeOwner && session == _scopeSession)) return;
+    final session = _services.api.sessionGeneration, epoch = _services.api.credentialEpoch;
+    if (!mounted || (owner == _scopeOwner && session == _scopeSession && epoch == _scopeEpoch)) return;
     _scopeOwner = owner;
     _scopeSession = session;
+    _scopeEpoch = epoch;
     _loadSequence++;
     setState(() {
       _trending = const [];
@@ -135,6 +189,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     _services = NexoraScope.of(context);
     _scopeOwner = _services.session.profileCacheOwner;
     _scopeSession = _services.api.sessionGeneration;
+    _scopeEpoch = _services.api.credentialEpoch;
     _services.session.addListener(_syncScope);
     _credentials = _services.api.credentialEpochChanges.listen((_) => _syncScope());
     _load();
@@ -205,8 +260,8 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
       return;
     }
     final owner = _scopeOwner;
-    final session = _scopeSession;
-    bool current() => mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession;
+    final session = _scopeSession, epoch = _scopeEpoch;
+    bool current() => mounted && _ownsScope && owner == _scopeOwner && session == _scopeSession && epoch == _scopeEpoch;
     final words = L10n.of(context);
     setState(() => _followBusy.add(recommendation.candidateId));
     try {
@@ -221,6 +276,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
       setState(() => _people = _people.where((r) => r.candidateId != recommendation.candidateId).toList());
       showMessage(context, outcome == FollowOutcome.following ? words.actionFollowing : words.profileRequestSent);
       // Ranking feedback is independent of the confirmed follow receipt.
+      if (!current()) return;
       await _services.discovery.acceptRecommendation(
         domain: recommendation.domain,
         candidateId: recommendation.candidateId,
@@ -253,7 +309,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    if (!_loaded) return const SizedBox.shrink();
+    if (!_ownsScope || !_loaded) return const SizedBox.shrink();
     if (_trending.isEmpty && _people.isEmpty && _communities.isEmpty) return const SizedBox.shrink();
 
     return Container(

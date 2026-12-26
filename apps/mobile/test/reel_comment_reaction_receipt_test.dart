@@ -29,7 +29,7 @@ Map<String, Object?> tally(String? own, {int total = 0}) => {
   'ownReaction': ?own,
 };
 Future<void> openReel(WidgetTester t, TestHarness h) async {
-  h.backend.on('GET', reelPath, (_) => [reel()]);
+  h.backend.on('GET', reelPath, (_) => {'items':[reel()],'nextCursor':null,'totalCount':null});
   await h.boot();
   await pumpScreen(t, h, const ReelsScreen());
   await t.pumpAndSettle();
@@ -214,9 +214,8 @@ void main() {
       h.backend.on(
         'GET',
         reelPath,
-        (_) => [
-          reel(owner: 'replacement-owner', caption: 'New synthetic reel'),
-        ],
+        (_) => {'items':[reel(owner: 'replacement-owner', caption: 'New synthetic reel')],
+          'nextCursor':null,'totalCount':null},
       );
       await replace(h);
       held.complete(tally('LIKE', total: 9));

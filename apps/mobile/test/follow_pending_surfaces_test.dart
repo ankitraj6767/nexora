@@ -107,7 +107,7 @@ void main() {
           'authorDisplayName':person,'caption':id,'viewerFollowsAuthor':false,
           'createdAt':'2026-12-01T00:00:00Z',
         }
-      ],'nextCursor':null,
+      ],'nextCursor':null,'totalCount':null,
     });
     await h.boot();
     await h.services.analytics.refreshConsent();

@@ -37,7 +37,7 @@ const receipt = {
 TestHarness fixture({Map<String, Object?>? video}) {
   final h = TestHarness();
   h.backend
-    ..on('GET', feed, (_) => [video ?? reel()])
+    ..on('GET', feed, (_) => {'items':[video ?? reel()],'nextCursor':null,'totalCount':null})
     ..on('GET', detail, (_) => reel())
     ..on(
       'GET',

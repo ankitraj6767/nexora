@@ -59,7 +59,7 @@ void main() {
     final h = TestHarness();
     final reactionGate = Completer<void>(), bookmarkGate = Completer<void>();
     h.backend
-      ..on('GET', feed, (_) => [reel()])
+      ..on('GET', feed, (_) => {'items':[reel()],'nextCursor':null,'totalCount':null})
       ..on('PUT', reaction, (_) async {
         await reactionGate.future;
         return {'total':1,'breakdown':{'LIKE':1},'ownReaction':'LIKE'};
@@ -94,7 +94,7 @@ void main() {
     'old edit sheet retires after owner replacement without dispatch',
     (t) async {
       final h = TestHarness();
-      h.backend.on('GET', feed, (_) => [reel()]);
+      h.backend.on('GET', feed, (_) => {'items':[reel()],'nextCursor':null,'totalCount':null});
       await h.boot();
       await pumpScreen(t, h, const ReelsScreen());
       await t.pumpAndSettle();
@@ -107,7 +107,7 @@ void main() {
       h.backend.on(
         'GET',
         feed,
-        (_) => [reel(owner: 'other-owner', caption: 'new account reel')],
+        (_) => {'items':[reel(owner: 'other-owner', caption: 'new account reel')],'nextCursor':null,'totalCount':null},
       );
       await replace(h);
       await t.pumpAndSettle();

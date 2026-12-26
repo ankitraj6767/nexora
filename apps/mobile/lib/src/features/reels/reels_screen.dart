@@ -52,26 +52,31 @@ class _ReelsScreenState extends State<ReelsScreen> {
   String? _cursor;
   bool _loading = true;
   bool _loadingMore = false;
-  Object? _error;
+  Object? _error, _pageError;
+  final _seenCursors = <String>{};
   int _index = 0;
   final _followOutcomes = <String, FollowOutcome>{};
   late final Services _services;
-  late int _scopeSession;
+  late int _scopeSession, _scopeEpoch;
   String? _scopeOwner;
   int _loadSequence = 0;
   StreamSubscription<void>? _credentials;
 
+  String? get _actor => _services.api.hasSession && _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn ? _services.session.profileCacheOwner : null;
   bool get _ownsScope =>
       _scopeOwner != null &&
-      _scopeOwner == _services.session.profileCacheOwner &&
-      _scopeSession == _services.api.sessionGeneration;
+      _scopeOwner == _actor &&
+      _scopeSession == _services.api.sessionGeneration &&
+      _scopeEpoch == _services.api.credentialEpoch;
 
   void _syncScope() {
-    final owner = _services.session.profileCacheOwner;
-    final session = _services.api.sessionGeneration;
-    if (!mounted || (owner == _scopeOwner && session == _scopeSession)) return;
+    final owner = _actor;
+    final session = _services.api.sessionGeneration, epoch = _services.api.credentialEpoch;
+    if (!mounted || (owner == _scopeOwner && session == _scopeSession && epoch == _scopeEpoch)) return;
     _scopeOwner = owner;
     _scopeSession = session;
+    _scopeEpoch = epoch;
     _loadSequence++;
     setState(() {
       _items = const [];
@@ -79,6 +84,8 @@ class _ReelsScreenState extends State<ReelsScreen> {
       _loading = true;
       _loadingMore = false;
       _error = null;
+      _pageError = null;
+      _seenCursors.clear();
       _index = 0;
       _followOutcomes.clear();
     });
@@ -89,8 +96,9 @@ class _ReelsScreenState extends State<ReelsScreen> {
   void initState() {
     super.initState();
     _services = NexoraScope.of(context);
-    _scopeOwner = _services.session.profileCacheOwner;
+    _scopeOwner = _actor;
     _scopeSession = _services.api.sessionGeneration;
+    _scopeEpoch = _services.api.credentialEpoch;
     _services.session.addListener(_syncScope);
     _credentials = _services.api.credentialEpochChanges.listen(
       (_) => _syncScope(),
@@ -112,7 +120,9 @@ class _ReelsScreenState extends State<ReelsScreen> {
     bool current() => mounted && _ownsScope && sequence == _loadSequence;
     setState(() {
       _loading = true;
+      _loadingMore = false;
       _error = null;
+      _pageError = null;
     });
     try {
       final page = await NexoraScope.of(context).stories.reelFeed(limit: 10);
@@ -120,6 +130,9 @@ class _ReelsScreenState extends State<ReelsScreen> {
       setState(() {
         _items = page.items;
         _cursor = page.nextCursor;
+        _index = 0;
+        _seenCursors.clear();
+        if (_cursor != null) _seenCursors.add(_cursor!);
         _loading = false;
       });
     } catch (error) {
@@ -131,30 +144,61 @@ class _ReelsScreenState extends State<ReelsScreen> {
     }
   }
 
-  Future<void> _loadMore() async {
-    if (!_ownsScope || _loadingMore || _cursor == null) return;
+  Future<void> _loadMore({bool explicit = false}) async {
+    if (!_ownsScope || _loadingMore || _cursor == null || (_pageError != null && !explicit)) return;
     final sequence = _loadSequence;
-    bool current() => mounted && _ownsScope && sequence == _loadSequence;
-    setState(() => _loadingMore = true);
+    final requested = _cursor!;
+    bool current() => mounted && _ownsScope && sequence == _loadSequence && _cursor == requested;
+    setState(() { _loadingMore = true; _pageError = null; });
     try {
-      final page = await NexoraScope.of(
-        context,
-      ).stories.reelFeed(cursor: _cursor, limit: 10);
+      final page = await _services.stories.reelFeed(cursor: requested, limit: 10);
       if (!current()) return;
+      if (page.nextCursor != null && _seenCursors.contains(page.nextCursor)) {
+        throw const FormatException('Reel continuation repeated');
+      }
+      final existing = {for (final row in _items) row.id:row};
+      final appended = <ShortVideo>[];
+      for (final row in page.items) {
+        final old = existing[row.id];
+        if (old != null && (old.postId != row.postId || old.authorId != row.authorId)) {
+          throw const FormatException('Reel identity changed');
+        }
+        if (old == null) appended.add(row);
+      }
       setState(() {
-        _items = [..._items, ...page.items];
+        _items = [..._items, ...appended];
         _cursor = page.nextCursor;
+        if (_cursor != null) _seenCursors.add(_cursor!);
+        if (_index >= _items.length && _cursor == null && _items.isNotEmpty) {
+          _index = _items.length-1;
+        }
         _loadingMore = false;
       });
-    } catch (_) {
-      if (current()) setState(() => _loadingMore = false);
+    } catch (error) {
+      if (current()) setState(() { _loadingMore = false; _pageError = error; });
     }
+  }
+
+  Widget _continuation(BuildContext context, bool Function() current) {
+    final l10n = L10n.of(context);
+    if (!current()) return const SizedBox.shrink();
+    if (_loadingMore) return const Center(child:CircularProgressIndicator(color:Colors.white24));
+    if (_pageError != null) {
+      return ErrorStateView(error:_pageError!,onRetry:() { if (current()) _loadMore(explicit:true); });
+    }
+    return Center(child:FilledButton(
+      onPressed:() { if (current()) _loadMore(explicit:true); },
+      child:Text(l10n.ownListLoadMore),
+    ));
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
-    final config = NexoraScope.of(context).config.config;
+    final config = _services.config.config;
+    final owner = _scopeOwner, session = _scopeSession, epoch = _scopeEpoch, sequence = _loadSequence;
+    bool scopeCurrent() => mounted && _ownsScope && owner == _scopeOwner &&
+        session == _scopeSession && epoch == _scopeEpoch && sequence == _loadSequence;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -166,15 +210,9 @@ class _ReelsScreenState extends State<ReelsScreen> {
           if (config.videoUploadAvailable)
             IconButton(
               onPressed: () async {
-                final session = _scopeSession;
-                final owner = _scopeOwner;
-                if (!_ownsScope) return;
+                if (!scopeCurrent()) return;
                 final posted = await context.push<bool>('/reels/new');
-                if (posted == true &&
-                    mounted &&
-                    _ownsScope &&
-                    session == _scopeSession &&
-                    owner == _scopeOwner) {
+                if (posted == true && scopeCurrent()) {
                   await _load();
                 }
               },
@@ -189,6 +227,8 @@ class _ReelsScreenState extends State<ReelsScreen> {
             )
           : _error != null
           ? ErrorStateView(error: _error!, onRetry: _load)
+          : _items.isEmpty && _cursor != null
+          ? _continuation(context, scopeCurrent)
           : _items.isEmpty
           ? Padding(
               padding: const EdgeInsets.all(Space.x24),
@@ -201,27 +241,24 @@ class _ReelsScreenState extends State<ReelsScreen> {
               ),
             )
           : PageView.builder(
+              key: ValueKey((owner,session,epoch,sequence)),
               controller: _controller,
               scrollDirection: Axis.vertical,
-              itemCount: _items.length,
+              itemCount: _items.length + (_cursor == null ? 0 : 1),
               onPageChanged: (index) {
+                if (!scopeCurrent()) return;
                 setState(() => _index = index);
                 // Prefetch two from the end rather than at the very last card, so a fast scroll
                 // does not hit a blank page.
-                if (index >= _items.length - 2) _loadMore();
+                if (index < _items.length && index >= _items.length - 2) _loadMore();
               },
               itemBuilder: (context, index) {
+                if (!scopeCurrent()) return const SizedBox.shrink();
+                if (index >= _items.length) return _continuation(context,scopeCurrent);
                 final item = _items[index];
-                final owner = _scopeOwner;
-                final session = _scopeSession;
-                bool current() =>
-                    mounted &&
-                    _ownsScope &&
-                    owner == _scopeOwner &&
-                    session == _scopeSession &&
-                    _items.any((entry) => entry.id == item.id);
+                bool current() => scopeCurrent() && _items.any((entry) => identical(entry,item));
                 return _ReelPage(
-                  key: ValueKey((owner, session, item.id)),
+                  key: ValueKey((owner, session, epoch, item.id)),
                   video: item,
                   isActive: index == _index,
                   followOutcome: _followOutcomes[_items[index].authorId],

@@ -408,9 +408,30 @@ class StoryService {
   /// needs the telemetry this module has only just begun collecting, so the client must not present it
   /// as personalised.
   Future<CursorPage<ShortVideo>> reelFeed({String? cursor, int limit = 10}) async {
-    final json = await _api.get('/api/v1/shortvideos/feed', query: {'limit': limit, 'cursor': cursor});
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, ShortVideo.fromJson);
-    return CursorPage.fromArray(json, ShortVideo.fromJson);
+    var whole = false;
+    final query = Uri(queryParameters: {'limit':'$limit', 'cursor':?cursor}).query;
+    final json = await _api.readExactSession('/api/v1/shortvideos/feed?$query',
+        onHeaders:(headers)=>whole=_wholeHighlightJson(headers));
+    if (!whole || json is! Map<String,dynamic> || json['items'] is! List ||
+        !json.containsKey('nextCursor') || !json.containsKey('totalCount') ||
+        json['totalCount']!=null) {
+      throw const FormatException('Unconfirmed reel feed');
+    }
+    final next=json['nextCursor'];
+    if (next!=null && (next is! String || next.trim().isEmpty || next==cursor)) {
+      throw const FormatException('Invalid reel continuation');
+    }
+    final items=<ShortVideo>[], ids=<String>{};
+    for (final row in json['items'] as List) {
+      if (row is! Map<String,dynamic> || row['id'] is! String ||
+          (row['id'] as String).isEmpty || !ids.add(row['id'] as String) ||
+          row['postId'] is! String || (row['postId'] as String).isEmpty ||
+          row['authorId'] is! String) {
+        throw const FormatException('Invalid reel identity');
+      }
+      items.add(ShortVideo.fromJson(row));
+    }
+    return CursorPage(items:items,nextCursor:next as String?);
   }
 
   Future<ShortVideo> reelById(String itemId) async {

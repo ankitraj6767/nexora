@@ -45,7 +45,7 @@ void main() {
       expect(harness.backend.calls('GET', '/api/v1/posts/public'), isEmpty);
     });
 
-    testWidgets('an empty window with a cursor is stepped over rather than shown as the end', (tester) async {
+    testWidgets('an empty window with a cursor offers explicit continuation rather than a false end', (tester) async {
       final harness = TestHarness();
       harness.backend.on('GET', '/api/v1/feed/discover', (request) {
         final before = request.url.queryParameters['before'];
@@ -58,6 +58,11 @@ void main() {
       await pumpScreen(tester, harness, const DiscoverScreen());
       await tester.pumpAndSettle();
 
+      final l10n = await english();
+      expect(find.text(l10n.discoverRecommendedEmptyTitle), findsNothing);
+      expect(harness.backend.calls('GET','/api/v1/feed/discover'),hasLength(1));
+      await tester.tap(find.text(l10n.ownListLoadMore));
+      await tester.pumpAndSettle();
       expect(find.text('recommended p2'), findsOneWidget);
       expect(harness.backend.calls('GET', '/api/v1/feed/discover'), hasLength(2));
     });
