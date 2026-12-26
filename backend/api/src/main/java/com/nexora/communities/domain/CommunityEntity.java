@@ -97,11 +97,19 @@ public class CommunityEntity {
     @Column(name = "member_invite_enabled", nullable = false)
     private boolean memberInviteEnabled = true;
 
-    @Column(name = "quarantined_at")
+    // Existing owner/profile writes must never overwrite a more recent enforcement transition.
+    // Production quarantine changes these columns only through the scoped infrastructure port.
+    @Column(name = "quarantined_at", updatable = false)
     private Instant quarantinedAt;
 
-    @Column(name = "quarantine_case_id")
+    @Column(name = "quarantine_case_id", updatable = false)
     private UUID quarantineCaseId;
+
+    @Column(name = "quarantine_decision_id", updatable = false)
+    private UUID quarantineDecisionId;
+
+    @Column(name = "quarantine_expires_at", updatable = false)
+    private Instant quarantineExpiresAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -236,6 +244,7 @@ public class CommunityEntity {
         this.memberCount = Math.max(0, this.memberCount + delta);
     }
 
+    /** Initial legacy fixture state; existing persisted rows are updated only by the moderation port. */
     public void quarantine(Instant now, UUID caseId) {
         this.quarantinedAt = now;
         this.quarantineCaseId = caseId;
@@ -260,6 +269,11 @@ public class CommunityEntity {
 
     public boolean isQuarantined() {
         return quarantinedAt != null;
+    }
+
+    /** Current snapshot; a legacy quarantine with no expiration remains indefinite. */
+    public boolean isQuarantinedAt(Instant now) {
+        return quarantinedAt != null && (quarantineExpiresAt == null || quarantineExpiresAt.isAfter(now));
     }
 
     /** True when this community should appear in discovery, search and recommendation. */
