@@ -92,6 +92,48 @@ class CommunityQuarantineReadGateDbTest {
         }
     }
 
+    @Test void currentNoticeOnlyForActiveNonBannedMembersAndNoLegacyOrExpiryDetail() {
+        try (var f = new Fixture()) {
+            UUID c = f.community(CommunityVisibility.PUBLIC), legacy = f.community(CommunityVisibility.PUBLIC);
+            UUID member = UUID.randomUUID(), banned = UUID.randomUUID();
+            f.tx.executeWithoutResult(s -> {
+                f.memberships.save(MembershipEntity.member(c,member,NOW));
+                f.memberships.save(MembershipEntity.member(c,banned,NOW));
+                f.bans.save(BanEntity.of(c,banned,"Synthetic fixture",f.owner,NOW,null));
+            });
+            f.quarantine(c);
+            for (UUID id : List.of(f.owner,member)) {
+                var actor = principal(id);
+                var own = f.tx.execute(s -> f.projector.project(actor,f.authority.resolve(actor,c)));
+                assertThat(own.quarantined()).isTrue();
+                assertThat(own.quarantineNotice()).isNotNull();
+                assertThat(own.quarantineNotice().reasonCode())
+                        .isEqualTo(com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.SPAM);
+                assertThat(own.quarantineNotice().expiresAt()).isEqualTo(NOW.plus(Duration.ofHours(24)));
+                var batch = f.tx.execute(s -> f.projector.projectAll(actor,List.of(f.communities.findActiveById(c).orElseThrow())));
+                assertThat(batch.getFirst().quarantineNotice()).isEqualTo(own.quarantineNotice());
+            }
+            for (UUID id : List.of(f.viewer,banned)) {
+                var actor = principal(id);
+                var view = f.tx.execute(s -> f.projector.project(actor,f.authority.resolve(actor,c)));
+                assertThat(view.quarantined()).isTrue();
+                assertThat(view.quarantineNotice()).isNull();
+                var batch = f.tx.execute(s -> f.projector.projectAll(actor,List.of(f.communities.findActiveById(c).orElseThrow())));
+                assertThat(batch.getFirst().quarantineNotice()).isNull();
+            }
+            f.jdbc.update("UPDATE communities_community SET quarantined_at=?,quarantine_case_id=? WHERE id=?",
+                    java.sql.Timestamp.from(NOW),UUID.randomUUID(),legacy);
+            var old = f.tx.execute(s -> f.projector.project(principal(f.owner),f.authority.resolve(principal(f.owner),legacy)));
+            assertThat(old.quarantined()).isTrue();
+            assertThat(old.quarantineNotice()).isNull();
+            f.clock.now = NOW.plus(Duration.ofHours(24));
+            assertThat(f.tx.execute(s -> f.projector.project(principal(member),f.authority.resolve(principal(member),c)))
+                    .quarantineNotice()).isNull();
+            assertThat(f.jdbc.queryForObject("SELECT quarantine_public_reason_code FROM communities_community WHERE id=?",
+                    String.class,c)).isEqualTo("SPAM");
+        }
+    }
+
     @Test void currentRecommendationBatchWithholdsLegacyQuarantinePrivateJoinedAndBannedNotOnlyAtGeneration() {
         try (var f = new Fixture()) {
             UUID active = f.community(CommunityVisibility.PUBLIC);
@@ -214,7 +256,7 @@ class CommunityQuarantineReadGateDbTest {
 
         void quarantine(UUID id) {
             tx.executeWithoutResult(s -> store.apply(id, owner, UUID.randomUUID(), UUID.randomUUID(),
-                    NOW, NOW.plus(Duration.ofHours(24))));
+                    NOW, NOW.plus(Duration.ofHours(24)), com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.SPAM));
         }
 
         UUID invite(UUID id) {

@@ -169,7 +169,7 @@ public class ModerationController {
                 request.rationale(),
                 request.durationSeconds(),
                 request.strikeDelta(),
-                request.supersedesDecisionId()));
+                request.supersedesDecisionId(), request.ownerExplanation(), request.ownerRemediation()));
     }
 
     /**
@@ -228,7 +228,9 @@ public class ModerationController {
             @Size(max = 2000) String rationale,
             Integer durationSeconds,
             Integer strikeDelta,
-            UUID supersedesDecisionId
+            UUID supersedesDecisionId,
+            @Size(max = com.nexora.moderation.domain.DecisionEntity.OWNER_EXPLANATION_MAX) String ownerExplanation,
+            @Size(max = com.nexora.moderation.domain.DecisionEntity.OWNER_REMEDIATION_MAX) String ownerRemediation
     ) {
         /** Never prints the rationale: it is staff prose about a user. */
         @Override

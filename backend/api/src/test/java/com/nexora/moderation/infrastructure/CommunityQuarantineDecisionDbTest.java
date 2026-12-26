@@ -44,6 +44,9 @@ import static org.mockito.Mockito.*;
 @EnabledIfEnvironmentVariable(named = ThrowawayPostgres.URL_ENV, matches = ".+")
 class CommunityQuarantineDecisionDbTest {
     private static final Instant NOW = Instant.parse("2026-12-26T10:00:00Z");
+    private static final String OWNER_EXPLANATION = "Synthetic owner-facing explanation of the rule violation.";
+    private static final String OWNER_REMEDIATION = "Review the community rules and remove violating content before appealing.";
+    private static final String PRIVATE_RATIONALE = "Synthetic private reviewer note not meant for the recipient.";
 
     @Test void schemaReadinessIsDefaultOffAndRequiresPrimaryAndActualReceiptSchema() {
         try (var f = new Fixture()) {
@@ -67,13 +70,24 @@ class CommunityQuarantineDecisionDbTest {
             code(ErrorCode.FORBIDDEN, () -> f.decide(c, wrongRole, 86400, 0));
             code(ErrorCode.VALIDATION_FAILED, () -> f.decide(c, f.reviewer, 60, 0));
             code(ErrorCode.VALIDATION_FAILED, () -> f.decide(c, f.reviewer, 86400, 1));
+            code(ErrorCode.VALIDATION_FAILED, () -> f.tx.execute(s -> f.service.decide(f.reviewer,c.id(),
+                    new DecisionService.Command("COMMUNITY_QUARANTINE",c.lock(),"synthetic.rule",PRIVATE_RATIONALE,
+                            86400,0,null,null,OWNER_REMEDIATION))));
+            code(ErrorCode.VALIDATION_FAILED, () -> f.tx.execute(s -> f.service.decide(f.reviewer,c.id(),
+                    new DecisionService.Command("COMMUNITY_QUARANTINE",c.lock(),"synthetic.rule",PRIVATE_RATIONALE,
+                            86400,0,null,OWNER_EXPLANATION,"   "))));
             assertThat(f.decisionCount(c)).isZero();
             f.assertNoEffects(c);
             var issued = f.decide(c, f.reviewer, 86400, 0);
             assertThat(issued.awaitingConfirmation()).isTrue();
             f.assertDecisionFlags(c, issued.decisionId(), true, false, false);
-            assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(f.second, 10))).extracting(DecisionService.Pending::decisionId)
-                    .contains(issued.decisionId());
+            assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(f.second, 10)))
+                    .filteredOn(row -> row.decisionId().equals(issued.decisionId())).singleElement().satisfies(row -> {
+                        assertThat(row.durationSeconds()).isEqualTo(86400);
+                        assertThat(row.ownerExplanation()).isEqualTo(OWNER_EXPLANATION);
+                        assertThat(row.ownerRemediation()).isEqualTo(OWNER_REMEDIATION);
+                        assertThat(row.toString()).doesNotContain(PRIVATE_RATIONALE,OWNER_EXPLANATION,OWNER_REMEDIATION);
+                    });
             assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(
                     principal(f.second.userId(), Role.SENIOR_MODERATOR), 100))).extracting(DecisionService.Pending::decisionId)
                     .doesNotContain(issued.decisionId());
@@ -90,6 +104,26 @@ class CommunityQuarantineDecisionDbTest {
             assertThat(f.quarantined(c)).isTrue();
             assertThat(f.notices(c)).isOne();
             assertThat(f.outbox(c)).isOne();
+            var ownStatus = f.tx.execute(s -> f.enforcement.statusFor(c.subject()));
+            assertThat(ownStatus.notices()).singleElement().satisfies(notice -> {
+                assertThat(notice.communityId()).isEqualTo(c.target());
+                assertThat(notice.ownerExplanation()).isEqualTo(OWNER_EXPLANATION);
+                assertThat(notice.ownerRemediation()).isEqualTo(OWNER_REMEDIATION);
+                assertThat(notice.decisionId()).isEqualTo(issued.decisionId());
+                assertThat(notice.toString()).doesNotContain(PRIVATE_RATIONALE,OWNER_EXPLANATION,OWNER_REMEDIATION);
+            });
+            assertThat(f.tx.execute(s -> f.enforcement.statusFor(UUID.randomUUID())).notices()).isEmpty();
+            var ownerExport = f.export(c.subject());
+            assertThat(ownerExport.rows.get("moderation_actions_against_you")).singleElement().satisfies(row -> {
+                assertThat(row).containsEntry("quarantine_community_id",c.target())
+                        .containsEntry("quarantine_owner_explanation",OWNER_EXPLANATION)
+                        .containsEntry("quarantine_owner_remediation",OWNER_REMEDIATION)
+                        .doesNotContainKeys("decision_id","rationale","decided_by");
+                assertThat(row.toString()).doesNotContain(PRIVATE_RATIONALE);
+            });
+            assertThat(f.export(UUID.randomUUID()).rows.get("moderation_actions_against_you")).isEmpty();
+            assertThat(f.jdbc.queryForObject("SELECT payload::text FROM platform_outbox_event WHERE aggregate_id=? AND event_type='moderation.EnforcementApplied'",
+                    String.class,c.subject())).doesNotContain(PRIVATE_RATIONALE,OWNER_EXPLANATION,OWNER_REMEDIATION);
             assertThat(f.jdbc.queryForObject("SELECT expires_at FROM moderation_enforcement WHERE user_id=?",
                     java.sql.Timestamp.class,c.subject()).toInstant()).isEqualTo(NOW.plusSeconds(86400));
             assertThat(f.jdbc.queryForObject("SELECT quarantine_decision_id FROM communities_community WHERE id=?",
@@ -249,6 +283,29 @@ class CommunityQuarantineDecisionDbTest {
         }
     }
 
+    @Test void incompletePreNoticeMarkerCannotBeConfirmedOrInventOwnerText() {
+        try (var f = new Fixture()) {
+            Claimed c = f.claim("COMMUNITY");
+            var pending = new DecisionEntity(UUID.randomUUID(), c.id(), f.reviewer.userId(),
+                    DecisionEntity.Action.COMMUNITY_QUARANTINE,1,"synthetic.rule",PRIVATE_RATIONALE,
+                    86400,0,c.subject(),null,NOW);
+            f.tx.executeWithoutResult(s -> {
+                f.decisions.saveAndFlush(pending);
+                f.cases.findByIdForUpdate(c.id()).orElseThrow().markDecided(NOW);
+            });
+            // Synthetic historical V1089 marker from before recipient-facing notice was introduced.
+            f.jdbc.update("UPDATE moderation_decision SET community_enforcement_version=1 WHERE id=?",pending.getId());
+            assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(f.second,100)))
+                    .filteredOn(row -> row.decisionId().equals(pending.getId())).singleElement().satisfies(row -> {
+                        assertThat(row.ownerExplanation()).isNull();
+                        assertThat(row.ownerRemediation()).isNull();
+                    });
+            code(ErrorCode.VALIDATION_FAILED, () -> f.confirm(f.second,pending.getId()));
+            f.assertNoEffects(c);
+            assertThat(f.quarantined(c)).isFalse();
+        }
+    }
+
     @Test void urgentStaffContainerCasesPersistWithoutFalseContainment() {
         try (var f = new Fixture()) {
             for (String type : List.of("COMMUNITY","PAGE")) {
@@ -274,6 +331,19 @@ class CommunityQuarantineDecisionDbTest {
     }
 
     private record Claimed(UUID id, UUID target, UUID subject, UUID lock) {}
+
+    private static final class Capture implements com.nexora.platform.account.AccountExport.Sink {
+        final Map<String,List<Map<String,Object>>> rows = new LinkedHashMap<>();
+        @Override public com.nexora.platform.account.AccountExport.Dataset dataset(String name,String title,String description) {
+            List<Map<String,Object>> list = new ArrayList<>();
+            rows.put(name,list);
+            return new com.nexora.platform.account.AccountExport.Dataset() {
+                @Override public void row(Map<String,?> row) { list.add(new LinkedHashMap<>(row)); }
+                @Override public long rowCount() { return list.size(); }
+            };
+        }
+        @Override public void omit(String what,String why) {}
+    }
 
     private static final class Fixture implements AutoCloseable {
         final NexoraPrincipal reviewer = principal(UUID.randomUUID(), Role.TRUST_SAFETY_ADMIN),
@@ -402,6 +472,15 @@ class CommunityQuarantineDecisionDbTest {
             return c;
         }
 
+        Capture export(UUID userId) {
+            var capture = new Capture();
+            var exporter = new com.nexora.platform.persistence.TableExporter(jdbc);
+            var participant = new ModerationAccountExport(exporter);
+            participant.disclosedColumns().forEach(exporter::assertColumnsExist);
+            tx.executeWithoutResult(s -> participant.export(userId,capture));
+            return capture;
+        }
+
         Claimed claim(String type) {
             UUID id = UUID.randomUUID(), target = UUID.randomUUID(), subject = UUID.randomUUID();
             var claimed = tx.execute(s -> {
@@ -427,7 +506,8 @@ class CommunityQuarantineDecisionDbTest {
 
         DecisionService.Outcome decide(Claimed c, NexoraPrincipal actor, int duration, int strikes) {
             return tx.execute(s -> service.decide(actor, c.id(), new DecisionService.Command(
-                    "COMMUNITY_QUARANTINE", c.lock(), "synthetic.rule", "Synthetic decision", duration, strikes, null)));
+                    "COMMUNITY_QUARANTINE", c.lock(), "synthetic.rule", PRIVATE_RATIONALE, duration, strikes, null,
+                    " " + OWNER_EXPLANATION + " ", OWNER_REMEDIATION)));
         }
 
         void confirm(NexoraPrincipal actor, UUID decisionId) {

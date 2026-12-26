@@ -113,6 +113,9 @@ public class CommunityEntity {
     @Column(name = "quarantine_expires_at", updatable = false)
     private Instant quarantineExpiresAt;
 
+    @Column(name = "quarantine_public_reason_code", updatable = false)
+    private String quarantinePublicReasonCode;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -348,6 +351,14 @@ public class CommunityEntity {
 
     public Instant getQuarantinedAt() {
         return quarantinedAt;
+    }
+
+    public Instant getQuarantineExpiresAt() {
+        return quarantineExpiresAt;
+    }
+
+    public String getQuarantinePublicReasonCode() {
+        return quarantinePublicReasonCode;
     }
 
     public UUID getQuarantineCaseId() {

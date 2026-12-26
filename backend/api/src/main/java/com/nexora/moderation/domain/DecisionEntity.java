@@ -143,6 +143,16 @@ public class DecisionEntity {
     @Column(name = "community_enforcement_version", updatable = false)
     private Short communityEnforcementVersion;
 
+    public static final int OWNER_EXPLANATION_MAX = 1000;
+    public static final int OWNER_REMEDIATION_MAX = 500;
+
+    /** Explicit recipient-facing text, never populated from the private rationale. */
+    @Column(name = "quarantine_owner_explanation", length = OWNER_EXPLANATION_MAX, updatable = false)
+    private String quarantineOwnerExplanation;
+
+    @Column(name = "quarantine_owner_remediation", length = OWNER_REMEDIATION_MAX, updatable = false)
+    private String quarantineOwnerRemediation;
+
     @Column(name = "strike_delta", nullable = false, updatable = false)
     private short strikeDelta;
 
@@ -203,13 +213,35 @@ public class DecisionEntity {
     }
 
     /** Marks only a newly validated quarantine decision, before its first persistence. */
-    void markCommunityQuarantineV1() {
+    void markCommunityQuarantineV1(String ownerExplanation, String ownerRemediation) {
         if (getAction() != Action.COMMUNITY_QUARANTINE || communityEnforcementVersion != null
                 || subjectUserId == null || strikeDelta != 0
+                || !validOwnerText(ownerExplanation, OWNER_EXPLANATION_MAX)
+                || !validOwnerText(ownerRemediation, OWNER_REMEDIATION_MAX)
                 || !(Integer.valueOf(86400).equals(durationSeconds) || Integer.valueOf(604800).equals(durationSeconds))) {
             throw new IllegalStateException("Invalid community quarantine decision");
         }
         communityEnforcementVersion = 1;
+        quarantineOwnerExplanation = ownerExplanation;
+        quarantineOwnerRemediation = ownerRemediation;
+    }
+
+    static boolean validOwnerText(String value, int max) {
+        return value != null && !value.isBlank() && value.length() <= max && value.equals(value.strip());
+    }
+
+    public boolean hasCompleteQuarantineOwnerNotice() {
+        return isCommunityQuarantineV1()
+                && validOwnerText(quarantineOwnerExplanation, OWNER_EXPLANATION_MAX)
+                && validOwnerText(quarantineOwnerRemediation, OWNER_REMEDIATION_MAX);
+    }
+
+    public String getQuarantineOwnerExplanation() {
+        return quarantineOwnerExplanation;
+    }
+
+    public String getQuarantineOwnerRemediation() {
+        return quarantineOwnerRemediation;
     }
 
     public boolean isCommunityQuarantineV1() {

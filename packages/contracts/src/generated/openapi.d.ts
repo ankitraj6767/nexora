@@ -7286,6 +7286,7 @@ export interface components {
             readonly postApprovalRequired?: boolean;
             /** Format: int64 */
             readonly postCount?: number;
+            readonly quarantineNotice?: components["schemas"]["QuarantineNotice"];
             readonly quarantined?: boolean;
             readonly slug?: string;
             readonly viewerBanned?: boolean;
@@ -7629,6 +7630,8 @@ export interface components {
             readonly durationSeconds?: number;
             /** Format: uuid */
             readonly lockToken: string;
+            readonly ownerExplanation?: string;
+            readonly ownerRemediation?: string;
             readonly policyRule: string;
             readonly rationale?: string;
             /** Format: int32 */
@@ -8636,6 +8639,8 @@ export interface components {
         readonly Notice: {
             readonly action?: string;
             readonly appealable?: boolean;
+            /** Format: uuid */
+            readonly communityId?: string;
             /** Format: date-time */
             readonly createdAt?: string;
             /** Format: uuid */
@@ -8644,6 +8649,8 @@ export interface components {
             readonly enforcementId?: string;
             /** Format: date-time */
             readonly expiresAt?: string;
+            readonly ownerExplanation?: string;
+            readonly ownerRemediation?: string;
             readonly policyRule?: string;
             readonly reason?: string;
         };
@@ -9080,6 +9087,10 @@ export interface components {
             readonly createdAt?: string;
             /** Format: uuid */
             readonly decisionId?: string;
+            /** Format: int32 */
+            readonly durationSeconds?: number;
+            readonly ownerExplanation?: string;
+            readonly ownerRemediation?: string;
             readonly policyRule?: string;
         };
         readonly PendingCountResponse: {
@@ -9360,6 +9371,12 @@ export interface components {
             readonly language?: string;
             /** Format: uuid */
             readonly mediaAssetId: string;
+        };
+        readonly QuarantineNotice: {
+            /** Format: date-time */
+            readonly expiresAt?: string;
+            /** @enum {string} */
+            readonly reasonCode?: "CHILD_SAFETY" | "TERRORISM_OR_VIOLENT_EXTREMISM" | "NON_CONSENSUAL_INTIMATE_IMAGERY" | "VIOLENT_THREAT" | "HUMAN_EXPLOITATION" | "SELF_HARM_OR_SUICIDE" | "UNDERAGE_USER" | "HATE_SPEECH" | "HARASSMENT_OR_BULLYING" | "GRAPHIC_VIOLENCE" | "SEXUAL_SOLICITATION" | "MALWARE_OR_PHISHING_LINK" | "SCAM_OR_FRAUD" | "PRIVACY_VIOLATION" | "ACCOUNT_COMPROMISED" | "COORDINATED_INAUTHENTIC_BEHAVIOUR" | "HARASSMENT_BRIGADING" | "HARASSMENT_BLOCK_EVASION" | "LEGAL_REMOVAL_REQUEST" | "ADULT_SEXUAL_CONTENT" | "REGULATED_GOODS" | "IMPERSONATION" | "ANIMAL_ABUSE" | "EATING_DISORDER_PROMOTION" | "MISINFORMATION_HARMFUL" | "CIVIC_INTEGRITY" | "PLATFORM_MANIPULATION" | "INTELLECTUAL_PROPERTY" | "SPAM" | "FAKE_ENGAGEMENT" | "SOMETHING_ELSE" | "OFF_TOPIC_OR_COMMUNITY_RULE";
         };
         readonly Queue: {
             readonly breakdown?: readonly components["schemas"]["Breakdown"][];
@@ -10845,6 +10862,7 @@ export type SchemaProfileView = components['schemas']['ProfileView'];
 export type SchemaPublicSummary = components['schemas']['PublicSummary'];
 export type SchemaPublicView = components['schemas']['PublicView'];
 export type SchemaPublishRequest = components['schemas']['PublishRequest'];
+export type SchemaQuarantineNotice = components['schemas']['QuarantineNotice'];
 export type SchemaQueue = components['schemas']['Queue'];
 export type SchemaQueueSummary = components['schemas']['QueueSummary'];
 export type SchemaQueued = components['schemas']['Queued'];

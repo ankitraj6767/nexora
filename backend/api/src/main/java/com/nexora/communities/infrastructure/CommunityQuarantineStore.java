@@ -31,11 +31,12 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean apply(UUID communityId, UUID expectedOwnerId, UUID caseId, UUID decisionId,
-                         Instant appliedAt, Instant expiresAt) {
+                         Instant appliedAt, Instant expiresAt, PublicReasonCode publicReasonCode) {
         Objects.requireNonNull(communityId);
         Objects.requireNonNull(expectedOwnerId);
         Objects.requireNonNull(caseId);
         Objects.requireNonNull(decisionId);
+        Objects.requireNonNull(publicReasonCode);
         Duration duration = Duration.between(appliedAt, expiresAt);
         if (!duration.equals(Duration.ofHours(24)) && !duration.equals(Duration.ofDays(7))) {
             throw NexoraException.validation("durationSeconds", "UNSUPPORTED", "Choose 24 hours or 7 days.");
@@ -55,7 +56,9 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
         if (receipt != null) {
             if (!communityId.equals(receipt.communityId()) || !caseId.equals(receipt.caseId())
                     || !appliedAt.equals(receipt.appliedAt()) || !expiresAt.equals(receipt.expiresAt())
-                    || (receipt.endedAt() == null && !decisionId.equals(state.decisionId()))) {
+                    || !publicReasonCode.name().equals(receipt.publicReasonCode())
+                    || (receipt.endedAt() == null && (!decisionId.equals(state.decisionId())
+                        || !publicReasonCode.name().equals(state.publicReasonCode())))) {
                 throw new NexoraException(ErrorCode.CONFLICT, "The quarantine receipt no longer matches this decision.");
             }
             return false;
@@ -69,18 +72,20 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
         }
 
         int inserted = jdbc.update("""
-                INSERT INTO communities_quarantine_receipt(decision_id,community_id,case_id,applied_at,expires_at)
-                VALUES (?,?,?,?,?) ON CONFLICT (decision_id) DO NOTHING
-                """, decisionId, communityId, caseId, Timestamp.from(appliedAt), Timestamp.from(expiresAt));
+                INSERT INTO communities_quarantine_receipt(decision_id,community_id,case_id,applied_at,expires_at,public_reason_code)
+                VALUES (?,?,?,?,?,?) ON CONFLICT (decision_id) DO NOTHING
+                """, decisionId, communityId, caseId, Timestamp.from(appliedAt), Timestamp.from(expiresAt),
+                publicReasonCode.name());
         if (inserted != 1) {
             throw new NexoraException(ErrorCode.CONFLICT, "This quarantine decision has already been used.");
         }
 
         int changed = jdbc.update("""
                 UPDATE communities_community SET quarantined_at=?, quarantine_case_id=?, quarantine_decision_id=?,
-                       quarantine_expires_at=? WHERE id=? AND owner_id=? AND deleted_at IS NULL
+                       quarantine_expires_at=?, quarantine_public_reason_code=?
+                 WHERE id=? AND owner_id=? AND deleted_at IS NULL
                 """, Timestamp.from(appliedAt), caseId, decisionId, Timestamp.from(expiresAt),
-                communityId, expectedOwnerId);
+                publicReasonCode.name(), communityId, expectedOwnerId);
         if (changed != 1) {
             throw new NexoraException(ErrorCode.CONFLICT, "The community changed before quarantine was applied.");
         }
@@ -103,7 +108,7 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
                 expired ? "EXPIRED" : "REVERSED");
         int changed = jdbc.update("""
                 UPDATE communities_community SET quarantined_at=NULL, quarantine_case_id=NULL,
-                       quarantine_decision_id=NULL, quarantine_expires_at=NULL
+                       quarantine_decision_id=NULL, quarantine_expires_at=NULL, quarantine_public_reason_code=NULL
                  WHERE id=? AND deleted_at IS NULL AND quarantine_case_id=? AND quarantine_decision_id=?
                 """, communityId, caseId, decisionId);
         if (changed != 1) {
@@ -134,7 +139,7 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
                     RETURNING r.community_id, r.decision_id
                 )
                 UPDATE communities_community c SET quarantined_at=NULL, quarantine_case_id=NULL,
-                       quarantine_decision_id=NULL, quarantine_expires_at=NULL
+                       quarantine_decision_id=NULL, quarantine_expires_at=NULL, quarantine_public_reason_code=NULL
                   FROM ended WHERE c.id=ended.community_id AND c.quarantine_decision_id=ended.decision_id
                 """, Timestamp.from(now), bounded);
     }
@@ -142,23 +147,23 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
     private Current currentForUpdate(UUID communityId) {
         return jdbc.query("""
                 SELECT owner_id, deleted_at IS NOT NULL AS deleted, quarantined_at, quarantine_case_id,
-                       quarantine_decision_id, quarantine_expires_at
+                       quarantine_decision_id, quarantine_expires_at, quarantine_public_reason_code
                   FROM communities_community WHERE id=? FOR NO KEY UPDATE
                 """, (rs, row) -> new Current(rs.getObject("owner_id", UUID.class),
                         rs.getBoolean("deleted"), instant(rs.getTimestamp("quarantined_at")),
                         rs.getObject("quarantine_case_id", UUID.class),
                         rs.getObject("quarantine_decision_id", UUID.class),
-                        instant(rs.getTimestamp("quarantine_expires_at"))), communityId).stream()
+                        instant(rs.getTimestamp("quarantine_expires_at")), rs.getString("quarantine_public_reason_code")), communityId).stream()
                 .findFirst().orElse(null);
     }
 
     private Receipt receipt(UUID decisionId) {
         return jdbc.query("""
-                SELECT community_id, case_id, applied_at, expires_at, ended_at
+                SELECT community_id, case_id, applied_at, expires_at, ended_at, public_reason_code
                   FROM communities_quarantine_receipt WHERE decision_id=?
                 """, (rs, row) -> new Receipt(rs.getObject("community_id", UUID.class),
                         rs.getObject("case_id", UUID.class), instant(rs.getTimestamp("applied_at")),
-                        instant(rs.getTimestamp("expires_at")), instant(rs.getTimestamp("ended_at"))), decisionId)
+                        instant(rs.getTimestamp("expires_at")), instant(rs.getTimestamp("ended_at")), rs.getString("public_reason_code")), decisionId)
                 .stream().findFirst().orElse(null);
     }
 
@@ -177,6 +182,6 @@ public class CommunityQuarantineStore implements CommunityQuarantine {
     }
 
     private record Current(UUID ownerId, boolean deleted, Instant appliedAt,
-                           UUID caseId, UUID decisionId, Instant expiresAt) {}
-    private record Receipt(UUID communityId, UUID caseId, Instant appliedAt, Instant expiresAt, Instant endedAt) {}
+                           UUID caseId, UUID decisionId, Instant expiresAt, String publicReasonCode) {}
+    private record Receipt(UUID communityId, UUID caseId, Instant appliedAt, Instant expiresAt, Instant endedAt, String publicReasonCode) {}
 }

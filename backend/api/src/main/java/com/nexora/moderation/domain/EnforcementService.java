@@ -174,7 +174,7 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
             if (!quarantineCapability.available()) {
                 throw NexoraException.notImplemented("community quarantine");
             }
-            if (!decision.isConfirmed() || decision.isReversed()
+            if (!decision.hasCompleteQuarantineOwnerNotice() || !decision.isConfirmed() || decision.isReversed()
                     || decision.getConfirmedBy() == null || decision.getConfirmedBy().equals(decision.getDecidedBy())
                     || decision.getConfirmedBy().equals(decision.getSubjectUserId())
                     || !decision.getCaseId().equals(moderationCase.getId())
@@ -185,7 +185,8 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
             }
             // The exact confirmation time defines the duration, including the persisted receipt and notice.
             boolean applied = quarantine.apply(moderationCase.getTargetId(), decision.getSubjectUserId(),
-                    moderationCase.getId(), decision.getId(), now, now.plusSeconds(decision.getDurationSeconds()));
+                    moderationCase.getId(), decision.getId(), now, now.plusSeconds(decision.getDurationSeconds()),
+                    com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.valueOf(reason.name()));
             if (!applied) {
                 throw new NexoraException(ErrorCode.CONFLICT, "This quarantine was already applied.");
             }
@@ -289,6 +290,10 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
                     expiryFor(action, decision.getDurationSeconds(), now),
                     isAppealable(action, moderationCase),
                     now);
+            if (decision.isCommunityQuarantineV1()) {
+                enforcement.attachCommunityQuarantineNotice(moderationCase.getTargetId(),
+                        decision.getQuarantineOwnerExplanation(), decision.getQuarantineOwnerRemediation());
+            }
             enforcements.save(enforcement);
 
             // Published under exactly the condition that produced the row above, and inside the same
@@ -601,7 +606,10 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
                         enforcement.getExpiresAt(),
                         enforcement.isAppealable(),
                         enforcement.getDecisionId(),
-                        enforcement.getCreatedAt()))
+                        enforcement.getCreatedAt(),
+                        enforcement.getQuarantineCommunityId(),
+                        enforcement.getQuarantineOwnerExplanation(),
+                        enforcement.getQuarantineOwnerRemediation()))
                 .toList();
 
         return new AccountStatus(
@@ -750,7 +758,13 @@ public class EnforcementService implements ContentSafety, RestrictionCheck,
             Instant expiresAt,
             boolean appealable,
             UUID decisionId,
-            Instant createdAt
+            Instant createdAt,
+            UUID communityId,
+            String ownerExplanation,
+            String ownerRemediation
     ) {
+        @Override public String toString() {
+            return "Notice[enforcementId=" + enforcementId + ", action=" + action + ", expiresAt=" + expiresAt + "]";
+        }
     }
 }

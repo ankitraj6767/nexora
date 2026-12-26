@@ -1718,6 +1718,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "quarantineNotice": {
+            "$ref": "#/components/schemas/QuarantineNotice"
+          },
           "quarantined": {
             "type": "boolean"
           },
@@ -2780,6 +2783,16 @@
           },
           "lockToken": {
             "format": "uuid",
+            "type": "string"
+          },
+          "ownerExplanation": {
+            "maxLength": 1000,
+            "minLength": 0,
+            "type": "string"
+          },
+          "ownerRemediation": {
+            "maxLength": 500,
+            "minLength": 0,
             "type": "string"
           },
           "policyRule": {
@@ -5703,6 +5716,10 @@
           "appealable": {
             "type": "boolean"
           },
+          "communityId": {
+            "format": "uuid",
+            "type": "string"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -5717,6 +5734,12 @@
           },
           "expiresAt": {
             "format": "date-time",
+            "type": "string"
+          },
+          "ownerExplanation": {
+            "type": "string"
+          },
+          "ownerRemediation": {
             "type": "string"
           },
           "policyRule": {
@@ -6962,6 +6985,16 @@
             "format": "uuid",
             "type": "string"
           },
+          "durationSeconds": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "ownerExplanation": {
+            "type": "string"
+          },
+          "ownerRemediation": {
+            "type": "string"
+          },
           "policyRule": {
             "type": "string"
           }
@@ -7789,6 +7822,52 @@
         "required": [
           "mediaAssetId"
         ],
+        "type": "object"
+      },
+      "QuarantineNotice": {
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reasonCode": {
+            "enum": [
+              "CHILD_SAFETY",
+              "TERRORISM_OR_VIOLENT_EXTREMISM",
+              "NON_CONSENSUAL_INTIMATE_IMAGERY",
+              "VIOLENT_THREAT",
+              "HUMAN_EXPLOITATION",
+              "SELF_HARM_OR_SUICIDE",
+              "UNDERAGE_USER",
+              "HATE_SPEECH",
+              "HARASSMENT_OR_BULLYING",
+              "GRAPHIC_VIOLENCE",
+              "SEXUAL_SOLICITATION",
+              "MALWARE_OR_PHISHING_LINK",
+              "SCAM_OR_FRAUD",
+              "PRIVACY_VIOLATION",
+              "ACCOUNT_COMPROMISED",
+              "COORDINATED_INAUTHENTIC_BEHAVIOUR",
+              "HARASSMENT_BRIGADING",
+              "HARASSMENT_BLOCK_EVASION",
+              "LEGAL_REMOVAL_REQUEST",
+              "ADULT_SEXUAL_CONTENT",
+              "REGULATED_GOODS",
+              "IMPERSONATION",
+              "ANIMAL_ABUSE",
+              "EATING_DISORDER_PROMOTION",
+              "MISINFORMATION_HARMFUL",
+              "CIVIC_INTEGRITY",
+              "PLATFORM_MANIPULATION",
+              "INTELLECTUAL_PROPERTY",
+              "SPAM",
+              "FAKE_ENGAGEMENT",
+              "SOMETHING_ELSE",
+              "OFF_TOPIC_OR_COMMUNITY_RULE"
+            ],
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "Queue": {

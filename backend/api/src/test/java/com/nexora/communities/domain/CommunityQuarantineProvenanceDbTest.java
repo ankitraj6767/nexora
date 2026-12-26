@@ -38,6 +38,8 @@ class CommunityQuarantineProvenanceDbTest {
             assertThat(f.decision(c)).isEqualTo(first);
             assertThat(f.receiptEnd(first)).isNull();
             code(ErrorCode.CONFLICT, () -> f.apply(c, f.owner, firstCase, first, NOW, 168));
+            code(ErrorCode.CONFLICT, () -> f.tx.execute(s -> f.store.apply(c,f.owner,firstCase,first,
+                    NOW,NOW.plus(Duration.ofHours(24)),com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.HARASSMENT_OR_BULLYING)));
             code(ErrorCode.CONFLICT, () -> f.apply(c, f.owner, secondCase, second, NOW, 24));
             assertThat(f.reverse(c, secondCase, first, NOW.plusSeconds(30))).isFalse();
             assertThat(f.reverse(c, firstCase, first, NOW.plusSeconds(30))).isTrue();
@@ -56,7 +58,7 @@ class CommunityQuarantineProvenanceDbTest {
         try (var f = new Fixture(); var pool = Executors.newFixedThreadPool(2)) {
             UUID c = f.community(false), decision = UUID.randomUUID(), caseId = UUID.randomUUID();
             assertThatThrownBy(() -> f.tx.execute(s -> {
-                f.store.apply(c, f.owner, caseId, decision, NOW, NOW.plus(Duration.ofHours(24)));
+                f.store.apply(c, f.owner, caseId, decision, NOW, NOW.plus(Duration.ofHours(24)), com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.SPAM);
                 throw new IllegalStateException("Synthetic rollback");
             })).isInstanceOf(IllegalStateException.class);
             assertThat(f.receiptCount(c)).isZero();
@@ -92,7 +94,7 @@ class CommunityQuarantineProvenanceDbTest {
             var applied = new CountDownLatch(1);
             var release = new CountDownLatch(1);
             var first = pool.submit(() -> f.tx.execute(s -> {
-                boolean result = f.store.apply(c, f.owner, caseId, decision, NOW, NOW.plus(Duration.ofHours(24)));
+                boolean result = f.store.apply(c, f.owner, caseId, decision, NOW, NOW.plus(Duration.ofHours(24)), com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.SPAM);
                 applied.countDown(); await(release); return result;
             }));
             try {
@@ -216,7 +218,7 @@ class CommunityQuarantineProvenanceDbTest {
 
         boolean apply(UUID c, UUID expectedOwner, UUID caseId, UUID decision, Instant at, int hours) {
             return Boolean.TRUE.equals(tx.execute(s -> store.apply(c, expectedOwner, caseId, decision,
-                    at, at.plus(Duration.ofHours(hours)))));
+                    at, at.plus(Duration.ofHours(hours)), com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.SPAM)));
         }
 
         boolean reverse(UUID c, UUID caseId, UUID decision, Instant now) {

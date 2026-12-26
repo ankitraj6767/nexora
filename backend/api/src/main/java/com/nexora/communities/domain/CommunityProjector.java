@@ -167,7 +167,19 @@ public class CommunityProjector {
                 banned,
                 canRead,
                 quarantined,
-                community.getCreatedAt());
+                community.getCreatedAt(),
+                quarantineNotice(community, viewerRole, banned, canRead, quarantined));
+    }
+
+    private static CommunityView.QuarantineNotice quarantineNotice(CommunityEntity community,
+            com.nexora.communities.api.CommunityRole role, boolean banned, boolean canRead, boolean quarantined) {
+        if (role == null || banned || !canRead || !quarantined || community.getQuarantineExpiresAt() == null) {
+            return null;
+        }
+        return com.nexora.communities.api.CommunityQuarantine.PublicReasonCode
+                .parse(community.getQuarantinePublicReasonCode())
+                .map(code -> new CommunityView.QuarantineNotice(code, community.getQuarantineExpiresAt()))
+                .orElse(null);
     }
 
     // ------------------------------------------------------------------ roster

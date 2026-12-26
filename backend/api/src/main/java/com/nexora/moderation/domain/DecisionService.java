@@ -146,9 +146,14 @@ public class DecisionService {
         requirePermissionFor(reviewer, action);
         boolean communityQuarantine = action == DecisionEntity.Action.COMMUNITY_QUARANTINE;
         if (communityQuarantine) {
-            requireQuarantineIssue(reviewer, moderationCase, command.durationSeconds(), command.strikeDelta());
+            requireQuarantineIssue(reviewer, moderationCase, command.durationSeconds(), command.strikeDelta(),
+                    command.ownerExplanation(), command.ownerRemediation());
             requireCurrentQuarantineRoles(List.of(reviewer.userId()));
         } else {
+            if (command.ownerExplanation() != null || command.ownerRemediation() != null) {
+                throw NexoraException.validation("ownerExplanation", "UNSUPPORTED",
+                        "These fields belong to a community quarantine decision only.");
+            }
             EnforcementService.requireSupportedTargetAction(action, moderationCase.getTargetType());
         }
         Integer durationSeconds = requireDurationIfNeeded(action, command.durationSeconds());
@@ -219,7 +224,7 @@ public class DecisionService {
                 supersedesDecisionId,
                 now);
         if (communityQuarantine) {
-            decision.markCommunityQuarantineV1();
+            decision.markCommunityQuarantineV1(command.ownerExplanation().strip(), command.ownerRemediation().strip());
         }
         decisions.save(decision);
 
@@ -344,7 +349,8 @@ public class DecisionService {
         CaseEntity moderationCase = cases.findById(decision.getCaseId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
         if (decision.isCommunityQuarantineV1()) {
-            requireQuarantineIssue(confirmer, moderationCase, decision.getDurationSeconds(), decision.getStrikeDelta());
+            requireQuarantineIssue(confirmer, moderationCase, decision.getDurationSeconds(), decision.getStrikeDelta(),
+                    decision.getQuarantineOwnerExplanation(), decision.getQuarantineOwnerRemediation());
             requireCurrentQuarantineRoles(List.of(decision.getDecidedBy(), confirmer.userId()));
             CaseService.requireCurrentQueueAccess(confirmer, moderationCase.getQueueName());
             if (cases.hasReporterConflict(moderationCase.getId(), confirmer.userId())) {
@@ -398,7 +404,8 @@ public class DecisionService {
     }
 
     private void requireQuarantineIssue(NexoraPrincipal actor, CaseEntity moderationCase,
-                                        Integer duration, Integer strikes) {
+                                        Integer duration, Integer strikes,
+                                        String ownerExplanation, String ownerRemediation) {
         if (!quarantine.available()) {
             throw NexoraException.notImplemented("community quarantine");
         }
@@ -414,10 +421,19 @@ public class DecisionService {
         if (strikes != null && strikes != 0) {
             throw NexoraException.validation("strikeDelta", "UNSUPPORTED", "Community quarantine carries no account strike.");
         }
+        requireOwnerText(ownerExplanation, DecisionEntity.OWNER_EXPLANATION_MAX, "ownerExplanation");
+        requireOwnerText(ownerRemediation, DecisionEntity.OWNER_REMEDIATION_MAX, "ownerRemediation");
         var community = communities.summary(moderationCase.getTargetId())
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.COMMUNITY_NOT_FOUND));
         if (!moderationCase.getSubjectUserId().equals(community.ownerId())) {
             throw new NexoraException(ErrorCode.CONFLICT, "The community owner has changed. Review the case again.");
+        }
+    }
+
+    private static void requireOwnerText(String value, int max, String field) {
+        if (value == null || !DecisionEntity.validOwnerText(value.strip(), max) || value.length() > max) {
+            throw NexoraException.validation(field, "REQUIRED",
+                    "Provide the community owner with a clear, recipient-facing explanation and remediation path.");
         }
     }
 
@@ -434,7 +450,10 @@ public class DecisionService {
                         decision.getCaseId(),
                         decision.getAction().name(),
                         decision.getPolicyRule(),
-                        decision.getCreatedAt()))
+                        decision.getCreatedAt(),
+                        decision.isCommunityQuarantineV1() ? decision.getDurationSeconds() : null,
+                        decision.isCommunityQuarantineV1() ? decision.getQuarantineOwnerExplanation() : null,
+                        decision.isCommunityQuarantineV1() ? decision.getQuarantineOwnerRemediation() : null))
                 .toList();
     }
 
@@ -539,8 +558,16 @@ public class DecisionService {
             String rationale,
             Integer durationSeconds,
             Integer strikeDelta,
-            UUID supersedesDecisionId
+            UUID supersedesDecisionId,
+            String ownerExplanation,
+            String ownerRemediation
     ) {
+        /** Existing non-quarantine callers do not supply owner-facing text. */
+        public Command(String action, UUID lockToken, String policyRule, String rationale,
+                       Integer durationSeconds, Integer strikeDelta, UUID supersedesDecisionId) {
+            this(action, lockToken, policyRule, rationale, durationSeconds, strikeDelta, supersedesDecisionId, null, null);
+        }
+
         /** Never prints the rationale: it is staff prose about a user. */
         @Override
         public String toString() {
@@ -561,7 +588,11 @@ public class DecisionService {
     }
 
     public record Pending(UUID decisionId, UUID caseId, String action, String policyRule,
-                          Instant createdAt) {
+                          Instant createdAt, Integer durationSeconds,
+                          String ownerExplanation, String ownerRemediation) {
+        @Override public String toString() {
+            return "Pending[decisionId=" + decisionId + ", action=" + action + ", createdAt=" + createdAt + "]";
+        }
     }
 
     /**

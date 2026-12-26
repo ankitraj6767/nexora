@@ -51,6 +51,15 @@ public class EnforcementEntity {
     private String policyRule;
 
     /** Absolute, so the notice can show the user's own local time rather than "in about a day". */
+    @Column(name = "quarantine_community_id", updatable = false)
+    private UUID quarantineCommunityId;
+
+    @Column(name = "quarantine_owner_explanation", length = DecisionEntity.OWNER_EXPLANATION_MAX, updatable = false)
+    private String quarantineOwnerExplanation;
+
+    @Column(name = "quarantine_owner_remediation", length = DecisionEntity.OWNER_REMEDIATION_MAX, updatable = false)
+    private String quarantineOwnerRemediation;
+
     @Column(name = "expires_at")
     private Instant expiresAt;
 
@@ -83,6 +92,23 @@ public class EnforcementEntity {
         this.appealable = appealable;
         this.createdAt = now;
     }
+
+    /** Copy only the separately approved owner-facing text into the owner's immutable notice. */
+    void attachCommunityQuarantineNotice(UUID communityId, String ownerExplanation, String ownerRemediation) {
+        if (getAction() != DecisionEntity.Action.COMMUNITY_QUARANTINE || communityId == null
+                || quarantineCommunityId != null
+                || !DecisionEntity.validOwnerText(ownerExplanation, DecisionEntity.OWNER_EXPLANATION_MAX)
+                || !DecisionEntity.validOwnerText(ownerRemediation, DecisionEntity.OWNER_REMEDIATION_MAX)) {
+            throw new IllegalStateException("Invalid community quarantine owner notice");
+        }
+        quarantineCommunityId = communityId;
+        quarantineOwnerExplanation = ownerExplanation;
+        quarantineOwnerRemediation = ownerRemediation;
+    }
+
+    public UUID getQuarantineCommunityId() { return quarantineCommunityId; }
+    public String getQuarantineOwnerExplanation() { return quarantineOwnerExplanation; }
+    public String getQuarantineOwnerRemediation() { return quarantineOwnerRemediation; }
 
     /**
      * Records that the account holder has been told.

@@ -55,8 +55,11 @@ public record CommunityView(
         boolean viewerBanned,
         boolean canRead,
         boolean quarantined,
-        Instant createdAt
+        Instant createdAt,
+        QuarantineNotice quarantineNotice
 ) {
+    /** Only an active, nonbanned member sees the current public reason and expiry; no case or actor identity. */
+    public record QuarantineNotice(CommunityQuarantine.PublicReasonCode reasonCode, Instant expiresAt) {}
 
     /** Whether the caller is an active member of any kind. */
     public boolean viewerIsMember() {

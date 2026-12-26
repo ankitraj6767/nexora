@@ -22,12 +22,22 @@ public class CommunityQuarantineSupport implements CommunityQuarantineCapability
         if (optedIn && replicaUrl != null && !replicaUrl.isBlank()) {
             log.warn("Community quarantine disabled: primary-only database routing required");
         }
-        available = optedIn && (replicaUrl == null || replicaUrl.isBlank()) && schemaReady(jdbc);
+        available = optedIn && (replicaUrl == null || replicaUrl.isBlank()) && reasonCodesMatch() && schemaReady(jdbc);
     }
 
     @Override
     public boolean available() {
         return available;
+    }
+
+    private static boolean reasonCodesMatch() {
+        var moderation = java.util.Arrays.stream(com.nexora.moderation.api.ReportReason.values())
+                .map(Enum::name).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        var publicCodes = java.util.Arrays.stream(com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.values())
+                .map(Enum::name).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        boolean ready = moderation.equals(publicCodes);
+        if (!ready) log.warn("Community quarantine disabled: public reason catalogue mismatch");
+        return ready;
     }
 
     private static boolean schemaReady(JdbcTemplate jdbc) {
@@ -36,23 +46,31 @@ public class CommunityQuarantineSupport implements CommunityQuarantineCapability
                     SELECT (SELECT count(*) FROM pg_catalog.pg_attribute a
                          WHERE a.attrelid = pg_catalog.to_regclass('communities_community')
                            AND NOT a.attisdropped AND a.attname IN
-                           ('quarantined_at','quarantine_case_id','quarantine_decision_id','quarantine_expires_at')) = 4
+                           ('quarantined_at','quarantine_case_id','quarantine_decision_id','quarantine_expires_at',
+                            'quarantine_public_reason_code')) = 5
                       AND (SELECT count(*) FROM pg_catalog.pg_attribute a
                          WHERE a.attrelid = pg_catalog.to_regclass('moderation_decision')
-                           AND NOT a.attisdropped AND a.attname = 'community_enforcement_version') = 1
+                           AND NOT a.attisdropped AND a.attname IN ('community_enforcement_version',
+                             'quarantine_owner_explanation','quarantine_owner_remediation')) = 3
+                      AND (SELECT count(*) FROM pg_catalog.pg_attribute a
+                         WHERE a.attrelid = pg_catalog.to_regclass('moderation_enforcement')
+                           AND NOT a.attisdropped AND a.attname IN ('quarantine_community_id',
+                             'quarantine_owner_explanation','quarantine_owner_remediation')) = 3
                       AND (SELECT count(*) FROM pg_catalog.pg_attribute a
                          WHERE a.attrelid = pg_catalog.to_regclass('communities_quarantine_receipt')
                            AND NOT a.attisdropped AND a.attname IN
-                           ('decision_id','community_id','case_id','applied_at','expires_at','ended_at','end_reason')) = 7
+                           ('decision_id','community_id','case_id','applied_at','expires_at','ended_at','end_reason','public_reason_code')) = 8
                       AND (SELECT count(*) FROM pg_catalog.pg_constraint c
                          WHERE c.convalidated AND (
                            (c.conrelid = pg_catalog.to_regclass('communities_community')
-                             AND c.conname='communities_quarantine_provenance_valid')
+                             AND c.conname IN ('communities_quarantine_provenance_valid','communities_quarantine_public_reason_valid'))
                            OR (c.conrelid = pg_catalog.to_regclass('moderation_decision')
-                             AND c.conname='moderation_community_enforcement_version_valid')
+                             AND c.conname IN ('moderation_community_enforcement_version_valid','moderation_quarantine_owner_text_valid'))
+                           OR (c.conrelid = pg_catalog.to_regclass('moderation_enforcement')
+                             AND c.conname='moderation_enforcement_quarantine_owner_notice_valid')
                            OR (c.conrelid = pg_catalog.to_regclass('communities_quarantine_receipt')
                              AND c.conname IN ('communities_quarantine_receipt_duration_valid',
-                                  'communities_quarantine_receipt_end_valid')))) = 4
+                                  'communities_quarantine_receipt_end_valid','communities_quarantine_receipt_public_reason_valid')))) = 8
                       AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i
                          WHERE i.indrelid = pg_catalog.to_regclass('communities_quarantine_receipt')
                            AND i.indisprimary AND i.indisvalid AND i.indisready AND i.indnkeyatts=1

@@ -42,7 +42,8 @@ public class ModerationAccountExport implements AccountExport {
 
     private static final List<String> ENFORCEMENT_COLUMNS = List.of(
             "id", "action", "reason", "policy_rule", "expires_at", "notice_sent_at", "appealable",
-            "reversed_at", "created_at");
+            "reversed_at", "created_at", "quarantine_community_id",
+            "quarantine_owner_explanation", "quarantine_owner_remediation");
 
     private static final List<String> STRIKE_COLUMNS = List.of(
             "id", "severity", "weight", "issued_at", "expires_at", "state", "expunged_at");

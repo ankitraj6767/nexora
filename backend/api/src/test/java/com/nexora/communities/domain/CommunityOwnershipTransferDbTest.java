@@ -342,7 +342,7 @@ class CommunityOwnershipTransferDbTest {
 
         void quarantine(UUID c) {
             tx.executeWithoutResult(s -> store.apply(c, owner, UUID.randomUUID(), UUID.randomUUID(),
-                    clock.instant(), clock.instant().plus(Duration.ofHours(24))));
+                    clock.instant(), clock.instant().plus(Duration.ofHours(24)), com.nexora.communities.api.CommunityQuarantine.PublicReasonCode.SPAM));
         }
 
         MembershipService.JoinOutcome join(UUID user, UUID c) {
