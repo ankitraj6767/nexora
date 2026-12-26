@@ -1,18 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
 import { shortDate } from '@/lib/format';
-import { AccessNotice, EmptyState, PageHeader } from '@/components/ui';
-import type { CommentControls, CreatorHeldComment, ListedAccount, Page } from '@/lib/types';
+import { AccessNotice, EmptyState, ErrorNote, PageHeader } from '@/components/ui';
 import { CommentControlsForm } from './CommentControlsForm';
 import { HeldCommentCard } from './HeldCommentCard';
 import { ModerationButton } from './ModerationButton';
 import { unrestrictAccount } from './actions';
+import { readComments, commentsHref, restrictionBoundary, RESTRICTED_SHOWN } from './comments-read';
 
 export const metadata: Metadata = { title: 'Comments' };
-
-/** Restricted accounts listed here; the rest are in the main app's settings. */
-const RESTRICTED_SHOWN = 50;
 
 /**
  * Comment moderation across everything the creator has written.
@@ -29,21 +25,19 @@ const RESTRICTED_SHOWN = 50;
 export default async function CommentsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ cursor?: string }>;
+  searchParams: Promise<{
+    cursor?: string | string[];
+    before?: string | string[];
+    beforeId?: string | string[];
+  }>;
 }) {
-  const { cursor } = await searchParams;
-  const query = new URLSearchParams({ limit: '20' });
-  if (cursor) {
-    query.set('cursor', cursor);
-  }
-
-  const held = await apiOrForbidden<Page<CreatorHeldComment>>(
-    `/api/v1/creators/me/comments/held?${query.toString()}`,
-  );
-  const controls = await apiOrForbidden<CommentControls>('/api/v1/comments/controls');
-  const restricted = await apiOrForbidden<ListedAccount[]>(
-    `/api/v1/graph/restrictions?limit=${RESTRICTED_SHOWN}`,
-  );
+  const { cursor, before, beforeId } = await searchParams;
+  const result = await readComments(cursor, before, beforeId);
+  const held = result.held.status === 'ready' ? result.held.value : null;
+  const controls = result.controls.status === 'ready' ? result.controls.value : null;
+  const restricted = result.restricted.status === 'ready' ? result.restricted.value : null;
+  const boundary = restrictionBoundary(before, beforeId);
+  const older = restricted?.length === RESTRICTED_SHOWN ? restricted.at(-1) : undefined;
 
   return (
     <>
@@ -59,19 +53,38 @@ export default async function CommentsPage({
         >
           Waiting for review
         </h2>
-        {held === null ? (
+        {result.held.status === 'unavailable' ? (
+          <div className="space-y-8">
+            <ErrorNote message="Held comments could not be confirmed." />
+            <Link href={commentsHref(undefined, boundary)} className="nx-btn-secondary">
+              {cursor != null ? 'Back to the start' : 'Try again'}
+            </Link>
+          </div>
+        ) : held === null ? (
           <AccessNotice what="held comments" />
         ) : held.items.length === 0 ? (
           <EmptyState
-            title={cursor ? 'No more held comments' : 'Nothing waiting'}
+            title={
+              held.nextCursor
+                ? 'No comments on this page'
+                : cursor
+                  ? 'No more held comments'
+                  : 'Nothing waiting'
+            }
             body={
-              cursor
-                ? 'You have reached the end of the queue.'
-                : 'Comments caught by your settings, or from accounts you restricted, appear here for you to approve or delete.'
+              held.nextCursor
+                ? 'More held comments are available on the next page.'
+                : cursor
+                  ? 'You have reached the end of the queue.'
+                  : 'Comments caught by your settings, or from accounts you restricted, appear here for you to approve or delete.'
             }
             action={
-              cursor ? (
-                <Link href="/comments" className="nx-btn-secondary">
+              held.nextCursor ? (
+                <Link href={commentsHref(held.nextCursor, boundary)} className="nx-btn-secondary">
+                  Next page
+                </Link>
+              ) : cursor ? (
+                <Link href={commentsHref(undefined, boundary)} className="nx-btn-secondary">
                   Back to the start
                 </Link>
               ) : undefined
@@ -86,15 +99,12 @@ export default async function CommentsPage({
             </div>
             <nav aria-label="Held comments pages" className="mt-12 flex gap-12">
               {cursor ? (
-                <Link href="/comments" className="nx-btn-secondary">
+                <Link href={commentsHref(undefined, boundary)} className="nx-btn-secondary">
                   Back to the start
                 </Link>
               ) : null}
               {held.nextCursor ? (
-                <Link
-                  href={`/comments?cursor=${encodeURIComponent(held.nextCursor)}`}
-                  className="nx-btn-secondary"
-                >
+                <Link href={commentsHref(held.nextCursor, boundary)} className="nx-btn-secondary">
                   Next page
                 </Link>
               ) : null}
@@ -115,7 +125,9 @@ export default async function CommentsPage({
         >
           Comment settings
         </h2>
-        {controls ? (
+        {result.controls.status === 'unavailable' ? (
+          <ErrorNote message="Comment settings could not be confirmed." />
+        ) : controls ? (
           <CommentControlsForm controls={controls} />
         ) : (
           <AccessNotice what="comment settings" />
@@ -129,12 +141,20 @@ export default async function CommentsPage({
         >
           Restricted accounts
         </h2>
-        {restricted === null ? (
+        {result.restricted.status === 'unavailable' ? (
+          <div className="space-y-8">
+            <ErrorNote message="Your restricted accounts could not be confirmed." />
+            <Link href={commentsHref(cursor, null)} className="nx-btn-secondary">
+              {before != null || beforeId != null ? 'Back to the newest' : 'Try again'}
+            </Link>
+          </div>
+        ) : restricted === null ? (
           <AccessNotice what="your restricted accounts" />
         ) : restricted.length === 0 ? (
           <p className="text-sm text-text-muted">
-            You haven’t restricted anyone. Restricting an account holds its comments on your posts
-            for you to review, without telling them.
+            {boundary
+              ? 'No restricted accounts on this page.'
+              : 'You haven’t restricted anyone. Restricting an account holds its comments on your posts for you to review, without telling them.'}
           </p>
         ) : (
           <ul className="nx-card divide-y divide-border">
@@ -161,10 +181,22 @@ export default async function CommentsPage({
             ))}
           </ul>
         )}
-        {restricted && restricted.length >= RESTRICTED_SHOWN ? (
-          <p className="mt-8 text-xs text-text-subtle">
-            Showing your {RESTRICTED_SHOWN} most recent restrictions.
-          </p>
+        {restricted && (boundary || older) ? (
+          <nav aria-label="Restricted account pages" className="mt-12 flex gap-8">
+            {boundary ? (
+              <Link href={commentsHref(cursor, null)} className="nx-btn-secondary">
+                Back to the newest
+              </Link>
+            ) : null}
+            {older ? (
+              <Link
+                href={commentsHref(cursor, { since: older.since, userId: older.userId })}
+                className="nx-btn-secondary"
+              >
+                Older restrictions
+              </Link>
+            ) : null}
+          </nav>
         ) : null}
       </section>
     </>
