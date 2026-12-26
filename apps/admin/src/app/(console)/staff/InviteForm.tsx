@@ -1,6 +1,8 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { isUuid } from '@/lib/validate';
 import { humanise } from '@/lib/format';
 import {
   GRANT_MAX_DAYS,
@@ -39,6 +41,11 @@ export function InviteForm({ invitable }: { invitable: RoleDescription[] }) {
   const [justification, setJustification] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
   const { guard, prompt } = useStepUp();
+  const router = useRouter();
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const chosen = invitable.find((description) => description.role === role);
   const emailError = result?.fieldErrors?.email;
@@ -57,6 +64,11 @@ export function InviteForm({ invitable }: { invitable: RoleDescription[] }) {
   return (
     <div className="space-y-12 p-16">
       <Feedback result={result} />
+      {blocked ? (
+        <a href="/staff" target="_blank" rel="noopener noreferrer" className="text-sm underline">
+          Check current invitations in a new tab
+        </a>
+      ) : null}
 
       <div>
         <label htmlFor={`${id}-email`} className="nx-label">
@@ -167,19 +179,53 @@ export function InviteForm({ invitable }: { invitable: RoleDescription[] }) {
         title={chosen ? `Invite someone as ${humanise(chosen.role)}?` : 'Send this invitation?'}
         confirmLabel="Send"
         pendingLabel="Sending…"
-        disabled={!ready}
+        disabled={!ready || blocked || busy}
         onConfirm={async () => {
-          if (role === '') {
-            return;
-          }
+          if (role === '' || inFlight.current || locked.current) return;
+          inFlight.current = true;
+          setBusy(true);
           setResult(null);
-          const outcome = await guard(() => inviteStaff(email, role, expiresOn, justification));
-          setResult(outcome);
-          if (outcome.success) {
-            setEmail('');
-            setRole('');
-            setExpiresOn('');
-            setJustification('');
+          try {
+            const outcome = await guard(() => inviteStaff(email, role, expiresOn, justification));
+            setResult(outcome);
+            if (outcome.actionUnconfirmed) {
+              locked.current = true;
+              setBlocked(true);
+              return;
+            }
+            if (outcome.success) {
+              const receipt = 'invitation' in outcome ? outcome.invitation : null;
+              if (
+                !receipt ||
+                typeof receipt !== 'object' ||
+                !('id' in receipt) ||
+                typeof receipt.id !== 'string' ||
+                !isUuid(receipt.id)
+              ) {
+                locked.current = true;
+                setBlocked(true);
+                setResult({
+                  error:
+                    'The invitation could not be confirmed. Check current invitations before sending another.',
+                });
+                return;
+              }
+              setEmail('');
+              setRole('');
+              setExpiresOn('');
+              setJustification('');
+              router.refresh();
+            }
+          } catch {
+            locked.current = true;
+            setBlocked(true);
+            setResult({
+              error:
+                'The invitation could not be confirmed. Check the current invitations before sending another; the email may already have been sent.',
+            });
+          } finally {
+            inFlight.current = false;
+            setBusy(false);
           }
         }}
       >

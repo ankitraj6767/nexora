@@ -6,7 +6,8 @@ import { invitationRevocation, INVITATION_REVOCATION_UNCONFIRMED } from '@/lib/i
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { humanise, timestamp } from '@/lib/format';
 import { GRANT_MAX_DAYS, INVITATION_EMAIL_MAX, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
-import type { Role, StaffDisabled, StaffEnabled, StaffInvitation } from '@/lib/types';
+import type { ProfileView, Role, StaffDisabled, StaffEnabled, StaffInvitation } from '@/lib/types';
+import { exactInvitation } from './invite-receipt';
 import { grantExpiryOf, isUuid, looksLikeEmail } from '@/lib/validate';
 
 /**
@@ -64,6 +65,12 @@ export async function inviteStaff(
   expiresOn: string,
   justification: string,
 ): Promise<ActionResult & { invitation?: StaffInvitation }> {
+  if (
+    typeof email !== 'string' ||
+    typeof justification !== 'string' ||
+    typeof expiresOn !== 'string'
+  )
+    return { error: 'The invitation draft is invalid.' };
   const address = email.trim();
   if (!looksLikeEmail(address, INVITATION_EMAIL_MAX)) {
     return {
@@ -83,10 +90,24 @@ export async function inviteStaff(
     return invalid;
   }
   const trimmed = justification.trim();
-  let invitation: StaffInvitation;
+  let actor: string;
   try {
-    invitation = await api<StaffInvitation>('/api/v1/admin/staff/invitations', {
+    const me = await api<ProfileView>('/api/v1/users/me', {
+      method: 'GET',
+      cache: 'no-store',
+      expectedStatus: 200,
+    });
+    if (!isUuid(me?.userId))
+      return { error: 'The current staff actor could not be confirmed. No invitation was sent.' };
+    actor = me.userId;
+  } catch (error) {
+    return describeFailure(error, 'admin:staff:create');
+  }
+  let invitation: StaffInvitation | null;
+  try {
+    const raw = await api<unknown>('/api/v1/admin/staff/invitations', {
       method: 'POST',
+      expectedStatus: 200,
       body: {
         email: address,
         role,
@@ -95,13 +116,32 @@ export async function inviteStaff(
       },
       justification: trimmed,
     });
+    invitation = exactInvitation(raw, actor, address, role, trimmed, expiry.expiresAt);
+    if (!invitation) return unconfirmedInvite();
   } catch (error) {
-    return describeFailure(error, 'admin:staff:create');
+    if (
+      error instanceof ApiError &&
+      ((error.status === 400 &&
+        error.code === 'VALIDATION_FAILED' &&
+        error.fieldErrors.length > 0) ||
+        (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+        (error.status === 403 &&
+          ['FORBIDDEN', 'MFA_REQUIRED', 'STEP_UP_REQUIRED'].includes(error.code)))
+    )
+      return describeFailure(error, 'admin:staff:create');
+    return unconfirmedInvite();
   }
-  revalidatePath('/staff');
   return {
     invitation,
-    success: `Invitation for ${humanise(invitation.role)} sent to ${invitation.emailHint}. The link works until ${timestamp(invitation.expiresAt)}; the role is granted only when its owner accepts with a verified matching email and the factor the role needs.`,
+    success: `Invitation for ${humanise(invitation.role)} sent to ${invitation.emailHint}. The link works until ${timestamp(invitation.expiresAt)}; the role is granted only when its owner accepts with a verified matching email and the factor the role needs${['TRUST_SAFETY_ADMIN', 'ADMIN'].includes(invitation.role) ? ', followed by the required independent approval' : ''}.`,
+  };
+}
+
+function unconfirmedInvite(): ActionResult {
+  return {
+    actionUnconfirmed: true,
+    error:
+      'The invitation could not be confirmed. Check the current invitations before sending another; the email may already have been sent.',
   };
 }
 
