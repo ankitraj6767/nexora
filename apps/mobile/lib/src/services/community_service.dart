@@ -325,22 +325,44 @@ class EventService {
 
   final NexoraApiClient _api;
 
-  Future<CursorPage<Event>> discover({String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/events', query: {'cursor': cursor, 'limit': limit});
-    return _page(json);
-  }
+  Future<CursorPage<Event>> discover({String? cursor,int limit=20}) =>
+      _eventPage('/api/v1/events',cursor:cursor,limit:limit,maxRows:limit);
 
-  Future<CursorPage<Event>> mine({String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/events/mine', query: {'cursor': cursor, 'limit': limit});
-    return _page(json);
-  }
+  /// Hosted or GOING/INTERESTED events. Legacy replicas return a bounded
+  /// merge (up to twice the requested size) rather than a complete history.
+  Future<CursorPage<Event>> mine({required String owner,String? cursor,int limit=20}) =>
+      _eventPage('/api/v1/events/mine',cursor:cursor,limit:limit,maxRows:limit*2,
+        eligible:(event)=>event.hostId==owner || const {'GOING','INTERESTED'}.contains(event.viewerRsvp));
 
-  Future<List<Event>> invitations() async {
-    final json = await _api.get('/api/v1/events/invitations');
-    final items = json is List
-        ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().map(Event.fromJson).toList(growable: false);
+  /// Both the legacy bounded tray and a paged tray use `Page<EventView>`.
+  Future<CursorPage<Event>> invitations({String? cursor,int limit=50}) =>
+      _eventPage('/api/v1/events/invitations',cursor:cursor,limit:limit,maxRows:50,
+        eligible:(event)=>event.viewerInvited);
+
+  Future<CursorPage<Event>> _eventPage(String path,{String? cursor,required int limit,
+      required int maxRows,bool Function(Event)? eligible}) async {
+    final query=Uri(queryParameters:{'limit':'$limit','cursor':?cursor}).query;
+    var whole=false;
+    final raw=await _api.readExactSession('$path?$query',fresh:true,
+        onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole || raw is! Map<String,dynamic> || raw['items'] is! List ||
+        (raw['items'] as List).length>maxRows || !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') || raw['totalCount']!=null) {
+      throw const FormatException('Unconfirmed current events');
+    }
+    final next=raw['nextCursor'];
+    if(next!=null && (next is! String || next.trim().isEmpty || next==cursor)) {
+      throw const FormatException('Invalid event continuation');
+    }
+    final items=<Event>[],ids=<String>{};
+    for(final row in raw['items'] as List) {
+      final event=_eventReceipt(row);
+      if(!ids.add(event.id) || (eligible!=null && !eligible(event))) {
+        throw const FormatException('Unconfirmed event list standing/identity');
+      }
+      items.add(event);
+    }
+    return CursorPage(items:items,nextCursor:next as String?);
   }
 
   Future<Event> byId(String eventId) async {
@@ -591,8 +613,5 @@ class EventService {
   Future<void> removeCohost(String eventId, String userId) => _api.delete(
       '/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts/${Uri.encodeComponent(userId)}');
 
-  static CursorPage<Event> _page(Object? json) {
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Event.fromJson);
-    return CursorPage.fromArray(json, Event.fromJson);
-  }
+
 }
