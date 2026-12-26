@@ -371,20 +371,47 @@ export async function revealContact(
   userId: string,
   justification: string,
 ): Promise<ActionResult & { contact?: ContactDetails }> {
+  if (typeof justification !== 'string') return { error: 'Write a valid justification.' };
   const invalid = badId(userId) ?? tooShort(justification);
-  if (invalid) {
-    return invalid;
-  }
+  if (invalid) return invalid;
+  const reason = justification.trim();
+  if (reason.length > REASON_MAX) return { error: `Write at most ${REASON_MAX} characters.` };
+  const unconfirmed: ActionResult = {
+    error:
+      'Contact read could not be confirmed. Details are withheld. Review the audit trail before a new read.',
+    actionUnconfirmed: true,
+  };
   try {
-    const contact = await api<ContactDetails>(
-      `/api/v1/admin/users/${encodeURIComponent(userId)}/contact`,
-      { justification: justification.trim() },
-    );
+    const raw = await api<unknown>(`/api/v1/admin/users/${encodeURIComponent(userId)}/contact`, {
+      method: 'GET',
+      cache: 'no-store',
+      expectedStatus: 200,
+      noRetry: true,
+      justification: reason,
+    });
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return unconfirmed;
+    const value = raw as Record<string, unknown>;
+    if (
+      value.userId !== userId.toLowerCase() ||
+      Object.keys(value).some((key) => key !== 'userId' && key !== 'email') ||
+      (value.email !== undefined &&
+        value.email !== null &&
+        (typeof value.email !== 'string' || !value.email.trim() || value.email.length > 320))
+    )
+      return unconfirmed;
+    // Nothing other than the exact authorized account and its one documented field crosses the client boundary.
+    const contact: ContactDetails = {
+      userId: userId.toLowerCase(),
+      ...(typeof value.email === 'string' ? { email: value.email } : {}),
+    };
     return {
       contact,
       success: 'Contact details read. This access is recorded in the audit trail.',
     };
   } catch (error) {
-    return describeFailure(error, 'admin:user:contact:read:case');
+    if (error instanceof ApiError && [400, 401, 403, 404, 429].includes(error.status)) {
+      return describeFailure(error, 'admin:user:contact:read:case');
+    }
+    return unconfirmed;
   }
 }

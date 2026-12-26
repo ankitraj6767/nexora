@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import Link from 'next/link';
 import { JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ActionResult } from '@/lib/action-result';
 import type { ContactDetails } from '@/lib/types';
@@ -21,6 +22,11 @@ import { revealContact } from './actions';
  * away drops it, and reading it again is another audited access — which is the correct cost.
  */
 export function ContactReveal({ userId, handle }: { userId: string; handle: string }) {
+  return <ScopedContactReveal key={userId} userId={userId} handle={handle} />;
+}
+function ScopedContactReveal({ userId, handle }: { userId: string; handle: string }) {
+  const gate = useRef(false);
+  const [readPending, setReadPending] = useState(false);
   const [justification, setJustification] = useState('');
   const [result, setResult] = useState<ActionResult | null>(null);
   const [contact, setContact] = useState<ContactDetails | null>(null);
@@ -37,7 +43,14 @@ export function ContactReveal({ userId, handle }: { userId: string; handle: stri
             {contact.email ?? 'None on record — this can happen for a deleted account.'}
           </dd>
         </dl>
-        <button type="button" className="nx-btn-ghost" onClick={() => setContact(null)}>
+        <button
+          type="button"
+          className="nx-btn-ghost"
+          onClick={() => {
+            setContact(null);
+            setResult(null);
+          }}
+        >
           Hide
         </button>
       </div>
@@ -61,6 +74,7 @@ export function ContactReveal({ userId, handle }: { userId: string; handle: stri
           className="nx-input"
           rows={2}
           maxLength={REASON_MAX}
+          disabled={readPending || Boolean(result?.actionUnconfirmed)}
           value={justification}
           onChange={(event) => setJustification(event.target.value)}
           placeholder="Case reference and what the address is needed for"
@@ -72,14 +86,39 @@ export function ContactReveal({ userId, handle }: { userId: string; handle: stri
         title={`Read @${handle}'s contact details?`}
         confirmLabel="Read and record"
         pendingLabel="Reading…"
-        disabled={justification.trim().length < JUSTIFICATION_MIN}
+        disabled={
+          readPending ||
+          Boolean(result?.actionUnconfirmed) ||
+          justification.trim().length < JUSTIFICATION_MIN
+        }
         onConfirm={async () => {
+          if (gate.current || result?.actionUnconfirmed) return;
+          gate.current = true;
+          setReadPending(true);
           setResult(null);
-          const outcome = await revealContact(userId, justification);
-          setResult(outcome);
-          if (outcome.contact) {
-            setContact(outcome.contact);
-            setJustification('');
+          try {
+            const outcome = await revealContact(userId, justification);
+            if (outcome.contact && outcome.contact.userId !== userId.toLowerCase()) {
+              setResult({
+                error: 'Contact read could not be confirmed. Details are withheld.',
+                actionUnconfirmed: true,
+              });
+              return;
+            }
+            setResult(outcome);
+            if (outcome.contact) {
+              setContact(outcome.contact);
+              setJustification('');
+            }
+          } catch {
+            setResult({
+              error:
+                'Contact read could not be confirmed. Details are withheld. Review the audit trail before a new read.',
+              actionUnconfirmed: true,
+            });
+          } finally {
+            gate.current = false;
+            setReadPending(false);
           }
         }}
       >
@@ -91,6 +130,15 @@ export function ContactReveal({ userId, handle }: { userId: string; handle: stri
           {justification.trim()}
         </p>
       </ConfirmButton>
+      {result?.actionUnconfirmed && (
+        <p className="text-xs text-text-muted">
+          Review the{' '}
+          <Link href="/audit" className="underline">
+            audit trail
+          </Link>{' '}
+          before opening a fresh account view. No contact read will run automatically.
+        </p>
+      )}
     </div>
   );
 }
