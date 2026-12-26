@@ -33,31 +33,134 @@ export interface TestAccount {
   displayName: string;
 }
 
-/**
- * Clears every rate-limit bucket.
- *
- * The suite registers accounts in seconds, which no real user does and which the fail-closed signup
- * limiter exists to refuse. Clearing is scoped to the `nexora:v1:rl:*` prefix so it cannot touch a
- * session or a cached principal.
- *
- * Best-effort: a suite that cannot reach Redis will fail its own assertions with a clearer message
- * than this could produce.
- */
-export function clearRateLimits(): void {
-  const host = process.env.NEXORA_REDIS_HOST ?? 'localhost';
-  const port = process.env.NEXORA_REDIS_PORT ?? '56379';
+const RATE_LIMIT_PREFIX = 'nexora:v1:rl:';
+const FIXTURE_REDIS_BATCH = 100;
+const FIXTURE_REDIS_MAX_KEYS = 10_000;
+const FIXTURE_REDIS_TIMEOUT_MS = 10_000;
+
+type FixtureRedisTarget = { host: string; port: string };
+type FixtureRedisCommand = (args: string[], timeoutMs: number, readOutput: boolean) => string;
+
+/** Synthetic mail/SMS receivers are local HTTP fixtures, never a live provider. */
+function localFixtureOrigin(value: string): boolean {
+  const match = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})$/.exec(value);
+  return match?.[1] !== undefined && Number(match[1]) <= 65_535;
+}
+
+/** The deployed critical suite is read-only. Synthetic mutations belong only to the local stack. */
+export function syntheticFixtureTarget(
+  env: NodeJS.ProcessEnv,
+  actualApiUrl = env.NEXORA_API_URL ?? 'http://localhost:8080',
+): FixtureRedisTarget {
+  const host = env.NEXORA_REDIS_HOST ?? 'localhost';
+  const port = env.NEXORA_REDIS_PORT ?? '56379';
+  const configuredApi = env.NEXORA_API_URL ?? 'http://localhost:8080';
+  const localApi = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):8080$/;
+  if (
+    env.PLAYWRIGHT_BASE_URL ||
+    configuredApi !== actualApiUrl ||
+    !localApi.test(actualApiUrl) ||
+    (env.NEXORA_MAILPIT_URL !== undefined && !localFixtureOrigin(env.NEXORA_MAILPIT_URL)) ||
+    (env.NEXORA_MOCK_PUSH_URL !== undefined && !localFixtureOrigin(env.NEXORA_MOCK_PUSH_URL)) ||
+    !['localhost', '127.0.0.1', '::1'].includes(host)
+  ) {
+    throw new Error('Synthetic account fixtures require the isolated loopback development stack');
+  }
+  if (env.GITHUB_ACTIONS === 'true') {
+    // Browser workflow installs a redis-cli shim which targets this exact job-owned service.
+    if (
+      actualApiUrl !== 'http://localhost:8080' ||
+      host !== 'localhost' ||
+      port !== '6379' ||
+      !/^[a-f0-9]{64}$/.test(env.NEXORA_REDIS_CONTAINER ?? '') ||
+      env.SPRING_DATASOURCE_URL !== 'jdbc:postgresql://localhost:5432/nexora' ||
+      env.SPRING_DATASOURCE_USERNAME !== 'nexora' ||
+      env.SPRING_DATASOURCE_PASSWORD !== 'nexora_ci_only'
+    ) {
+      throw new Error('Synthetic account fixtures require the disposable GitHub service identity');
+    }
+  } else if (port !== '56379') {
+    // scripts/run-api.sh publishes the local development Redis on this dedicated port.
+    // A generic local 6379 (or a tunnel) is not sufficient evidence of disposable data.
+    throw new Error(
+      'Synthetic account fixtures require the dedicated local development Redis port',
+    );
+  }
+  return { host, port };
+}
+
+/** Validate the complete scan before deleting any returned key. Never pass output through a shell. */
+export function fixtureRateLimitKeys(raw: string): string[] {
+  if (!raw) return [];
+  const lines = raw.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  if (
+    lines.length > FIXTURE_REDIS_MAX_KEYS ||
+    lines.some(
+      (key) =>
+        !key.startsWith(RATE_LIMIT_PREFIX) ||
+        key.length <= RATE_LIMIT_PREFIX.length ||
+        key.length > 1024 ||
+        /\s/u.test(key) ||
+        Array.from(key).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
+    )
+  ) {
+    throw new Error('Synthetic rate-limit scan returned an invalid fixture key');
+  }
+  return [...new Set(lines)];
+}
+
+/** The command argument is injected only by offline fixture tests; normal callers use the wrapper. */
+export function clearSyntheticFixtureRateLimits(
+  env: NodeJS.ProcessEnv,
+  actualApiUrl: string,
+  command: FixtureRedisCommand,
+): void {
+  // A wrong target is a hard failure, before even the read-only scan. Missing local Redis is still
+  // best effort, as before; the actual application assertions will explain a limiter failure.
+  const { host, port } = syntheticFixtureTarget(env, actualApiUrl);
+  const base = ['-h', host, '-p', port];
+  const deadline = performance.now() + FIXTURE_REDIS_TIMEOUT_MS;
+  let raw: string;
   try {
-    execFileSync(
-      'sh',
-      [
-        '-c',
-        `redis-cli -h ${host} -p ${port} --scan --pattern 'nexora:v1:rl:*' | xargs -r redis-cli -h ${host} -p ${port} del`,
-      ],
-      { stdio: 'ignore', timeout: 10_000 },
+    raw = command(
+      [...base, '--raw', '--scan', '--pattern', RATE_LIMIT_PREFIX + '*'],
+      FIXTURE_REDIS_TIMEOUT_MS,
+      true,
     );
   } catch {
-    // No redis-cli, or Redis unreachable. Deliberately silent.
+    return;
   }
+  const keys = fixtureRateLimitKeys(raw);
+  for (let offset = 0; offset < keys.length; offset += FIXTURE_REDIS_BATCH) {
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) return;
+    try {
+      command(
+        [...base, 'del', ...keys.slice(offset, offset + FIXTURE_REDIS_BATCH)],
+        remaining,
+        false,
+      );
+    } catch {
+      return;
+    }
+  }
+}
+
+/** Clears only limiter buckets for the synthetic test stack, never sessions or cached principals. */
+export function clearRateLimits(): void {
+  clearSyntheticFixtureRateLimits(process.env, API_URL, (args, timeout, readOutput) => {
+    if (readOutput) {
+      return execFileSync('redis-cli', args, {
+        encoding: 'utf8',
+        timeout,
+        maxBuffer: 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    }
+    execFileSync('redis-cli', args, { stdio: 'ignore', timeout });
+    return '';
+  });
 }
 
 /** A unique identity per test, so runs never collide on a taken handle. */
@@ -122,11 +225,13 @@ const MAILPIT_URL = process.env.NEXORA_MAILPIT_URL ?? 'http://localhost:8025';
  * Mailpit at all, which is the normal case in `log` mail mode).
  */
 async function readMailpitText(email: string): Promise<string | null> {
+  if (!localFixtureOrigin(MAILPIT_URL)) throw new Error('Mailpit fixture must be loopback HTTP');
   try {
     const query = encodeURIComponent(`to:"${email}"`);
     const found = (await (
       await fetch(`${MAILPIT_URL}/api/v1/search?query=${query}&limit=1`, {
         signal: AbortSignal.timeout(2000),
+        redirect: 'error',
       })
     ).json()) as { messages?: { ID: string }[] };
     const id = found.messages?.[0]?.ID;
@@ -134,7 +239,10 @@ async function readMailpitText(email: string): Promise<string | null> {
       return null;
     }
     const message = (await (
-      await fetch(`${MAILPIT_URL}/api/v1/message/${id}`, { signal: AbortSignal.timeout(2000) })
+      await fetch(`${MAILPIT_URL}/api/v1/message/${id}`, {
+        signal: AbortSignal.timeout(2000),
+        redirect: 'error',
+      })
     ).json()) as { Text?: string };
     return message.Text ?? null;
   } catch {
@@ -155,6 +263,7 @@ export async function createVerifiedAccount(prefix: string): Promise<TestAccount
 
   const registration = await fetch(`${API_URL}/api/v1/auth/register`, {
     method: 'POST',
+    redirect: 'error',
     headers: CLIENT_HEADERS,
     body: JSON.stringify({
       handle: account.handle,
@@ -176,6 +285,7 @@ export async function createVerifiedAccount(prefix: string): Promise<TestAccount
 
   const verification = await fetch(`${API_URL}/api/v1/auth/verify-email`, {
     method: 'POST',
+    redirect: 'error',
     headers: CLIENT_HEADERS,
     body: JSON.stringify({ email: account.email, code }),
   });
@@ -235,6 +345,7 @@ export async function registerThroughUi(page: Page, account: TestAccount): Promi
  */
 async function readSmsCode(number: string, template: string): Promise<string> {
   const mock = process.env.NEXORA_MOCK_PUSH_URL ?? 'http://127.0.0.1:18090';
+  if (!localFixtureOrigin(mock)) throw new Error('SMS fixture must be loopback HTTP');
   for (let attempt = 0; attempt < 30; attempt += 1) {
     try {
       const blocks = readFileSync(API_LOG, 'utf8').split('SMS (log provider)').reverse();

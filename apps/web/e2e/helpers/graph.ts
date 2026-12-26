@@ -18,6 +18,7 @@ export async function befriend(
   clearRateLimits();
   const sent = await fetch(`${API_URL}/api/v1/graph/friend-requests/${bId}`, {
     method: 'POST',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${aToken}`, 'X-Nexora-Platform': 'web' },
   });
   if (!sent.ok) {
@@ -41,6 +42,7 @@ export async function befriend(
   clearRateLimits();
   const accepted = await fetch(`${API_URL}/api/v1/graph/friend-requests/${body.requestId}/accept`, {
     method: 'POST',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${bToken}`, 'X-Nexora-Platform': 'web' },
   });
   if (!accepted.ok) {
@@ -54,6 +56,7 @@ export async function tokenFor(account: { email: string; password: string }): Pr
   clearRateLimits();
   const response = await fetch(`${API_URL}/api/v1/auth/login`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       'Content-Type': 'application/json',
       'X-Nexora-Platform': 'web',
@@ -76,6 +79,7 @@ export async function tokenFor(account: { email: string; password: string }): Pr
 
 export async function userIdFor(token: string): Promise<string> {
   const response = await fetch(`${API_URL}/api/v1/users/me`, {
+    redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, 'X-Nexora-Platform': 'web' },
   });
   if (!response.ok) {

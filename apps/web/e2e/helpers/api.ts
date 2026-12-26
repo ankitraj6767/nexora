@@ -16,6 +16,7 @@ export async function apiAs<T>(
   clearRateLimits();
   const response = await fetch(`${API_URL}${path}`, {
     method,
+    redirect: 'error',
     headers: {
       'X-Nexora-Platform': 'web',
       'X-Nexora-App-Version': '0.1.0',
