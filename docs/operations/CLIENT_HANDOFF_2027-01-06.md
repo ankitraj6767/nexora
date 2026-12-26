@@ -309,6 +309,41 @@ The dated follow-ups below record V1085 and V1086 separately.
   historical quarantines to repair a migration. No production activation or
   migration has been performed.
 
+### V1090 community discovery and read-time expiry — inactive stage 2
+
+- **27 December 2026 (IST).** Integrated additive
+  `V1090__community_discovery_current_keyset.sql` (exact blob
+  `5825dc1b491302106f3c20542f1495a4e86f2cc8`) adds an ordered
+  `(member_count DESC, id DESC)` index for live `PUBLIC` and `RESTRICTED`
+  discovery candidates, retaining the old indexes. The index itself does
+  not grant visibility: the native query still checks current eligibility,
+  including quarantine expiry and the existing admission rules. No row
+  rewrite or backfill is required. On disposable PostgreSQL, an independent
+  fresh setup applied all 83 migrations, the V1089-to-V1090 upgrade applied
+  one migration and the stage-2a related synthetic suite passed 39/39.
+  A 20,000-row synthetic EXPLAIN fixture used the new ordered index without
+  a sort (35 buffers for a 31-row page versus 464 in the prior scan/sort
+  plan); this is not a production latency, throughput or capacity benchmark.
+- The separate integrated stage-2b checks passed 37/37 synthetic tests,
+  including actual PostgreSQL admission and community post/held-content
+  current-state tests. Discovery, search, profile, invite, cached
+  recommendation and staff reads already use the stage-2a current gates.
+  Read-time eligibility is based on the actual expiry, independent of the
+  cleanup worker finishing a backlog; legacy indefinite quarantines remain
+  indefinite. The cleanup worker has a bounded 500-row batch and default
+  `PT1M` initial delay and cadence via
+  `nexora.workers.community-quarantine-expiry-initial-delay` and
+  `nexora.workers.community-quarantine-expiry-interval`. Monitor backlog,
+  operator clock and storage under protected staging; no universal cleanup
+  or retention SLA is inferred.
+- Assess ordinary index build locking, storage and write overhead in the
+  authorized migration window; preserve the existing index and historical
+  decision/receipt data. Stages 1 and 2 do **not** enable the new staff
+  quarantine enforcement/independent-approval workflow. That requires the
+  remaining stage-3 implementation, explicit capability qualification,
+  exact hosted and operator acceptance before any manual activation. No
+  production migration, flag activation or actual staff action was performed.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,
