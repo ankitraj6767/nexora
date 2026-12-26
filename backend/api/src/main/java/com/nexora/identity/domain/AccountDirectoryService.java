@@ -324,6 +324,13 @@ public class AccountDirectoryService implements AccountDirectory {
         Instant now = clock.instant();
         String normalised = EmailEntity.normalise(rawEmailAddress);
 
+        // Verification and current account-state decisions share the owner lock. The outer
+        // verification transaction holds it through its remaining registration/session work.
+        UserEntity user = lockedCurrentUser(userId);
+        if (!user.getState().canAuthenticate()) {
+            throw new NexoraException(ErrorCode.ACCOUNT_RESTRICTED);
+        }
+
         EmailEntity email = emails.findByUserId(userId).stream()
                 .filter(row -> row.getNormalized().equals(normalised))
                 .findFirst()
@@ -345,8 +352,6 @@ public class AccountDirectoryService implements AccountDirectory {
             throw NexoraException.conflict(ErrorCode.CONTACT_ALREADY_VERIFIED);
         }
 
-        UserEntity user = users.findById(userId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
         NexoraPrincipal.AccountState before = user.getState();
         user.activate(now);
         users.save(user);
@@ -364,7 +369,7 @@ public class AccountDirectoryService implements AccountDirectory {
         // would see "verify your email" on the screen immediately after verifying it.
         principalLoader.invalidate(userId);
 
-        log.info("Account {} verified and activated", userId);
+        log.info("Account {} verified (state {})", userId, user.getState());
     }
 
     // ------------------------------------------------------------------ contact change
@@ -610,9 +615,7 @@ public class AccountDirectoryService implements AccountDirectory {
         // The same row lock used by security credential/session operations. A caller such as login
         // may already have loaded this entity before acquiring its own lock: refresh the managed row
         // under the lock, rather than relying on a potentially earlier persistence-context snapshot.
-        UserEntity user = users.findByIdForUpdate(userId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
-        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
+        UserEntity user = lockedCurrentUser(userId);
 
         NexoraPrincipal.AccountState current = user.getState();
         if (current == newState) {
@@ -641,6 +644,13 @@ public class AccountDirectoryService implements AccountDirectory {
         evictProfile(userId);
 
         log.info("Account {} moved {} -> {} ({})", userId, current, newState, reason);
+    }
+
+    private UserEntity lockedCurrentUser(UUID userId) {
+        UserEntity user = users.findByIdForUpdate(userId)
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.USER_NOT_FOUND));
+        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
+        return user;
     }
 
     // ------------------------------------------------------------------ lookup

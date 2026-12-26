@@ -35,6 +35,7 @@ REQUIRED = {
     "com.nexora.events.infrastructure.EventsAccountExportDbTest": 1,
     "com.nexora.featureflags.domain.RuntimeConfigCasDbTest": 4,
     "com.nexora.feed.domain.FeedConversationOutcomeDbTest": 3,
+    "com.nexora.identity.domain.EmailVerificationStateDbTest": 4,
     "com.nexora.media.domain.MediaAttachmentLifecycleDbTest": 1,
     "com.nexora.messaging.domain.ConversationInboxPageDbTest": 1,
     "com.nexora.messaging.domain.ConversationMuteReceiptDbTest": 1,
