@@ -122,9 +122,10 @@ public class ReportController {
     // ------------------------------------------------------------------ payloads
 
     /**
-     * @param targetType {@code POST} or {@code PROFILE} today. {@code COMMENT}, {@code MESSAGE} and
-     *                   {@code STORY} are accepted by the schema and resolve to nothing, so they return the same
-     *                   404 as an unknown id rather than a receipt for a case nobody will see
+     * @param targetType {@code POST}, {@code PROFILE} (or {@code USER}), {@code COMMENT}, {@code MESSAGE},
+     *                   {@code STORY}, or {@code SHORT_VIDEO}. A short-video item id resolves through its
+     *                   readable companion post and is recorded as that canonical POST in case/report history.
+     *                   Unsupported or invisible targets return the same 404 as an unknown id.
      * @param detail     the reporter's own words. Optional, and free text, because a taxonomy is always
      *                   incomplete and the thing that happened may not fit one
      * @param alsoBlock  whether the reporter also blocked. Recorded because it changes the useful follow-up

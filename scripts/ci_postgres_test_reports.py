@@ -52,6 +52,7 @@ REQUIRED = {
     "com.nexora.moderation.infrastructure.ModerationQueueOrderDbTest": 2,
     "com.nexora.moderation.infrastructure.ModifiedAppealCorrectionDbTest": 1,
     "com.nexora.moderation.infrastructure.ReviewerConflictDbTest": 1,
+    "com.nexora.moderation.infrastructure.ShortVideoReportDbTest": 3,
     "com.nexora.moderation.infrastructure.TargetCaseCreationRaceDbTest": 1,
     "com.nexora.notifications.domain.DeviceOwnershipLifecycleDbTest": 1,
     "com.nexora.notifications.domain.NotificationPreferenceDeliveryDbTest": 1,

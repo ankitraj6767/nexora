@@ -8,6 +8,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.PostAccess;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.stories.api.StoryAccess;
+import com.nexora.shortvideo.api.ShortVideoAccess;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -52,12 +53,13 @@ class ReportableTargetResolverTest {
     private final PostAccess posts = Mockito.mock(PostAccess.class);
     private final CommentAccess comments = Mockito.mock(CommentAccess.class);
     private final StoryAccess stories = Mockito.mock(StoryAccess.class);
+    private final ShortVideoAccess shortVideos = Mockito.mock(ShortVideoAccess.class);
     private final MessageAccess messages = Mockito.mock(MessageAccess.class);
     private final AccountDirectory accounts = Mockito.mock(AccountDirectory.class);
     private final PrivacyDecisionService privacy = Mockito.mock(PrivacyDecisionService.class);
 
     private final ReportableTargetResolver resolver =
-            new ReportableTargetResolver(posts, comments, stories, messages, accounts, privacy);
+            new ReportableTargetResolver(posts, comments, stories, shortVideos, messages, accounts, privacy);
 
     @Nested
     @DisplayName("comments")
@@ -252,7 +254,7 @@ class ReportableTargetResolverTest {
          */
         @Test
         void resolveToEmptyWithoutThrowing() {
-            for (String type : new String[]{"SHORT_VIDEO", "COMMUNITY", "PAGE", "NONSENSE", ""}) {
+            for (String type : new String[]{"COMMUNITY", "PAGE", "NONSENSE", ""}) {
                 assertThat(resolver.resolveForReporter(principal(REPORTER), type, Uuid7.generate()))
                         .as("%s", type)
                         .isEmpty();
@@ -277,6 +279,47 @@ class ReportableTargetResolverTest {
 
             assertThat(resolver.resolveForReporter(principal(REPORTER), "  comment ", commentId))
                     .isPresent();
+        }
+    }
+
+    @Nested
+    @DisplayName("short videos")
+    class ShortVideos {
+        @Test
+        void readableExactCompanionIsTheCanonicalPostTarget() {
+            UUID item = Uuid7.generate();
+            UUID post = Uuid7.generate();
+            NexoraPrincipal reader = principal(REPORTER);
+            when(shortVideos.summary(item)).thenReturn(Optional.of(video(item, post, AUTHOR)));
+            when(posts.resolveForActor(reader, post))
+                    .thenReturn(Optional.of(new PostAccess.PostFacts(post, AUTHOR, null)));
+            when(accounts.findById(AUTHOR)).thenReturn(Optional.of(adult(AUTHOR)));
+            assertThat(resolver.resolveForReporter(reader, "SHORT_VIDEO", item))
+                    .isEqualTo(resolver.resolveForReporter(reader, "POST", post))
+                    .isPresent();
+        }
+
+        @Test
+        void unavailableOrInconsistentCompanionRemainsUnreportable() {
+            UUID item = Uuid7.generate(), post = Uuid7.generate();
+            NexoraPrincipal reader = principal(REPORTER);
+            assertThat(resolver.resolveForReporter(reader, "SHORT_VIDEO", item)).isEmpty();
+            when(shortVideos.summary(item)).thenReturn(Optional.of(video(item, null, AUTHOR)));
+            assertThat(resolver.resolveForReporter(reader, "SHORT_VIDEO", item)).isEmpty();
+            when(shortVideos.summary(item)).thenReturn(Optional.of(video(item, post, AUTHOR)));
+            assertThat(resolver.resolveForReporter(reader, "SHORT_VIDEO", item)).isEmpty();
+            when(posts.resolveForActor(reader, post))
+                    .thenReturn(Optional.of(new PostAccess.PostFacts(post, POST_AUTHOR, null)));
+            assertThat(resolver.resolveForReporter(reader, "SHORT_VIDEO", item)).isEmpty();
+            when(posts.resolveForActor(reader, post))
+                    .thenReturn(Optional.of(new PostAccess.PostFacts(Uuid7.generate(), AUTHOR, null)));
+            assertThat(resolver.resolveForReporter(reader, "SHORT_VIDEO", item)).isEmpty();
+            when(shortVideos.summary(item)).thenReturn(Optional.of(video(Uuid7.generate(), post, AUTHOR)));
+            assertThat(resolver.resolveForReporter(reader, "SHORT_VIDEO", item)).isEmpty();
+        }
+
+        private ShortVideoAccess.Summary video(UUID item, UUID post, UUID author) {
+            return new ShortVideoAccess.Summary(item, post, author, "PUBLIC", 1000, 123, Instant.EPOCH);
         }
     }
 

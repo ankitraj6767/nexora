@@ -7,6 +7,7 @@ import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.PostAccess;
 import com.nexora.privacy.api.PrivacyDecisionService;
 import com.nexora.stories.api.StoryAccess;
+import com.nexora.shortvideo.api.ShortVideoAccess;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -34,7 +35,8 @@ import java.util.UUID;
  *
  * <h2>Unimplemented types return empty rather than throwing</h2>
  * {@code POST}, {@code PROFILE}, {@code MESSAGE}, {@code COMMENT} and {@code STORY} resolve.
- * {@code SHORT_VIDEO}, {@code COMMUNITY} and {@code PAGE} do not yet, and answer empty — which the caller turns
+ * {@code SHORT_VIDEO} is an alias for its readable companion POST, the canonical case and enforcement target.
+ * {@code COMMUNITY} and {@code PAGE} do not yet, and answer empty — which the caller turns
  * into the same {@code 404} as a missing post. That is honest rather than convenient: from the reporter's side,
  * reporting something we cannot resolve did not work, and returning a receipt would promise them a case nobody
  * will ever see.
@@ -58,6 +60,7 @@ public class ReportableTargetResolver {
     private final PostAccess posts;
     private final CommentAccess comments;
     private final StoryAccess stories;
+    private final ShortVideoAccess shortVideos;
     private final MessageAccess messages;
     private final AccountDirectory accounts;
     private final PrivacyDecisionService privacy;
@@ -65,12 +68,14 @@ public class ReportableTargetResolver {
     public ReportableTargetResolver(PostAccess posts,
                                     CommentAccess comments,
                                     StoryAccess stories,
+                                    ShortVideoAccess shortVideos,
                                     MessageAccess messages,
                                     AccountDirectory accounts,
                                     PrivacyDecisionService privacy) {
         this.posts = posts;
         this.comments = comments;
         this.stories = stories;
+        this.shortVideos = shortVideos;
         this.messages = messages;
         this.accounts = accounts;
         this.privacy = privacy;
@@ -94,7 +99,8 @@ public class ReportableTargetResolver {
             case "MESSAGE" -> resolveMessage(reporter, targetId);
             case "COMMENT" -> resolveComment(reporter, targetId);
             case "STORY" -> resolveStory(reporter, targetId);
-            case "SHORT_VIDEO", "COMMUNITY", "PAGE" -> {
+            case "SHORT_VIDEO" -> resolveShortVideo(reporter, targetId);
+            case "COMMUNITY", "PAGE" -> {
                 // Reachable: a client can send any of these. Empty rather than an exception, so the caller's
                 // 404 is the same one an unknown post id produces and nothing distinguishes "not supported"
                 // from "not there".
@@ -107,20 +113,28 @@ public class ReportableTargetResolver {
 
     private Optional<Target> resolvePost(NexoraPrincipal reporter, UUID postId) {
         return posts.resolveForActor(reporter, postId)
-                .map(facts -> {
-                    AccountDirectory.Account author =
-                            accounts.findById(facts.authorId()).orElse(null);
-                    return new Target(
-                            "POST",
-                            postId,
-                            facts.authorId(),
-                            author != null && isMinor(author),
-                            // Impressions are left at zero. The count lives on posts_post and PostAccess does
-                            // not expose it; adding it to the port for a triage term worth 8% would widen a
-                            // boundary for very little. The score is honest without it — see TriageScorer.
-                            0L,
-                            false);
-                });
+                .map(facts -> postTarget(postId, facts.authorId()));
+    }
+
+    /**
+     * A reel and its companion post are the same moderation subject. The existing short-video read gate
+     * delegates to PostAccess, so use that exact current gate, never the ungated summary's cached audience.
+     * The pointer and owner must agree; an incomplete or inconsistent companion is not a reportable reel.
+     * Canonicalising before intake preserves one duplicate budget, case, staff evidence and label target.
+     */
+    private Optional<Target> resolveShortVideo(NexoraPrincipal reporter, UUID itemId) {
+        return shortVideos.summary(itemId)
+                .filter(video -> itemId.equals(video.itemId()) && video.postId() != null && video.authorId() != null)
+                .flatMap(video -> posts.resolveForActor(reporter, video.postId())
+                        .filter(post -> video.postId().equals(post.postId()) && video.authorId().equals(post.authorId()))
+                        .map(post -> postTarget(post.postId(), post.authorId())));
+    }
+
+    private Target postTarget(UUID postId, UUID authorId) {
+        AccountDirectory.Account author = accounts.findById(authorId).orElse(null);
+        // Impressions are left at zero. PostAccess does not expose them, and a reel's view count is not
+        // the same measure as post impressions. The scorer treats zero as no signal, not low reach.
+        return new Target("POST", postId, authorId, author != null && isMinor(author), 0L, false);
     }
 
     /**
