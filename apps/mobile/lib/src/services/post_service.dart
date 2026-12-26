@@ -801,20 +801,32 @@ class PostService {
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
-  /// A page's own posts, newest first.
-  ///
-  /// Anonymous-readable, like a community's timeline: a page is a public presence and a shared link has to
-  /// open. A draft, unpublished or deleted page answers 404 rather than an empty list, so an empty result
-  /// here genuinely means the page has published nothing.
-  Future<List<Post>> byPage(
-    String pageId, {
-    DateTime? before,
-    int limit = 20,
-  }) => _list(
-    '/api/v1/posts/page/${Uri.encodeComponent(pageId)}',
-    before: before,
-    limit: limit,
-  );
+  /// Current exact bounded window of a published page's posts. The legacy
+  /// response supplies no raw continuation, so never synthesize a timestamp
+  /// from a filtered row or claim that this is the complete timeline.
+  Future<List<Post>> byPage(String pageId,{int limit=20}) async {
+    var complete=false;
+    final raw=await _api.readExactSession('/api/v1/posts/page/${Uri.encodeComponent(pageId)}?limit=$limit',
+        fresh:true,onHeaders:(headers)=>complete=_wholeDiscussionJson(headers));
+    if(!complete || raw is! List || raw.length>limit) throw const FormatException('Unconfirmed page timeline');
+    final posts=<Post>[],ids=<String>{};
+    for(final row in raw) {
+      if(row is! Map<String,dynamic> || row['id'] is! String ||
+          !_scheduledId.hasMatch(row['id'] as String) || !ids.add(row['id'] as String) ||
+          row['authorId']!=null || row['authorPage'] is! Map<String,dynamic> ||
+          (row['authorPage'] as Map)['pageId']!=pageId || row['communityId']!=null ||
+          row['state']!='PUBLISHED' || row['audience']!='PUBLIC' || row['pendingApproval']!=false ||
+          row['isOwn'] is! bool || row['canReply'] is! bool || row['allowReshare'] is! bool ||
+          row['viewerBookmarked'] is! bool || row['media'] is! List ||
+          row['createdAt'] is! String || !_scheduledInstant.hasMatch(row['createdAt'] as String) ||
+          DateTime.tryParse(row['createdAt'] as String)==null ||
+          const ['reactionCount','commentCount','shareCount'].any((key)=>row[key] is! int || (row[key] as int)<0)) {
+        throw const FormatException('Unconfirmed page timeline entry');
+      }
+      posts.add(Post.fromJson(row));
+    }
+    return posts;
+  }
 
   /// The moderation queue for a community: posts held for approval.
   Future<List<Post>> communityPending(String communityId, {int limit = 30}) =>

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +9,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/page_profile.dart';
 import '../../models/post.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/external_links.dart';
@@ -19,9 +22,9 @@ import 'page_contact_editor.dart';
 /// A page, with its own post timeline.
 ///
 /// The timeline is a separate read from the page itself and is allowed to fail on its own: a page's contact
-/// details and follow button must not disappear because its posts did not load. An empty result here is
-/// meaningful rather than ambiguous — `GET /posts/page/{id}` answers 404 for a draft, unpublished or deleted
-/// page, so reaching an empty list means the page has genuinely published nothing.
+/// details and follow button must not disappear because its posts did not load. The current legacy timeline
+/// is a bounded visible window with no returned continuation; neither an empty nor a short response proves
+/// that the page has never published.
 class PageDetailScreen extends StatefulWidget {
   const PageDetailScreen({super.key, required this.pageId});
 
@@ -33,267 +36,365 @@ class PageDetailScreen extends StatefulWidget {
 
 class _PageDetailScreenState extends State<PageDetailScreen> {
   PageProfile? _page;
-  Object? _error;
-  bool _loading = true;
-  bool _busy = false;
+  Object? _error,_postsError;
+  bool _loading=true,_busy=false,_review=false,_externalBusy=false;
+  List<Post> _posts=const [];
+  bool _postsLoading=true;
+  int _postsRead=0;
+  List<PageVerificationRequest> _verification=const [];
+  bool _verificationLoading=false,_verificationReview=false;
+  Object? _verificationError;
+  int _verificationRead=0;
+  late final Services _services;
+  String? _owner;
+  late String _target;
+  late int _epoch,_session;
+  int _generation=0;
+  bool _visible=true,_deferred=false;
+  StreamSubscription<void>? _credentials;
+  ValueNotifier<bool> _retired=ValueNotifier(false);
+  final List<ValueNotifier<bool>> _oldSignals=[];
 
-  List<Post> _posts = const [];
-
-  /// Null while the timeline has not been attempted or has succeeded.
-  ///
-  /// Held separately from [_error] so a failed timeline degrades to a message inside the Posts section
-  /// while the rest of the page still renders. Conflating the two would let a transient read take down the
-  /// follow button.
-  Object? _postsError;
-  bool _postsLoading = true;
+  String? get _actor=>_services.api.hasSession && _services.session.isValidated &&
+      _services.session.status==AuthStatus.signedIn ? _services.session.profileCacheOwner:null;
+  bool get _ownsScope=>mounted && _owner!=null && _owner==_actor &&
+      _epoch==_services.api.credentialEpoch && _session==_services.api.sessionGeneration &&
+      _target==widget.pageId;
+  bool _current(int generation,String id)=>_ownsScope && generation==_generation && id==_target;
+  bool _selected(PageProfile page,int generation)=>_current(generation,page.id) &&
+      identical(page,_page) && !_loading && !_review;
 
   @override
   void initState() {
     super.initState();
+    _services=NexoraScope.of(context);
+    _owner=_actor;_epoch=_services.api.credentialEpoch;_session=_services.api.sessionGeneration;
+    _target=widget.pageId;
+    _services.session.addListener(_sync);
+    _credentials=_services.api.credentialEpochChanges.listen((_)=>_sync());
     _load();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible=TickerMode.valuesOf(context).enabled && (ModalRoute.isCurrentOf(context)??true);
+    if(_visible && _deferred) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if(mounted && _visible && _deferred && _ownsScope) _load();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(PageDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.pageId!=widget.pageId) _sync();
+  }
+
+  void _retireProjection() {
+    _generation++;
+    _postsRead++;_verificationRead++;
+    _retired.value=true;
+    _oldSignals.add(_retired);
+    _retired=ValueNotifier(false);
+  }
+
+  void _clearSections() {
+    _posts=const [];_postsError=null;_postsLoading=true;
+    _verification=const [];_verificationLoading=false;
+    _verificationError=null;_verificationReview=false;
+    _externalBusy=false;
+  }
+
+  void _sync() {
+    if(!mounted) return;
+    final owner=_actor,epoch=_services.api.credentialEpoch,session=_services.api.sessionGeneration,id=widget.pageId;
+    if(owner==_owner && epoch==_epoch && session==_session && id==_target) return;
+    _retireProjection();
+    setState(() {
+      _owner=owner;_epoch=epoch;_session=session;_target=id;
+      _page=null;_error=null;_loading=false;_busy=false;_review=false;
+      _clearSections();_deferred=owner!=null && !_visible;
+    });
+    if(owner!=null && _visible) _load();
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_sync);
+    _credentials?.cancel();
+    _retired.value=true;
+    _retired.dispose();
+    for(final signal in _oldSignals) {signal.dispose();}
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    if(!_ownsScope) return;
+    _retireProjection();
+    final generation=_generation,id=_target;
     setState(() {
-      _loading = true;
-      _error = null;
+      _deferred=false;_page=null;_loading=true;_error=null;_review=false;_busy=false;
+      _clearSections();
     });
     try {
-      final page = await NexoraScope.of(context).pages.byId(widget.pageId);
-      if (!mounted) return;
-      setState(() {
-        _page = page;
-        _loading = false;
-      });
-      await _loadPosts();
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _error = error;
-        _loading = false;
-      });
+      final page=await _services.pages.byIdExact(id);
+      if(!_current(generation,id)) return;
+      _adopt(page,generation);
+    } catch(error) {
+      if(!_current(generation,id)) return;
+      setState(() {_error=error;_loading=false;});
     }
   }
 
-  /// Loads the page's posts.
-  ///
-  /// Runs after the page resolves rather than in parallel, because a 404 on the page makes the timeline
-  /// read pointless — and firing both would produce two 404s for one missing page, the second of which
-  /// would look like a second failure in the log.
-  Future<void> _loadPosts() async {
+  void _adopt(PageProfile page,int generation) {
+    if(!_current(generation,page.id)) return;
     setState(() {
-      _postsLoading = true;
-      _postsError = null;
+      _page=page;_loading=false;_error=null;_busy=false;_review=false;
+      _clearSections();
+      _postsLoading=page.isPublished;
+      _verificationLoading=page.isPublished && page.canEdit && !page.verified;
     });
+    if(page.isPublished) unawaited(_loadPosts(page,generation));
+    if(page.isPublished && page.canEdit && !page.verified) unawaited(_loadVerification(page,generation));
+  }
+
+  Future<void> _loadPosts(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || !page.isPublished || _busy) return;
+    final read=++_postsRead;
+    bool current()=>_selected(page,generation) && read==_postsRead;
+    setState(() {_posts=const [];_postsLoading=true;_postsError=null;});
     try {
-      final posts = await NexoraScope.of(context).posts.byPage(widget.pageId);
-      if (!mounted) return;
-      setState(() {
-        _posts = posts;
-        _postsLoading = false;
-      });
-    } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _postsError = error;
-        _postsLoading = false;
-      });
+      final posts=await _services.posts.byPage(page.id);
+      if(!current()) return;
+      setState(() {_posts=posts;_postsLoading=false;});
+    } catch(error) {
+      if(!current()) return;
+      setState(() {_postsError=error;_postsLoading=false;});
     }
   }
 
-  /// Opens the composer already set to publish as this page.
-  ///
-  /// Only reachable when the server said [PageProfile.canPublish], which is role and page state together —
-  /// so this never opens a composer whose submit would be refused.
-  Future<void> _composeAsPage() async {
-    final page = _page;
-    if (page == null) return;
-    await context.push(
-      '/compose?pageId=${Uri.encodeComponent(page.id)}',
-      extra: <String, dynamic>{'authorPageId': page.id, 'authorPageName': page.name},
+  Future<void> _loadVerification(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || !page.canEdit || !page.isPublished || page.verified || _busy) return;
+    final read=++_verificationRead;
+    bool current()=>_selected(page,generation) && read==_verificationRead;
+    setState(() {_verificationLoading=true;_verificationError=null;});
+    try {
+      final history=await _services.pages.verificationHistory(page.id);
+      if(!current()) return;
+      setState(() {
+        _verification=history;_verificationLoading=false;_verificationReview=false;
+      });
+    } catch(error) {
+      if(!current()) return;
+      setState(() {_verificationError=error;_verificationLoading=false;});
+    }
+  }
+
+  int _beginChange() {
+    _retireProjection();
+    setState(() {_busy=true;_clearSections();});
+    return _generation;
+  }
+
+  void _unknown(int generation,String pageId) {
+    if(!_current(generation,pageId)) return;
+    _retireProjection();
+    setState(() {
+      _page=null;_busy=false;_loading=false;_review=true;_error=null;
+      _clearSections();
+    });
+  }
+
+  Future<void> _composeAsPage(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || !page.canPublish || _busy) return;
+    final owner=_owner,session=_session;
+    await context.push('/compose?pageId=${Uri.encodeComponent(page.id)}',
+      extra:<String,dynamic>{'authorPageId':page.id,'authorPageName':page.name});
+    if(_ownsScope && owner==_owner && session==_session && page.id==_target) await _load();
+  }
+
+  Future<void> _toggleFollow(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || _busy || !page.isPublished) return;
+    final attempt=_beginChange();
+    try {
+      final receipt=page.viewerFollows?await _services.pages.unfollow(page.id):await _services.pages.follow(page.id);
+      if(!_current(attempt,page.id)) return;
+      _adopt(receipt,attempt);
+    } catch(_) {_unknown(attempt,page.id);}
+  }
+
+  Future<void> _publish(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || _busy || !page.canEdit || page.isPublished) return;
+    final attempt=_beginChange();
+    try {
+      final receipt=await _services.pages.setState(page.id,'PUBLISHED');
+      if(!mounted || !_current(attempt,page.id)) return;
+      _adopt(receipt,attempt);
+      // The exact state receipt is authority even if the separate posts read fails.
+      showMessage(context,L10n.of(context).pageDetailPublished);
+    } catch(_) {_unknown(attempt,page.id);}
+  }
+
+  bool get _verificationPending=>_verification.any((row)=>row.isPending);
+  bool get _canRequestVerification=>!_busy && !_verificationLoading && !_verificationPending &&
+      _verificationError==null && !_verificationReview;
+
+  Future<void> _requestVerification(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || !page.canEdit || !page.isPublished || page.verified ||
+        !_canRequestVerification) {
+      return;
+    }
+    final signal=_retired;
+    final evidence=await showDialog<List<String>>(
+      context:context,builder:(context)=>ValueListenableBuilder<bool>(valueListenable:signal,
+        builder:(context,retired,_) {
+          if(retired || !_selected(page,generation)) {
+            return AlertDialog(title:Text(L10n.of(context).pageDetailUnavailableTitle),
+                actions:[TextButton(onPressed:()=>Navigator.of(context).pop(),child:Text(L10n.of(context).actionCancel))]);
+          }
+          return const _VerificationEvidenceDialog();
+        }),
     );
-    if (mounted) await _loadPosts();
+    if(evidence==null || !_selected(page,generation) || !_canRequestVerification) return;
+    final owner=_owner!;
+    setState(()=>_busy=true);
+    try {
+      final receipt=await _services.pages.requestVerification(page.id,owner:owner,evidence:evidence);
+      if(!mounted || !_selected(page,generation)) return;
+      setState(() {
+        _verification=[receipt,..._verification.where((row)=>row.id!=receipt.id)];
+        _busy=false;_verificationReview=false;_verificationError=null;
+      });
+      showMessage(context,L10n.of(context).pageDetailVerificationSent);
+    } catch(_) {
+      if(_selected(page,generation)) setState(() {_busy=false;_verificationReview=true;});
+    }
   }
 
-  Future<void> _toggleFollow() async {
-    final page = _page;
-    if (page == null) return;
-    setState(() => _busy = true);
-    final services = NexoraScope.of(context);
+  Future<void> _editContact(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || _busy || !page.canEdit) return;
+    final owner=_owner,session=_session,signal=_retired;
+    final updated=await showPageContactEditor(context,page,scopeCurrent:()=>_selected(page,generation),
+        scopeRetired:signal);
+    if(updated!=null && _ownsScope && owner==_owner && session==_session && page.id==_target) {
+      await _load();
+    }
+  }
+
+  /// Explicit external actions re-read current page identity and standing.
+  /// A changed value is never copied/opened/shared under an old label.
+  Future<PageProfile?> _freshExternal(PageProfile page,int generation) async {
+    if(!_selected(page,generation) || _busy) return null;
     try {
-      if (page.viewerFollows) {
-        await services.pages.unfollow(page.id);
+      final fresh=await _services.pages.byIdExact(page.id);
+      if(!_selected(page,generation) || _busy) return null;
+      if(fresh.state!=page.state || fresh.viewerRole!=page.viewerRole) {
+        _retireProjection();_adopt(fresh,_generation);
+        if(mounted) showMessage(context,L10n.of(context).pageDetailContactChanged);
+        return null;
+      }
+      return fresh;
+    } catch(_) {
+      if(_selected(page,generation)) _unknown(generation,page.id);
+      return null;
+    }
+  }
+
+  void _changedExternal(PageProfile fresh,int generation) {
+    if(!_current(generation,fresh.id)) return;
+    _retireProjection();_adopt(fresh,_generation);
+    if(mounted) showMessage(context,L10n.of(context).pageDetailContactChanged);
+  }
+
+  String? _contactValue(PageProfile page,String field)=>switch(field) {
+    'phone'=>page.contactPhone?.trim(),'email'=>page.contactEmail?.trim(),
+    'address'=>page.contactAddress?.trim(),_=>page.websiteUrl?.trim(),
+  };
+
+  Future<void> _contactAction(PageProfile page,int generation,String field,String shown,{Uri? open}) async {
+    if(!_selected(page,generation) || _busy || _externalBusy) return;
+    setState(()=>_externalBusy=true);
+    try {
+      final fresh=await _freshExternal(page,generation);
+      if(!mounted || fresh==null || !_selected(page,generation)) return;
+      if(_contactValue(fresh,field)!=shown) {_changedExternal(fresh,generation);return;}
+      final l10n=L10n.of(context);
+      if(open!=null) {
+        final opened=await ExternalLinks.open(open);
+        if(mounted && _selected(page,generation) && !opened) {
+          showMessage(context,l10n.externalLinkFailed,isError:true);
+        }
       } else {
-        await services.pages.follow(page.id);
+        await Clipboard.setData(ClipboardData(text:shown));
+        if(mounted && _selected(page,generation)) showMessage(context,l10n.pageDetailCopied);
       }
-      await _load();
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+    } catch(_) {
+      if(mounted && _selected(page,generation)) showMessage(context,L10n.of(context).stateErrorGeneric,isError:true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if(_selected(page,generation)) setState(()=>_externalBusy=false);
     }
   }
 
-  Future<void> _publish() async {
-    final page = _page;
-    if (page == null) return;
-    final l10n = L10n.of(context);
-    setState(() => _busy = true);
-    try {
-      await NexoraScope.of(context).pages.setState(page.id, 'PUBLISHED');
-      await _load();
-      if (mounted) showMessage(context, l10n.pageDetailPublished);
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  String _ctaShown(PageProfile page,Uri target)=>switch(page.ctaType) {
+    'CALL'=>page.contactPhone!.trim(),'EMAIL'=>page.contactEmail!.trim(),_=>target.toString(),
+  };
 
-  Future<void> _requestVerification() async {
-    final l10n = L10n.of(context);
-    final controller = TextEditingController();
-    final submitted = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(l10n.pageDetailRequestVerification),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              l10n.pageDetailVerificationBody,
-              style: const TextStyle(fontSize: 13, height: 1.4),
-            ),
-            const SizedBox(height: Space.x12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              keyboardType: TextInputType.url,
-              decoration: InputDecoration(labelText: l10n.pageDetailVerificationLink),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(l10n.actionCancel),
-          ),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(l10n.actionSend),
-          ),
-        ],
-      ),
-    );
-    final evidence = controller.text.trim();
-    controller.dispose();
-    if (submitted != true || !mounted) return;
-
+  Future<void> _openCta(PageProfile page,Uri target,BuildContext anchor,int generation) async {
+    if(!_selected(page,generation) || _busy || _externalBusy) return;
+    final l10n=L10n.of(context),type=page.ctaType??'',shown=_ctaShown(page,target),signal=_retired;
+    final isLink=target.scheme=='https',origin=SystemShare.originOf(anchor);
+    setState(()=>_externalBusy=true);
     try {
-      await NexoraScope.of(context)
-          .pages
-          .requestVerification(widget.pageId, evidenceUrl: evidence.isEmpty ? null : evidence);
-      if (mounted) {
-        // Honest about what happens next: verification is decided by Trust & Safety on a permission no
-        // product role holds, so this only ever asks.
-        showMessage(context, l10n.pageDetailVerificationSent);
+      final action=await showModalBottomSheet<String>(
+        context:context,builder:(context)=>ValueListenableBuilder<bool>(valueListenable:signal,
+          builder:(context,retired,_) {
+            if(retired || !_selected(page,generation)) {
+              return SafeArea(child:Padding(padding:const EdgeInsets.all(Space.x16),child:Text(l10n.pageDetailUnavailableTitle)));
+            }
+            return SafeArea(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,
+              children:[
+                Padding(padding:const EdgeInsets.fromLTRB(Space.x16,Space.x16,Space.x16,Space.x8),
+                  child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                    Text(pageCtaLabel(l10n,type),style:const TextStyle(fontSize:16,fontWeight:FontWeight.w600)),
+                    const SizedBox(height:Space.x4),
+                    Text(isLink?l10n.pageCtaSheetLinkBody:l10n.pageCtaSheetContactBody,
+                      style:TextStyle(color:context.colors.textMuted,fontSize:13,height:1.4)),
+                    const SizedBox(height:Space.x8),SelectableText(shown,style:const TextStyle(fontSize:14)),
+                  ])),
+                if(ExternalLinks.isOpenable(target)) ListTile(key:const Key('page-cta-open'),
+                  leading:Icon(switch(type){'CALL'=>Icons.call_outlined,'EMAIL'=>Icons.mail_outline,_=>Icons.open_in_new}),
+                  title:Text(switch(type){'CALL'=>l10n.externalLinkCall,'EMAIL'=>l10n.externalLinkEmail,_=>l10n.externalLinkOpen}),
+                  subtitle:Text(l10n.externalLinkOpenHint),onTap:()=>Navigator.of(context).pop('open')),
+                ListTile(key:const Key('page-cta-copy'),leading:const Icon(Icons.copy),
+                  title:Text(l10n.pageDetailCopy),onTap:()=>Navigator.of(context).pop('copy')),
+                if(isLink) ListTile(key:const Key('page-cta-share'),leading:const Icon(Icons.ios_share),
+                  title:Text(l10n.actionShare),onTap:()=>Navigator.of(context).pop('share')),
+              ]));
+          }),
+      );
+      if(action==null || !_selected(page,generation) || _busy) return;
+      final fresh=await _freshExternal(page,generation);
+      if(!mounted || fresh==null || !_selected(page,generation)) return;
+      if(fresh.ctaType!=page.ctaType || fresh.ctaTarget!=target ||
+          _ctaShown(fresh,target)!=shown) {
+        _changedExternal(fresh,generation);return;
       }
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
-    }
-  }
-
-  Future<void> _editContact() async {
-    final page = _page;
-    if (page == null) return;
-    final updated = await showPageContactEditor(context, page);
-    if (updated != null && mounted) setState(() => _page = updated);
-  }
-
-  /// The call-to-action button.
-  ///
-  /// The button shows exactly where it goes — the page's own https link, phone number or email address — before
-  /// anything is opened, which is the honest answer to a button that carries a page's name and badge onto
-  /// somewhere else. Open hands it to the browser, dialler or mail app ([ExternalLinks], which refuses any other
-  /// scheme); Copy stays as the secondary way through, and a link can also go to the system share sheet.
-  Future<void> _openCta(PageProfile page, Uri target, BuildContext anchor) async {
-    final l10n = L10n.of(context);
-    final type = page.ctaType ?? '';
-    final shown = switch (type) {
-      'CALL' => page.contactPhone!.trim(),
-      'EMAIL' => page.contactEmail!.trim(),
-      _ => target.toString(),
-    };
-    final isLink = target.scheme == 'https';
-    final origin = SystemShare.originOf(anchor);
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(Space.x16, Space.x16, Space.x16, Space.x8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(pageCtaLabel(l10n, type),
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: Space.x4),
-                  Text(
-                    isLink ? l10n.pageCtaSheetLinkBody : l10n.pageCtaSheetContactBody,
-                    style: TextStyle(color: context.colors.textMuted, fontSize: 13, height: 1.4),
-                  ),
-                  const SizedBox(height: Space.x8),
-                  SelectableText(shown, style: const TextStyle(fontSize: 14)),
-                ],
-              ),
-            ),
-            if (ExternalLinks.isOpenable(target))
-              ListTile(
-                key: const Key('page-cta-open'),
-                leading: Icon(switch (type) {
-                  'CALL' => Icons.call_outlined,
-                  'EMAIL' => Icons.mail_outline,
-                  _ => Icons.open_in_new,
-                }),
-                title: Text(switch (type) {
-                  'CALL' => l10n.externalLinkCall,
-                  'EMAIL' => l10n.externalLinkEmail,
-                  _ => l10n.externalLinkOpen,
-                }),
-                subtitle: Text(l10n.externalLinkOpenHint),
-                onTap: () => Navigator.of(context).pop('open'),
-              ),
-            ListTile(
-              key: const Key('page-cta-copy'),
-              leading: const Icon(Icons.copy),
-              title: Text(l10n.pageDetailCopy),
-              onTap: () => Navigator.of(context).pop('copy'),
-            ),
-            if (isLink)
-              ListTile(
-                key: const Key('page-cta-share'),
-                leading: const Icon(Icons.ios_share),
-                title: Text(l10n.actionShare),
-                onTap: () => Navigator.of(context).pop('share'),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (!mounted) return;
-    switch (action) {
-      case 'open':
-        final opened = await ExternalLinks.open(target);
-        if (!opened && mounted) showMessage(context, l10n.externalLinkFailed, isError: true);
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: shown));
-        if (mounted) showMessage(context, isLink ? l10n.pageDetailLinkCopied : l10n.pageDetailCopied);
-      case 'share':
-        await SystemShare.shareUri(target, subject: page.name, origin: origin);
+      switch(action) {
+        case 'open':
+          final opened=await ExternalLinks.open(target);
+          if(!opened && mounted && _selected(page,generation)) showMessage(context,l10n.externalLinkFailed,isError:true);
+        case 'copy':
+          await Clipboard.setData(ClipboardData(text:shown));
+          if(mounted && _selected(page,generation)) showMessage(context,isLink?l10n.pageDetailLinkCopied:l10n.pageDetailCopied);
+        case 'share':
+          await SystemShare.shareUri(target,subject:page.name,origin:origin);
+      }
+    } catch(_) {
+      if(mounted && _selected(page,generation)) showMessage(context,l10n.stateErrorGeneric,isError:true);
+    } finally {
+      if(_selected(page,generation)) setState(()=>_externalBusy=false);
     }
   }
 
@@ -301,7 +402,8 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final page = _page;
+    final page = _ownsScope ? _page : null;
+    final generation=_generation;
 
     return Scaffold(
       appBar: AppBar(
@@ -309,26 +411,31 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
         actions: [
           if (page != null && page.canSeeInsights)
             IconButton(
-              onPressed: () => context.push('/pages/${page.id}/insights'),
+              onPressed: _busy || _externalBusy ? null : () { if(_selected(page,generation)) context.push('/pages/${page.id}/insights'); },
               icon: const Icon(Icons.insights_outlined),
               tooltip: l10n.pagesInsights,
             ),
           if (page != null && page.canEdit)
             IconButton(
               key: const Key('page-edit-contact'),
-              onPressed: _busy ? null : _editContact,
+              onPressed: _busy || _externalBusy ? null : () => _editContact(page,generation),
               icon: const Icon(Icons.edit_outlined),
               tooltip: l10n.pageEditAction,
             ),
           if (page != null && page.isAdmin)
             IconButton(
-              onPressed: () => context.push('/pages/${page.id}/roles'),
+              onPressed: _busy || _externalBusy ? null : () { if(_selected(page,generation)) context.push('/pages/${page.id}/roles'); },
               icon: const Icon(Icons.admin_panel_settings_outlined),
               tooltip: l10n.pageRolesTitle,
             ),
         ],
       ),
-      body: _loading
+      body: !_ownsScope || _deferred
+          ? const SizedBox.shrink()
+          : _review
+          ? EmptyStateView(title:l10n.pageDetailReviewTitle,message:l10n.pageDetailReviewBody,
+              icon:Icons.info_outline,action:FilledButton(onPressed:_load,child:Text(l10n.pageDetailRefresh)))
+          : _loading
           ? const LoadingState()
           : _error != null
               ? ErrorStateView(error: _error!, onRetry: _load)
@@ -342,12 +449,13 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                       onRefresh: _load,
                       child: ListView(
                         children: [
-                          if (page.isDraft)
+                          if (_busy) const LinearProgressIndicator(),
+                          if (!page.isPublished)
                             NoticeBanner(
-                              message: l10n.pageDetailDraftNotice,
+                              message: page.isDraft?l10n.pageDetailDraftNotice:l10n.pageDetailUnpublishedNotice,
                               icon: Icons.edit_note,
                               tone: NoticeTone.warning,
-                              onAction: page.canEdit && !_busy ? _publish : null,
+                              onAction: page.canEdit && !_busy && !_externalBusy ? () => _publish(page,generation) : null,
                               actionLabel: page.canEdit ? l10n.pageDetailPublish : null,
                             ),
                           Padding(
@@ -416,11 +524,11 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                     Expanded(
                                       child: page.viewerFollows
                                           ? OutlinedButton(
-                                              onPressed: _busy ? null : _toggleFollow,
+                                              onPressed: _busy || _externalBusy || !page.isPublished ? null : () => _toggleFollow(page,generation),
                                               child: Text(l10n.actionFollowing),
                                             )
                                           : FilledButton(
-                                              onPressed: _busy ? null : _toggleFollow,
+                                              onPressed: _busy || _externalBusy || !page.isPublished ? null : () => _toggleFollow(page,generation),
                                               child: Text(l10n.actionFollow),
                                             ),
                                     ),
@@ -430,8 +538,8 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                         child: Builder(
                                           builder: (anchor) => OutlinedButton.icon(
                                             key: const Key('page-cta'),
-                                            onPressed: () =>
-                                                _openCta(page, page.ctaTarget!, anchor),
+                                            onPressed: _busy || _externalBusy ? null : () =>
+                                                _openCta(page, page.ctaTarget!, anchor,generation),
                                             icon: Icon(
                                               switch (page.ctaType) {
                                                 'CALL' => Icons.phone_outlined,
@@ -454,7 +562,7 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                             ),
                           ),
                           if (page.hasContact)
-                            SettingsSection(
+                            _PageSection(
                               key: const Key('page-contact-card'),
                               title: l10n.pageDetailContact,
                               children: [
@@ -462,6 +570,8 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                   _ContactRow(
                                     icon: Icons.phone_outlined,
                                     value: page.contactPhone!.trim(),
+                                    onCopy:_busy||_externalBusy?null:()=>_contactAction(page,generation,'phone',page.contactPhone!.trim()),
+                                    onOpen:_busy||_externalBusy||(PageContactRules.isValidPhone(page.contactPhone!.trim()) ? PageContactRules.telUri(page.contactPhone!) : null)==null?null:()=>_contactAction(page,generation,'phone',page.contactPhone!.trim(),open:PageContactRules.isValidPhone(page.contactPhone!.trim()) ? PageContactRules.telUri(page.contactPhone!) : null),
                                     target: PageContactRules.isValidPhone(page.contactPhone!.trim())
                                         ? PageContactRules.telUri(page.contactPhone!)
                                         : null,
@@ -471,6 +581,8 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                   _ContactRow(
                                     icon: Icons.mail_outline,
                                     value: page.contactEmail!.trim(),
+                                    onCopy:_busy||_externalBusy?null:()=>_contactAction(page,generation,'email',page.contactEmail!.trim()),
+                                    onOpen:_busy||_externalBusy||(PageContactRules.isValidEmail(page.contactEmail!.trim()) ? PageContactRules.mailtoUri(page.contactEmail!) : null)==null?null:()=>_contactAction(page,generation,'email',page.contactEmail!.trim(),open:PageContactRules.isValidEmail(page.contactEmail!.trim()) ? PageContactRules.mailtoUri(page.contactEmail!) : null),
                                     target: PageContactRules.isValidEmail(page.contactEmail!.trim())
                                         ? PageContactRules.mailtoUri(page.contactEmail!)
                                         : null,
@@ -480,36 +592,44 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                                   _ContactRow(
                                     icon: Icons.place_outlined,
                                     value: page.contactAddress!.trim(),
+                                    onCopy:_busy||_externalBusy?null:()=>_contactAction(page,generation,'address',page.contactAddress!.trim()),
                                     label: l10n.pageContactAddressLabel(page.contactAddress!.trim()),
                                   ),
                                 if (_present(page.websiteUrl))
                                   _ContactRow(
                                     icon: Icons.link,
                                     value: page.websiteUrl!.trim(),
+                                    onCopy:_busy||_externalBusy?null:()=>_contactAction(page,generation,'website',page.websiteUrl!.trim()),
+                                    onOpen:_busy||_externalBusy||(ExternalLinks.webLink(page.websiteUrl))==null?null:()=>_contactAction(page,generation,'website',page.websiteUrl!.trim(),open:ExternalLinks.webLink(page.websiteUrl)),
                                     target: ExternalLinks.webLink(page.websiteUrl),
                                     label: l10n.pageContactWebsiteLabel(page.websiteUrl!.trim()),
                                   ),
                               ],
                             ),
-                          if (page.canEdit && !page.verified)
-                            SettingsSection(
-                              children: [
-                                ListTile(
-                                  onTap: _requestVerification,
-                                  leading: const Icon(Icons.verified_outlined),
-                                  title: Text(l10n.pageDetailRequestVerification),
-                                  subtitle: Text(
-                                    l10n.pageDetailVerificationSubtitle,
-                                    style: TextStyle(color: colors.textMuted, fontSize: 12),
-                                  ),
-                                ),
+                          if (page.canEdit && !page.verified && page.isPublished)
+                            _PageSection(children:[
+                              if(_verificationLoading) const LinearProgressIndicator()
+                              else if(_verificationError!=null || _verificationReview)
+                                NoticeBanner(message:_verificationReview?l10n.pageVerificationUnconfirmed:l10n.pageVerificationStatusUnavailable,
+                                  icon:Icons.info_outline,tone:NoticeTone.warning,
+                                  onAction:()=>_loadVerification(page,generation),actionLabel:l10n.pageVerificationRefresh)
+                              else if(_verificationPending)
+                                ListTile(leading:const Icon(Icons.hourglass_empty),
+                                  title:Text(l10n.pageVerificationPending),subtitle:Text(l10n.pageDetailVerificationSubtitle))
+                              else ...[
+                                if(_verification.isNotEmpty && _verification.first.state=='REJECTED')
+                                  ListTile(leading:const Icon(Icons.info_outline),title:Text(l10n.pageVerificationRejected),
+                                    subtitle:_verification.first.decisionNote==null?null:Text(_verification.first.decisionNote!)),
+                                ListTile(onTap:_busy||_externalBusy?null:()=>_requestVerification(page,generation),
+                                  leading:const Icon(Icons.verified_outlined),title:Text(l10n.pageDetailRequestVerification),
+                                  subtitle:Text(l10n.pageDetailVerificationSubtitle,style:TextStyle(color:colors.textMuted,fontSize:12))),
                               ],
-                            ),
+                            ]),
                           if (page.canPublish)
-                            SettingsSection(
+                            _PageSection(
                               children: [
                                 ListTile(
-                                  onTap: _busy ? null : _composeAsPage,
+                                  onTap: _busy || _externalBusy ? null : () => _composeAsPage(page,generation),
                                   leading: const Icon(Icons.edit_outlined),
                                   title: Text(l10n.pageDetailPostAsPage),
                                   subtitle: Text(
@@ -523,8 +643,12 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
                             posts: _posts,
                             loading: _postsLoading,
                             error: _postsError,
-                            onRetry: _loadPosts,
-                            canPublish: page.canPublish,
+                            onRetry: () => _loadPosts(page,generation),
+                            canPublish:page.canPublish,available:page.isPublished,
+                            scopeCurrent:()=>_selected(page,generation) && !_busy,
+                            scopeRetired:_retired,
+                            onRemoved:(post) {if(_selected(page,generation)) setState(()=>_posts=_posts.where((row)=>row.id!=post.id).toList());},
+                            onEdited:(post) {if(_selected(page,generation)) setState(()=>_posts=[for(final row in _posts) row.id==post.id?post:row]);},
                           ),
                           const SizedBox(height: Space.x32),
                         ],
@@ -536,22 +660,26 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
 
 /// The page's own posts.
 ///
-/// Three distinct states rather than two, and the third is the one that matters: loading, failed, and
-/// genuinely empty. A failed read says so and offers a retry; an empty page says the page has not posted.
-/// Collapsing them would tell a reader that a brand has never posted when the truth was a dropped request.
+/// Loading, failed, nonpublic and a current bounded visible window are distinct.
+/// Neither a failed read nor an empty window proves that a page has never posted.
 class _PostsSection extends StatelessWidget {
   const _PostsSection({
     required this.posts,
     required this.loading,
     required this.error,
     required this.onRetry,
-    required this.canPublish,
+    required this.canPublish,required this.available,required this.scopeCurrent,required this.scopeRetired,
+    required this.onRemoved,required this.onEdited,
   });
 
   final List<Post> posts;
   final bool loading;
   final Object? error;
   final Future<void> Function() onRetry;
+  final bool available;
+  final bool Function() scopeCurrent;
+  final ValueNotifier<bool> scopeRetired;
+  final void Function(Post) onRemoved,onEdited;
 
   /// Changes only the empty-state wording — a role holder is told they can post, a visitor is not invited
   /// to an action they cannot take.
@@ -562,8 +690,13 @@ class _PostsSection extends StatelessWidget {
     final l10n = L10n.of(context);
     final colors = context.colors;
 
+    if (!available) {
+      return _PageSection(title:l10n.profilePosts,children:[
+        ListTile(title:Text(l10n.pageDetailTimelineUnavailable)),
+      ]);
+    }
     if (loading) {
-      return SettingsSection(
+      return _PageSection(
         title: l10n.profilePosts,
         children: const [
           Padding(
@@ -575,7 +708,7 @@ class _PostsSection extends StatelessWidget {
     }
 
     if (error != null) {
-      return SettingsSection(
+      return _PageSection(
         title: l10n.profilePosts,
         children: [
           ListTile(
@@ -588,9 +721,10 @@ class _PostsSection extends StatelessWidget {
     }
 
     if (posts.isEmpty) {
-      return SettingsSection(
+      return _PageSection(
         title: l10n.profilePosts,
         children: [
+          ListTile(title:Text(l10n.pageDetailTimelineWindow)),
           ListTile(
             leading: Icon(Icons.article_outlined, color: colors.textMuted),
             title: Text(l10n.pageDetailNoPostsTitle),
@@ -615,13 +749,16 @@ class _PostsSection extends StatelessWidget {
               style: TextStyle(
                   color: colors.textMuted, fontSize: 12, fontWeight: FontWeight.w600)),
           const SizedBox(height: Space.x8),
+          Text(l10n.pageDetailTimelineWindow,style:TextStyle(color:colors.textMuted,fontSize:12)),
+          const SizedBox(height: Space.x8),
           // The same PostCard the feed uses, so a page post reacts, comments, saves and reports exactly
           // as any other post does. A bespoke read-only row here would be a second card to keep in step,
           // and the first thing it would lose is the report affordance.
           for (final post in posts)
             Padding(
               padding: const EdgeInsets.only(bottom: Space.x12),
-              child: PostCard(post: post),
+              child: PostCard(key:ValueKey(post.id),post:post,privateScopeCurrent:scopeCurrent,
+                  privateScopeRetired:scopeRetired,onRemoved:()=>onRemoved(post),onEdited:onEdited),
             ),
         ],
       ),
@@ -632,7 +769,7 @@ class _PostsSection extends StatelessWidget {
 bool _present(String? value) => value != null && value.trim().isNotEmpty;
 
 class _ContactRow extends StatelessWidget {
-  const _ContactRow({required this.icon, required this.value, required this.label, this.target});
+  const _ContactRow({required this.icon,required this.value,required this.label,this.target,this.onOpen,this.onCopy});
 
   final IconData icon;
   final String value;
@@ -640,6 +777,7 @@ class _ContactRow extends StatelessWidget {
   /// Where tapping the row goes (`tel:`, `mailto:` or a web link), or null for a detail with nowhere to open,
   /// such as a street address. Copy stays on every row either way.
   final Uri? target;
+  final VoidCallback? onOpen,onCopy;
 
   /// What a screen reader announces, e.g. "Phone: +91 98765 43210" — the icon alone says nothing.
   final String label;
@@ -652,12 +790,7 @@ class _ContactRow extends StatelessWidget {
       dense: true,
       minTileHeight: 48,
       leading: Icon(icon, size: 18),
-      onTap: link == null
-          ? null
-          : () async {
-              final opened = await ExternalLinks.open(link);
-              if (!opened && context.mounted) showMessage(context, l10n.externalLinkFailed, isError: true);
-            },
+      onTap:onOpen,
       title: Semantics(
         label: label,
         hint: link == null ? null : l10n.externalLinkOpenHint,
@@ -668,13 +801,52 @@ class _ContactRow extends StatelessWidget {
         ),
       ),
       trailing: IconButton(
-        onPressed: () async {
-          await Clipboard.setData(ClipboardData(text: value));
-          if (context.mounted) showMessage(context, l10n.pageDetailCopied);
-        },
+        onPressed:onCopy,
         icon: const Icon(Icons.copy, size: 16),
         tooltip: l10n.pageDetailCopy,
       ),
     );
   }
+}
+
+class _VerificationEvidenceDialog extends StatefulWidget {
+  const _VerificationEvidenceDialog();
+  @override
+  State<_VerificationEvidenceDialog> createState()=>_VerificationEvidenceDialogState();
+}
+class _VerificationEvidenceDialogState extends State<_VerificationEvidenceDialog> {
+  final _evidence=TextEditingController();
+  @override
+  void dispose(){_evidence.dispose();super.dispose();}
+  @override
+  Widget build(BuildContext context) {
+    final l10n=L10n.of(context),text=_evidence.text.trim();
+    final valid=text.isEmpty || PageContactRules.isValidWebsiteUrl(text);
+    return AlertDialog(
+      title:Text(l10n.pageDetailRequestVerification),
+      content:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(l10n.pageDetailVerificationBody,style:const TextStyle(fontSize:13,height:1.4)),
+        const SizedBox(height:Space.x12),
+        TextField(controller:_evidence,autofocus:true,keyboardType:TextInputType.url,maxLength:500,
+          onChanged:(_)=>setState((){}),decoration:InputDecoration(labelText:l10n.pageDetailVerificationLink,
+              errorText:valid?null:l10n.pageVerificationLinkInvalid)),
+      ]),
+      actions:[
+        TextButton(onPressed:()=>Navigator.of(context).pop(),child:Text(l10n.actionCancel)),
+        TextButton(onPressed:valid?()=>Navigator.of(context).pop(text.isEmpty?<String>[]:[text]):null,
+          child:Text(l10n.actionSend)),
+      ],
+    );
+  }
+}
+
+// Keep the section border/background while giving interactive rows their own ink surface.
+class _PageSection extends StatelessWidget {
+  const _PageSection({super.key,this.title,required this.children});
+  final String? title;
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => SettingsSection(title:title,children:[
+    for(final child in children) Material(color:Colors.transparent,child:child),
+  ]);
 }

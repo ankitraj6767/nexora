@@ -17,6 +17,7 @@ class PageProfile {
     this.category,
     required this.state,
     required this.followerCount,
+    this.ownerUserId,
     this.viewerRole,
     required this.viewerFollows,
     required this.verified,
@@ -38,9 +39,10 @@ class PageProfile {
   final String? description;
   final String? category;
 
-  /// `DRAFT` | `PUBLISHED` | `SUSPENDED`.
+  /// `DRAFT` | `PUBLISHED` | `UNPUBLISHED`.
   final String state;
   final int followerCount;
+  final String? ownerUserId;
 
   /// `ADMIN` | `EDITOR` | `ANALYST`, or null when the viewer holds no role.
   ///
@@ -80,6 +82,8 @@ class PageProfile {
   final bool canPublish;
 
   bool get isDraft => state == 'DRAFT';
+  bool get isPublished => state == 'PUBLISHED';
+  bool get isUnpublished => state == 'UNPUBLISHED';
 
   /// Whether the viewer administers the page: roles, deletion, verification, settings.
   bool get isAdmin => viewerRole == 'ADMIN';
@@ -95,7 +99,7 @@ class PageProfile {
   /// pass the server's own rule). A button without a target is not drawn.
   Uri? get ctaTarget {
     final type = ctaType;
-    if (type == null || type.isEmpty) return null;
+    if (type == null || !PageContactRules.ctaTypes.contains(type)) return null;
     switch (type) {
       case 'CALL':
         final phone = contactPhone;
@@ -127,6 +131,7 @@ class PageProfile {
         category: json['category'] as String?,
         state: json['state'] as String? ?? 'DRAFT',
         followerCount: (json['followerCount'] as num?)?.toInt() ?? 0,
+        ownerUserId: json['ownerUserId'] as String?,
         viewerRole: json['viewerRole'] as String?,
         viewerFollows: json['viewerFollows'] as bool? ?? false,
         verified: json['verified'] as bool? ?? false,
@@ -143,6 +148,36 @@ class PageProfile {
         // offering one that would be refused.
         canPublish: json['canPublish'] as bool? ?? false,
       );
+}
+
+/// The actual verification intake/history receipt, not the public badge.
+class PageVerificationRequest {
+  const PageVerificationRequest({required this.id,required this.pageId,required this.requestedBy,
+    required this.state,required this.createdAt,this.decidedAt,this.decisionNote});
+  final String id,pageId,requestedBy,state;
+  final DateTime createdAt;
+  final DateTime? decidedAt;
+  final String? decisionNote;
+
+  bool get isPending=>state=='PENDING';
+
+  static PageVerificationRequest fromExact(Object? raw,String pageId) {
+    if(raw is! Map<String,dynamic> || raw['id'] is! String ||
+        !RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$').hasMatch(raw['id'] as String) ||
+        raw['pageId']!=pageId || raw['requestedBy'] is! String || (raw['requestedBy'] as String).isEmpty ||
+        !const {'PENDING','APPROVED','REJECTED'}.contains(raw['state']) ||
+        raw['createdAt'] is! String || DateTime.tryParse(raw['createdAt'] as String)==null ||
+        (raw['decisionNote']!=null && raw['decisionNote'] is! String) ||
+        (raw['state']=='PENDING'?raw['decidedAt']!=null:
+          raw['decidedAt'] is! String || DateTime.tryParse(raw['decidedAt'] as String)==null)) {
+      throw const FormatException('Unconfirmed page verification request');
+    }
+    return PageVerificationRequest(id:raw['id'] as String,pageId:pageId,
+      requestedBy:raw['requestedBy'] as String,state:raw['state'] as String,
+      createdAt:DateTime.parse(raw['createdAt'] as String),
+      decidedAt:raw['decidedAt']==null?null:DateTime.parse(raw['decidedAt'] as String),
+      decisionNote:raw['decisionNote'] as String?);
+  }
 }
 
 /// Page insights — the API's `PageInsightsView`.

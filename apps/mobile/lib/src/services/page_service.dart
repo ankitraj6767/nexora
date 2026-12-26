@@ -35,6 +35,41 @@ class PageService {
     return PageProfile.fromJson(json as Map<String, dynamic>);
   }
 
+  static bool _wholePageJson(Map<String,String> headers) {
+    final h={for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
+    final type=h['content-type'];
+    return type!=null && !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase()=='application/json' &&
+        !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
+  }
+
+  static PageProfile _pageReceipt(Object? raw,String pageId) {
+    if(raw is! Map<String,dynamic> || raw['id']!=pageId ||
+        raw['slug'] is! String || (raw['slug'] as String).isEmpty ||
+        raw['name'] is! String || (raw['name'] as String).trim().isEmpty ||
+        (raw['category']!=null && raw['category'] is! String) ||
+        raw['ownerUserId'] is! String || (raw['ownerUserId'] as String).isEmpty ||
+        !const {'DRAFT','PUBLISHED','UNPUBLISHED'}.contains(raw['state']) ||
+        raw['followerCount'] is! int || (raw['followerCount'] as int)<0 ||
+        raw['viewerFollows'] is! bool || raw['verified'] is! bool || raw['canPublish'] is! bool ||
+        (raw['viewerRole']!=null && !const {'ADMIN','EDITOR','ANALYST'}.contains(raw['viewerRole'])) ||
+        (raw['state']!='PUBLISHED' && raw['viewerRole']==null) ||
+        (raw['canPublish']==true && (raw['state']!='PUBLISHED' ||
+            !const {'ADMIN','EDITOR'}.contains(raw['viewerRole']))) ||
+        raw['createdAt'] is! String || DateTime.tryParse(raw['createdAt'] as String)==null) {
+      throw const FormatException('Unconfirmed current page');
+    }
+    return PageProfile.fromJson(raw);
+  }
+
+  Future<PageProfile> byIdExact(String pageId) async {
+    var complete=false;
+    final raw=await _api.readExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}',
+        fresh:true,onHeaders:(headers)=>complete=_wholePageJson(headers));
+    if(!complete) throw const FormatException('Unconfirmed page response');
+    return _pageReceipt(raw,pageId);
+  }
+
   /// By slug. A `DRAFT` page answers `404` to non-role-holders, so a not-found result is not evidence
   /// the slug is available.
   Future<PageProfile> bySlug(String slug) async {
@@ -64,18 +99,34 @@ class PageService {
 
   Future<void> delete(String pageId) => _api.delete('/api/v1/pages/${Uri.encodeComponent(pageId)}');
 
-  /// Moves a page between `DRAFT` and `PUBLISHED`.
-  Future<PageProfile> setState(String pageId, String state) async {
-    final json = await _api
-        .post('/api/v1/pages/${Uri.encodeComponent(pageId)}/state', body: {'state': state});
-    return PageProfile.fromJson(json as Map<String, dynamic>);
+  /// Exact selected page state receipt; a timeline read is not its proof.
+  Future<PageProfile> setState(String pageId,String state) async {
+    if(!const {'DRAFT','PUBLISHED','UNPUBLISHED'}.contains(state)) {
+      throw const FormatException('Invalid page state');
+    }
+    var complete=false;
+    final raw=await _api.postExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/state',
+        expectedStatus:200,body:{'state':state},onHeaders:(headers)=>complete=_wholePageJson(headers));
+    if(!complete) throw const FormatException('Unconfirmed page state');
+    final page=_pageReceipt(raw,pageId);
+    if(page.state!=state || !page.isAdmin) throw const FormatException('Unconfirmed page state receipt');
+    return page;
   }
 
-  Future<void> follow(String pageId) =>
-      _api.post('/api/v1/pages/${Uri.encodeComponent(pageId)}/followers');
+  Future<PageProfile> follow(String pageId)=>_followReceipt(pageId,true);
+  Future<PageProfile> unfollow(String pageId)=>_followReceipt(pageId,false);
 
-  Future<void> unfollow(String pageId) =>
-      _api.delete('/api/v1/pages/${Uri.encodeComponent(pageId)}/followers');
+  Future<PageProfile> _followReceipt(String pageId,bool desired) async {
+    var complete=false;
+    final path='/api/v1/pages/${Uri.encodeComponent(pageId)}/followers';
+    void headers(Map<String,String> h)=>complete=_wholePageJson(h);
+    final raw=desired?await _api.postExactSession(path,expectedStatus:200,onHeaders:headers):
+        await _api.deleteExactSessionJson(path,onHeaders:headers);
+    if(!complete) throw const FormatException('Unconfirmed page follow');
+    final page=_pageReceipt(raw,pageId);
+    if(page.viewerFollows!=desired) throw const FormatException('Unconfirmed page follow state');
+    return page;
+  }
 
   /// Insights. Requires `OWNER`, `EDITOR` or `ANALYST` on the page.
   ///
@@ -106,19 +157,41 @@ class PageService {
   Future<void> transferOwnership(String pageId, String userId) =>
       _api.post('/api/v1/pages/${Uri.encodeComponent(pageId)}/owner', body: {'userId': userId});
 
-  /// Requests verification. Decided by Trust & Safety on their own controller with a permission no
-  /// product role holds, so this only ever *asks*.
-  Future<void> requestVerification(String pageId, {String? evidenceUrl, String? note}) => _api.post(
-        '/api/v1/pages/${Uri.encodeComponent(pageId)}/verification',
-        body: {
-          'evidenceUrl': ?evidenceUrl,
-          'note': ?note,
-        },
-      );
+  /// Exact pending request receipt, separate from the verified badge.
+  Future<PageVerificationRequest> requestVerification(String pageId,
+      {required String owner,required List<String> evidence}) async {
+    final references=evidence.map((row)=>row.trim()).toList(growable:false);
+    if(owner.isEmpty || references.length>10 ||
+        references.any((row)=>row.isEmpty || row.length>500)) {
+      throw const FormatException('Invalid verification references');
+    }
+    var complete=false;
+    final raw=await _api.postExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/verification',
+        expectedStatus:201,body:{'evidence':references},onHeaders:(headers)=>complete=_wholePageJson(headers));
+    if(!complete) throw const FormatException('Unconfirmed verification intake');
+    final receipt=PageVerificationRequest.fromExact(raw,pageId);
+    if(!receipt.isPending || receipt.requestedBy!=owner) {
+      throw const FormatException('Unconfirmed verification request standing');
+    }
+    return receipt;
+  }
 
-  Future<Map<String, dynamic>?> verificationStatus(String pageId) async {
-    final json = await _api.get('/api/v1/pages/${Uri.encodeComponent(pageId)}/verification');
-    return json is Map<String, dynamic> ? json : null;
+  /// Current admin-only verification history; no guessed status from a missing reply.
+  Future<List<PageVerificationRequest>> verificationHistory(String pageId) async {
+    var complete=false;
+    final raw=await _api.readExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/verification',
+        fresh:true,onHeaders:(headers)=>complete=_wholePageJson(headers));
+    if(!complete || raw is! List || raw.length>20) {
+      throw const FormatException('Unconfirmed verification history');
+    }
+    final result=<PageVerificationRequest>[],ids=<String>{};
+    for(final entry in raw) {
+      final request=PageVerificationRequest.fromExact(entry,pageId);
+      if(!ids.add(request.id)) throw const FormatException('Duplicate verification request');
+      result.add(request);
+    }
+    result.sort((a,b)=>b.createdAt.compareTo(a.createdAt));
+    return result;
   }
 
   static CursorPage<PageProfile> _page(Object? json) {

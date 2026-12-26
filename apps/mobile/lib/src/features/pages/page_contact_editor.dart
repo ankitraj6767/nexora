@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -12,11 +13,12 @@ import '../../widgets/states.dart';
 /// Opens the contact-and-button editor for [page] and resolves to the server's copy after a save, or null.
 ///
 /// Admins only — [PageProfile.canEdit] — which the caller checks and the server enforces.
-Future<PageProfile?> showPageContactEditor(BuildContext context, PageProfile page) =>
+Future<PageProfile?> showPageContactEditor(BuildContext context,PageProfile page,
+    {bool Function()? scopeCurrent,ValueListenable<bool>? scopeRetired}) =>
     Navigator.of(context).push<PageProfile>(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => PageContactEditor(page: page),
+        builder: (_) => PageContactEditor(page:page,scopeCurrent:scopeCurrent,scopeRetired:scopeRetired),
       ),
     );
 
@@ -30,9 +32,11 @@ Future<PageProfile?> showPageContactEditor(BuildContext context, PageProfile pag
 /// server's field codes are mapped back onto the fields, so a refusal lands next to what caused it rather than
 /// in a snackbar.
 class PageContactEditor extends StatefulWidget {
-  const PageContactEditor({super.key, required this.page});
+  const PageContactEditor({super.key,required this.page,this.scopeCurrent,this.scopeRetired});
 
   final PageProfile page;
+  final bool Function()? scopeCurrent;
+  final ValueListenable<bool>? scopeRetired;
 
   @override
   State<PageContactEditor> createState() => _PageContactEditorState();
@@ -51,10 +55,25 @@ class _PageContactEditorState extends State<PageContactEditor> {
 
   /// The server's field codes from the last refused save, shown until that field is edited.
   final Map<String, String> _serverErrors = {};
-  bool _saving = false;
+  bool _saving=false,_retired=false;
+  bool get _current=>mounted && !_retired && (widget.scopeCurrent?.call()??true);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.scopeRetired?.addListener(_retire);
+  }
+
+  void _retire() {
+    if(!mounted || _retired) return;
+    _retired=true;
+    _phone.clear();_email.clear();_address.clear();_website.clear();_ctaUrl.clear();
+    setState((){});
+  }
 
   @override
   void dispose() {
+    widget.scopeRetired?.removeListener(_retire);
     _phone.dispose();
     _email.dispose();
     _address.dispose();
@@ -87,6 +106,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
   }
 
   Future<void> _save() async {
+    if(!_current || _saving) return;
     final l10n = L10n.of(context);
     setState(() => _serverErrors.clear());
     if (!(_formKey.currentState?.validate() ?? false)) return;
@@ -116,11 +136,11 @@ class _PageContactEditorState extends State<PageContactEditor> {
     setState(() => _saving = true);
     try {
       final updated = await NexoraScope.of(context).pages.update(page.id, changes);
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       showMessage(context, l10n.pageEditSaved);
       Navigator.of(context).pop(updated);
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_current) return;
       setState(() => _saving = false);
       if (error is ApiException) {
         for (final name in const ['contactPhone', 'contactEmail', 'contactAddress', 'websiteUrl', 'ctaType', 'ctaUrl']) {
@@ -142,6 +162,10 @@ class _PageContactEditorState extends State<PageContactEditor> {
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
+    if(!_current) {
+      return Scaffold(appBar:AppBar(title:Text(l10n.pageEditAction)),body:EmptyStateView(
+          title:l10n.pageDetailUnavailableTitle,message:l10n.deleteAccountScreenSessionChanged,icon:Icons.flag_outlined));
+    }
     final colors = context.colors;
     final needsUrl = _ctaType.isNotEmpty && PageContactRules.needsUrl(_ctaType);
     return Scaffold(
@@ -152,6 +176,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
             padding: const EdgeInsets.all(Space.x8),
             child: FilledButton(
               key: const Key('page-edit-save'),
+              style: FilledButton.styleFrom(minimumSize:const Size(64,40)),
               onPressed: _saving ? null : _save,
               child: _saving
                   ? const SizedBox(
