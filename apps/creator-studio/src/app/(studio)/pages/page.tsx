@@ -1,16 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
 import { compactCount, relativeTime } from '@/lib/format';
 import { MANAGED_PAGE_LIMIT } from '@/lib/audience-summary';
 import {
   PageHeader,
   EmptyState,
   AccessNotice,
+  ErrorNote,
   PageStatePill,
   VerifiedBadge,
 } from '@/components/ui';
-import type { Page, PageView } from '@/lib/types';
+import { readOwnManagedPages } from './managed-pages-read';
 
 export const metadata: Metadata = { title: 'Pages' };
 
@@ -23,20 +23,19 @@ export const metadata: Metadata = { title: 'Pages' };
  * pages" and "you have no pages" are different facts.
  */
 export default async function PagesPage() {
-  const response = await apiOrForbidden<Page<PageView>>(
-    `/api/v1/pages/mine?limit=${MANAGED_PAGE_LIMIT}`,
-  );
-
-  if (response === null) {
+  const response = await readOwnManagedPages();
+  if (response.status !== 'ready')
     return (
       <>
         <PageHeader title="Pages" />
-        <AccessNotice what="pages" />
+        {response.status === 'denied' ? (
+          <AccessNotice what="pages" />
+        ) : (
+          <ErrorNote message="Your managed pages could not be confirmed. Try again." />
+        )}
       </>
     );
-  }
-
-  const pages = response.items;
+  const pages = response.value;
 
   return (
     <>
@@ -52,7 +51,7 @@ export default async function PagesPage() {
 
       {pages.length >= MANAGED_PAGE_LIMIT ? (
         <p className="mb-12 text-xs text-text-subtle">
-          Showing the first {MANAGED_PAGE_LIMIT} pages returned by the management API.
+          Showing up to {MANAGED_PAGE_LIMIT} pages returned by the bounded management API.
         </p>
       ) : null}
 

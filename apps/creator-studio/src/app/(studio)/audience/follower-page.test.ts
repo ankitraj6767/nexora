@@ -36,9 +36,13 @@ const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   dep: (name: string) => unknown,
 ) => void;
-async function render(raw: unknown) {
-  const api = vi.fn((path: string, _options: unknown) => {
-    if (path === '/api/v1/users/me') return Promise.resolve({ followerCount: 3 });
+const owner = '00000000-0000-4000-8000-000000000001';
+async function render(
+  raw: unknown,
+  pageList: unknown = { status: 'ready', value: [] },
+  own: unknown = { status: 'ready', value: { actor: owner, followers: 3 } },
+) {
+  const api = vi.fn((_path: string, _options: unknown) => {
     return raw instanceof Error ? Promise.reject(raw) : Promise.resolve(raw);
   });
   const deps: Record<string, unknown> = {
@@ -49,7 +53,6 @@ async function render(raw: unknown) {
     },
     '@/lib/api': {
       api,
-      apiOrForbidden: vi.fn().mockResolvedValue({ items: [] }),
       ApiError,
       redirectUnauthenticated: () => {
         throw Error('AUTH');
@@ -58,6 +61,10 @@ async function render(raw: unknown) {
     '@/lib/format': format,
     '@/lib/audience-summary': summary,
     './follower-receipt': receipts,
+    '../pages/managed-pages-read': {
+      readOwnScope: vi.fn().mockResolvedValue(own),
+      readManagedPages: vi.fn().mockResolvedValue(pageList),
+    },
     '@/components/DailyBars': {
       DailyBars: ({ label }: { label: string }) => createElement('p', null, label),
     },
@@ -118,4 +125,50 @@ it('native permission denial remains distinct and historic reconstruction absenc
   expect(html).toContain('no running total before');
   expect(html).toContain('Followers now: 1');
   expect(html).not.toContain('could not be confirmed');
+});
+
+it('unconfirmed current actor does not read series and page sums unavailable rather than zero', async () => {
+  const { api, html } = await render(
+    valid,
+    { status: 'ready', value: [] },
+    { status: 'unavailable' },
+  );
+  expect(api).not.toHaveBeenCalled();
+  expect(html).toContain('Profile followers: null');
+  expect(html).toContain('Listed page followers: null');
+  expect(html).toContain('Pages listed: null');
+  expect(html).toContain('Your managed pages and their followers could not be confirmed.');
+  expect(html).not.toContain('No pages yet');
+});
+it('native ready page exact counts aggregate, denied and unavailable do not render empty', async () => {
+  const id = '00000000-0000-4000-8000-000000000002';
+  const { html } = await render(valid, {
+    status: 'ready',
+    value: [
+      {
+        id,
+        name: 'Synthetic page',
+        slug: 'synthetic',
+        state: 'PUBLISHED',
+        verified: false,
+        followerCount: 7,
+        viewerRole: 'ADMIN',
+        createdAt: '2026-12-26T00:00:00Z',
+      },
+    ],
+  });
+  expect(html).toContain('Listed page followers: 7');
+  expect(html).toContain('Follower relationships: 10');
+  expect(html).toContain('Pages listed: 1');
+  expect(html).toContain('/pages/' + id + '/insights');
+  for (const state of ['denied', 'unavailable']) {
+    const result = await render(valid, { status: state });
+    expect(result.html).toContain('Listed page followers: null');
+    expect(result.html).not.toContain('No pages yet');
+    expect(result.html).toContain(
+      state === 'denied'
+        ? 'Access denied: your pages and their followers'
+        : 'Your managed pages and their followers could not be confirmed.',
+    );
+  }
 });

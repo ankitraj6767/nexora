@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { api, apiOrForbidden, ApiError, redirectUnauthenticated } from '@/lib/api';
+import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import { checkedFollowerSeries, FOLLOWER_WINDOW } from './follower-receipt';
 import { compactCount, exactCount, shortDate } from '@/lib/format';
 import {
@@ -12,13 +12,9 @@ import {
   PageStatePill,
 } from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
-import {
-  MANAGED_PAGE_LIMIT,
-  availableCount,
-  followerRelationships,
-  listedPageAudience,
-} from '@/lib/audience-summary';
-import type { CreatorFollowerSeries, Page, PageView, ProfileView } from '@/lib/types';
+import { MANAGED_PAGE_LIMIT, followerRelationships } from '@/lib/audience-summary';
+import type { CreatorFollowerSeries } from '@/lib/types';
+import { readOwnScope, readManagedPages } from '../pages/managed-pages-read';
 
 export const metadata: Metadata = { title: 'Audience' };
 
@@ -43,25 +39,32 @@ function signedCount(value: number): string {
  */
 
 export default async function AudiencePage() {
-  const me = await api<ProfileView>('/api/v1/users/me');
-  const pageList = await apiOrForbidden<Page<PageView>>(
-    `/api/v1/pages/mine?limit=${MANAGED_PAGE_LIMIT}`,
-  );
-  const pages = pageList?.items ?? [];
-  const pageAudience = listedPageAudience(pageList);
-  const personalFollowers = availableCount(me.followerCount);
+  const own = await readOwnScope();
+  const pageList =
+    own.status === 'ready' ? await readManagedPages(own.value.actor) : { status: own.status };
+  const pages = pageList.status === 'ready' ? pageList.value : [];
+  const pageAudience =
+    pageList.status === 'ready'
+      ? {
+          pageCount: pages.length,
+          followers: followerRelationships(pages.map((page) => page.followerCount)),
+        }
+      : { pageCount: null, followers: null };
+  const personalFollowers = own.status === 'ready' ? own.value.followers : null;
   let series: CreatorFollowerSeries | null = null,
-    seriesDenied = false;
-  try {
-    series = checkedFollowerSeries(
-      await api<unknown>(`/api/v1/creators/me/followers/series?days=${FOLLOWER_WINDOW}`, {
-        expectedStatus: 200,
-        cache: 'no-store',
-      }),
-    );
-  } catch (error) {
-    if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
-    if (error instanceof ApiError && error.isForbidden) seriesDenied = true;
+    seriesDenied = own.status === 'denied';
+  if (own.status === 'ready') {
+    try {
+      series = checkedFollowerSeries(
+        await api<unknown>(`/api/v1/creators/me/followers/series?days=${FOLLOWER_WINDOW}`, {
+          expectedStatus: 200,
+          cache: 'no-store',
+        }),
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
+      if (error instanceof ApiError && error.isForbidden) seriesDenied = true;
+    }
   }
 
   return (
@@ -103,7 +106,9 @@ export default async function AudiencePage() {
         By page
       </h2>
 
-      {pageList === null ? (
+      {pageList.status === 'unavailable' ? (
+        <ErrorNote message="Your managed pages and their followers could not be confirmed." />
+      ) : pageList.status === 'denied' ? (
         <AccessNotice what="your pages and their followers" />
       ) : pages.length === 0 ? (
         <EmptyState
@@ -129,11 +134,7 @@ export default async function AudiencePage() {
             <tbody>
               {pages
                 .slice()
-                .sort(
-                  (a, b) =>
-                    (availableCount(b.followerCount) ?? -1) -
-                    (availableCount(a.followerCount) ?? -1),
-                )
+                .sort((a, b) => b.followerCount - a.followerCount)
                 .map((page) => (
                   <tr key={page.id}>
                     <td>
@@ -145,11 +146,7 @@ export default async function AudiencePage() {
                     <td>
                       <PageStatePill state={page.state} />
                     </td>
-                    <td className="nx-num text-right">
-                      {availableCount(page.followerCount) === null
-                        ? '—'
-                        : compactCount(page.followerCount)}
-                    </td>
+                    <td className="nx-num text-right">{compactCount(page.followerCount)}</td>
                     <td className="text-right">
                       <Link
                         href={`/pages/${page.id}/insights`}
