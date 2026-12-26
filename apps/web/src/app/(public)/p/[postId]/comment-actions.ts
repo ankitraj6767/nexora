@@ -9,6 +9,10 @@ import {
   canonicalCommentBody,
   confirmedCommentCreate,
   validCommentScope,
+  validCommentTarget,
+  confirmedCommentReaction,
+  confirmedCommentApproval,
+  confirmedCommentPin,
 } from '@/lib/comment-receipt';
 
 /**
@@ -78,40 +82,65 @@ export async function createComment(
   return { ok: true, comment: created };
 }
 
-/**
- * Deletes a comment.
- *
- * Permitted for the comment's author and for the post's author — their words and their space. Anybody
- * else gets `404` rather than `403`, because confirming the comment exists but belongs to somebody else
- * is itself a disclosure.
- */
-export async function deleteComment(postId: string, commentId: string): Promise<ActionResult> {
-  try {
-    await api<void>(`/api/v1/comments/${commentId}`, { method: 'DELETE' });
-  } catch (error) {
-    return failure(error, 'We could not delete that comment.');
-  }
-
-  revalidatePath(`/p/${postId}`);
-  return { ok: true };
+const COMMENT_UNKNOWN = { ok: false, code: 'COMMENT_WRITE_UNCONFIRMED' } as const;
+const COMMENT_SCOPE = { ok: false, code: 'COMMENT_SCOPE_CHANGED' } as const;
+async function currentCommentViewer(postId: string, commentId: string, viewerId: string) {
+  return (
+    validCommentTarget(postId, commentId, viewerId) &&
+    (await verifyCurrentPostOwner(postId, viewerId))
+  );
+}
+function commentWriteFailure(error: unknown, fallback: string): ActionResult {
+  return error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    ![401, 404, 408, 409].includes(error.status)
+    ? failure(error, fallback)
+    : COMMENT_UNKNOWN;
 }
 
-/**
- * Hides a comment on the caller's own post.
- *
- * The commenter is not told and continues to see their own comment. That silence is deliberate: somebody
- * who knows they were hidden escalates, and this control exists to end an interaction rather than start
- * one. So the UI must not promise the commenter was notified.
+/** The API resolves the exact comment id and its real post through current author/post-author
+ * authorization. The post id here is the caller's current rendered thread, used for the readback.
  */
-export async function hideComment(postId: string, commentId: string): Promise<ActionResult> {
+export async function deleteComment(
+  postId: string,
+  commentId: string,
+  viewerId: string,
+): Promise<ActionResult> {
+  if (!(await currentCommentViewer(postId, commentId, viewerId))) return COMMENT_SCOPE;
   try {
-    await api<void>(`/api/v1/comments/${commentId}/hide`, { method: 'POST' });
+    await api<void>(`/api/v1/comments/${commentId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    revalidatePath(`/p/${postId}`);
+    return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not hide that comment.');
+    return commentWriteFailure(error, 'We could not delete that comment.');
   }
+}
 
-  revalidatePath(`/p/${postId}`);
-  return { ok: true };
+/** Hiding is silent: never disclose the target's moderation history or promise a notification. */
+export async function hideComment(
+  postId: string,
+  commentId: string,
+  viewerId: string,
+): Promise<ActionResult> {
+  if (!(await currentCommentViewer(postId, commentId, viewerId))) return COMMENT_SCOPE;
+  try {
+    await api<void>(`/api/v1/comments/${commentId}/hide`, {
+      method: 'POST',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    revalidatePath(`/p/${postId}`);
+    return { ok: true };
+  } catch (error) {
+    return commentWriteFailure(error, 'We could not hide that comment.');
+  }
 }
 
 /**
@@ -121,45 +150,93 @@ export async function hideComment(postId: string, commentId: string): Promise<Ac
  * (anybody else is refused), and a comment still held for review cannot be pinned (`CONFLICT`).
  */
 export async function pinComment(
+  postId: string,
   commentId: string,
   pinned: boolean,
   sort: 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT',
   limit: number,
+  viewerId: string,
 ): Promise<ActionResult & { thread?: CommentView[] }> {
-  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   if (
-    typeof commentId !== 'string' ||
-    !uuid.test(commentId) ||
     typeof pinned !== 'boolean' ||
     !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
-    limit > 50
-  ) {
-    return { ok: false };
+    limit > 50 ||
+    !(await currentCommentViewer(postId, commentId, viewerId))
+  )
+    return COMMENT_SCOPE;
+  const threadPath = `/api/v1/posts/${postId}/comments?limit=${limit}&sort=${sort}`;
+  // The only pin affordance is an authorized visible root of this exact current thread.
+  try {
+    const before = await api<CommentView[]>(threadPath, {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    const target =
+      Array.isArray(before) && before.every((row) => samePostRow(row, postId))
+        ? before.find((row) => row?.id === commentId)
+        : undefined;
+    if (
+      target?.postId !== postId ||
+      target.depth !== 0 ||
+      target.canModerate !== true ||
+      target.state !== 'PUBLISHED' ||
+      target.pendingReview !== false ||
+      typeof target.pinned !== 'boolean'
+    )
+      return COMMENT_SCOPE;
+    if (target.pinned === pinned)
+      return pinned && before[0]?.id !== commentId ? { ok: true } : { ok: true, thread: before };
+  } catch {
+    return COMMENT_SCOPE;
   }
+
   let updated: CommentView;
   try {
     updated = await api<CommentView>(`/api/v1/comments/${commentId}/pin`, {
       method: 'PUT',
       body: { pinned },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
     });
+    if (!confirmedCommentPin(updated, postId, commentId, pinned)) return COMMENT_UNKNOWN;
   } catch (error) {
-    return failure(error, pinned ? 'We could not pin that comment.' : 'We could not unpin it.');
+    return commentWriteFailure(
+      error,
+      pinned ? 'We could not pin that comment.' : 'We could not unpin it.',
+    );
   }
 
-  // Read only the post identified by the successful, authorized write.
-  if (typeof updated?.postId !== 'string' || !uuid.test(updated.postId)) return { ok: true };
   try {
-    const thread = await api<CommentView[]>(
-      `/api/v1/posts/${updated.postId}/comments?limit=${limit}&sort=${sort}`,
-    );
-    // Use the ordinary viewer-filtered response, including any other unpinned root.
+    const thread = await api<CommentView[]>(threadPath, {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (!Array.isArray(thread) || !thread.every((row) => samePostRow(row, postId)))
+      return { ok: true };
+    const target = findComment(thread, commentId);
+    if (
+      (pinned && (thread[0]?.id !== commentId || target?.pinned !== true)) ||
+      (!pinned && target && target.pinned !== false)
+    )
+      return { ok: true };
     return { ok: true, thread };
   } catch {
-    // The write already landed. Refresh instead of submitting it again.
+    // Exact write was confirmed, but fresh read failed. Refresh instead of replaying.
     return { ok: true };
   }
+}
+
+function samePostRow(row: CommentView, postId: string): boolean {
+  return (
+    !!row &&
+    row.postId === postId &&
+    typeof row.id === 'string' &&
+    (row.replies === undefined ||
+      (Array.isArray(row.replies) && row.replies.every((child) => samePostRow(child, postId))))
+  );
 }
 
 /**
@@ -174,16 +251,30 @@ export async function revealMutedComment(
   commentId: string,
   sort: string,
   limit: number,
+  viewerId: string,
 ): Promise<ActionResult & { body?: string }> {
+  if (
+    !['OLDEST', 'NEWEST', 'MOST_LIKED', 'RELEVANT'].includes(sort) ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50 ||
+    !(await currentCommentViewer(postId, commentId, viewerId))
+  )
+    return COMMENT_SCOPE;
   let thread: CommentView[];
   try {
     thread = await api<CommentView[]>(
       `/api/v1/posts/${postId}/comments?limit=${limit}&sort=${encodeURIComponent(sort)}&showMuted=true`,
+      { expectedStatus: 200, rejectRedirect: true },
     );
   } catch (error) {
     return failure(error, 'We could not show that comment.');
   }
-  const body = findComment(thread, commentId)?.body;
+  const match =
+    Array.isArray(thread) && thread.every((row) => samePostRow(row, postId))
+      ? findComment(thread, commentId)
+      : undefined;
+  const body = match?.postId === postId ? match.body : undefined;
   if (typeof body !== 'string') {
     // Deleted or hidden since the page rendered, or moved off this page by the sort.
     return { ok: false, code: 'NOT_FOUND' };
@@ -205,45 +296,54 @@ function findComment(comments: CommentView[], id: string): CommentView | undefin
 }
 
 /** Approves a held comment. Post author only. */
-export async function approveComment(postId: string, commentId: string): Promise<ActionResult> {
+export async function approveComment(
+  postId: string,
+  commentId: string,
+  viewerId: string,
+): Promise<ActionResult> {
+  if (!(await currentCommentViewer(postId, commentId, viewerId))) return COMMENT_SCOPE;
   try {
-    await api<CommentView>(`/api/v1/comments/${commentId}/approve`, { method: 'POST' });
+    const updated = await api<CommentView>(`/api/v1/comments/${commentId}/approve`, {
+      method: 'POST',
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    if (!confirmedCommentApproval(updated, postId, commentId)) return COMMENT_UNKNOWN;
+    revalidatePath(`/p/${postId}`);
+    return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not approve that comment.');
+    return commentWriteFailure(error, 'We could not approve that comment.');
   }
-
-  revalidatePath(`/p/${postId}`);
-  return { ok: true };
 }
 
-/**
- * Reacts to a comment, or clears the reaction.
- *
- * `PUT` is idempotent server-side — reacting twice with the same type is a `200`, not a conflict — which
- * is what makes an optimistic client safe here: a retry on a flaky connection cannot double-count.
- *
- * @param reactionType a key from `GET /meta/reaction-types`; `undefined` removes the reaction
- */
+/** Reactions use the exact own aggregate receipt, never optimistic arithmetic or automatic replay. */
 export async function reactToComment(
   postId: string,
   commentId: string,
-  reactionType?: string,
-): Promise<ActionResult> {
+  reactionType: string | undefined,
+  viewerId: string,
+): Promise<ActionResult & { state?: ReactionState }> {
+  if (
+    (reactionType !== undefined &&
+      (typeof reactionType !== 'string' || !/^[A-Z_]{1,24}$/.test(reactionType))) ||
+    !(await currentCommentViewer(postId, commentId, viewerId))
+  )
+    return COMMENT_SCOPE;
   try {
-    if (reactionType) {
-      await api<ReactionState>(`/api/v1/reactions/COMMENT/${commentId}`, {
-        method: 'PUT',
-        body: { reactionType },
-      });
-    } else {
-      await api<ReactionState>(`/api/v1/reactions/COMMENT/${commentId}`, { method: 'DELETE' });
-    }
+    const state = await api<ReactionState>(`/api/v1/reactions/COMMENT/${commentId}`, {
+      method: reactionType === undefined ? 'DELETE' : 'PUT',
+      ...(reactionType === undefined ? {} : { body: { reactionType } }),
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    if (!confirmedCommentReaction(state, reactionType)) return COMMENT_UNKNOWN;
+    revalidatePath(`/p/${postId}`);
+    return { ok: true, state };
   } catch (error) {
-    return failure(error, 'That did not register.');
+    return commentWriteFailure(error, 'That did not register.');
   }
-
-  revalidatePath(`/p/${postId}`);
-  return { ok: true };
 }
 
 /**

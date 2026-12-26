@@ -1,4 +1,4 @@
-import type { CommentView } from './types';
+import type { CommentView, ReactionState } from './types';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export type CommentCreateScope = {
@@ -59,5 +59,59 @@ export function confirmedCommentCreate(
       (comment.state === 'HELD' && comment.pendingReview === true)) &&
     typeof comment.createdAt === 'string' &&
     Number.isFinite(Date.parse(comment.createdAt))
+  );
+}
+
+export function validCommentTarget(postId: string, commentId: string, viewerId: string): boolean {
+  return [postId, commentId, viewerId].every((id) => typeof id === 'string' && UUID.test(id));
+}
+
+export function confirmedCommentReaction(
+  state: ReactionState | null | undefined,
+  requested: string | undefined,
+): state is ReactionState {
+  return (
+    !!state &&
+    Number.isSafeInteger(state.total) &&
+    state.total >= 0 &&
+    !!state.breakdown &&
+    typeof state.breakdown === 'object' &&
+    !Array.isArray(state.breakdown) &&
+    Object.values(state.breakdown).every((n) => Number.isSafeInteger(n) && n > 0) &&
+    Object.values(state.breakdown).reduce((sum, n) => sum + n, 0) === state.total &&
+    (state.ownReaction ?? null) === (requested ?? null) &&
+    (requested === undefined ||
+      (Number.isSafeInteger(state.breakdown[requested]) && (state.breakdown[requested] ?? 0) > 0))
+  );
+}
+
+export function confirmedCommentApproval(
+  comment: CommentView | undefined,
+  postId: string,
+  commentId: string,
+): boolean {
+  return (
+    comment?.id === commentId &&
+    comment.postId === postId &&
+    comment.canModerate === true &&
+    comment.isOwn === false &&
+    comment.state === 'PUBLISHED' &&
+    comment.pendingReview === false
+  );
+}
+
+export function confirmedCommentPin(
+  comment: CommentView | undefined,
+  postId: string,
+  commentId: string,
+  pinned: boolean,
+): boolean {
+  return (
+    comment?.id === commentId &&
+    comment.postId === postId &&
+    comment.canModerate === true &&
+    comment.depth === 0 &&
+    comment.pinned === pinned &&
+    (!pinned || (comment.state === 'PUBLISHED' && comment.pendingReview === false))
   );
 }

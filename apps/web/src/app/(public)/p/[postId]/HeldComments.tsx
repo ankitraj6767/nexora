@@ -1,6 +1,8 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useState, useRef } from 'react';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { useCommentRowOperation } from './useCommentRowOperation';
 import Link from 'next/link';
 import type { CommentView } from '@/lib/types';
 import { absoluteTime, relativeTime } from '@/lib/format';
@@ -20,10 +22,21 @@ import { approveComment, hideComment } from './comment-actions';
  *
  * Rendered only for the post's author; anybody else is refused by the server and never gets this component.
  */
-export function HeldComments({ postId, comments }: { postId: string; comments: CommentView[] }) {
+export function HeldComments({
+  postId,
+  comments,
+  viewerId,
+}: {
+  postId: string;
+  comments: CommentView[];
+  viewerId: string;
+}) {
   const { t, formatLocale } = useLocale();
 
-  if (comments.length === 0) {
+  const activeViewer = useReactionViewer();
+  const retired = useRef(false);
+  if (activeViewer !== viewerId) retired.current = true;
+  if (retired.current || comments.length === 0) {
     return null;
   }
 
@@ -36,7 +49,12 @@ export function HeldComments({ postId, comments }: { postId: string; comments: C
       <ul className="divide-y divide-border">
         {comments.map((comment) => (
           <li key={comment.id}>
-            <HeldComment postId={postId} comment={comment} formatLocale={formatLocale} />
+            <HeldComment
+              postId={postId}
+              viewerId={viewerId}
+              comment={comment}
+              formatLocale={formatLocale}
+            />
           </li>
         ))}
       </ul>
@@ -46,32 +64,20 @@ export function HeldComments({ postId, comments }: { postId: string; comments: C
 
 function HeldComment({
   postId,
+  viewerId,
   comment,
   formatLocale,
 }: {
   postId: string;
+  viewerId: string;
   comment: CommentView;
   formatLocale: string;
 }) {
   const { t } = useLocale();
   const [outcome, setOutcome] = useState<'approved' | 'hidden' | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
-
-  function run(
-    action: () => Promise<{ ok: boolean; error?: string }>,
-    done: 'approved' | 'hidden',
-  ) {
-    setError(null);
-    startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        setOutcome(done);
-      } else {
-        setError(result.error ?? t('post.actionFailed'));
-      }
-    });
-  }
+  const operation = useCommentRowOperation(postId, comment.id, viewerId);
+  const { error, frozen, unconfirmed } = operation;
+  if (!operation.ownerMatches) return null;
 
   if (outcome) {
     return (
@@ -113,6 +119,21 @@ function HeldComment({
         </p>
         <p className="mt-4 whitespace-pre-wrap text-base text-text">{comment.body ?? ''}</p>
 
+        {unconfirmed ? (
+          <div className="mt-8 space-y-4">
+            <p role="alert" className="text-xs text-danger">
+              {t('comments.actionUnconfirmed')}
+            </p>
+            <a
+              href={`/p/${postId}#held-comments-heading`}
+              target="_blank"
+              rel="noreferrer"
+              className="nx-focusable text-xs underline"
+            >
+              {t('comments.reviewThread')}
+            </a>
+          </div>
+        ) : null}
         {error ? (
           <p role="alert" className="mt-8 text-xs text-danger">
             {error}
@@ -122,16 +143,26 @@ function HeldComment({
         <div className="mt-8 flex flex-wrap items-center gap-4">
           <button
             type="button"
-            onClick={() => run(() => approveComment(postId, comment.id), 'approved')}
-            disabled={isPending}
+            onClick={() =>
+              operation.run(
+                () => approveComment(postId, comment.id, viewerId),
+                () => setOutcome('approved'),
+              )
+            }
+            disabled={frozen}
             className="nx-btn-secondary px-12 text-xs"
           >
             {t('comments.approve')}
           </button>
           <button
             type="button"
-            onClick={() => run(() => hideComment(postId, comment.id), 'hidden')}
-            disabled={isPending}
+            onClick={() =>
+              operation.run(
+                () => hideComment(postId, comment.id, viewerId),
+                () => setOutcome('hidden'),
+              )
+            }
+            disabled={frozen}
             className="nx-btn-ghost px-12 text-xs"
           >
             {t('comments.held.keepHidden')}

@@ -451,8 +451,8 @@ export default async function PostPage({
             {t('common.retry')}
           </a>
         </div>
-      ) : held.length > 0 ? (
-        <HeldComments postId={post.id} comments={held} />
+      ) : held.length > 0 && ownerId ? (
+        <HeldComments postId={post.id} viewerId={ownerId} comments={held} />
       ) : null}
 
       {comments === null ? (

@@ -99,6 +99,8 @@ function fixture() {
     '@/app/_post/Translatable': {},
     '@/app/(app)/ReportDialog': { ReportDialog: () => null },
     './useCommentSubmission': {},
+    './useCommentRowOperation': {},
+    '@/lib/comment-receipt': {},
   };
   const exports = {} as typeof import('./CommentThread');
   const load = compileFunction(compiled, ['exports', 'require', 'window']) as (
@@ -123,6 +125,7 @@ function fixture() {
     cursor = 0;
     const tree = exports.CommentThread({
       postId: id,
+      viewerId: '11111111-1111-4111-8111-111111111111',
       comments,
       sort: serverSort,
       canPin,
@@ -217,7 +220,14 @@ it('retains the genuine confirmed pin projection across an equivalent new RSC co
   await f.resolve(0, { ok: true, sort: 'NEWEST', thread: [second, first] });
   expect(f.render().ids).toEqual(['second', 'first']);
   await f.render().pin();
-  expect(f.pin).toHaveBeenCalledExactlyOnceWith('first', true, 'NEWEST', 50);
+  expect(f.pin).toHaveBeenCalledExactlyOnceWith(
+    postId,
+    'first',
+    true,
+    'NEWEST',
+    50,
+    '11111111-1111-4111-8111-111111111111',
+  );
   expect(f.render().ids).toEqual(['first', 'second']);
   expect(f.render().pinned).toEqual([true, false]);
   const equivalent = initial.map((row) => ({ ...row, replies: [...(row.replies ?? [])] }));

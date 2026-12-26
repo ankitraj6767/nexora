@@ -3,7 +3,7 @@
 import type { ReasonOption } from '@/lib/types';
 import { ReportDialog } from '@/app/(app)/ReportDialog';
 
-import { useEffect, useOptimistic, useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import type { CommentView } from '@/lib/types';
@@ -24,6 +24,8 @@ import { Translatable } from '@/app/_post/Translatable';
 import { commentThreadFingerprint } from './comment-thread-fingerprint';
 import { readSortedComments } from './comment-sort-actions';
 import { useCommentSubmission } from './useCommentSubmission';
+import { useCommentReaction, useCommentRowOperation } from './useCommentRowOperation';
+import { confirmedCommentReaction } from '@/lib/comment-receipt';
 
 export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -218,6 +220,7 @@ export function CommentThread({
   }
 
   async function updatePin(commentId: string, pinned: boolean) {
+    if (!viewerId) return { ok: false, code: 'COMMENT_SCOPE_CHANGED' };
     if (pinInFlight.current || sorting !== null) return { ok: false };
     pinInFlight.current = true;
     setPinning(true);
@@ -234,7 +237,7 @@ export function CommentThread({
     );
     const compatible = (candidate: string) => candidate === source || candidate === prePinSource;
     try {
-      const result = await pinComment(commentId, pinned, activeSort, pageSize);
+      const result = await pinComment(postId, commentId, pinned, activeSort, pageSize, viewerId);
       if (
         result.ok &&
         scope.current.postId === postId &&
@@ -493,35 +496,32 @@ function CommentItem({
   reportOptions: ReasonOption[];
   interactive: boolean;
   canPin: boolean;
-  onPin: (commentId: string, pinned: boolean) => Promise<{ ok: boolean; error?: string }>;
+  onPin: (
+    commentId: string,
+    pinned: boolean,
+  ) => Promise<{ ok: boolean; error?: string; code?: string }>;
   pinning: boolean;
   sort: CommentSort;
   pageSize: number;
 }) {
   const { t } = useLocale();
-  const [isPending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+  const operation = useCommentRowOperation(postId, comment.id, viewerId);
+  const { reaction, accept } = useCommentReaction(comment);
+  const [revealPending, setRevealPending] = useState(false);
+  const revealLock = useRef(false);
+  const [revealError, setRevealError] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
   const [replyMounted, setReplyMounted] = useState(false);
   const [removed, setRemoved] = useState(false);
   const [hidden, setHidden] = useState(false);
-  /** The body fetched with `showMuted`, once the viewer chose to see a collapsed comment. */
   const [revealed, setRevealed] = useState<string | null>(null);
   const body = comment.body ?? revealed;
-
-  const [optimistic, applyOptimistic] = useOptimistic(
-    { count: comment.reactionCount, own: comment.viewerReaction },
-    (state, next: string | undefined) => {
-      const had = Boolean(state.own);
-      const has = Boolean(next);
-      // Switching type leaves the total alone; only adding or removing moves it. Mirrors the server,
-      // so the optimistic number matches the one that replaces it.
-      return { count: state.count + (has ? 1 : 0) - (had ? 1 : 0), own: next };
-    },
-  );
-
-  const liked = Boolean(optimistic.own);
+  const liked = Boolean(reaction.own);
   const indent = Math.min(comment.depth, MAX_VISUAL_DEPTH);
+  const isPending = operation.frozen || revealPending;
+  const error = operation.error ?? revealError;
+  const allowControls = interactive && operation.ownerMatches;
+  if (interactive && viewerId && !operation.ownerMatches) return null;
 
   if (removed) {
     return (
@@ -532,41 +532,38 @@ function CommentItem({
   }
 
   function toggleReaction() {
-    setError(null);
-    startTransition(async () => {
-      const next = liked ? undefined : 'LIKE';
-      applyOptimistic(next);
-      const result = await reactToComment(postId, comment.id, next);
-      if (!result.ok) {
-        // useOptimistic discards the optimistic value when the transition ends, so there is no manual
-        // rollback. Surfacing the reason is the part that needs doing.
-        setError(result.error ?? t('post.reactionFailed'));
-      }
-    });
+    if (!viewerId) return;
+    const next = liked ? undefined : 'LIKE';
+    operation.run(
+      async () => {
+        const result = await reactToComment(postId, comment.id, next, viewerId);
+        return result.ok && !confirmedCommentReaction(result.state, next)
+          ? { ok: false, code: 'COMMENT_WRITE_UNCONFIRMED' }
+          : result;
+      },
+      (result) => {
+        if ('state' in result && result.state) accept(result.state);
+      },
+    );
   }
 
   function reveal() {
-    setError(null);
-    startTransition(async () => {
-      const result = await revealMutedComment(postId, comment.id, sort, pageSize);
-      if (result.ok && result.body !== undefined) {
-        setRevealed(result.body);
-      } else {
-        setError(result.error ?? t('comments.revealFailed'));
+    if (!viewerId || !operation.ownerMatches || revealLock.current || operation.frozen) return;
+    revealLock.current = true;
+    setRevealPending(true);
+    setRevealError(null);
+    void (async () => {
+      try {
+        const result = await revealMutedComment(postId, comment.id, sort, pageSize, viewerId);
+        if (result.ok && result.body !== undefined) setRevealed(result.body);
+        else setRevealError(result.error ?? t('comments.revealFailed'));
+      } catch {
+        setRevealError(t('comments.revealFailed'));
+      } finally {
+        revealLock.current = false;
+        setRevealPending(false);
       }
-    });
-  }
-
-  function run(action: () => Promise<{ ok: boolean; error?: string }>, onOk: () => void) {
-    setError(null);
-    startTransition(async () => {
-      const result = await action();
-      if (result.ok) {
-        onOk();
-      } else {
-        setError(result.error ?? t('post.actionFailed'));
-      }
-    });
+    })();
   }
 
   return (
@@ -581,8 +578,8 @@ function CommentItem({
           }`}
         >
           <span>{t('comments.collapsedMuted')}</span>
-          {interactive ? <span aria-hidden="true">·</span> : null}
-          {interactive ? (
+          {allowControls ? <span aria-hidden="true">·</span> : null}
+          {allowControls ? (
             <button
               type="button"
               onClick={reveal}
@@ -664,7 +661,7 @@ function CommentItem({
                 <p className="mt-4 text-2xs text-text-muted">{t('comments.shownMuted')}</p>
               ) : null}
 
-              {interactive && body?.trim() ? (
+              {allowControls && body?.trim() ? (
                 <div className="mt-4">
                   <Translatable
                     targetType="COMMENT"
@@ -679,13 +676,28 @@ function CommentItem({
                 <p className="mt-4 whitespace-pre-wrap text-base text-text">{body}</p>
               )}
 
+              {operation.unconfirmed ? (
+                <div className="mt-8 space-y-4">
+                  <p role="alert" className="text-xs text-danger">
+                    {t('comments.actionUnconfirmed')}
+                  </p>
+                  <a
+                    href={`/p/${postId}#comments-heading`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="nx-focusable text-xs underline"
+                  >
+                    {t('comments.reviewThread')}
+                  </a>
+                </div>
+              ) : null}
               {error ? (
                 <p role="alert" className="mt-8 text-xs text-danger">
                   {error}
                 </p>
               ) : null}
 
-              {interactive ? (
+              {allowControls ? (
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -696,7 +708,7 @@ function CommentItem({
                     className={`nx-btn-ghost min-h-0 px-8 py-4 text-xs ${liked ? 'text-accent' : ''}`}
                   >
                     <span aria-hidden="true">{liked ? '♥' : '♡'}</span>
-                    {optimistic.count > 0 ? <span>{compactCount(optimistic.count)}</span> : null}
+                    {reaction.count > 0 ? <span>{compactCount(reaction.count)}</span> : null}
                   </button>
 
                   {comment.canReply ? (
@@ -708,6 +720,7 @@ function CommentItem({
                       }}
                       className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
                       aria-expanded={replying}
+                      disabled={isPending}
                     >
                       {t('comments.reply')}
                     </button>
@@ -717,8 +730,8 @@ function CommentItem({
                     <button
                       type="button"
                       onClick={() =>
-                        run(
-                          () => deleteComment(postId, comment.id),
+                        operation.run(
+                          () => deleteComment(postId, comment.id, viewerId ?? ''),
                           () => setRemoved(true),
                         )
                       }
@@ -729,7 +742,8 @@ function CommentItem({
                     </button>
                   ) : null}
 
-                  {viewerId &&
+                  {!operation.frozen &&
+                  viewerId &&
                   comment.authorId !== viewerId &&
                   !comment.isOwn &&
                   comment.state === 'PUBLISHED' &&
@@ -751,11 +765,15 @@ function CommentItem({
                   Pin: the post author, a root comment, and one that is published — the server refuses a held
                   comment. The server returns the exact order after pinning, which may also unpin another.
                 */}
-                  {canPin && comment.depth === 0 && !comment.pendingReview && !hidden ? (
+                  {canPin &&
+                  comment.depth === 0 &&
+                  comment.state === 'PUBLISHED' &&
+                  !comment.pendingReview &&
+                  !hidden ? (
                     <button
                       type="button"
                       onClick={() =>
-                        run(
+                        operation.run(
                           () => onPin(comment.id, !comment.pinned),
                           () => undefined,
                         )
@@ -775,8 +793,8 @@ function CommentItem({
                         <button
                           type="button"
                           onClick={() =>
-                            run(
-                              () => approveComment(postId, comment.id),
+                            operation.run(
+                              () => approveComment(postId, comment.id, viewerId ?? ''),
                               () => {},
                             )
                           }
@@ -790,8 +808,8 @@ function CommentItem({
                         <button
                           type="button"
                           onClick={() =>
-                            run(
-                              () => hideComment(postId, comment.id),
+                            operation.run(
+                              () => hideComment(postId, comment.id, viewerId ?? ''),
                               () => setHidden(true),
                             )
                           }
@@ -804,10 +822,10 @@ function CommentItem({
                     </>
                   ) : null}
                 </div>
-              ) : optimistic.count > 0 ? (
+              ) : reaction.count > 0 ? (
                 <p className="mt-4 text-xs text-text-muted">
                   <span aria-hidden="true">♥ </span>
-                  {compactCount(optimistic.count)}
+                  {compactCount(reaction.count)}
                 </p>
               ) : null}
 

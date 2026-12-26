@@ -105,6 +105,8 @@ function setup() {
       deleteComment: writes,
       reactToComment: writes,
     },
+    '@/app/(public)/p/[postId]/useCommentRowOperation': {},
+    '@/lib/comment-receipt': {},
     '@/app/(public)/p/[postId]/useCommentSubmission': {
       useCommentSubmission: () => ({ ownerMatches: true, frozen: false }),
     },

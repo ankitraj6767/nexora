@@ -499,6 +499,7 @@
     }
   },
   "comments": {
+    "actionUnconfirmed": "We couldn’t confirm this comment change. Review the thread before trying again.",
     "writeUnconfirmed": "We couldn’t confirm whether your comment was posted. Your draft is still here.",
     "reviewThread": "Review the thread (opens in a new tab)",
     "heading": "Comments",

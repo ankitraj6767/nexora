@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, useTransition } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { CommentView } from '@/lib/types';
 import { absoluteTime, compactCount, relativeTime } from '@/lib/format';
@@ -11,6 +11,11 @@ import { Avatar } from '../Avatar';
 import { deleteComment, reactToComment } from '@/app/(public)/p/[postId]/comment-actions';
 import { reelComments } from './reel-comment-actions';
 import { useCommentSubmission } from '@/app/(public)/p/[postId]/useCommentSubmission';
+import {
+  useCommentReaction,
+  useCommentRowOperation,
+} from '@/app/(public)/p/[postId]/useCommentRowOperation';
+import { confirmedCommentReaction } from '@/lib/comment-receipt';
 
 type Sort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -227,6 +232,7 @@ export function ReelComments({
                   <li key={comment.id}>
                     <ReelComment
                       postId={postId}
+                      viewerId={viewerId}
                       comment={comment}
                       canComment={canComment && !submission.frozen}
                       onReply={(target) => {
@@ -393,50 +399,47 @@ function ReelCommentComposer({
 
 function ReelComment({
   postId,
+  viewerId,
   comment,
   canComment,
   onReply,
   onRemoved,
 }: {
   postId: string;
+  viewerId?: string;
   comment: CommentView;
   canComment: boolean;
   onReply: (target: { id: string; handle: string }) => void;
   onRemoved: (commentId: string) => void;
 }) {
   const t = useT();
-  const [isPending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
-  const [reaction, setReaction] = useState({
-    count: comment.reactionCount,
-    own: comment.viewerReaction,
-  });
+  const operation = useCommentRowOperation(postId, comment.id, viewerId);
+  const { reaction, accept } = useCommentReaction(comment);
   const liked = Boolean(reaction.own);
-
+  const isPending = operation.frozen;
+  const error = operation.error;
+  if (viewerId && !operation.ownerMatches) return null;
   function toggleLike() {
-    setError(null);
-    const previous = reaction;
+    if (!viewerId) return;
     const next = liked ? undefined : 'LIKE';
-    setReaction({ count: previous.count + (liked ? -1 : 1), own: next });
-    startTransition(async () => {
-      const result = await reactToComment(postId, comment.id, next);
-      if (!result.ok) {
-        setReaction(previous);
-        setError(result.error ?? t('post.reactionFailed'));
-      }
-    });
+    operation.run(
+      async () => {
+        const result = await reactToComment(postId, comment.id, next, viewerId);
+        return result.ok && !confirmedCommentReaction(result.state, next)
+          ? { ok: false, code: 'COMMENT_WRITE_UNCONFIRMED' }
+          : result;
+      },
+      (result) => {
+        if ('state' in result && result.state) accept(result.state);
+      },
+    );
   }
-
   function remove() {
-    setError(null);
-    startTransition(async () => {
-      const result = await deleteComment(postId, comment.id);
-      if (result.ok) {
-        onRemoved(comment.id);
-      } else {
-        setError(result.error ?? t('post.actionFailed'));
-      }
-    });
+    if (!viewerId) return;
+    operation.run(
+      () => deleteComment(postId, comment.id, viewerId),
+      () => onRemoved(comment.id),
+    );
   }
 
   return (
@@ -473,43 +476,61 @@ function ReelComment({
                 <p className="mt-4 text-2xs text-warning">{t('comments.pendingOwn')}</p>
               ) : null}
               <p className="mt-4 whitespace-pre-wrap text-sm text-text">{comment.body}</p>
+              {operation.unconfirmed ? (
+                <div className="mt-4 space-y-4">
+                  <p role="alert" className="text-xs text-danger">
+                    {t('comments.actionUnconfirmed')}
+                  </p>
+                  <a
+                    href={`/p/${postId}#comments-heading`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="nx-focusable text-xs underline"
+                  >
+                    {t('comments.reviewThread')}
+                  </a>
+                </div>
+              ) : null}
               {error ? (
                 <p role="alert" className="mt-4 text-xs text-danger">
                   {error}
                 </p>
               ) : null}
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={toggleLike}
-                  disabled={isPending}
-                  aria-pressed={liked}
-                  aria-label={liked ? t('post.removeReaction') : t('comments.like')}
-                  className={`nx-btn-ghost min-h-0 px-8 py-4 text-xs ${liked ? 'text-accent' : ''}`}
-                >
-                  <span aria-hidden="true">{liked ? '♥' : '♡'}</span>
-                  {reaction.count > 0 ? <span>{compactCount(reaction.count)}</span> : null}
-                </button>
-                {canComment && comment.canReply ? (
+              {operation.ownerMatches ? (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onReply({ id: comment.id, handle: comment.authorHandle })}
-                    className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
-                  >
-                    {t('comments.reply')}
-                  </button>
-                ) : null}
-                {comment.isOwn ? (
-                  <button
-                    type="button"
-                    onClick={remove}
+                    onClick={toggleLike}
                     disabled={isPending}
-                    className="nx-btn-ghost min-h-0 px-8 py-4 text-xs text-danger hover:text-danger"
+                    aria-pressed={liked}
+                    aria-label={liked ? t('post.removeReaction') : t('comments.like')}
+                    className={`nx-btn-ghost min-h-0 px-8 py-4 text-xs ${liked ? 'text-accent' : ''}`}
                   >
-                    {t('comments.delete')}
+                    <span aria-hidden="true">{liked ? '♥' : '♡'}</span>
+                    {reaction.count > 0 ? <span>{compactCount(reaction.count)}</span> : null}
                   </button>
-                ) : null}
-              </div>
+                  {canComment && comment.canReply ? (
+                    <button
+                      type="button"
+                      onClick={() => onReply({ id: comment.id, handle: comment.authorHandle })}
+                      disabled={isPending}
+                      className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
+                    >
+                      {t('comments.reply')}
+                    </button>
+                  ) : null}
+                  {comment.isOwn ? (
+                    <button
+                      type="button"
+                      onClick={remove}
+                      disabled={isPending}
+                      className="nx-btn-ghost min-h-0 px-8 py-4 text-xs text-danger hover:text-danger"
+                    >
+                      {t('comments.delete')}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           </div>
         </article>
@@ -520,6 +541,7 @@ function ReelComment({
             <li key={reply.id}>
               <ReelComment
                 postId={postId}
+                viewerId={viewerId}
                 comment={reply}
                 canComment={canComment}
                 onReply={onReply}
