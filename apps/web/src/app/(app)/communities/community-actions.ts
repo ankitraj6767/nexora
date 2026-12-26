@@ -4,6 +4,15 @@ import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { communityPostReceipt } from '@/lib/community-post-receipt';
 import {
+  exactRules,
+  sameRules,
+  ruleDraft,
+  exactRuleReceipt,
+  MAX_COMMUNITY_RULES,
+  type RuleScope,
+  type RuleDraft,
+} from '@/lib/community-rule-receipt';
+import {
   communitySettingsBase,
   communitySettingsBody,
   exactCommunitySettingsOwner,
@@ -400,46 +409,109 @@ export async function transferOwnership(
 
 // ------------------------------------------------------------------ rules
 
-export async function addRule(
-  communityId: string,
-  slug: string,
-  title: string,
-  description?: string,
-): Promise<ActionResult> {
-  if (title.trim() === '') {
-    return { ok: false, error: 'A rule needs a title.' };
-  }
+type RuleResult = ActionResult & { unconfirmed?: boolean; rule?: CommunityRuleView };
+const RULE_UNKNOWN = { ok: false, unconfirmed: true } as const;
+async function rulePreflight(scope: RuleScope): Promise<CommunityRuleView[] | null> {
+  if (
+    !scope ||
+    !communityUuid(scope.communityId) ||
+    !communityUuid(scope.viewerId) ||
+    typeof scope.slug !== 'string' ||
+    !/^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$/.test(scope.slug) ||
+    !exactRules(scope.base) ||
+    (await communityViewer(scope.viewerId))
+  )
+    return null;
   try {
-    await api<CommunityRuleView>(`/api/v1/communities/${communityId}/rules`, {
-      method: 'POST',
-      body: {
-        title: title.trim(),
-        ...(description?.trim() ? { description: description.trim() } : {}),
-      },
+    const current = await api<CommunityView>(`/api/v1/communities/${scope.communityId}`, {
+      expectedStatus: 200,
+      rejectRedirect: true,
     });
-    refresh(slug);
-    revalidatePath(`/c/${slug}/manage`);
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'We could not add that rule.');
+    if (
+      current?.id !== scope.communityId ||
+      current.slug !== scope.slug ||
+      current.ownerId !== scope.viewerId ||
+      current.viewerRole !== 'OWNER' ||
+      current.viewerBanned !== false ||
+      current.canRead !== true
+    )
+      return null;
+    const list = exactRules(
+      await api<CommunityRuleView[]>(`/api/v1/communities/${scope.communityId}/rules`, {
+        expectedStatus: 200,
+        rejectRedirect: true,
+      }),
+    );
+    return list && sameRules(list, scope.base) ? list : null;
+  } catch {
+    return null;
   }
 }
-
-/**
- * Removes a rule.
- *
- * The remaining rules are **not** renumbered, and that is deliberate rather than an oversight to work around in
- * the UI: past moderation decisions cite rules by position, so renumbering would make a decision that said
- * "removed under rule 3" point at a different rule. A gap in the numbering is cosmetic; a decision that
- * misquotes its own grounds is not. So the UI renders `sortOrder` and never an array index.
- */
-export async function removeRule(communityId: string, ruleId: string): Promise<ActionResult> {
+function ruleFailure(error: unknown): RuleResult {
+  return error instanceof ApiError && [400, 422].includes(error.status)
+    ? { ok: false, error: error.message }
+    : RULE_UNKNOWN;
+}
+export async function addRule(scope: RuleScope, input: RuleDraft): Promise<RuleResult> {
+  const draft = ruleDraft(input);
+  if (!draft) return { ok: false, error: 'Give the rule a valid title and description.' };
+  const current = await rulePreflight(scope);
+  if (!current || current.length >= MAX_COMMUNITY_RULES) return RULE_UNKNOWN;
   try {
-    await api<void>(`/api/v1/communities/${communityId}/rules/${ruleId}`, { method: 'DELETE' });
-    // Acknowledge the committed deletion before asking the router to read either dynamic view.
+    const raw = await api<CommunityRuleView>(`/api/v1/communities/${scope.communityId}/rules`, {
+      method: 'POST',
+      body: draft,
+      expectedStatus: 201,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    const rule = exactRuleReceipt(current, raw, draft);
+    return rule ? { ok: true, rule } : RULE_UNKNOWN;
+  } catch (error) {
+    return ruleFailure(error);
+  }
+}
+export async function editRule(
+  scope: RuleScope,
+  ruleId: string,
+  input: RuleDraft,
+): Promise<RuleResult> {
+  const draft = ruleDraft(input);
+  if (!draft || !communityUuid(ruleId))
+    return { ok: false, error: 'Give the rule a valid title and description.' };
+  const current = await rulePreflight(scope),
+    target = current?.find((rule) => rule.id === ruleId);
+  if (!current || !target) return RULE_UNKNOWN;
+  const body = {
+    ...(draft.title !== target.title ? { title: draft.title } : {}),
+    ...(draft.description !== (target.description ?? '') ? { description: draft.description } : {}),
+  };
+  if (!Object.keys(body).length) return { ok: false, error: 'There are no changes to save.' };
+  try {
+    const raw = await api<CommunityRuleView>(
+      `/api/v1/communities/${scope.communityId}/rules/${ruleId}`,
+      { method: 'PATCH', body, expectedStatus: 200, rejectRedirect: true, noRetry: true },
+    );
+    const rule = exactRuleReceipt(current, raw, draft, target);
+    return rule ? { ok: true, rule } : RULE_UNKNOWN;
+  } catch (error) {
+    return ruleFailure(error);
+  }
+}
+export async function removeRule(scope: RuleScope, ruleId: string): Promise<RuleResult> {
+  if (!communityUuid(ruleId)) return RULE_UNKNOWN;
+  const current = await rulePreflight(scope);
+  if (!current?.some((rule) => rule.id === ruleId)) return RULE_UNKNOWN;
+  try {
+    await api<void>(`/api/v1/communities/${scope.communityId}/rules/${ruleId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not remove that rule.');
+    return ruleFailure(error);
   }
 }
 

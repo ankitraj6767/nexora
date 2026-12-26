@@ -644,6 +644,101 @@ test.describe('communities', () => {
     await expect(page.getByRole('heading', { name: 'Rule 2: Third rule' })).toHaveCount(0);
   });
 
+  test('owner adds and edits an exact rule without renumbering, and a committed lost edit locks the draft until review', async ({
+    page,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic rule changes only',
+    );
+    const owner = await createVerifiedAccount('cmruleedit'),
+      token = await tokenFor(owner),
+      slug = uniqueSlug('rules-edit');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Synthetic rule edit',
+      visibility: 'PRIVATE',
+    });
+    await addRule(owner, community.id, 'First');
+    await addRule(owner, community.id, 'Second');
+    await addRule(owner, community.id, 'Third');
+    const rulesPath = `/api/v1/communities/${community.id}/rules`;
+    type Rule = { id: string; sortOrder: number; title: string; description?: string | null };
+    const original = await apiAs<Rule[]>(token, 'GET', rulesPath);
+    const first = original.find((r) => r.title === 'First')!;
+    const third = original.find((r) => r.title === 'Third')!;
+    await signIn(page, owner);
+    const path = `/c/${slug}/manage`;
+    await page.goto(path);
+    const rules = page
+      .locator('main#main')
+      .locator('section[aria-labelledby="rules-editor-heading"]');
+    await rules.getByLabel('New rule', { exact: true }).fill('Fourth');
+    await rules.getByLabel('Detail (optional)', { exact: true }).fill('Original detail');
+    await rules.getByRole('button', { name: 'Add rule', exact: true }).click();
+    await expect(rules.getByRole('heading', { name: 'Rule 4: Fourth', exact: true })).toBeVisible();
+    const created = (await apiAs<Rule[]>(token, 'GET', rulesPath)).find(
+      (r) => r.title === 'Fourth',
+    )!;
+    expect(created).toMatchObject({ sortOrder: 4, description: 'Original detail' });
+    await rules.getByRole('button', { name: 'Edit rule 4, Fourth', exact: true }).click();
+    await rules.getByLabel('Edit rule title', { exact: true }).fill('Fourth revised');
+    await rules.getByLabel('Detail (optional)', { exact: true }).fill('');
+    await rules.getByRole('button', { name: 'Save rule', exact: true }).click();
+    await expect(
+      rules.getByRole('heading', { name: 'Rule 4: Fourth revised', exact: true }),
+    ).toBeVisible();
+    await expect(rules.getByText('Original detail', { exact: true })).toHaveCount(0);
+    const edited = (await apiAs<Rule[]>(token, 'GET', rulesPath)).find((r) => r.id === created.id)!;
+    expect(edited).toMatchObject({ id: created.id, sortOrder: 4, title: 'Fourth revised' });
+    expect(edited.description ?? null).toBeNull();
+    await rules.getByRole('button', { name: 'Edit rule 4, Fourth revised', exact: true }).click();
+    const field = rules.getByLabel('Edit rule title', { exact: true }),
+      save = rules.getByRole('button', { name: 'Save rule', exact: true });
+    await field.fill('Fourth committed lost');
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (
+        route.request().method() !== 'POST' ||
+        !route.request().postData()?.includes('Fourth committed lost')
+      ) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const result = await route.fetch({ maxRedirects: 0 });
+      expect(result.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await save.click();
+    await expect(
+      rules
+        .getByRole('alert')
+        .getByText(
+          'We couldn’t confirm this rule change. Review the current rules before trying again.',
+          { exact: true },
+        ),
+    ).toBeVisible();
+    await expect(field).toHaveValue('Fourth committed lost');
+    await expect(save).toBeDisabled();
+    expect(writes).toBe(1);
+    const committed = await apiAs<Rule[]>(token, 'GET', rulesPath);
+    expect(committed.find((r) => r.id === created.id)).toMatchObject({
+      id: created.id,
+      sortOrder: 4,
+      title: 'Fourth committed lost',
+    });
+    expect(committed.find((r) => r.id === first.id)).toMatchObject(first);
+    expect(committed.find((r) => r.id === third.id)).toMatchObject(third);
+    await rules.getByRole('link', { name: 'Review current rules', exact: true }).click();
+    await expect(
+      rules.getByRole('heading', { name: 'Rule 4: Fourth committed lost', exact: true }),
+    ).toBeVisible();
+    expect(writes).toBe(1);
+  });
+
   for (const lost of [false, true]) {
     test(`owner can transfer a community to the exact member with typed confirmation (${lost ? 'lost receipt review' : 'confirmed receipt'})`, async ({
       page,

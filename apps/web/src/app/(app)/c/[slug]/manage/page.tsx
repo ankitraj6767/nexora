@@ -7,6 +7,7 @@ import { canAdminister } from '@/lib/communities';
 import { SettingsForm } from './SettingsForm';
 import { RulesEditor } from './RulesEditor';
 import { DangerZone } from './DangerZone';
+import { exactRules } from '@/lib/community-rule-receipt';
 import { CommunityManageScope } from './CommunityManageScope';
 import { getT } from '@/i18n/server';
 
@@ -43,8 +44,11 @@ export default async function ManagePage({ params }: { params: Promise<{ slug: s
     throw error;
   }
 
-  const rules = await api<CommunityRuleView[]>(`/api/v1/communities/${community.id}/rules`).catch(
-    () => null,
+  const rules = exactRules(
+    await api<CommunityRuleView[]>(`/api/v1/communities/${community.id}/rules`, {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    }).catch(() => null),
   );
 
   if (!canAdminister(community)) {
@@ -92,7 +96,13 @@ export default async function ManagePage({ params }: { params: Promise<{ slug: s
           viewerId={community.ownerId}
         />
 
-        <RulesEditor communityId={community.id} slug={community.slug} rules={rules ?? []} />
+        <RulesEditor
+          key={`${community.ownerId}:${community.id}`}
+          communityId={community.id}
+          slug={community.slug}
+          viewerId={community.ownerId}
+          rules={rules}
+        />
 
         <DangerZone community={community} viewerId={community.ownerId} />
       </section>

@@ -2838,14 +2838,23 @@
       "removing": "Removing…",
       "removeLabel": "Remove rule {number}, {title}",
       "empty": "No rules yet.",
-      "numbersNote": "Rule numbers never change, even after a removal — so a gap in the numbering is expected. Past moderation decisions refer to these numbers, and renumbering would make an old decision point at a different rule.",
+      "numbersNote": "Existing rule numbers stay unchanged after a removal. A gap in the numbering is expected.",
       "newRule": "New rule",
       "newRulePlaceholder": "Be kind",
       "detail": "Detail (optional)",
       "adding": "Adding…",
       "add": "Add rule",
       "atCap": "This community has the maximum of {max} rules. Remove one to add another.",
-      "count": "{count} of {max}"
+      "count": "{count} of {max}",
+      "edit": "Edit",
+      "editLabel": "Edit rule {number}, {title}",
+      "editTitle": "Edit rule title",
+      "saveEdit": "Save rule",
+      "saved": "Rule change confirmed.",
+      "unconfirmed": "We couldn’t confirm this rule change. Review the current rules before trying again.",
+      "changed": "The rule list changed. Review the current rules before making another change.",
+      "unavailable": "We couldn’t read the current rules. Do not make changes until the rules are available.",
+      "review": "Review current rules"
     }
   },
   "communityModeration": {
