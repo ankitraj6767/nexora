@@ -276,9 +276,9 @@ class _PageDetailScreenState extends State<PageDetailScreen> {
   Future<void> _editContact(PageProfile page,int generation) async {
     if(!_selected(page,generation) || _busy || !page.canEdit) return;
     final owner=_owner,session=_session,signal=_retired;
-    final updated=await showPageContactEditor(context,page,scopeCurrent:()=>_selected(page,generation),
+    await showPageContactEditor(context,page,scopeCurrent:()=>_selected(page,generation),
         scopeRetired:signal);
-    if(updated!=null && _ownsScope && owner==_owner && session==_session && page.id==_target) {
+    if(_ownsScope && owner==_owner && session==_session && page.id==_target && generation==_generation) {
       await _load();
     }
   }

@@ -2235,5 +2235,8 @@
   "pageInsightsSurvivingGained": "المتابعون الجدد الذين ما زالوا يتابعون",
   "pageInsightsSurvivingExplanation": "لا يُحسب في هذه الفترة سوى من لا يزالون يتابعون الصفحة. هذا ليس صافي النمو ولا عدد إلغاءات المتابعة. لا يُحسب الوصول أو أداء المنشورات.",
   "pageInsightsSurvivingSeries": "الإضافات اليومية التي لا تزال تتابع",
-  "pageInsightsDailyValues": "عرض القيم اليومية"
+  "pageInsightsDailyValues": "عرض القيم اليومية",
+  "pageEditReviewUnconfirmed": "تغيرت الصفحة أو تعذر تأكيد الحفظ. تظهر مسودتك للمراجعة ولن تُرسل مجددًا تلقائيًا.",
+  "pageEditReviewRefresh": "مراجعة الصفحة الحالية (تجاهل المسودة)",
+  "pageEditReviewReadFailed": "تعذرت قراءة الصفحة الحالية. لا تزال مسودتك متاحة للمراجعة."
 }

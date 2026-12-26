@@ -92,9 +92,32 @@ class PageService {
     return PageProfile.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<PageProfile> update(String pageId, Map<String, Object?> changes) async {
-    final json = await _api.patch('/api/v1/pages/${Uri.encodeComponent(pageId)}', body: changes);
-    return PageProfile.fromJson(json as Map<String, dynamic>);
+  /// Sparse contact/CTA update with the exact current admin PageView receipt.
+  Future<PageProfile> updateContacts(PageProfile baseline,Map<String,Object?> changes) async {
+    const fields={'contactPhone','contactEmail','contactAddress','websiteUrl','ctaType','ctaUrl'};
+    if(!baseline.isAdmin || changes.isEmpty || changes.entries.any((e)=>!fields.contains(e.key) || e.value is! String)) {
+      throw const FormatException('Invalid page contact update');
+    }
+    var complete=false;
+    final raw=await _api.patchExactSession('/api/v1/pages/${Uri.encodeComponent(baseline.id)}',
+        body:Map<String,Object?>.unmodifiable(changes),onHeaders:(headers)=>complete=_wholePageJson(headers));
+    if(!complete) throw const FormatException('Unconfirmed page contact update');
+    final page=_pageReceipt(raw,baseline.id);
+    if(!page.isAdmin || page.ownerUserId!=baseline.ownerUserId) {
+      throw const FormatException('Unconfirmed page contact authority');
+    }
+    final current={'contactPhone':page.contactPhone,'contactEmail':page.contactEmail,
+      'contactAddress':page.contactAddress,'websiteUrl':page.websiteUrl,'ctaType':page.ctaType,'ctaUrl':page.ctaUrl};
+    for(final entry in changes.entries) {
+      final value=(entry.value as String).trim();
+      if(current[entry.key]!=(value.isEmpty?null:value)) {
+        throw const FormatException('Unconfirmed page contact value');
+      }
+    }
+    if(changes.containsKey('ctaType') && {null,'CALL','EMAIL'}.contains(page.ctaType) && page.ctaUrl!=null) {
+      throw const FormatException('Unconfirmed page CTA clearing');
+    }
+    return page;
   }
 
   Future<void> delete(String pageId) => _api.delete('/api/v1/pages/${Uri.encodeComponent(pageId)}');

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
@@ -5,6 +7,7 @@ import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/page_profile.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/page_contact_rules.dart';
@@ -43,42 +46,87 @@ class PageContactEditor extends StatefulWidget {
 }
 
 class _PageContactEditorState extends State<PageContactEditor> {
-  final _formKey = GlobalKey<FormState>();
-  late final _phone = TextEditingController(text: widget.page.contactPhone ?? '');
-  late final _email = TextEditingController(text: widget.page.contactEmail ?? '');
-  late final _address = TextEditingController(text: widget.page.contactAddress ?? '');
-  late final _website = TextEditingController(text: widget.page.websiteUrl ?? '');
-  late final _ctaUrl = TextEditingController(text: widget.page.ctaUrl ?? '');
-
-  /// Empty string for "no button".
-  late String _ctaType = PageContactRules.ctaTypes.contains(widget.page.ctaType) ? widget.page.ctaType! : '';
-
-  /// The server's field codes from the last refused save, shown until that field is edited.
-  final Map<String, String> _serverErrors = {};
-  bool _saving=false,_retired=false;
-  bool get _current=>mounted && !_retired && (widget.scopeCurrent?.call()??true);
+  GlobalKey<FormState> _formKey=GlobalKey<FormState>();
+  final _phone=TextEditingController(),_email=TextEditingController(),_address=TextEditingController(),
+      _website=TextEditingController(),_ctaUrl=TextEditingController();
+  String _ctaType='';
+  bool _ctaChanged=false;
+  PageProfile? _baseline;
+  Object? _loadError;
+  final Map<String,String> _serverErrors={};
+  bool _saving=false,_retired=false,_loading=true,_review=false;
+  late final Services _services;
+  late final String _target;
+  String? _owner;
+  late final int _epoch,_session;
+  StreamSubscription<void>? _credentials;
+  String? get _actor=>_services.api.hasSession && _services.session.isValidated &&
+      _services.session.status==AuthStatus.signedIn?_services.session.profileCacheOwner:null;
+  bool get _current=>mounted && !_retired && _owner!=null && _owner==_actor &&
+      _epoch==_services.api.credentialEpoch && _session==_services.api.sessionGeneration &&
+      _target==widget.page.id && (widget.scopeCurrent?.call()??true);
 
   @override
   void initState() {
     super.initState();
+    _services=NexoraScope.of(context);_owner=_actor;_target=widget.page.id;
+    _epoch=_services.api.credentialEpoch;_session=_services.api.sessionGeneration;
+    _services.session.addListener(_checkScope);
+    _credentials=_services.api.credentialEpochChanges.listen((_)=>_checkScope());
     widget.scopeRetired?.addListener(_retire);
+    _readCurrent();
   }
-
+  @override
+  void didUpdateWidget(PageContactEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.page.id!=widget.page.id) _retire();
+  }
+  void _checkScope(){if(!_current) _retire();}
+  void _clearDraft() {
+    _phone.clear();_email.clear();_address.clear();_website.clear();_ctaUrl.clear();
+    _ctaType='';_ctaChanged=false;_baseline=null;_serverErrors.clear();
+  }
   void _retire() {
     if(!mounted || _retired) return;
-    _retired=true;
-    _phone.clear();_email.clear();_address.clear();_website.clear();_ctaUrl.clear();
+    _retired=true;_clearDraft();
     setState((){});
   }
+  void _populate(PageProfile page) {
+    _baseline=page;_phone.text=page.contactPhone??'';_email.text=page.contactEmail??'';
+    _address.text=page.contactAddress??'';_website.text=page.websiteUrl??'';
+    _ctaUrl.text=page.ctaUrl??'';
+    _ctaType=PageContactRules.ctaTypes.contains(page.ctaType)?page.ctaType!:'';
+    _ctaChanged=false;_formKey=GlobalKey<FormState>();_serverErrors.clear();
+  }
+  Future<void> _readCurrent() async {
+    if(!_current) { _retire();return; }
+    final reviewing=_review;
+    setState((){_loading=true;_loadError=null;});
+    try {
+      final page=await _services.pages.byIdExact(_target);
+      if(!_current) return;
+      if(!page.isAdmin) {_retire();return;}
+      // A deliberate read after an ambiguous mutation is a new current view, not a save receipt.
+      if(reviewing && mounted) {
+        Navigator.of(context).pop(page);return;
+      }
+      setState((){_populate(page);_loading=false;});
+    } catch(error) {
+      if(!_current) return;
+      if(error is ApiException && (error.isForbidden||error.isNotFound)) {_retire();return;}
+      setState((){_loading=false;_loadError=error;});
+    }
+  }
+  bool _sameContacts(PageProfile a,PageProfile b)=>a.id==b.id && a.ownerUserId==b.ownerUserId &&
+      a.viewerRole==b.viewerRole && a.state==b.state && a.contactPhone==b.contactPhone &&
+      a.contactEmail==b.contactEmail && a.contactAddress==b.contactAddress && a.websiteUrl==b.websiteUrl &&
+      a.ctaType==b.ctaType && a.ctaUrl==b.ctaUrl;
 
   @override
   void dispose() {
+    _services.session.removeListener(_checkScope);_credentials?.cancel();
     widget.scopeRetired?.removeListener(_retire);
-    _phone.dispose();
-    _email.dispose();
-    _address.dispose();
-    _website.dispose();
-    _ctaUrl.dispose();
+    _phone.dispose();_email.dispose();_address.dispose();_website.dispose();_ctaUrl.dispose();
     super.dispose();
   }
 
@@ -106,11 +154,11 @@ class _PageContactEditorState extends State<PageContactEditor> {
   }
 
   Future<void> _save() async {
-    if(!_current || _saving) return;
+    if(!_current || _saving || _loading || _review || _baseline==null) return;
     final l10n = L10n.of(context);
     setState(() => _serverErrors.clear());
     if (!(_formKey.currentState?.validate() ?? false)) return;
-    final page = widget.page;
+    final page = _baseline!;
     final changes = <String, Object?>{};
     void field(String key, TextEditingController controller, String? original) {
       final value = controller.text.trim();
@@ -124,7 +172,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
     final url = PageContactRules.needsUrl(_ctaType) ? _ctaUrl.text.trim() : '';
     final originalType = page.ctaType ?? '';
     final originalUrl = (page.ctaUrl ?? '').trim();
-    if (_ctaType != originalType || (_ctaType.isNotEmpty && url != originalUrl)) {
+    if (_ctaChanged || (PageContactRules.ctaTypes.contains(originalType) && _ctaType.isNotEmpty && url != originalUrl)) {
       // The type and link travel together: the server applies them as one call to action.
       changes['ctaType'] = _ctaType;
       if (_ctaType.isNotEmpty && PageContactRules.needsUrl(_ctaType)) changes['ctaUrl'] = url;
@@ -134,15 +182,22 @@ class _PageContactEditorState extends State<PageContactEditor> {
       return;
     }
     setState(() => _saving = true);
+    var dispatched=false;
     try {
-      final updated = await NexoraScope.of(context).pages.update(page.id, changes);
+      final fresh=await _services.pages.byIdExact(_target);
+      if(!_current) return;
+      if(!fresh.isAdmin) {_retire();return;}
+      if(!_sameContacts(fresh,page)) {setState((){_saving=false;_review=true;});return;}
+      dispatched=true;
+      final updated=await _services.pages.updateContacts(fresh,changes);
       if (!mounted || !_current) return;
       showMessage(context, l10n.pageEditSaved);
       Navigator.of(context).pop(updated);
     } catch (error) {
       if (!mounted || !_current) return;
       setState(() => _saving = false);
-      if (error is ApiException) {
+      if(error is ApiException && (error.isForbidden||error.isNotFound)) {_retire();return;}
+      if (dispatched && error is ApiException && (error.status==400||error.status==422)) {
         for (final name in const ['contactPhone', 'contactEmail', 'contactAddress', 'websiteUrl', 'ctaType', 'ctaUrl']) {
           final code = error.fieldCode(name);
           if (code != null) _serverErrors[name] = code;
@@ -153,7 +208,8 @@ class _PageContactEditorState extends State<PageContactEditor> {
           return;
         }
       }
-      showMessage(context, describeError(error), isError: true);
+      if(dispatched) {setState(()=>_review=true);}
+      else {showMessage(context,describeError(error),isError:true);}
     }
   }
 
@@ -166,6 +222,10 @@ class _PageContactEditorState extends State<PageContactEditor> {
       return Scaffold(appBar:AppBar(title:Text(l10n.pageEditAction)),body:EmptyStateView(
           title:l10n.pageDetailUnavailableTitle,message:l10n.deleteAccountScreenSessionChanged,icon:Icons.flag_outlined));
     }
+    if(_loading || _baseline==null) {
+      return Scaffold(appBar:AppBar(title:Text(l10n.pageEditTitle)),body:_loading?const LoadingState():
+          ErrorStateView(error:_loadError??const FormatException('Page contact unavailable'),onRetry:_readCurrent));
+    }
     final colors = context.colors;
     final needsUrl = _ctaType.isNotEmpty && PageContactRules.needsUrl(_ctaType);
     return Scaffold(
@@ -177,7 +237,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
             child: FilledButton(
               key: const Key('page-edit-save'),
               style: FilledButton.styleFrom(minimumSize:const Size(64,40)),
-              onPressed: _saving ? null : _save,
+              onPressed: _saving || _review ? null : _save,
               child: _saving
                   ? const SizedBox(
                       width: 16,
@@ -194,6 +254,12 @@ class _PageContactEditorState extends State<PageContactEditor> {
         child: ListView(
           padding: const EdgeInsets.all(Space.x16),
           children: [
+            if(_review) ...[
+              NoticeBanner(message:l10n.pageEditReviewUnconfirmed,icon:Icons.info_outline,tone:NoticeTone.warning,
+                onAction:_readCurrent,actionLabel:l10n.pageEditReviewRefresh),
+              const SizedBox(height:Space.x12),
+              if(_loadError!=null) Text(l10n.pageEditReviewReadFailed),
+            ],
             Semantics(
               header: true,
               child: Text(l10n.pageDetailContact,
@@ -203,7 +269,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
             TextFormField(
               key: const Key('page-edit-phone'),
               controller: _phone,
-              enabled: !_saving,
+              enabled: !_saving && !_review,
               keyboardType: TextInputType.phone,
               maxLength: PageContactRules.phoneMax,
               onChanged: (_) => _clearServer('contactPhone'),
@@ -224,7 +290,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
             TextFormField(
               key: const Key('page-edit-email'),
               controller: _email,
-              enabled: !_saving,
+              enabled: !_saving && !_review,
               keyboardType: TextInputType.emailAddress,
               maxLength: PageContactRules.emailMax,
               onChanged: (_) => _clearServer('contactEmail'),
@@ -241,7 +307,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
             TextFormField(
               key: const Key('page-edit-address'),
               controller: _address,
-              enabled: !_saving,
+              enabled: !_saving && !_review,
               minLines: 1,
               maxLines: 3,
               maxLength: PageContactRules.addressMax,
@@ -260,7 +326,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
             TextFormField(
               key: const Key('page-edit-website'),
               controller: _website,
-              enabled: !_saving,
+              enabled: !_saving && !_review,
               keyboardType: TextInputType.url,
               maxLength: PageContactRules.urlMax,
               onChanged: (_) => _clearServer('websiteUrl'),
@@ -295,10 +361,11 @@ class _PageContactEditorState extends State<PageContactEditor> {
                 for (final type in PageContactRules.ctaTypes)
                   DropdownMenuItem(value: type, child: Text(_ctaLabel(l10n, type))),
               ],
-              onChanged: _saving
+              onChanged: _saving || _review
                   ? null
                   : (value) => setState(() {
                         _ctaType = value ?? '';
+                        _ctaChanged=true;
                         _serverErrors
                           ..remove('ctaType')
                           ..remove('ctaUrl');
@@ -318,7 +385,7 @@ class _PageContactEditorState extends State<PageContactEditor> {
               TextFormField(
                 key: const Key('page-edit-cta-url'),
                 controller: _ctaUrl,
-                enabled: !_saving,
+                enabled: !_saving && !_review,
                 keyboardType: TextInputType.url,
                 maxLength: PageContactRules.urlMax,
                 onChanged: (_) => _clearServer('ctaUrl'),

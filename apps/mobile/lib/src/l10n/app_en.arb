@@ -4318,5 +4318,8 @@
   "pageInsightsSurvivingExplanation": "Only followers who still follow the page are counted in this period. This is not net growth or an unfollow count. Reach and post performance are not calculated.",
   "pageInsightsSurvivingSeries": "Daily additions still following",
   "pageInsightsDailyValues": "View daily values",
-  "@pageInsightsUtcWindow": {"placeholders": {"start": {"type": "String"}, "end": {"type": "String"}}}
+  "@pageInsightsUtcWindow": {"placeholders": {"start": {"type": "String"}, "end": {"type": "String"}}},
+  "pageEditReviewUnconfirmed": "The page changed or the save could not be confirmed. Your draft is shown for review; it will not be sent again automatically.",
+  "pageEditReviewRefresh": "Review current page (discard draft)",
+  "pageEditReviewReadFailed": "Current page could not be read. Your draft is still here for review."
 }
