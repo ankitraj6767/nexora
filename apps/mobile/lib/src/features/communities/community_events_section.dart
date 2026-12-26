@@ -17,9 +17,16 @@ import '../../theme/tokens.dart';
 /// `/events/new?community=<id>` and is offered to members only, because the server refuses a community event
 /// from a non-member or a banned account.
 class CommunityEventsSection extends StatefulWidget {
-  const CommunityEventsSection({super.key, required this.community});
+  const CommunityEventsSection({
+    super.key,
+    required this.community,
+    this.scopeCurrent,
+    this.onAccessDenied,
+  });
 
   final Community community;
+  final bool Function()? scopeCurrent;
+  final bool Function(Object)? onAccessDenied;
 
   @override
   State<CommunityEventsSection> createState() => _CommunityEventsSectionState();
@@ -29,6 +36,8 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
   List<Event> _events = const [];
   Object? _error;
   bool _loading = true;
+  int _sequence = 0;
+  bool get _current => mounted && (widget.scopeCurrent?.call() ?? true);
 
   /// How many to show inline. The endpoint answers upcoming events only, so this is a short list anyway.
   static const _inline = 5;
@@ -37,7 +46,7 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _load();
+      if (_current) _load();
     });
   }
 
@@ -48,19 +57,25 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
   }
 
   Future<void> _load() async {
+    if (!_current) return;
+    final sequence = ++_sequence, id = widget.community.id;
+    bool current() =>
+        _current && sequence == _sequence && id == widget.community.id;
     setState(() {
       _loading = true;
       _error = null;
+      _events = const [];
     });
     try {
-      final page = await NexoraScope.of(context).communities.events(widget.community.id);
-      if (!mounted) return;
+      final events = await NexoraScope.of(context).communities.eventsExact(id);
+      if (!current()) return;
       setState(() {
-        _events = page.items;
+        _events = events;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!current()) return;
+      if (widget.onAccessDenied?.call(error) == true) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -69,24 +84,35 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
   }
 
   Future<void> _create() async {
+    if (!_current) return;
     final community = widget.community;
     await context.push(
       '/events/new?community=${Uri.encodeQueryComponent(community.id)}',
       extra: <String, dynamic>{'communityName': community.name},
     );
-    if (mounted) await _load();
+    if (_current) await _load();
   }
 
-  bool get _canCreate => widget.community.isMember && !widget.community.viewerBanned;
+  bool get _canCreate =>
+      _current &&
+      widget.community.isMember &&
+      !widget.community.viewerBanned &&
+      widget.community.canRead;
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final locale = Localizations.localeOf(context).toLanguageTag();
+    if (!_current) return const SizedBox.shrink();
     return Padding(
       key: const Key('community-events'),
-      padding: const EdgeInsets.fromLTRB(Space.x16, Space.x12, Space.x16, Space.x4),
+      padding: const EdgeInsets.fromLTRB(
+        Space.x16,
+        Space.x12,
+        Space.x16,
+        Space.x4,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -97,7 +123,10 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
                   header: true,
                   child: Text(
                     l10n.communityEventsTitle,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
@@ -106,7 +135,10 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
                   key: const Key('community-events-create'),
                   onPressed: _create,
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(kMinInteractiveDimension, kMinInteractiveDimension),
+                    minimumSize: const Size(
+                      kMinInteractiveDimension,
+                      kMinInteractiveDimension,
+                    ),
                   ),
                   icon: const Icon(Icons.add, size: 18),
                   label: Text(l10n.communityEventsCreate),
@@ -117,22 +149,36 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: Space.x16),
               child: Center(
-                child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
               ),
             )
           else if (_error != null)
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: Icon(Icons.cloud_off_outlined, color: colors.textMuted),
-              title: Text(l10n.communityEventsError, style: const TextStyle(fontSize: 13)),
-              trailing: TextButton(onPressed: _load, child: Text(l10n.actionRetry)),
+              title: Text(
+                l10n.communityEventsError,
+                style: const TextStyle(fontSize: 13),
+              ),
+              trailing: TextButton(
+                onPressed: _load,
+                child: Text(l10n.actionRetry),
+              ),
             )
           else if (_events.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: Space.x8),
               child: Text(
-                _canCreate ? l10n.communityEventsEmptyMember : l10n.communityEventsEmpty,
-                style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.4),
+                l10n.communityEventsBoundedEmpty,
+                style: TextStyle(
+                  color: colors.textMuted,
+                  fontSize: 13,
+                  height: 1.4,
+                ),
               ),
             )
           else
@@ -141,7 +187,9 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
                 key: ValueKey('community-event-${event.id}'),
                 contentPadding: EdgeInsets.zero,
                 minTileHeight: kMinInteractiveDimension,
-                onTap: () => context.push('/e/${event.id}'),
+                onTap: () {
+                  if (_current) context.push('/e/${event.id}');
+                },
                 leading: Icon(
                   event.online ? Icons.videocam_outlined : Icons.event_outlined,
                   color: colors.textMuted,
@@ -150,14 +198,20 @@ class _CommunityEventsSectionState extends State<CommunityEventsSection> {
                   event.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
                 subtitle: Text(
                   [
-                    DateFormat.yMMMd(locale).add_jm().format(event.startsAt.toLocal()),
+                    DateFormat.yMMMd(
+                      locale,
+                    ).add_jm().format(event.startsAt.toLocal()),
                     if (event.online)
                       l10n.eventCreateOnline
-                    else if (event.locationName != null && event.locationName!.isNotEmpty)
+                    else if (event.locationName != null &&
+                        event.locationName!.isNotEmpty)
                       event.locationName!,
                   ].join(' · '),
                   maxLines: 1,

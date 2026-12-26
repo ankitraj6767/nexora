@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/settings.dart';
 import '../../services/services.dart';
+import '../../services/account_service.dart';
 import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -24,6 +26,8 @@ Future<bool?> showReportSheet(
   required String targetId,
   String? sourceSurface,
   bool Function()? targetScopeCurrent,
+  ValueListenable<bool>? targetScopeRetired,
+  Future<bool> Function()? targetPreflight,
 }) {
   final services = NexoraScope.of(context);
   final openedReporter = _currentReporter(services);
@@ -39,6 +43,8 @@ Future<bool?> showReportSheet(
       openedReporter: openedReporter,
       openedEpoch: openedEpoch,
       targetScopeCurrent: targetScopeCurrent,
+      targetScopeRetired: targetScopeRetired,
+      targetPreflight: targetPreflight,
     ),
   );
 }
@@ -62,6 +68,8 @@ class _ReportSheet extends StatefulWidget {
     required this.openedEpoch,
     this.sourceSurface,
     this.targetScopeCurrent,
+    this.targetScopeRetired,
+    this.targetPreflight,
   });
 
   final String targetType;
@@ -71,6 +79,8 @@ class _ReportSheet extends StatefulWidget {
   final String? openedReporter;
   final int openedEpoch;
   final bool Function()? targetScopeCurrent;
+  final ValueListenable<bool>? targetScopeRetired;
+  final Future<bool> Function()? targetPreflight;
 
   @override
   State<_ReportSheet> createState() => _ReportSheetState();
@@ -84,6 +94,7 @@ class _ReportSheetState extends State<_ReportSheet> {
   String? _selected;
   bool _submitting = false;
   bool _unconfirmed = false;
+  bool _duplicate = false, _notAvailable = false, _dispatchStarted = false;
   bool _retired = false;
   bool _retiredBeforeSubmit = false;
   int _readSequence = 0;
@@ -91,8 +102,13 @@ class _ReportSheetState extends State<_ReportSheet> {
 
   void _scopeChanged() {
     if (!mounted || _retired || _sameReporter()) return;
+    _notAvailable =
+        !_dispatchStarted &&
+        widget.targetScopeRetired?.value == true &&
+        _currentReporter(widget.reportServices) == widget.openedReporter &&
+        widget.reportServices.api.credentialEpoch == widget.openedEpoch;
     _retired = true;
-    _retiredBeforeSubmit = !_submitting && !_unconfirmed;
+    _retiredBeforeSubmit = !_dispatchStarted && !_unconfirmed;
     ++_readSequence;
     _showUnconfirmed();
   }
@@ -101,6 +117,7 @@ class _ReportSheetState extends State<_ReportSheet> {
   void initState() {
     super.initState();
     widget.reportServices.session.addListener(_scopeChanged);
+    widget.targetScopeRetired?.addListener(_scopeChanged);
     _credentials = widget.reportServices.api.credentialEpochChanges.listen(
       (_) => _scopeChanged(),
     );
@@ -116,6 +133,7 @@ class _ReportSheetState extends State<_ReportSheet> {
     _retired = true;
     ++_readSequence;
     widget.reportServices.session.removeListener(_scopeChanged);
+    widget.targetScopeRetired?.removeListener(_scopeChanged);
     _credentials?.cancel();
     _detail.dispose();
     super.dispose();
@@ -162,6 +180,7 @@ class _ReportSheetState extends State<_ReportSheet> {
   bool _sameReporter() =>
       !_retired &&
       (widget.targetScopeCurrent?.call() ?? true) &&
+      !(widget.targetScopeRetired?.value ?? false) &&
       widget.openedReporter != null &&
       identical(widget.reportServices, NexoraScope.of(context)) &&
       _currentReporter(widget.reportServices) == widget.openedReporter &&
@@ -194,7 +213,24 @@ class _ReportSheetState extends State<_ReportSheet> {
     }
 
     setState(() => _submitting = true);
-    final received = await widget.reportServices.moderation.report(
+    if (widget.targetPreflight != null) {
+      bool allowed = false;
+      try {
+        allowed = await widget.targetPreflight!();
+      } catch (_) {}
+      if (!mounted || _retired) return;
+      if (!_sameReporter()) {
+        _scopeChanged();
+        return;
+      }
+      if (!allowed) {
+        _notAvailable = true;
+        _showUnconfirmed();
+        return;
+      }
+    }
+    _dispatchStarted = true;
+    final received = await widget.reportServices.moderation.reportIntake(
       targetType: widget.targetType,
       targetId: widget.targetId,
       reason: reason,
@@ -206,7 +242,8 @@ class _ReportSheetState extends State<_ReportSheet> {
       _scopeChanged();
       return;
     }
-    if (!received) {
+    if (received != ReportIntake.confirmed) {
+      _duplicate = received == ReportIntake.alreadyReported;
       _showUnconfirmed();
       return;
     }
@@ -216,18 +253,20 @@ class _ReportSheetState extends State<_ReportSheet> {
     }
 
     // Count only confirmed report acknowledgements for the same current account.
-    widget.reportServices.analytics.record(
-      'report_submitted',
-      properties: {
-        // The verified SHORT_VIDEO alias is canonicalized to POST by the server.
-        // Preserve the existing canonical analytics category rather than inventing a subtype.
-        'targetType': widget.targetType == 'SHORT_VIDEO'
-            ? 'POST'
-            : widget.targetType,
-        'reason': reason,
-        'alsoBlocked': false,
-      },
-    );
+    if (widget.targetType != 'COMMUNITY') {
+      widget.reportServices.analytics.record(
+        'report_submitted',
+        properties: {
+          // The verified SHORT_VIDEO alias is canonicalized to POST by the server.
+          // Preserve the existing canonical analytics category rather than inventing a subtype.
+          'targetType': widget.targetType == 'SHORT_VIDEO'
+              ? 'POST'
+              : widget.targetType,
+          'reason': reason,
+          'alsoBlocked': false,
+        },
+      );
+    }
     showMessage(context, l10n.reportSubmitted);
     Navigator.of(context).pop(true);
   }
@@ -288,8 +327,12 @@ class _ReportSheetState extends State<_ReportSheet> {
                   child: Semantics(
                     liveRegion: true,
                     child: Text(
-                      _retiredBeforeSubmit
+                      _notAvailable
+                          ? l10n.communityReportTargetUnavailable
+                          : _retiredBeforeSubmit
                           ? l10n.deleteAccountScreenSessionChanged
+                          : _duplicate
+                          ? l10n.communityReportAlreadyReported
                           : l10n.reportSheetUnconfirmed,
                     ),
                   ),

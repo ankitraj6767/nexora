@@ -2246,5 +2246,13 @@
   "pageRolesReviewTitle": "भूमिका बदलाव की समीक्षा आवश्यक है",
   "pageRolesReviewBody": "पेज या भूमिका बदल गई है या कार्रवाई की पुष्टि नहीं हो सकी। समीक्षा के लिए सूची रीफ़्रेश करें; बदलाव अपने आप फिर नहीं भेजा जाएगा।",
   "pageRolesOwnerRow": "मालिक · एडमिन",
-  "pageRolesCannotChangeOwner": "पेज मालिक की भूमिका यहाँ नहीं बदली जा सकती।"
+  "pageRolesCannotChangeOwner": "पेज मालिक की भूमिका यहाँ नहीं बदली जा सकती।",
+  "communityReportAction": "समुदाय की रिपोर्ट करें",
+  "communityReportAlreadyReported": "आप इस समुदाय की पहले रिपोर्ट कर चुके हैं। नई रिपोर्ट नहीं बनाई गई।",
+  "communityReportTargetUnavailable": "चुना गया समुदाय फ़िलहाल इस रिपोर्ट के लिए उपलब्ध नहीं है। रिपोर्ट नहीं भेजी गई।",
+  "communityDetailSectionUnavailable": "{section} लोड नहीं हो सका। वर्तमान समुदाय की समीक्षा के लिए रीफ़्रेश करें।",
+  "communityDetailPinsUnavailable": "पिन की गई पोस्ट",
+  "communityDetailBoundedPosts": "हाल की दिखाई देने वाली पोस्ट। यह सीमित सूची है, पूरा इतिहास नहीं।",
+  "communityDetailEmptyWindow": "इस सूची में कोई दिखाई देने वाली पोस्ट नहीं है",
+  "communityEventsBoundedEmpty": "इस दिखाई देने वाली सूची में कोई आगामी इवेंट नहीं है।"
 }

@@ -4330,5 +4330,14 @@
   "pageRolesReviewBody": "The current page or role changed, or the action could not be confirmed. Refresh the roster to review; the change will not be sent again automatically.",
   "pageRolesOwnerRow": "Owner · Admin",
   "pageRolesCannotChangeOwner": "The page owner’s role cannot be changed here.",
-  "@pageRolesGrantConfirm": {"placeholders": {"name": {"type": "String"}, "role": {"type": "String"}}}
+  "@pageRolesGrantConfirm": {"placeholders": {"name": {"type": "String"}, "role": {"type": "String"}}},
+  "communityReportAction": "Report community",
+  "communityReportAlreadyReported": "You have already reported this community. No new report was created.",
+  "communityReportTargetUnavailable": "The selected community is not currently available for this report. No report was sent.",
+  "communityDetailSectionUnavailable": "{section} could not be loaded. Refresh to review the current community.",
+  "communityDetailPinsUnavailable": "Pinned posts",
+  "communityDetailBoundedPosts": "Recent visible posts. This is a limited window, not the complete history.",
+  "communityDetailEmptyWindow": "No visible posts in this window",
+  "communityEventsBoundedEmpty": "No upcoming events in this visible window.",
+  "@communityDetailSectionUnavailable": {"placeholders": {"section": {"type": "String"}}}
 }

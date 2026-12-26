@@ -53,15 +53,23 @@ class AccountService {
           return null;
         }
         if (current) currentCount++;
-        for (final field in const ['platform', 'appVersion', 'approximateCity']) {
+        for (final field in const [
+          'platform',
+          'appVersion',
+          'approximateCity',
+        ]) {
           if (row[field] != null && row[field] is! String) return null;
         }
         for (final field in const ['createdAt', 'lastSeenAt']) {
           final date = row[field];
-          if (date != null && (date is! String || DateTime.tryParse(date) == null)) return null;
+          if (date != null &&
+              (date is! String || DateTime.tryParse(date) == null)) {
+            return null;
+          }
         }
         final methods = row['authMethods'];
-        if (methods != null && (methods is! List || methods.any((value) => value is! String))) {
+        if (methods != null &&
+            (methods is! List || methods.any((value) => value is! String))) {
           return null;
         }
         // SessionInfo projects only the published fields, not the response object or credential fields.
@@ -75,7 +83,9 @@ class AccountService {
     }
   }
 
-  static final _sessionUuid = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+  static final _sessionUuid = RegExp(
+    r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+  );
 
   static bool _completeDeviceResponse(Map<String, String> headers) {
     final type = headers['content-type'];
@@ -89,7 +99,9 @@ class AccountService {
   Future<bool> revokeSession(String sessionId) async {
     if (!_sessionUuid.hasMatch(sessionId)) return false;
     try {
-      return await _api.deleteExactSessionNoContent('/api/v1/auth/sessions/$sessionId');
+      return await _api.deleteExactSessionNoContent(
+        '/api/v1/auth/sessions/$sessionId',
+      );
     } on ApiException {
       return false;
     }
@@ -105,10 +117,14 @@ class AccountService {
         onHeaders: (headers) => completeJson = _completeDeviceResponse(headers),
       );
       if (!completeJson) return null;
-      final count = result is Map<String, dynamic> ? result['sessionsEnded'] : null;
+      final count = result is Map<String, dynamic>
+          ? result['sessionsEnded']
+          : null;
       return count is int && count >= 0 && count <= 2147483647 ? count : null;
     } on ApiException catch (error) {
-      if (error.status >= 400 && error.status < 500 && error.status != 408) rethrow;
+      if (error.status >= 400 && error.status < 500 && error.status != 408) {
+        rethrow;
+      }
       return null;
     } on FormatException {
       return null;
@@ -122,8 +138,9 @@ class AccountService {
       var complete = false;
       final result = await _api.readExactSession(
         '/api/v1/auth/signins?limit=$limit',
-        onHeaders: (headers) =>
-            complete = _completeDeviceResponse(headers) && !headers.containsKey('x-next-cursor'),
+        onHeaders: (headers) => complete =
+            _completeDeviceResponse(headers) &&
+            !headers.containsKey('x-next-cursor'),
       );
       if (!complete || result is! List || result.length > limit) return null;
       final history = <SignInEvent>[];
@@ -143,12 +160,14 @@ class AccountService {
             (city != null && city is! String)) {
           return null;
         }
-        history.add(SignInEvent(
-          outcome: outcome,
-          at: instant,
-          platform: platform as String?,
-          approximateCity: city as String?,
-        ));
+        history.add(
+          SignInEvent(
+            outcome: outcome,
+            at: instant,
+            platform: platform as String?,
+            approximateCity: city as String?,
+          ),
+        );
       }
       return List.unmodifiable(history);
     } on ApiException {
@@ -158,8 +177,9 @@ class AccountService {
     }
   }
 
-  static final _signInInstant =
-      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+  static final _signInInstant = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$',
+  );
 
   // LoginEventEntity.Outcome; unknown values must not look successful or failed.
   static const _signInOutcomes = {
@@ -177,9 +197,10 @@ class AccountService {
   Future<void> changePassword({
     required String currentPassword,
     required String newPassword,
-  }) =>
-      _api.post('/api/v1/auth/password/change',
-          body: {'currentPassword': currentPassword, 'newPassword': newPassword});
+  }) => _api.post(
+    '/api/v1/auth/password/change',
+    body: {'currentPassword': currentPassword, 'newPassword': newPassword},
+  );
 
   // ---------------------------------------------------------------------- MFA
 
@@ -242,9 +263,14 @@ class AccountService {
     final secret = json['secret'];
     final uri = json['provisioningUri'];
     final issuer = json['issuer'];
-    if (secret is! String || secret.isEmpty || secret.length > 512 ||
-        uri is! String || uri.isEmpty || uri.length > 8192 ||
-        issuer is! String || issuer.isEmpty) {
+    if (secret is! String ||
+        secret.isEmpty ||
+        secret.length > 512 ||
+        uri is! String ||
+        uri.isEmpty ||
+        uri.length > 8192 ||
+        issuer is! String ||
+        issuer.isEmpty) {
       throw _sensitiveUnconfirmed();
     }
     final parsed = Uri.tryParse(uri);
@@ -254,8 +280,12 @@ class AccountService {
     return {'secret': secret, 'provisioningUri': uri, 'issuer': issuer};
   }
 
-  Future<List<String>> confirmTotp(String code) async =>
-      _codes(await _exactSensitiveReceipt('/api/v1/auth/mfa/totp/confirm', body: {'code': code}));
+  Future<List<String>> confirmTotp(String code) async => _codes(
+    await _exactSensitiveReceipt(
+      '/api/v1/auth/mfa/totp/confirm',
+      body: {'code': code},
+    ),
+  );
 
   /// Removes the authenticator app. Step-up protected server-side.
   Future<void> disableTotp() async {
@@ -267,25 +297,42 @@ class AccountService {
   /// Recovery material is available only from the whole, exact shown-once receipt.
   static List<String> _codes(Map<String, dynamic> json) {
     final codes = json['codes'];
-    if (json['shownOnce'] != true || codes is! List || codes.isEmpty || codes.length > 100 ||
-        codes.any((code) => code is! String || code.isEmpty || code.length > 128) ||
+    if (json['shownOnce'] != true ||
+        codes is! List ||
+        codes.isEmpty ||
+        codes.length > 100 ||
+        codes.any(
+          (code) => code is! String || code.isEmpty || code.length > 128,
+        ) ||
         codes.toSet().length != codes.length) {
       throw _sensitiveUnconfirmed();
     }
     return List<String>.unmodifiable(codes.cast<String>());
   }
 
-  Future<Map<String, dynamic>> _exactSensitiveReceipt(String path, {Object? body}) async {
+  Future<Map<String, dynamic>> _exactSensitiveReceipt(
+    String path, {
+    Object? body,
+  }) async {
     var complete = false;
-    final json = await _api.postExactSession(path, expectedStatus: 200, body: body,
-        onHeaders: (headers) => complete = _completeDeviceResponse(headers));
-    if (!complete || json is! Map<String, dynamic>) throw _sensitiveUnconfirmed();
+    final json = await _api.postExactSession(
+      path,
+      expectedStatus: 200,
+      body: body,
+      onHeaders: (headers) => complete = _completeDeviceResponse(headers),
+    );
+    if (!complete || json is! Map<String, dynamic>) {
+      throw _sensitiveUnconfirmed();
+    }
     return json;
   }
 
   static ApiException _sensitiveUnconfirmed() => ApiException(
-      status: 409, code: 'SECURITY_RECEIPT_UNCONFIRMED',
-      message: 'The security change could not be confirmed. Refresh security settings before retrying.');
+    status: 409,
+    code: 'SECURITY_RECEIPT_UNCONFIRMED',
+    message:
+        'The security change could not be confirmed. Refresh security settings before retrying.',
+  );
 
   /// Issues a fresh set of recovery codes, invalidating the old ones.
   Future<List<String>> regenerateRecoveryCodes() async =>
@@ -325,7 +372,8 @@ class AccountService {
         final instant = DateTime.tryParse(createdAt);
         if (instant == null ||
             !instant.isUtc ||
-            instant.toIso8601String().substring(0, 19) != createdAt.substring(0, 19)) {
+            instant.toIso8601String().substring(0, 19) !=
+                createdAt.substring(0, 19)) {
           return null;
         }
         keys.add((id: id, label: label as String?, createdAt: instant));
@@ -338,8 +386,9 @@ class AccountService {
     }
   }
 
-  Future<void> removePasskey(String credentialId) =>
-      _api.delete('/api/v1/auth/webauthn/credentials/${Uri.encodeComponent(credentialId)}');
+  Future<void> removePasskey(String credentialId) => _api.delete(
+    '/api/v1/auth/webauthn/credentials/${Uri.encodeComponent(credentialId)}',
+  );
 
   /// Starts a passkey enrolment: `POST /auth/webauthn/registration/options`.
   ///
@@ -353,11 +402,17 @@ class AccountService {
 
   /// Completes enrolment with the authenticator's `PublicKeyCredential` JSON, passed through whole as a
   /// string (`RegistrationRequest.response`). [label] is the person's name for the key and optional.
-  Future<Map<String, dynamic>> registerPasskey({required String responseJson, String? label}) async {
-    final json = await _api.post('/api/v1/auth/webauthn/registration', body: {
-      'response': responseJson,
-      if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
-    });
+  Future<Map<String, dynamic>> registerPasskey({
+    required String responseJson,
+    String? label,
+  }) async {
+    final json = await _api.post(
+      '/api/v1/auth/webauthn/registration',
+      body: {
+        'response': responseJson,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+      },
+    );
     return json is Map<String, dynamic> ? json : <String, dynamic>{};
   }
 
@@ -365,9 +420,13 @@ class AccountService {
 
   Future<PhoneStatus> phoneStatus() async {
     var complete = false;
-    final json = await _api.readExactSession('/api/v1/auth/contact/phone',
-        onHeaders: (headers) => complete = _completeDeviceResponse(headers));
-    if (!complete || json is! Map<String, dynamic> || json['available'] is! bool ||
+    final json = await _api.readExactSession(
+      '/api/v1/auth/contact/phone',
+      onHeaders: (headers) => complete = _completeDeviceResponse(headers),
+    );
+    if (!complete ||
+        json is! Map<String, dynamic> ||
+        json['available'] is! bool ||
         !const ['password', 'step-up'].contains(json['confirmWith'])) {
       throw _sensitiveUnconfirmed();
     }
@@ -381,12 +440,19 @@ class AccountService {
     required String phone,
     String? currentPassword,
   }) async {
-    final json = await _api.post('/api/v1/auth/contact/phone', body: {
-      'phone': phone,
-      if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
-    });
+    final json = await _api.post(
+      '/api/v1/auth/contact/phone',
+      body: {
+        'phone': phone,
+        if (currentPassword != null && currentPassword.isNotEmpty)
+          'currentPassword': currentPassword,
+      },
+    );
     final map = json is Map<String, dynamic> ? json : const <String, dynamic>{};
-    return (changeId: map['changeId'] as String?, notice: map['notice'] as String?);
+    return (
+      changeId: map['changeId'] as String?,
+      notice: map['notice'] as String?,
+    );
   }
 
   /// Redeems the texted code. Ends every other session, as any contact change does.
@@ -395,34 +461,47 @@ class AccountService {
     required String phone,
     required String code,
     String? currentPassword,
-  }) =>
-      _api.post('/api/v1/auth/contact/phone/confirm', body: {
-        'changeId': ?changeId,
-        'phone': phone,
-        'code': code,
-        if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
-      });
+  }) => _api.post(
+    '/api/v1/auth/contact/phone/confirm',
+    body: {
+      'changeId': ?changeId,
+      'phone': phone,
+      'code': code,
+      if (currentPassword != null && currentPassword.isNotEmpty)
+        'currentPassword': currentPassword,
+    },
+  );
 
-  Future<void> removePhone({String? currentPassword}) =>
-      _api.post('/api/v1/auth/contact/phone/remove', body: {
-        if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
-      });
+  Future<void> removePhone({String? currentPassword}) => _api.post(
+    '/api/v1/auth/contact/phone/remove',
+    body: {
+      if (currentPassword != null && currentPassword.isNotEmpty)
+        'currentPassword': currentPassword,
+    },
+  );
 
   // ----------------------------------------------------------------- connected accounts
 
   Future<ConnectedAccounts> connectedAccounts() async {
     var complete = false;
-    final json = await _api.readExactSession('/api/v1/auth/oauth',
-        onHeaders: (headers) => complete = _completeDeviceResponse(headers));
-    if (!complete || json is! Map<String, dynamic> || json['providers'] is! List ||
-        json['connected'] is! List || json['hasPassword'] is! bool ||
+    final json = await _api.readExactSession(
+      '/api/v1/auth/oauth',
+      onHeaders: (headers) => complete = _completeDeviceResponse(headers),
+    );
+    if (!complete ||
+        json is! Map<String, dynamic> ||
+        json['providers'] is! List ||
+        json['connected'] is! List ||
+        json['hasPassword'] is! bool ||
         !const ['password', 'step-up'].contains(json['confirmWith'])) {
       throw _sensitiveUnconfirmed();
     }
     final connected = <String>{};
     for (final row in json['connected'] as List) {
-      if (row is! Map<String,dynamic> || !const ['GOOGLE', 'APPLE'].contains(row['provider']) ||
-          !connected.add(row['provider'] as String) || (row['email'] != null && row['email'] is! String)) {
+      if (row is! Map<String, dynamic> ||
+          !const ['GOOGLE', 'APPLE'].contains(row['provider']) ||
+          !connected.add(row['provider'] as String) ||
+          (row['email'] != null && row['email'] is! String)) {
         throw _sensitiveUnconfirmed();
       }
     }
@@ -431,19 +510,34 @@ class AccountService {
 
   /// A nonce bound to this account, for linking [provider] (`google` | `apple`). Owner-confirmed.
   Future<String> linkNonce(String provider, {String? currentPassword}) async {
-    final json = await _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/link/nonce', body: {
-      if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
-    });
+    final json = await _api.post(
+      '/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/link/nonce',
+      body: {
+        if (currentPassword != null && currentPassword.isNotEmpty)
+          'currentPassword': currentPassword,
+      },
+    );
     final nonce = (json as Map<String, dynamic>)['nonce'] as String?;
-    if (nonce == null || nonce.isEmpty) throw StateError('The server did not issue a nonce.');
+    if (nonce == null || nonce.isEmpty) {
+      throw StateError('The server did not issue a nonce.');
+    }
     return nonce;
   }
 
-  Future<void> link(String provider, {required String idToken, required String nonce}) =>
-      _api.post('/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/link',
-          body: {'idToken': idToken, 'nonce': nonce});
+  Future<void> link(
+    String provider, {
+    required String idToken,
+    required String nonce,
+  }) => _api.post(
+    '/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/link',
+    body: {'idToken': idToken, 'nonce': nonce},
+  );
 
-  Future<void> unlink(String provider, {required String expectedLinkedAt, String? currentPassword}) async {
+  Future<void> unlink(
+    String provider, {
+    required String expectedLinkedAt,
+    String? currentPassword,
+  }) async {
     if (!const ['google', 'apple'].contains(provider) ||
         ConnectedAccount.exactLinkedAt(expectedLinkedAt) == null) {
       throw _sensitiveUnconfirmed();
@@ -452,7 +546,8 @@ class AccountService {
       '/api/v1/auth/oauth/${Uri.encodeComponent(provider)}/unlink',
       body: {
         'expectedLinkedAt': expectedLinkedAt,
-        if (currentPassword != null && currentPassword.isNotEmpty) 'currentPassword': currentPassword,
+        if (currentPassword != null && currentPassword.isNotEmpty)
+          'currentPassword': currentPassword,
       },
     )) {
       throw _sensitiveUnconfirmed();
@@ -466,35 +561,52 @@ class AccountService {
   /// Sparse, typed native patch. Only a real, whole current catalogue can
   /// confirm the resulting value (including the server's possible floor).
   Future<PrivacySettings> updatePrivacy(Map<String, String> changes) async {
-    final typed = <String,Object>{};
+    final typed = <String, Object>{};
     for (final entry in changes.entries) {
       final kind = PrivacySetting.knownKinds[entry.key];
       if (kind == null || !PrivacySetting.domain(kind).contains(entry.value)) {
         throw _sensitiveUnconfirmed();
       }
-      typed[entry.key] = kind == 'BOOLEAN' ? entry.value == 'true' : entry.value;
+      typed[entry.key] = kind == 'BOOLEAN'
+          ? entry.value == 'true'
+          : entry.value;
     }
     if (typed.isEmpty) throw _sensitiveUnconfirmed();
     final result = await _exactPrivacyCatalogue(changes: typed);
     for (final key in typed.keys) {
       final actual = result.byKey(key);
-      if (actual == null || !actual.canEdit) throw const FormatException('Privacy change unconfirmed.');
+      if (actual == null || !actual.canEdit) {
+        throw const FormatException('Privacy change unconfirmed.');
+      }
     }
     return result;
   }
 
-  Future<PrivacySettings> _exactPrivacyCatalogue({Map<String,Object>? changes}) async {
+  Future<PrivacySettings> _exactPrivacyCatalogue({
+    Map<String, Object>? changes,
+  }) async {
     const path = '/api/v1/privacy/settings';
     String? contentType;
     var hasContentRange = false;
-    void headers(Map<String,String> value) {
+    void headers(Map<String, String> value) {
       contentType = value['content-type'];
-      hasContentRange = value.containsKey('content-range') || value.containsKey('x-next-cursor');
+      hasContentRange =
+          value.containsKey('content-range') ||
+          value.containsKey('x-next-cursor');
     }
+
     final json = changes == null
         ? await _api.readExactSession(path, onHeaders: headers)
-        : await _api.patchExactSession(path, body: {'changes':changes}, onHeaders: headers);
-    return PrivacySettings.fromExactCatalogue(json, contentType: contentType, hasContentRange: hasContentRange);
+        : await _api.patchExactSession(
+            path,
+            body: {'changes': changes},
+            onHeaders: headers,
+          );
+    return PrivacySettings.fromExactCatalogue(
+      json,
+      contentType: contentType,
+      hasContentRange: hasContentRange,
+    );
   }
 
   // ----------------------------------------------------------- notifications
@@ -576,9 +688,16 @@ class AccountService {
       channels = {};
       for (final entry in categories.entries) {
         if (!RegExp(r'^[A-Z][A-Z0-9_]{0,63}$').hasMatch(entry.key) ||
-            const ['SECURITY_ALERT', 'ENFORCEMENT_NOTICE'].contains(entry.key) ||
+            const [
+              'SECURITY_ALERT',
+              'ENFORCEMENT_NOTICE',
+            ].contains(entry.key) ||
             entry.value.length != 3 ||
-            !entry.value.keys.toSet().containsAll(const ['inApp', 'push', 'email'])) {
+            !entry.value.keys.toSet().containsAll(const [
+              'inApp',
+              'push',
+              'email',
+            ])) {
           throw _sensitiveUnconfirmed();
         }
         channels[entry.key] = [
@@ -590,18 +709,25 @@ class AccountService {
     }
     String? contentType;
     var hasContentRange = false;
-    final json = await _api.patchExactSession('/api/v1/users/me/notification-preferences', body: {
-      'categories': ?channels,
-      'previewMode': ?previewMode,
-      'quietHoursStart': ?quietHoursStart,
-      'quietHoursEnd': ?quietHoursEnd,
-      if (clearQuietHours) 'clearQuietHours': true,
-    }, onHeaders: (headers) {
-      contentType = headers['content-type'];
-      hasContentRange = headers.containsKey('content-range');
-    });
+    final json = await _api.patchExactSession(
+      '/api/v1/users/me/notification-preferences',
+      body: {
+        'categories': ?channels,
+        'previewMode': ?previewMode,
+        'quietHoursStart': ?quietHoursStart,
+        'quietHoursEnd': ?quietHoursEnd,
+        if (clearQuietHours) 'clearQuietHours': true,
+      },
+      onHeaders: (headers) {
+        contentType = headers['content-type'];
+        hasContentRange = headers.containsKey('content-range');
+      },
+    );
     return NotificationPreferences.fromSettingsRead(
-      json, contentType: contentType, hasContentRange: hasContentRange);
+      json,
+      contentType: contentType,
+      hasContentRange: hasContentRange,
+    );
   }
 
   // ------------------------------------------------------------- account state
@@ -625,12 +751,15 @@ class AccountService {
     List<String>? contentLanguages,
     bool? translateAutomatically,
   }) async {
-    final json = await _api.patch('/api/v1/users/me/preferences', body: {
-      'locale': ?locale,
-      'timezone': ?timezone,
-      'contentLanguages': ?contentLanguages,
-      'translateAutomatically': ?translateAutomatically,
-    });
+    final json = await _api.patch(
+      '/api/v1/users/me/preferences',
+      body: {
+        'locale': ?locale,
+        'timezone': ?timezone,
+        'contentLanguages': ?contentLanguages,
+        'translateAutomatically': ?translateAutomatically,
+      },
+    );
     return AccountPreferences.fromJson(json as Map<String, dynamic>);
   }
 
@@ -639,14 +768,25 @@ class AccountService {
   /// Starts moving the account to [newEmail] (`POST /auth/contact/email`, step-up gated). The current
   /// address is always alerted; a code goes to the new one only if it is available, and the answer — a
   /// change id and a notice — is the same either way.
-  Future<({String changeId, String? notice})> requestEmailChange(String newEmail) async {
-    final json = await _exactSensitiveReceipt('/api/v1/auth/contact/email', body: {'newEmail': newEmail});
+  Future<({String changeId, String? notice})> requestEmailChange(
+    String newEmail,
+  ) async {
+    final json = await _exactSensitiveReceipt(
+      '/api/v1/auth/contact/email',
+      body: {'newEmail': newEmail},
+    );
     final id = json['changeId'];
     final validFor = json['validFor'];
     final notice = json['notice'];
-    if (id is! String || !_sessionUuid.hasMatch(id) ||
-        validFor is! String || !RegExp(r'^PT(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+S)?$').hasMatch(validFor) ||
-        validFor == 'PT' || notice is! String || notice.trim().isEmpty) {
+    if (id is! String ||
+        !_sessionUuid.hasMatch(id) ||
+        validFor is! String ||
+        !RegExp(
+          r'^PT(?:[0-9]+H)?(?:[0-9]+M)?(?:[0-9]+S)?$',
+        ).hasMatch(validFor) ||
+        validFor == 'PT' ||
+        notice is! String ||
+        notice.trim().isEmpty) {
       throw _sensitiveUnconfirmed();
     }
     // This deliberately uniform receipt does not establish email availability.
@@ -665,19 +805,26 @@ class AccountService {
       body: {'newEmail': newEmail, 'code': code.replaceAll(RegExp(r'\s'), '')},
     );
     final ended = json['otherSessionsEnded'];
-    if (ended is! int || ended < 0 || ended > 2147483647) throw _sensitiveUnconfirmed();
+    if (ended is! int || ended < 0 || ended > 2147483647) {
+      throw _sensitiveUnconfirmed();
+    }
     return ended;
   }
 
   /// The account's standing, strikes and live restrictions.
   Future<AccountStatus> status() async {
     var complete = false;
-    final json = await _api.readExactSession('/api/v1/account-status', onHeaders: (headers) {
-      final type = headers['content-type'];
-      complete = type != null && !type.contains(',') &&
-          type.split(';').first.trim().toLowerCase() == 'application/json' &&
-          !headers.containsKey('content-range');
-    });
+    final json = await _api.readExactSession(
+      '/api/v1/account-status',
+      onHeaders: (headers) {
+        final type = headers['content-type'];
+        complete =
+            type != null &&
+            !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json' &&
+            !headers.containsKey('content-range');
+      },
+    );
     if (!complete || json is! Map<String, dynamic>) {
       throw const FormatException('Account standing unavailable.');
     }
@@ -693,7 +840,9 @@ class AccountService {
   /// Status for the normal export screen only. An unreadable history is not an empty history.
   Future<List<DataRequest>?> ownExportStatus() async {
     try {
-      final payload = await _api.readExactSession('/api/v1/users/me/data-requests');
+      final payload = await _api.readExactSession(
+        '/api/v1/users/me/data-requests',
+      );
       if (payload is! List) return null;
       final exports = <DataRequest>[];
       final seen = <String>{};
@@ -706,8 +855,12 @@ class AccountService {
         final expiryRaw = item['downloadExpiresAt'];
         final downloadable = item['downloadable'];
         final parts = item['exportPartCount'];
-        final created = createdRaw is String ? DateTime.tryParse(createdRaw) : null;
-        final expiry = expiryRaw is String ? DateTime.tryParse(expiryRaw) : null;
+        final created = createdRaw is String
+            ? DateTime.tryParse(createdRaw)
+            : null;
+        final expiry = expiryRaw is String
+            ? DateTime.tryParse(expiryRaw)
+            : null;
         if (id is! String ||
             !_ownDataRequestId.hasMatch(id) ||
             !seen.add(id.toLowerCase()) ||
@@ -729,15 +882,17 @@ class AccountService {
           return null;
         }
         if (type != 'EXPORT') continue;
-        exports.add(DataRequest(
-          requestId: id,
-          kind: type,
-          status: status,
-          requestedAt: created,
-          expiresAt: downloadable ? expiry : null,
-          downloadable: downloadable,
-          exportPartCount: downloadable ? parts as int : null,
-        ));
+        exports.add(
+          DataRequest(
+            requestId: id,
+            kind: type,
+            status: status,
+            requestedAt: created,
+            expiresAt: downloadable ? expiry : null,
+            downloadable: downloadable,
+            exportPartCount: downloadable ? parts as int : null,
+          ),
+        );
       }
       return List.unmodifiable(exports);
     } on ApiException {
@@ -785,15 +940,24 @@ class AccountService {
   /// [part] is 1-based and each part is its own capability (a separate call and password check). Omitted
   /// means part 1, which for a single-part export is the whole archive. `404` for a part the export does
   /// not have, `409` while it is still being produced, `410` once it has expired.
-  Future<ExportDownloadReceipt?> exportDownload(DataRequest request, {
-    required String password, int? part,
+  Future<ExportDownloadReceipt?> exportDownload(
+    DataRequest request, {
+    required String password,
+    int? part,
   }) async {
     final count = request.exportPartCount;
     final selected = part ?? 1;
-    if (!_api.hasSession || !_ownDataRequestId.hasMatch(request.requestId) ||
-        request.kind != 'EXPORT' || request.status != 'COMPLETED' ||
-        request.downloadable != true || count == null || count < 1 || count > 10000 ||
-        selected < 1 || selected > count || (part == null && count != 1)) {
+    if (!_api.hasSession ||
+        !_ownDataRequestId.hasMatch(request.requestId) ||
+        request.kind != 'EXPORT' ||
+        request.status != 'COMPLETED' ||
+        request.downloadable != true ||
+        count == null ||
+        count < 1 ||
+        count > 10000 ||
+        selected < 1 ||
+        selected > count ||
+        (part == null && count != 1)) {
       return null;
     }
     var complete = false;
@@ -805,7 +969,9 @@ class AccountService {
       maxResponseBytes: 16384,
       onHeaders: (headers) {
         final type = headers['content-type'];
-        complete = type != null && !type.contains(',') &&
+        complete =
+            type != null &&
+            !type.contains(',') &&
             type.split(';').first.trim().toLowerCase() == 'application/json' &&
             !headers.containsKey('content-range');
       },
@@ -817,7 +983,9 @@ class AccountService {
       expectedPart: selected,
       expectedPartCount: count,
       now: DateTime.now(),
-      allowLocalHttp: ExportDownloadReceipt.allowDevelopmentHttp(Environment.apiBaseUrl),
+      allowLocalHttp: ExportDownloadReceipt.allowDevelopmentHttp(
+        Environment.apiBaseUrl,
+      ),
     );
   }
 
@@ -892,10 +1060,14 @@ class AccountService {
   static Iterable<Map<String, dynamic>> _array(Object? json) {
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
     return items.whereType<Map<String, dynamic>>();
   }
 }
+
+enum ReportIntake { confirmed, alreadyReported, unconfirmed }
 
 /// Reporting and appeals — the user-facing half of Trust & Safety.
 class ModerationService {
@@ -930,6 +1102,22 @@ class ModerationService {
     required String reason,
     String? detail,
     String? sourceSurface,
+  }) async =>
+      await reportIntake(
+        targetType: targetType,
+        targetId: targetId,
+        reason: reason,
+        detail: detail,
+        sourceSurface: sourceSurface,
+      ) ==
+      ReportIntake.confirmed;
+
+  Future<ReportIntake> reportIntake({
+    required String targetType,
+    required String targetId,
+    required String reason,
+    String? detail,
+    String? sourceSurface,
   }) async {
     var completeJson = false;
     try {
@@ -953,12 +1141,15 @@ class ModerationService {
                   'application/json';
         },
       );
-      if (!completeJson || receipt is! Map<String, dynamic>) return false;
+      if (!completeJson || receipt is! Map<String, dynamic>) {
+        return ReportIntake.unconfirmed;
+      }
       final reportId = receipt['reportId'];
       final caseId = receipt['caseId'];
       final severity = receipt['severity'];
       // Confirm the native acknowledgement without returning or retaining case or triage fields.
-      return reportId is String &&
+      final valid =
+          reportId is String &&
           _reportReceiptUuid.hasMatch(reportId) &&
           caseId is String &&
           _reportReceiptUuid.hasMatch(caseId) &&
@@ -966,11 +1157,18 @@ class ModerationService {
           severity >= -2147483648 &&
           severity <= 2147483647 &&
           receipt['escalated'] is bool &&
-          receipt['contentLimited'] is bool;
-    } on ApiException {
-      return false;
+          receipt['contentLimited'] is bool &&
+          (targetType != 'COMMUNITY' || receipt['contentLimited'] == false);
+      return valid ? ReportIntake.confirmed : ReportIntake.unconfirmed;
+    } on ApiException catch (error) {
+      if (targetType == 'COMMUNITY' &&
+          error.status == 409 &&
+          error.code == 'ALREADY_REPORTED') {
+        return ReportIntake.alreadyReported;
+      }
+      return ReportIntake.unconfirmed;
     } on FormatException {
-      return false;
+      return ReportIntake.unconfirmed;
     }
   }
 
@@ -983,7 +1181,9 @@ class ModerationService {
     final json = await _api.get('/api/v1/reports', query: {'limit': limit});
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
     return items.whereType<Map<String, dynamic>>().toList(growable: false);
   }
 
@@ -1004,27 +1204,36 @@ class ModerationService {
     final trimmed = statement?.trim();
     if (!_appealUuid.hasMatch(decisionId)) throw _appealUnconfirmed();
     var complete = false;
-    final json = await _api.postExactSession('/api/v1/appeals', expectedStatus: 201,
+    final json = await _api.postExactSession(
+      '/api/v1/appeals',
+      expectedStatus: 201,
       onHeaders: (headers) => complete = _appealJson(headers),
       body: {
         'decisionId': decisionId,
         if (trimmed != null && trimmed.isNotEmpty)
-          'statement': trimmed.length > 2000 ? trimmed.substring(0, 2000) : trimmed,
+          'statement': trimmed.length > 2000
+              ? trimmed.substring(0, 2000)
+              : trimmed,
         'structuredReason': ?structuredReason,
       },
     );
     if (!complete || json is! Map<String, dynamic>) throw _appealUnconfirmed();
     final id = json['appealId'];
     final deadline = _appealInstant(json['slaDeadline']);
-    if (id is! String || id.length != 36 || !_appealUuid.hasMatch(id) || deadline == null) {
+    if (id is! String ||
+        id.length != 36 ||
+        !_appealUuid.hasMatch(id) ||
+        deadline == null) {
       throw _appealUnconfirmed();
     }
     return FiledAppeal(appealId: id, slaDeadline: deadline);
   }
 
   static ApiException _appealUnconfirmed() => ApiException(
-    status: 409, code: 'APPEAL_OUTCOME_UNCONFIRMED',
-    message: 'The appeal receipt could not be confirmed. Check your appeal history before retrying.',
+    status: 409,
+    code: 'APPEAL_OUTCOME_UNCONFIRMED',
+    message:
+        'The appeal receipt could not be confirmed. Check your appeal history before retrying.',
   );
 
   /// The signed-in account's ordinary first appeal-history slice. Unknown is not empty.
@@ -1035,8 +1244,7 @@ class ModerationService {
       final payload = await _api.readExactSession(
         '/api/v1/appeals?limit=$limit',
         onHeaders: (headers) => complete =
-            _appealJson(headers) &&
-            !headers.containsKey('x-next-cursor'),
+            _appealJson(headers) && !headers.containsKey('x-next-cursor'),
       );
       if (!complete || payload is! List || payload.length > limit) return null;
       final appealIds = <String>{};
@@ -1058,29 +1266,40 @@ class ModerationService {
             decision is! String ||
             !_appealUuid.hasMatch(decision) ||
             !decisionIds.add(decision) ||
-            (status != 'RECEIVED' && status != 'IN_REVIEW' && status != 'DECIDED') ||
+            (status != 'RECEIVED' &&
+                status != 'IN_REVIEW' &&
+                status != 'DECIDED') ||
             (note != null && note is! String) ||
             created == null ||
             deadline == null ||
             (status == 'DECIDED'
                 ? decided == null ||
-                    (outcome != 'UPHELD' && outcome != 'OVERTURNED' &&
-                        outcome != 'MODIFIED' && outcome != 'INVALID')
-                : outcome != null || note != null || row['decidedAt'] != null)) {
+                      (outcome != 'UPHELD' &&
+                          outcome != 'OVERTURNED' &&
+                          outcome != 'MODIFIED' &&
+                          outcome != 'INVALID')
+                : outcome != null ||
+                      note != null ||
+                      row['decidedAt'] != null)) {
           return null;
         }
-        rows.add(Appeal(
-          appealId: appeal,
-          decisionId: decision,
-          status: status as String,
-          outcome: outcome as String?,
-          outcomeNote: note as String?,
-          createdAt: created,
-          slaDeadline: deadline,
-          decidedAt: decided,
-        ));
+        rows.add(
+          Appeal(
+            appealId: appeal,
+            decisionId: decision,
+            status: status as String,
+            outcome: outcome as String?,
+            outcomeNote: note as String?,
+            createdAt: created,
+            slaDeadline: deadline,
+            decidedAt: decided,
+          ),
+        );
       }
-      return OwnAppealHistory(rows: List.unmodifiable(rows), mayHaveOlder: rows.length == limit);
+      return OwnAppealHistory(
+        rows: List.unmodifiable(rows),
+        mayHaveOlder: rows.length == limit,
+      );
     } on ApiException {
       return null;
     } on FormatException {
@@ -1096,10 +1315,13 @@ class ModerationService {
         type.split(';').first.trim().toLowerCase() == 'application/json';
   }
 
-  static final _appealUuid = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+  static final _appealUuid = RegExp(
+    r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+  );
 
-  static final _appealInstantPattern =
-      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+  static final _appealInstantPattern = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$',
+  );
 
   static DateTime? _appealInstant(Object? value) {
     if (value is! String || !_appealInstantPattern.hasMatch(value)) return null;
@@ -1115,8 +1337,13 @@ class ModerationService {
     final json = await _api.get('/api/v1/appeals', query: {'limit': limit});
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items.whereType<Map<String, dynamic>>().map(Appeal.fromJson).toList(growable: false);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
+    return items
+        .whereType<Map<String, dynamic>>()
+        .map(Appeal.fromJson)
+        .toList(growable: false);
   }
 }
 
@@ -1142,7 +1369,9 @@ class ConfigService {
 
   /// [load], shared: a screen that needs capabilities before the start-up load has finished (sign-in
   /// buttons) awaits the same request rather than issuing its own.
-  Future<void> ensureLoaded() => _loaded ? Future.value() : (_loading ??= load().whenComplete(() => _loading = null));
+  Future<void> ensureLoaded() => _loaded
+      ? Future.value()
+      : (_loading ??= load().whenComplete(() => _loading = null));
 
   /// Fetches configuration and flags. Tolerant of failure: the app must start without the server.
   Future<void> load() async {

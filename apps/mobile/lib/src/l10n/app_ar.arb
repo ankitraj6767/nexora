@@ -2245,5 +2245,13 @@
   "pageRolesReviewTitle": "تغيير الدور بحاجة إلى مراجعة",
   "pageRolesReviewBody": "تغيرت الصفحة أو الدور الحالي أو تعذر تأكيد الإجراء. حدّث القائمة للمراجعة ولن يُرسل التغيير تلقائيًا مرة أخرى.",
   "pageRolesOwnerRow": "المالك · مشرف",
-  "pageRolesCannotChangeOwner": "لا يمكن تغيير دور مالك الصفحة هنا."
+  "pageRolesCannotChangeOwner": "لا يمكن تغيير دور مالك الصفحة هنا.",
+  "communityReportAction": "الإبلاغ عن المجتمع",
+  "communityReportAlreadyReported": "سبق لك الإبلاغ عن هذا المجتمع. لم يُنشأ بلاغ جديد.",
+  "communityReportTargetUnavailable": "المجتمع المحدد غير متاح حاليًا لهذا البلاغ. لم يُرسل بلاغ.",
+  "communityDetailSectionUnavailable": "تعذر تحميل {section}. حدّث الصفحة لمراجعة المجتمع الحالي.",
+  "communityDetailPinsUnavailable": "المنشورات المثبتة",
+  "communityDetailBoundedPosts": "أحدث المنشورات المرئية. هذه نافذة محدودة وليست السجل الكامل.",
+  "communityDetailEmptyWindow": "لا منشورات مرئية في هذه النافذة",
+  "communityEventsBoundedEmpty": "لا فعاليات قادمة في هذه النافذة المرئية."
 }

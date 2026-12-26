@@ -760,6 +760,58 @@ class PostService {
     return CursorPage.fromArray(json, Post.fromJson);
   }
 
+  /// Current bounded community window. The legacy endpoint returns a bare array,
+  /// no raw continuation, and may omit rows after visibility filtering.
+  Future<List<Post>> inCommunityExact(
+    String communityId, {
+    int limit = 20,
+  }) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/posts/community/${Uri.encodeComponent(communityId)}?limit=$limit',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
+    );
+    if (!complete) throw const FormatException('Unconfirmed community posts');
+    return _communityPostRows(raw, communityId, limit);
+  }
+
+  static List<Post> _communityPostRows(
+    Object? raw,
+    String communityId,
+    int limit,
+  ) {
+    if (raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed community post list');
+    }
+    final rows = <Post>[], ids = <String>{};
+    for (final entry in raw) {
+      if (entry is! Map<String, dynamic> ||
+          entry['id'] is! String ||
+          (entry['id'] as String).isEmpty ||
+          !ids.add(entry['id'] as String) ||
+          entry['communityId'] != communityId ||
+          entry['state'] != 'PUBLISHED' ||
+          entry['pendingApproval'] != false ||
+          entry['isOwn'] is! bool ||
+          entry['canReply'] is! bool ||
+          entry['allowReshare'] is! bool ||
+          entry['viewerBookmarked'] is! bool ||
+          entry['media'] is! List ||
+          entry['createdAt'] is! String ||
+          DateTime.tryParse(entry['createdAt'] as String) == null ||
+          const [
+            'reactionCount',
+            'commentCount',
+            'shareCount',
+          ].any((key) => entry[key] is! int || (entry[key] as int) < 0)) {
+        throw const FormatException('Unconfirmed community post entry');
+      }
+      rows.add(Post.fromJson(entry));
+    }
+    return List.unmodifiable(rows);
+  }
+
   /// An author's posts that carry photos or video, newest first — the profile's Media tab.
   ///
   /// Cursor-paged (`PagePostView`), unlike [byAuthor]'s time-keyed list, and filtered by the same audience
@@ -804,23 +856,42 @@ class PostService {
   /// Current exact bounded window of a published page's posts. The legacy
   /// response supplies no raw continuation, so never synthesize a timestamp
   /// from a filtered row or claim that this is the complete timeline.
-  Future<List<Post>> byPage(String pageId,{int limit=20}) async {
-    var complete=false;
-    final raw=await _api.readExactSession('/api/v1/posts/page/${Uri.encodeComponent(pageId)}?limit=$limit',
-        fresh:true,onHeaders:(headers)=>complete=_wholeDiscussionJson(headers));
-    if(!complete || raw is! List || raw.length>limit) throw const FormatException('Unconfirmed page timeline');
-    final posts=<Post>[],ids=<String>{};
-    for(final row in raw) {
-      if(row is! Map<String,dynamic> || row['id'] is! String ||
-          !_scheduledId.hasMatch(row['id'] as String) || !ids.add(row['id'] as String) ||
-          row['authorId']!=null || row['authorPage'] is! Map<String,dynamic> ||
-          (row['authorPage'] as Map)['pageId']!=pageId || row['communityId']!=null ||
-          row['state']!='PUBLISHED' || row['audience']!='PUBLIC' || row['pendingApproval']!=false ||
-          row['isOwn'] is! bool || row['canReply'] is! bool || row['allowReshare'] is! bool ||
-          row['viewerBookmarked'] is! bool || row['media'] is! List ||
-          row['createdAt'] is! String || !_scheduledInstant.hasMatch(row['createdAt'] as String) ||
-          DateTime.tryParse(row['createdAt'] as String)==null ||
-          const ['reactionCount','commentCount','shareCount'].any((key)=>row[key] is! int || (row[key] as int)<0)) {
+  Future<List<Post>> byPage(String pageId, {int limit = 20}) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/posts/page/${Uri.encodeComponent(pageId)}?limit=$limit',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
+    );
+    if (!complete || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed page timeline');
+    }
+    final posts = <Post>[], ids = <String>{};
+    for (final row in raw) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          !_scheduledId.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['authorId'] != null ||
+          row['authorPage'] is! Map<String, dynamic> ||
+          (row['authorPage'] as Map)['pageId'] != pageId ||
+          row['communityId'] != null ||
+          row['state'] != 'PUBLISHED' ||
+          row['audience'] != 'PUBLIC' ||
+          row['pendingApproval'] != false ||
+          row['isOwn'] is! bool ||
+          row['canReply'] is! bool ||
+          row['allowReshare'] is! bool ||
+          row['viewerBookmarked'] is! bool ||
+          row['media'] is! List ||
+          row['createdAt'] is! String ||
+          !_scheduledInstant.hasMatch(row['createdAt'] as String) ||
+          DateTime.tryParse(row['createdAt'] as String) == null ||
+          const [
+            'reactionCount',
+            'commentCount',
+            'shareCount',
+          ].any((key) => row[key] is! int || (row[key] as int) < 0)) {
         throw const FormatException('Unconfirmed page timeline entry');
       }
       posts.add(Post.fromJson(row));
@@ -852,24 +923,46 @@ class PostService {
   );
 
   // ------------------------------------------------------- event discussion
-  static bool _wholeDiscussionJson(Map<String,String> headers) {
-    final h={for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
+  static bool _wholeDiscussionJson(Map<String, String> headers) {
+    final h = {
+      for (final entry in headers.entries) entry.key.toLowerCase(): entry.value,
+    };
     return _wholeScheduledJson(h) && !h.containsKey('x-next-cursor');
   }
 
-  static const _discussionAudiences={'PUBLIC','FOLLOWERS','FRIENDS','CLOSE_FRIENDS','PRIVATE'};
+  static const _discussionAudiences = {
+    'PUBLIC',
+    'FOLLOWERS',
+    'FRIENDS',
+    'CLOSE_FRIENDS',
+    'PRIVATE',
+  };
   static Post _discussionEntry(Object? raw) {
-    if (raw is! Map<String,dynamic> || raw['id'] is! String ||
-        !_scheduledId.hasMatch(raw['id'] as String) || raw['authorId'] is! String ||
-        (raw['authorId'] as String).isEmpty || raw['authorPage']!=null ||
-        raw['communityId']!=null || raw['kind']!='POST' || raw['state']!='PUBLISHED' ||
-        raw['pendingApproval']!=false || raw['allowReshare']!=false ||
-        raw['isOwn'] is! bool || raw['viewerBookmarked'] is! bool || raw['canReply'] is! bool ||
+    if (raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_scheduledId.hasMatch(raw['id'] as String) ||
+        raw['authorId'] is! String ||
+        (raw['authorId'] as String).isEmpty ||
+        raw['authorPage'] != null ||
+        raw['communityId'] != null ||
+        raw['kind'] != 'POST' ||
+        raw['state'] != 'PUBLISHED' ||
+        raw['pendingApproval'] != false ||
+        raw['allowReshare'] != false ||
+        raw['isOwn'] is! bool ||
+        raw['viewerBookmarked'] is! bool ||
+        raw['canReply'] is! bool ||
         !_discussionAudiences.contains(raw['audience']) ||
-        raw['createdAt'] is! String || !_scheduledInstant.hasMatch(raw['createdAt'] as String) ||
-        DateTime.tryParse(raw['createdAt'] as String)==null || raw['media'] is! List ||
-        (raw['body']!=null && raw['body'] is! String) ||
-        const ['reactionCount','commentCount','shareCount'].any((key)=>raw[key] is! int || (raw[key] as int)<0)) {
+        raw['createdAt'] is! String ||
+        !_scheduledInstant.hasMatch(raw['createdAt'] as String) ||
+        DateTime.tryParse(raw['createdAt'] as String) == null ||
+        raw['media'] is! List ||
+        (raw['body'] != null && raw['body'] is! String) ||
+        const [
+          'reactionCount',
+          'commentCount',
+          'shareCount',
+        ].any((key) => raw[key] is! int || (raw[key] as int) < 0)) {
       throw const FormatException('Unconfirmed event discussion entry');
     }
     return Post.fromJson(raw);
@@ -877,57 +970,95 @@ class PostService {
 
   /// Exact signed current scoped thread. An empty page may still have more;
   /// a missing/null continuation is the only end, never a guessed timestamp.
-  Future<CursorPage<Post>> eventDiscussion(String eventId,{String? cursor,int limit=20}) async {
-    final query=Uri(queryParameters:{'limit':'$limit','cursor':?cursor}).query;
-    var complete=false;
-    final raw=await _api.readExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion?$query',
-        fresh:true,onHeaders:(headers)=>complete=_wholeDiscussionJson(headers));
-    if (!complete || raw is! Map<String,dynamic> || raw['items'] is! List ||
-        (raw['items'] as List).length>limit) {
+  Future<CursorPage<Post>> eventDiscussion(
+    String eventId, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion?$query',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit) {
       throw const FormatException('Unconfirmed event discussion');
     }
-    final next=raw['nextCursor'],total=raw['totalCount'];
-    if (next!=null && (next is! String || next.trim().isEmpty || next==cursor) ||
-        total!=null && (total is! int || total<0)) {
+    final next = raw['nextCursor'], total = raw['totalCount'];
+    if (next != null &&
+            (next is! String || next.trim().isEmpty || next == cursor) ||
+        total != null && (total is! int || total < 0)) {
       throw const FormatException('Invalid discussion continuation');
     }
-    final items=<Post>[],ids=<String>{};
-    for(final row in raw['items'] as List) {
-      final post=_discussionEntry(row);
-      if (!ids.add(post.id)) throw const FormatException('Duplicate discussion entry');
+    final items = <Post>[], ids = <String>{};
+    for (final row in raw['items'] as List) {
+      final post = _discussionEntry(row);
+      if (!ids.add(post.id)) {
+        throw const FormatException('Duplicate discussion entry');
+      }
       items.add(post);
     }
-    return CursorPage(items:items,nextCursor:next as String?,totalCount:total as int?);
+    return CursorPage(
+      items: items,
+      nextCursor: next as String?,
+      totalCount: total as int?,
+    );
   }
 
   static String _discussionBody(String body) {
     // Java String.strip uses Character.isWhitespace (not Dart's wider
     // trim set). Compare the actual submitted string's canonical receipt.
-    const whitespace=r'[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]';
-    return body.replaceFirst(RegExp('^$whitespace+'),'')
-        .replaceFirst(RegExp('$whitespace+\$'),'')
-        .replaceAll(RegExp(r'\n{3,}'),'\n\n');
+    const whitespace =
+        r'[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]';
+    return body
+        .replaceFirst(RegExp('^$whitespace+'), '')
+        .replaceFirst(RegExp('$whitespace+\$'), '')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n');
   }
 
-  static bool validDiscussionBody(String body)=>body.length<=5000 && _discussionBody(body).isNotEmpty;
+  static bool validDiscussionBody(String body) =>
+      body.length <= 5000 && _discussionBody(body).isNotEmpty;
 
   /// One exact 201 scoped to the selected event route. PostView has no
   /// eventId field, so independently assert own identity/body/standing
   /// without inventing a separate event pairing proof.
-  Future<Post> postToEventDiscussion(String eventId,String body,{required String owner}) async {
-    final expected=_discussionBody(body);
-    if (owner.isEmpty || expected.isEmpty || body.length>5000) throw const FormatException('Invalid discussion body');
-    var complete=false;
-    final raw=await _api.postExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
-        expectedStatus:201,body:{'body':body,'mediaAssetIds':<String>[]},
-        onHeaders:(headers)=>complete=_wholeDiscussionJson(headers));
-    if (!complete || raw is! Map<String,dynamic> || raw['media'] is! List ||
-        (raw['media'] as List).isNotEmpty || raw['originalPost']!=null || raw['poll']!=null ||
-        raw['scheduledFor']!=null || raw['archivedAt']!=null) {
+  Future<Post> postToEventDiscussion(
+    String eventId,
+    String body, {
+    required String owner,
+  }) async {
+    final expected = _discussionBody(body);
+    if (owner.isEmpty || expected.isEmpty || body.length > 5000) {
+      throw const FormatException('Invalid discussion body');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion',
+      expectedStatus: 201,
+      body: {'body': body, 'mediaAssetIds': <String>[]},
+      onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['media'] is! List ||
+        (raw['media'] as List).isNotEmpty ||
+        raw['originalPost'] != null ||
+        raw['poll'] != null ||
+        raw['scheduledFor'] != null ||
+        raw['archivedAt'] != null) {
       throw const FormatException('Unconfirmed discussion creation');
     }
-    final post=_discussionEntry(raw);
-    if (!post.isOwn || post.authorId!=owner || post.body!=expected || post.media.isNotEmpty) {
+    final post = _discussionEntry(raw);
+    if (!post.isOwn ||
+        post.authorId != owner ||
+        post.body != expected ||
+        post.media.isNotEmpty) {
       throw const FormatException('Unconfirmed discussion creation');
     }
     return post;
@@ -935,10 +1066,11 @@ class PostService {
 
   /// Host/cohost removal requires its exact empty 204. A missing/repeated
   /// entry is not an acknowledgement of this particular request.
-  Future<void> removeFromEventDiscussion(String eventId,String postId) async {
+  Future<void> removeFromEventDiscussion(String eventId, String postId) async {
     if (!await _api.deleteExactSessionNoContent(
       '/api/v1/events/${Uri.encodeComponent(eventId)}/discussion/${Uri.encodeComponent(postId)}',
-      requireEmptyBody:true)) {
+      requireEmptyBody: true,
+    )) {
       throw const FormatException('Unconfirmed discussion removal');
     }
   }
@@ -947,6 +1079,17 @@ class PostService {
   /// A community's pinned posts, most recently pinned first. A bare array — at most a handful.
   Future<List<Post>> communityPins(String communityId) =>
       _list('/api/v1/communities/${Uri.encodeComponent(communityId)}/pins');
+
+  Future<List<Post>> communityPinsExact(String communityId) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/pins',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeDiscussionJson(headers),
+    );
+    if (!complete) throw const FormatException('Unconfirmed community pins');
+    return _communityPostRows(raw, communityId, 10);
+  }
 
   /// Pins a post (moderator or owner; idempotent) and returns the pinned list after the change. At the cap the
   /// server answers `VALIDATION_FAILED` with field `postId` code `TOO_MANY_PINS`.
@@ -988,23 +1131,35 @@ class PostService {
 
   /// Ordinary save explicitly preserves any existing collection. All server
   /// replicas must support preserveExisting before this client rolls out.
-  Future<BookmarkWriteReceipt> bookmark(String postId,{String? collection}) async {
-    final preserve=collection==null;
-    final label=collection?.trim();
-    final expected=label==null || label.isEmpty?null:label;
-    var complete=false;
-    final raw=await _api.putExactSession('/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
-        body:preserve?{'preserveExisting':true}:{'collection':expected},
-        onHeaders:(headers)=>complete=_wholeScheduledJson(headers));
-    final receipt=complete?BookmarkWriteReceipt.parseExact(raw,expectedPost:postId,
-        expectedCollection:expected,preserveExisting:preserve):null;
-    if (receipt==null) throw _bookmarkUnconfirmed();
+  Future<BookmarkWriteReceipt> bookmark(
+    String postId, {
+    String? collection,
+  }) async {
+    final preserve = collection == null;
+    final label = collection?.trim();
+    final expected = label == null || label.isEmpty ? null : label;
+    var complete = false;
+    final raw = await _api.putExactSession(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
+      body: preserve ? {'preserveExisting': true} : {'collection': expected},
+      onHeaders: (headers) => complete = _wholeScheduledJson(headers),
+    );
+    final receipt = complete
+        ? BookmarkWriteReceipt.parseExact(
+            raw,
+            expectedPost: postId,
+            expectedCollection: expected,
+            preserveExisting: preserve,
+          )
+        : null;
+    if (receipt == null) throw _bookmarkUnconfirmed();
     return receipt;
   }
 
   Future<void> removeBookmark(String postId) async {
     if (!await _api.deleteExactSessionNoContent(
-      '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',requireEmptyBody:true,
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
+      requireEmptyBody: true,
     )) {
       throw _bookmarkUnconfirmed();
     }
@@ -1012,20 +1167,29 @@ class PostService {
 
   /// Read-only reconciliation of the current viewer's exact visible post.
   Future<bool?> readBookmarkState(String postId) async {
-    var complete=false;
+    var complete = false;
     try {
-      final raw=await _api.readExactSession('/api/v1/posts/${Uri.encodeComponent(postId)}',
-          onHeaders:(headers)=>complete=_wholeScheduledJson(headers));
-      if (!complete || raw is! Map<String,dynamic> || raw['id']!=postId ||
+      final raw = await _api.readExactSession(
+        '/api/v1/posts/${Uri.encodeComponent(postId)}',
+        onHeaders: (headers) => complete = _wholeScheduledJson(headers),
+      );
+      if (!complete ||
+          raw is! Map<String, dynamic> ||
+          raw['id'] != postId ||
           raw['viewerBookmarked'] is! bool) {
         return null;
       }
       return raw['viewerBookmarked'] as bool;
-    } catch (_) { return null; }
+    } catch (_) {
+      return null;
+    }
   }
 
-  static ApiException _bookmarkUnconfirmed()=>ApiException(status:409,
-      code:'BOOKMARK_UNCONFIRMED',message:'The bookmark outcome could not be confirmed.');
+  static ApiException _bookmarkUnconfirmed() => ApiException(
+    status: 409,
+    code: 'BOOKMARK_UNCONFIRMED',
+    message: 'The bookmark outcome could not be confirmed.',
+  );
 
   // ----------------------------------------------------------------- hashtags
 
@@ -1190,11 +1354,13 @@ class PostService {
 
   /// The share count belongs to this exact visible post, not the newly
   /// returned repost wrapper. Unknown is not zero.
-  Future<int?> readShareCount(String postId) => _readPostCount(postId,'shareCount');
+  Future<int?> readShareCount(String postId) =>
+      _readPostCount(postId, 'shareCount');
 
-  Future<int?> readCommentCount(String postId) => _readPostCount(postId,'commentCount');
+  Future<int?> readCommentCount(String postId) =>
+      _readPostCount(postId, 'commentCount');
 
-  Future<int?> _readPostCount(String postId,String field) async {
+  Future<int?> _readPostCount(String postId, String field) async {
     var complete = false;
     try {
       final raw = await _api.readExactSession(

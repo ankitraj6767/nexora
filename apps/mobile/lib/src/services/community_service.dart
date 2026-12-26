@@ -10,20 +10,35 @@ class CommunityService {
 
   final NexoraApiClient _api;
 
-  Future<CursorPage<Community>> discover({String? category, String? cursor, int limit = 20}) async {
-    final json = await _api
-        .get('/api/v1/communities', query: {'category': category, 'cursor': cursor, 'limit': limit});
+  Future<CursorPage<Community>> discover({
+    String? category,
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/communities',
+      query: {'category': category, 'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
-  Future<CursorPage<Community>> search(String query, {String? cursor, int limit = 20}) async {
-    final json = await _api
-        .get('/api/v1/communities/search', query: {'q': query, 'cursor': cursor, 'limit': limit});
+  Future<CursorPage<Community>> search(
+    String query, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/communities/search',
+      query: {'q': query, 'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
   Future<CursorPage<Community>> mine({String? cursor, int limit = 30}) async {
-    final json = await _api.get('/api/v1/communities/mine', query: {'cursor': cursor, 'limit': limit});
+    final json = await _api.get(
+      '/api/v1/communities/mine',
+      query: {'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
@@ -33,15 +48,164 @@ class CommunityService {
   ///
   /// `404` when the profile is not visible to the caller; `403 COMMUNITIES_LIST_PRIVATE` when the profile is
   /// and the owner's setting withholds the tab — which is never an empty page.
-  Future<CursorPage<Community>> joinedBy(String userId, {String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/communities/joined-by/${Uri.encodeComponent(userId)}',
-        query: {'cursor': cursor, 'limit': limit});
+  Future<CursorPage<Community>> joinedBy(
+    String userId, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/communities/joined-by/${Uri.encodeComponent(userId)}',
+      query: {'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
   Future<Community> byId(String communityId) async {
-    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}');
+    final json = await _api.get(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}',
+    );
     return Community.fromJson(json as Map<String, dynamic>);
+  }
+
+  static bool _wholeCommunityJson(Map<String, String> headers) {
+    final h = {
+      for (final entry in headers.entries) entry.key.toLowerCase(): entry.value,
+    };
+    final type = h['content-type'];
+    return type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json' &&
+        !h.containsKey('content-range') &&
+        !h.containsKey('x-next-cursor');
+  }
+
+  Future<Community> byIdExact(String communityId) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeCommunityJson(headers),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] != communityId ||
+        raw['name'] is! String ||
+        (raw['name'] as String).trim().isEmpty ||
+        raw['slug'] is! String ||
+        (raw['slug'] as String).isEmpty ||
+        raw['ownerId'] is! String ||
+        (raw['ownerId'] as String).isEmpty ||
+        !const {
+          'PUBLIC',
+          'RESTRICTED',
+          'PRIVATE',
+        }.contains(raw['visibility']) ||
+        (raw['viewerRole'] != null &&
+            !const {
+              'MEMBER',
+              'MODERATOR',
+              'OWNER',
+            }.contains(raw['viewerRole'])) ||
+        const [
+          'memberCount',
+          'postCount',
+        ].any((key) => raw[key] is! int || (raw[key] as int) < 0) ||
+        const [
+          'viewerBanned',
+          'viewerRequestPending',
+          'approvalRequired',
+          'postApprovalRequired',
+          'memberInviteEnabled',
+          'canRead',
+          'quarantined',
+        ].any((key) => raw[key] is! bool) ||
+        raw['createdAt'] is! String ||
+        DateTime.tryParse(raw['createdAt'] as String) == null ||
+        (raw['visibility'] == 'PRIVATE' &&
+            (raw['viewerRole'] == null || raw['viewerBanned'] == true)) ||
+        (raw['viewerBanned'] == true &&
+            (raw['canRead'] == true || raw['viewerRole'] != null))) {
+      throw const FormatException('Unconfirmed community standing');
+    }
+    return Community.fromJson(raw);
+  }
+
+  Future<List<CommunityRule>> rulesExact(String communityId) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeCommunityJson(headers),
+    );
+    if (!complete || raw is! List || raw.length > 20) {
+      throw const FormatException('Unconfirmed community rules');
+    }
+    final rows = <CommunityRule>[], seen = <String>{};
+    for (final entry in raw) {
+      if (entry is! Map<String, dynamic> ||
+          entry['id'] is! String ||
+          (entry['id'] as String).isEmpty ||
+          !seen.add(entry['id'] as String) ||
+          entry['sortOrder'] is! int ||
+          (entry['sortOrder'] as int) < 0 ||
+          entry['title'] is! String ||
+          (entry['title'] as String).trim().isEmpty ||
+          (entry['description'] != null && entry['description'] is! String)) {
+        throw const FormatException('Unconfirmed community rule');
+      }
+      rows.add(
+        CommunityRule(
+          id: entry['id'] as String,
+          position: entry['sortOrder'] as int,
+          title: entry['title'] as String,
+          detail: entry['description'] as String?,
+        ),
+      );
+    }
+    return List.unmodifiable(rows);
+  }
+
+  Future<List<CommunityAnnouncement>> announcementsExact(
+    String communityId, {
+    int limit = 20,
+  }) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements?limit=$limit',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeCommunityJson(headers),
+    );
+    if (!complete || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed community announcements');
+    }
+    final rows = <CommunityAnnouncement>[], seen = <String>{};
+    for (final entry in raw) {
+      if (entry is! Map<String, dynamic> ||
+          entry['id'] is! String ||
+          (entry['id'] as String).isEmpty ||
+          !seen.add(entry['id'] as String) ||
+          entry['communityId'] != communityId ||
+          entry['body'] is! String ||
+          (entry['body'] as String).trim().isEmpty ||
+          entry['createdAt'] is! String ||
+          DateTime.tryParse(entry['createdAt'] as String) == null ||
+          entry['createdBy'] is! String ||
+          (entry['createdBy'] as String).isEmpty ||
+          (entry['createdByHandle'] != null &&
+              entry['createdByHandle'] is! String)) {
+        throw const FormatException('Unconfirmed community announcement');
+      }
+      rows.add(
+        CommunityAnnouncement(
+          id: entry['id'] as String,
+          body: entry['body'] as String,
+          authorId: entry['createdBy'] as String?,
+          authorDisplayName: entry['createdByHandle'] as String?,
+          createdAt: DateTime.parse(entry['createdAt'] as String),
+        ),
+      );
+    }
+    return List.unmodifiable(rows);
   }
 
   /// By slug.
@@ -49,7 +213,9 @@ class CommunityService {
   /// A `PRIVATE` community answers `404` here with the same error code as a slug that was never
   /// registered, so a not-found result is **not** evidence the slug is free.
   Future<Community> bySlug(String slug) async {
-    final json = await _api.get('/api/v1/communities/by-slug/${Uri.encodeComponent(slug)}');
+    final json = await _api.get(
+      '/api/v1/communities/by-slug/${Uri.encodeComponent(slug)}',
+    );
     return Community.fromJson(json as Map<String, dynamic>);
   }
 
@@ -63,22 +229,30 @@ class CommunityService {
     bool postApprovalRequired = false,
     bool memberInviteEnabled = true,
   }) async {
-    final json = await _api.post('/api/v1/communities', body: {
-      'name': name,
-      'slug': slug,
-      'visibility': visibility,
-      'approvalRequired': approvalRequired,
-      'postApprovalRequired': postApprovalRequired,
-      'memberInviteEnabled': memberInviteEnabled,
-      'description': ?description,
-      'category': ?category,
-    });
+    final json = await _api.post(
+      '/api/v1/communities',
+      body: {
+        'name': name,
+        'slug': slug,
+        'visibility': visibility,
+        'approvalRequired': approvalRequired,
+        'postApprovalRequired': postApprovalRequired,
+        'memberInviteEnabled': memberInviteEnabled,
+        'description': ?description,
+        'category': ?category,
+      },
+    );
     return Community.fromJson(json as Map<String, dynamic>);
   }
 
-  Future<Community> update(String communityId, Map<String, Object?> changes) async {
-    final json =
-        await _api.patch('/api/v1/communities/${Uri.encodeComponent(communityId)}', body: changes);
+  Future<Community> update(
+    String communityId,
+    Map<String, Object?> changes,
+  ) async {
+    final json = await _api.patch(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}',
+      body: changes,
+    );
     return Community.fromJson(json as Map<String, dynamic>);
   }
 
@@ -87,94 +261,143 @@ class CommunityService {
 
   /// Joins, or requests to join when approval is required. Reload rather than assuming which happened.
   Future<void> join(String communityId, {String? message}) => _api.post(
-        '/api/v1/communities/${Uri.encodeComponent(communityId)}/join',
-        body: message == null ? null : {'message': message},
-      );
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/join',
+    body: message == null ? null : {'message': message},
+  );
 
   /// Leaves. The owner cannot — ownership must be transferred first, which the server enforces.
-  Future<void> leave(String communityId) =>
-      _api.post('/api/v1/communities/${Uri.encodeComponent(communityId)}/leave');
+  Future<void> leave(String communityId) => _api.post(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/leave',
+  );
 
-  Future<void> transferOwnership(String communityId, String userId) => _api.post(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/owner',
-      body: {'userId': userId});
+  Future<void> transferOwnership(String communityId, String userId) =>
+      _api.post(
+        '/api/v1/communities/${Uri.encodeComponent(communityId)}/owner',
+        body: {'userId': userId},
+      );
 
   // ------------------------------------------------------------------ members
 
-  Future<CursorPage<CommunityMember>> members(String communityId,
-      {String? cursor, int limit = 30}) async {
-    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/members',
-        query: {'cursor': cursor, 'limit': limit});
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, CommunityMember.fromJson);
+  Future<CursorPage<CommunityMember>> members(
+    String communityId, {
+    String? cursor,
+    int limit = 30,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/members',
+      query: {'cursor': cursor, 'limit': limit},
+    );
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, CommunityMember.fromJson);
+    }
     return CursorPage.fromArray(json, CommunityMember.fromJson);
   }
 
   Future<void> removeMember(String communityId, String memberId) => _api.delete(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(memberId)}');
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(memberId)}',
+  );
 
-  Future<void> setMemberRole(String communityId, String memberId, String role) => _api.put(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(memberId)}/role',
-      body: {'role': role});
+  Future<void> setMemberRole(
+    String communityId,
+    String memberId,
+    String role,
+  ) => _api.put(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(memberId)}/role',
+    body: {'role': role},
+  );
 
   // --------------------------------------------------------------------- bans
 
   /// Bans an account. Removes the membership row in the same transaction — a ban that left somebody
   /// inside would be a label the moderator believes is a control.
-  Future<void> ban(String communityId, String userId, {String? reason, DateTime? until}) => _api.post(
-        '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans',
-        body: {
-          'userId': userId,
-          'reason': ?reason,
-          if (until != null) 'until': until.toUtc().toIso8601String(),
-        },
-      );
+  Future<void> ban(
+    String communityId,
+    String userId, {
+    String? reason,
+    DateTime? until,
+  }) => _api.post(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans',
+    body: {
+      'userId': userId,
+      'reason': ?reason,
+      if (until != null) 'until': until.toUtc().toIso8601String(),
+    },
+  );
 
   Future<void> unban(String communityId, String userId) => _api.delete(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans/${Uri.encodeComponent(userId)}');
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans/${Uri.encodeComponent(userId)}',
+  );
 
-  Future<List<Map<String, dynamic>>> bans(String communityId, {int limit = 30}) async {
-    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/bans',
-        query: {'limit': limit});
+  Future<List<Map<String, dynamic>>> bans(
+    String communityId, {
+    int limit = 30,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans',
+      query: {'limit': limit},
+    );
     return _array(json).toList(growable: false);
   }
 
   // -------------------------------------------------------------------- rules
 
   Future<List<CommunityRule>> rules(String communityId) async {
-    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/rules');
+    final json = await _api.get(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules',
+    );
     return _array(json).map(CommunityRule.fromJson).toList(growable: false);
   }
 
-  Future<void> addRule(String communityId, {required String title, String? detail}) => _api.post(
-        '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules',
-        body: {'title': title, 'detail': ?detail},
-      );
+  Future<void> addRule(
+    String communityId, {
+    required String title,
+    String? detail,
+  }) => _api.post(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules',
+    body: {'title': title, 'detail': ?detail},
+  );
 
-  Future<void> updateRule(String communityId, String ruleId, Map<String, Object?> changes) =>
-      _api.patch(
-          '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(ruleId)}',
-          body: changes);
+  Future<void> updateRule(
+    String communityId,
+    String ruleId,
+    Map<String, Object?> changes,
+  ) => _api.patch(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(ruleId)}',
+    body: changes,
+  );
 
   /// Removes a rule. The others are deliberately **not** renumbered, because past moderation decisions
   /// cite them by position.
   Future<void> removeRule(String communityId, String ruleId) => _api.delete(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(ruleId)}');
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(ruleId)}',
+  );
 
   // ------------------------------------------------------------ announcements
 
-  Future<List<CommunityAnnouncement>> announcements(String communityId, {int limit = 20}) async {
+  Future<List<CommunityAnnouncement>> announcements(
+    String communityId, {
+    int limit = 20,
+  }) async {
     final json = await _api.get(
-        '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements',
-        query: {'limit': limit});
-    return _array(json).map(CommunityAnnouncement.fromJson).toList(growable: false);
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements',
+      query: {'limit': limit},
+    );
+    return _array(
+      json,
+    ).map(CommunityAnnouncement.fromJson).toList(growable: false);
   }
 
   Future<void> postAnnouncement(String communityId, String body) => _api.post(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements',
-      body: {'body': body});
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements',
+    body: {'body': body},
+  );
 
-  Future<void> deleteAnnouncement(String communityId, String announcementId) => _api.delete(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements/${Uri.encodeComponent(announcementId)}');
+  Future<void> deleteAnnouncement(
+    String communityId,
+    String announcementId,
+  ) => _api.delete(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements/${Uri.encodeComponent(announcementId)}',
+  );
 
   // ------------------------------------------------------------------ invites
 
@@ -182,8 +405,12 @@ class CommunityService {
   /// automatically or infer success from a generic 2xx response.
   Future<String> invite(String communityId, String userId) async {
     final epoch = _api.credentialEpoch;
-    final uuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
-    if (!_api.hasSession || !uuid.hasMatch(communityId) || !uuid.hasMatch(userId)) {
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+    );
+    if (!_api.hasSession ||
+        !uuid.hasMatch(communityId) ||
+        !uuid.hasMatch(userId)) {
       throw _inviteUnconfirmed();
     }
     var complete = false;
@@ -193,12 +420,16 @@ class CommunityService {
       body: {'userId': userId},
       onHeaders: (headers) {
         final type = headers['content-type'];
-        complete = type != null && !type.contains(',') &&
+        complete =
+            type != null &&
+            !type.contains(',') &&
             type.split(';').first.trim().toLowerCase() == 'application/json' &&
             !headers.containsKey('content-range');
       },
     );
-    if (!complete || !_api.hasSession || epoch != _api.credentialEpoch ||
+    if (!complete ||
+        !_api.hasSession ||
+        epoch != _api.credentialEpoch ||
         json is! Map<String, dynamic>) {
       throw _inviteUnconfirmed();
     }
@@ -211,20 +442,31 @@ class CommunityService {
 
   Future<List<CommunityInvite>> invitations({int limit = 30}) async {
     var complete = false;
-    final json = await _api.readExactSession('/api/v1/communities/invites?limit=$limit',
-        onHeaders: (headers) {
-      final type = headers['content-type'];
-      complete = type != null && !type.contains(',') &&
-          type.split(';').first.trim().toLowerCase() == 'application/json' &&
-          !headers.containsKey('content-range') && !headers.containsKey('x-next-cursor');
-    });
-    if (!complete || json is! List) throw const FormatException('Invalid invitations list.');
+    final json = await _api.readExactSession(
+      '/api/v1/communities/invites?limit=$limit',
+      onHeaders: (headers) {
+        final type = headers['content-type'];
+        complete =
+            type != null &&
+            !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json' &&
+            !headers.containsKey('content-range') &&
+            !headers.containsKey('x-next-cursor');
+      },
+    );
+    if (!complete || json is! List) {
+      throw const FormatException('Invalid invitations list.');
+    }
     final ids = <String>{};
     final invites = <CommunityInvite>[];
     for (final row in json) {
-      if (row is! Map<String, dynamic>) throw const FormatException('Invalid invitation.');
+      if (row is! Map<String, dynamic>) {
+        throw const FormatException('Invalid invitation.');
+      }
       final invite = CommunityInvite.fromJson(row);
-      if (!ids.add(invite.inviteId)) throw const FormatException('Duplicate invitation.');
+      if (!ids.add(invite.inviteId)) {
+        throw const FormatException('Duplicate invitation.');
+      }
       invites.add(invite);
     }
     return invites;
@@ -234,29 +476,42 @@ class CommunityService {
   Future<int?> invitationCount() async {
     try {
       var complete = false;
-      final json = await _api.readExactSession('/api/v1/communities/invites/count', onHeaders: (headers) {
-        final type = headers['content-type'];
-        complete = type != null && !type.contains(',') &&
-            type.split(';').first.trim().toLowerCase() == 'application/json' &&
-            !headers.containsKey('content-range');
-      });
+      final json = await _api.readExactSession(
+        '/api/v1/communities/invites/count',
+        onHeaders: (headers) {
+          final type = headers['content-type'];
+          complete =
+              type != null &&
+              !type.contains(',') &&
+              type.split(';').first.trim().toLowerCase() ==
+                  'application/json' &&
+              !headers.containsKey('content-range');
+        },
+      );
       if (!complete || json is! Map<String, dynamic>) return null;
       final pending = json['pending'];
-      return pending is int && pending >= 0 && pending <= 9007199254740991 ? pending : null;
+      return pending is int && pending >= 0 && pending <= 9007199254740991
+          ? pending
+          : null;
     } catch (_) {
       return null;
     }
   }
 
-  Future<void> acceptInvite(String inviteId) => _decideInvite(inviteId, 'accept');
+  Future<void> acceptInvite(String inviteId) =>
+      _decideInvite(inviteId, 'accept');
 
-  Future<void> declineInvite(String inviteId) => _decideInvite(inviteId, 'decline');
+  Future<void> declineInvite(String inviteId) =>
+      _decideInvite(inviteId, 'decline');
 
   Future<void> _decideInvite(String inviteId, String decision) async {
-    final uuid = RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
-    if (!uuid.hasMatch(inviteId) || !await _api.postExactSessionNoContent(
-      '/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/$decision',
-    )) {
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+    );
+    if (!uuid.hasMatch(inviteId) ||
+        !await _api.postExactSessionNoContent(
+          '/api/v1/communities/invites/${Uri.encodeComponent(inviteId)}/$decision',
+        )) {
       throw _inviteUnconfirmed();
     }
   }
@@ -264,57 +519,112 @@ class CommunityService {
   static ApiException _inviteUnconfirmed() => ApiException(
     status: 409,
     code: 'INVITE_OUTCOME_UNCONFIRMED',
-    message: 'The invitation outcome could not be confirmed. Refresh your invitations before retrying.',
+    message:
+        'The invitation outcome could not be confirmed. Refresh your invitations before retrying.',
   );
 
   // ----------------------------------------------------------- join requests
 
-  Future<List<CommunityJoinRequest>> joinRequests(String communityId, {int limit = 30}) async {
+  Future<List<CommunityJoinRequest>> joinRequests(
+    String communityId, {
+    int limit = 30,
+  }) async {
     final json = await _api.get(
-        '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests',
-        query: {'limit': limit});
-    return _array(json).map(CommunityJoinRequest.fromJson).toList(growable: false);
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests',
+      query: {'limit': limit},
+    );
+    return _array(
+      json,
+    ).map(CommunityJoinRequest.fromJson).toList(growable: false);
   }
 
-  Future<void> approveJoinRequest(String communityId, String requestId) => _api.post(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests/${Uri.encodeComponent(requestId)}/approve');
+  Future<void> approveJoinRequest(
+    String communityId,
+    String requestId,
+  ) => _api.post(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests/${Uri.encodeComponent(requestId)}/approve',
+  );
 
-  Future<void> denyJoinRequest(String communityId, String requestId) => _api.post(
-      '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests/${Uri.encodeComponent(requestId)}/deny');
+  Future<void> denyJoinRequest(
+    String communityId,
+    String requestId,
+  ) => _api.post(
+    '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests/${Uri.encodeComponent(requestId)}/deny',
+  );
 
   Future<List<CommunityJoinRequest>> myJoinRequests() async {
     final json = await _api.get('/api/v1/communities/join-requests/mine');
-    return _array(json).map(CommunityJoinRequest.fromJson).toList(growable: false);
+    return _array(
+      json,
+    ).map(CommunityJoinRequest.fromJson).toList(growable: false);
   }
 
-  Future<void> withdrawJoinRequest(String requestId) =>
-      _api.delete('/api/v1/communities/join-requests/${Uri.encodeComponent(requestId)}');
+  Future<void> withdrawJoinRequest(String requestId) => _api.delete(
+    '/api/v1/communities/join-requests/${Uri.encodeComponent(requestId)}',
+  );
 
   // ----------------------------------------------------------------- logs
 
-  Future<List<Map<String, dynamic>>> moderationLog(String communityId, {int limit = 50}) async {
+  Future<List<Map<String, dynamic>>> moderationLog(
+    String communityId, {
+    int limit = 50,
+  }) async {
     final json = await _api.get(
-        '/api/v1/communities/${Uri.encodeComponent(communityId)}/moderation-log',
-        query: {'limit': limit});
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/moderation-log',
+      query: {'limit': limit},
+    );
     return _array(json).toList(growable: false);
   }
 
-  Future<CursorPage<Event>> events(String communityId, {String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/communities/${Uri.encodeComponent(communityId)}/events',
-        query: {'cursor': cursor, 'limit': limit});
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Event.fromJson);
+  Future<CursorPage<Event>> events(
+    String communityId, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/events',
+      query: {'cursor': cursor, 'limit': limit},
+    );
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, Event.fromJson);
+    }
     return CursorPage.fromArray(json, Event.fromJson);
   }
 
+  Future<List<Event>> eventsExact(String communityId, {int limit = 20}) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/events?limit=$limit',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholeCommunityJson(headers),
+    );
+    if (!complete || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed community events');
+    }
+    final rows = <Event>[], ids = <String>{};
+    for (final entry in raw) {
+      final event = EventService._eventReceipt(entry);
+      if (event.communityId != communityId || !ids.add(event.id)) {
+        throw const FormatException('Unconfirmed community event identity');
+      }
+      rows.add(event);
+    }
+    return List.unmodifiable(rows);
+  }
+
   static CursorPage<Community> _page(Object? json) {
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, Community.fromJson);
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, Community.fromJson);
+    }
     return CursorPage.fromArray(json, Community.fromJson);
   }
 
   static Iterable<Map<String, dynamic>> _array(Object? json) {
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
     return items.whereType<Map<String, dynamic>>();
   }
 }
@@ -325,202 +635,348 @@ class EventService {
 
   final NexoraApiClient _api;
 
-  Future<CursorPage<Event>> discover({String? cursor,int limit=20}) =>
-      _eventPage('/api/v1/events',cursor:cursor,limit:limit,maxRows:limit);
+  Future<CursorPage<Event>> discover({String? cursor, int limit = 20}) =>
+      _eventPage(
+        '/api/v1/events',
+        cursor: cursor,
+        limit: limit,
+        maxRows: limit,
+      );
 
   /// Hosted or GOING/INTERESTED events. Legacy replicas return a bounded
   /// merge (up to twice the requested size) rather than a complete history.
-  Future<CursorPage<Event>> mine({required String owner,String? cursor,int limit=20}) =>
-      _eventPage('/api/v1/events/mine',cursor:cursor,limit:limit,maxRows:limit*2,
-        eligible:(event)=>event.hostId==owner || const {'GOING','INTERESTED'}.contains(event.viewerRsvp));
+  Future<CursorPage<Event>> mine({
+    required String owner,
+    String? cursor,
+    int limit = 20,
+  }) => _eventPage(
+    '/api/v1/events/mine',
+    cursor: cursor,
+    limit: limit,
+    maxRows: limit * 2,
+    eligible: (event) =>
+        event.hostId == owner ||
+        const {'GOING', 'INTERESTED'}.contains(event.viewerRsvp),
+  );
 
   /// Both the legacy bounded tray and a paged tray use `Page<EventView>`.
-  Future<CursorPage<Event>> invitations({String? cursor,int limit=50}) =>
-      _eventPage('/api/v1/events/invitations',cursor:cursor,limit:limit,maxRows:50,
-        eligible:(event)=>event.viewerInvited);
+  Future<CursorPage<Event>> invitations({String? cursor, int limit = 50}) =>
+      _eventPage(
+        '/api/v1/events/invitations',
+        cursor: cursor,
+        limit: limit,
+        maxRows: 50,
+        eligible: (event) => event.viewerInvited,
+      );
 
-  Future<CursorPage<Event>> _eventPage(String path,{String? cursor,required int limit,
-      required int maxRows,bool Function(Event)? eligible}) async {
-    final query=Uri(queryParameters:{'limit':'$limit','cursor':?cursor}).query;
-    var whole=false;
-    final raw=await _api.readExactSession('$path?$query',fresh:true,
-        onHeaders:(headers)=>whole=_wholeEventJson(headers));
-    if (!whole || raw is! Map<String,dynamic> || raw['items'] is! List ||
-        (raw['items'] as List).length>maxRows || !raw.containsKey('nextCursor') ||
-        !raw.containsKey('totalCount') || raw['totalCount']!=null) {
+  Future<CursorPage<Event>> _eventPage(
+    String path, {
+    String? cursor,
+    required int limit,
+    required int maxRows,
+    bool Function(Event)? eligible,
+  }) async {
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '$path?$query',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > maxRows ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
       throw const FormatException('Unconfirmed current events');
     }
-    final next=raw['nextCursor'];
-    if(next!=null && (next is! String || next.trim().isEmpty || next==cursor)) {
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
       throw const FormatException('Invalid event continuation');
     }
-    final items=<Event>[],ids=<String>{};
-    for(final row in raw['items'] as List) {
-      final event=_eventReceipt(row);
-      if(!ids.add(event.id) || (eligible!=null && !eligible(event))) {
+    final items = <Event>[], ids = <String>{};
+    for (final row in raw['items'] as List) {
+      final event = _eventReceipt(row);
+      if (!ids.add(event.id) || (eligible != null && !eligible(event))) {
         throw const FormatException('Unconfirmed event list standing/identity');
       }
       items.add(event);
     }
-    return CursorPage(items:items,nextCursor:next as String?);
+    return CursorPage(items: items, nextCursor: next as String?);
   }
 
   Future<Event> byId(String eventId) async {
-    final json = await _api.get('/api/v1/events/${Uri.encodeComponent(eventId)}');
+    final json = await _api.get(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}',
+    );
     return Event.fromJson(json as Map<String, dynamic>);
   }
 
-  static const _rsvpStates = {'GOING','INTERESTED','NOT_GOING'};
-  static const _eventStates = {'SCHEDULED','CANCELLED','COMPLETED'};
-  static const _eventVisibility = {'PUBLIC','FOLLOWERS','FRIENDS','CLOSE_FRIENDS','COMMUNITY','PRIVATE'};
+  static const _rsvpStates = {'GOING', 'INTERESTED', 'NOT_GOING'};
+  static const _eventStates = {'SCHEDULED', 'CANCELLED', 'COMPLETED'};
+  static const _eventVisibility = {
+    'PUBLIC',
+    'FOLLOWERS',
+    'FRIENDS',
+    'CLOSE_FRIENDS',
+    'COMMUNITY',
+    'PRIVATE',
+  };
 
-  static bool _wholeEventJson(Map<String,String> headers) {
-    final h = {for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
-    return h['content-type']?.split(';').first.trim().toLowerCase()=='application/json' &&
-        !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
+  static bool _wholeEventJson(Map<String, String> headers) {
+    final h = {
+      for (final entry in headers.entries) entry.key.toLowerCase(): entry.value,
+    };
+    return h['content-type']?.split(';').first.trim().toLowerCase() ==
+            'application/json' &&
+        !h.containsKey('content-range') &&
+        !h.containsKey('x-next-cursor');
   }
 
-  static bool _eventDate(Object? value) => value is String &&
-      DateTime.tryParse(value)!=null;
+  static bool _eventDate(Object? value) =>
+      value is String && DateTime.tryParse(value) != null;
 
   /// The exact EventView is a private authorization projection, not a model
   /// whose missing permission, status or identity may be guessed.
-  static Event _eventReceipt(Object? raw,{String? expectedId}) {
-    if (raw is! Map<String,dynamic> || raw['id'] is! String ||
-        (raw['id'] as String).isEmpty || (expectedId!=null && raw['id']!=expectedId) ||
-        raw['hostId'] is! String || (raw['hostId'] as String).isEmpty ||
-        raw['title'] is! String || (raw['title'] as String).trim().isEmpty ||
-        !_eventDate(raw['startsAt']) || (raw['endsAt']!=null && !_eventDate(raw['endsAt'])) ||
-        !_eventVisibility.contains(raw['visibility']) || !_eventStates.contains(raw['state']) ||
-        raw['online'] is! bool || raw['canManage'] is! bool || raw['viewerInvited'] is! bool ||
-        (raw['viewerRsvp']!=null && !_rsvpStates.contains(raw['viewerRsvp'])) ||
-        raw['goingCount'] is! int || (raw['goingCount'] as int)<0 ||
-        raw['interestedCount'] is! int || (raw['interestedCount'] as int)<0 ||
-        raw['cohostIds'] is! List || (raw['cohostIds'] as List).any((id)=>id is! String || id.isEmpty)) {
+  static Event _eventReceipt(Object? raw, {String? expectedId}) {
+    if (raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        (raw['id'] as String).isEmpty ||
+        (expectedId != null && raw['id'] != expectedId) ||
+        raw['hostId'] is! String ||
+        (raw['hostId'] as String).isEmpty ||
+        raw['title'] is! String ||
+        (raw['title'] as String).trim().isEmpty ||
+        !_eventDate(raw['startsAt']) ||
+        (raw['endsAt'] != null && !_eventDate(raw['endsAt'])) ||
+        !_eventVisibility.contains(raw['visibility']) ||
+        !_eventStates.contains(raw['state']) ||
+        raw['online'] is! bool ||
+        raw['canManage'] is! bool ||
+        raw['viewerInvited'] is! bool ||
+        (raw['viewerRsvp'] != null &&
+            !_rsvpStates.contains(raw['viewerRsvp'])) ||
+        raw['goingCount'] is! int ||
+        (raw['goingCount'] as int) < 0 ||
+        raw['interestedCount'] is! int ||
+        (raw['interestedCount'] as int) < 0 ||
+        raw['cohostIds'] is! List ||
+        (raw['cohostIds'] as List).any((id) => id is! String || id.isEmpty)) {
       throw const FormatException('Unconfirmed event identity/standing');
     }
-    final url=raw['onlineUrl'];
-    if (url!=null && (url is! String || raw['online']!=true ||
-        !(raw['canManage']==true || raw['viewerRsvp']=='GOING'))) {
+    final url = raw['onlineUrl'];
+    if (url != null &&
+        (url is! String ||
+            raw['online'] != true ||
+            !(raw['canManage'] == true || raw['viewerRsvp'] == 'GOING'))) {
       throw const FormatException('Unconfirmed event joining link standing');
     }
-    if (raw['cancelReason']!=null &&
-        (raw['cancelReason'] is! String || (raw['cancelReason'] as String).trim().isEmpty)) {
+    if (raw['cancelReason'] != null &&
+        (raw['cancelReason'] is! String ||
+            (raw['cancelReason'] as String).trim().isEmpty)) {
       throw const FormatException('Unconfirmed cancellation reason');
     }
     return Event.fromJson(raw);
   }
 
   Future<Event> byIdExact(String eventId) async {
-    var whole=false;
-    final raw=await _api.readExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}',
-        fresh:true,onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
     if (!whole) throw const FormatException('Unconfirmed event response');
-    return _eventReceipt(raw,expectedId:eventId);
+    return _eventReceipt(raw, expectedId: eventId);
   }
 
   /// Current community context for the event form; route extras are display
   /// hints only and never proof of current membership or the target's name.
   Future<String> eventCommunityName(String communityId) async {
-    var whole=false;
-    final raw=await _api.readExactSession('/api/v1/communities/${Uri.encodeComponent(communityId)}',
-        fresh:true,onHeaders:(headers)=>whole=_wholeEventJson(headers));
-    if (!whole || raw is! Map<String,dynamic> || raw['id']!=communityId ||
-        raw['name'] is! String || (raw['name'] as String).trim().isEmpty ||
-        raw['canRead']!=true || raw['viewerBanned']!=false ||
-        !const {'MEMBER','MODERATOR','OWNER'}.contains(raw['viewerRole'])) {
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] != communityId ||
+        raw['name'] is! String ||
+        (raw['name'] as String).trim().isEmpty ||
+        raw['canRead'] != true ||
+        raw['viewerBanned'] != false ||
+        !const {'MEMBER', 'MODERATOR', 'OWNER'}.contains(raw['viewerRole'])) {
       throw const FormatException('Community event context unavailable');
     }
     return raw['name'] as String;
   }
 
   static String? _trimEventText(Object? value) {
-    if (value==null) return null;
+    if (value == null) return null;
     if (value is! String) throw const FormatException('Invalid event text');
-    final trimmed=value.trim();
-    return trimmed.isEmpty?null:trimmed;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   static DateTime? _requestTime(Object? value) {
-    if (value==null) return null;
+    if (value == null) return null;
     if (value is! String) throw const FormatException('Invalid event time');
-    final parsed=DateTime.tryParse(value);
-    if (parsed==null) throw const FormatException('Invalid event time');
+    final parsed = DateTime.tryParse(value);
+    if (parsed == null) throw const FormatException('Invalid event time');
     return parsed;
   }
 
-  static bool _sameTime(DateTime? a,DateTime? b) =>
-      a==null ? b==null : b!=null && a.isAtSameMomentAs(b);
+  static bool _sameTime(DateTime? a, DateTime? b) =>
+      a == null ? b == null : b != null && a.isAtSameMomentAs(b);
 
-  static bool _matchesVenue(Event event,Map<String,Object?> body) =>
-      event.online==body['online'] &&
-      event.onlineUrl==(body['online']==true?_trimEventText(body['onlineUrl']):null) &&
-      event.locationName==(body['online']==true?null:_trimEventText(body['locationName']));
+  static bool _matchesVenue(Event event, Map<String, Object?> body) =>
+      event.online == body['online'] &&
+      event.onlineUrl ==
+          (body['online'] == true ? _trimEventText(body['onlineUrl']) : null) &&
+      event.locationName ==
+          (body['online'] == true
+              ? null
+              : _trimEventText(body['locationName']));
 
-  static void _validateVenue(Map<String,Object?> body) {
-    if (body['online'] is! bool || (body['online']==true && !Event.safeOnlineUrl(_trimEventText(body['onlineUrl']))) ||
-        (body['online']==false && body['onlineUrl']!=null) ||
-        (_trimEventText(body['locationName'])?.length ?? 0)>200) {
+  static void _validateVenue(Map<String, Object?> body) {
+    if (body['online'] is! bool ||
+        (body['online'] == true &&
+            !Event.safeOnlineUrl(_trimEventText(body['onlineUrl']))) ||
+        (body['online'] == false && body['onlineUrl'] != null) ||
+        (_trimEventText(body['locationName'])?.length ?? 0) > 200) {
       throw const FormatException('Invalid event venue');
     }
   }
 
   /// One exact 201. The caller reserves the same immutable request in the
   /// owner/context review beforehand. No automatic replay or guessed receipt.
-  Future<Event> create(Map<String,Object?> body,{required String owner}) async {
-    final start=_requestTime(body['startsAt']), end=_requestTime(body['endsAt']);
-    final title=_trimEventText(body['title']), description=_trimEventText(body['description']);
-    final visibility=body['visibility'], community=body['communityId'];
-    if (owner.isEmpty || body.keys.any((key)=>!const {'title','startsAt','endsAt','description','visibility','online','onlineUrl','locationName','timezone','communityId'}.contains(key)) ||
-        (community!=null && (community is! String || community.isEmpty)) ||
-        title==null || title.length>160 || (description?.length??0)>5000 ||
-        start==null || (end!=null && !end.isAfter(start)) || !_eventVisibility.contains(visibility) ||
-        (visibility=='COMMUNITY')!=(community is String && community.isNotEmpty) ||
-        body['timezone'] is! String || (body['timezone'] as String).isEmpty ||
-        (body['timezone'] as String).length>64) {
+  Future<Event> create(
+    Map<String, Object?> body, {
+    required String owner,
+  }) async {
+    final start = _requestTime(body['startsAt']),
+        end = _requestTime(body['endsAt']);
+    final title = _trimEventText(body['title']),
+        description = _trimEventText(body['description']);
+    final visibility = body['visibility'], community = body['communityId'];
+    if (owner.isEmpty ||
+        body.keys.any(
+          (key) => !const {
+            'title',
+            'startsAt',
+            'endsAt',
+            'description',
+            'visibility',
+            'online',
+            'onlineUrl',
+            'locationName',
+            'timezone',
+            'communityId',
+          }.contains(key),
+        ) ||
+        (community != null && (community is! String || community.isEmpty)) ||
+        title == null ||
+        title.length > 160 ||
+        (description?.length ?? 0) > 5000 ||
+        start == null ||
+        (end != null && !end.isAfter(start)) ||
+        !_eventVisibility.contains(visibility) ||
+        (visibility == 'COMMUNITY') !=
+            (community is String && community.isNotEmpty) ||
+        body['timezone'] is! String ||
+        (body['timezone'] as String).isEmpty ||
+        (body['timezone'] as String).length > 64) {
       throw const FormatException('Invalid event request');
     }
     _validateVenue(body);
-    var whole=false;
-    final raw=await _api.postExactSession('/api/v1/events',expectedStatus:201,body:body,
-        onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    var whole = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/events',
+      expectedStatus: 201,
+      body: body,
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
     if (!whole) throw const FormatException('Unconfirmed created event');
-    final event=_eventReceipt(raw);
-    if (!RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$').hasMatch(event.id) ||
-        event.hostId!=owner || !event.canManage || event.state!='SCHEDULED' ||
-        event.title!=title || event.description!=description || !event.startsAt.isAtSameMomentAs(start) ||
-        !_sameTime(event.endsAt,end) || event.visibility!=visibility || event.communityId!=community ||
-        event.pageId!=null || event.timezone!=body['timezone'] || !_matchesVenue(event,body)) {
+    final event = _eventReceipt(raw);
+    if (!RegExp(
+          r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+        ).hasMatch(event.id) ||
+        event.hostId != owner ||
+        !event.canManage ||
+        event.state != 'SCHEDULED' ||
+        event.title != title ||
+        event.description != description ||
+        !event.startsAt.isAtSameMomentAs(start) ||
+        !_sameTime(event.endsAt, end) ||
+        event.visibility != visibility ||
+        event.communityId != community ||
+        event.pageId != null ||
+        event.timezone != body['timezone'] ||
+        !_matchesVenue(event, body)) {
       throw const FormatException('Unconfirmed created event receipt');
     }
     return event;
   }
 
   /// One exact 200 with the actual selected manager event and changed fields.
-  Future<Event> update(Event baseline,Map<String,Object?> changes) async {
-    if (!baseline.canManage || baseline.state!='SCHEDULED' || changes.isEmpty ||
-        changes.keys.any((key)=>!const {'title','description','startsAt','endsAt','timezone',
-          'relocate','online','onlineUrl','locationName','visibility'}.contains(key))) {
+  Future<Event> update(Event baseline, Map<String, Object?> changes) async {
+    if (!baseline.canManage ||
+        baseline.state != 'SCHEDULED' ||
+        changes.isEmpty ||
+        changes.keys.any(
+          (key) => !const {
+            'title',
+            'description',
+            'startsAt',
+            'endsAt',
+            'timezone',
+            'relocate',
+            'online',
+            'onlineUrl',
+            'locationName',
+            'visibility',
+          }.contains(key),
+        )) {
       throw const FormatException('Invalid event update');
     }
-    if (changes['relocate']==true) _validateVenue(changes);
-    final start=_requestTime(changes['startsAt']),end=_requestTime(changes['endsAt']);
-    if (changes.containsKey('startsAt') && (start==null || (end!=null && !end.isAfter(start)))) {
+    if (changes['relocate'] == true) _validateVenue(changes);
+    final start = _requestTime(changes['startsAt']),
+        end = _requestTime(changes['endsAt']);
+    if (changes.containsKey('startsAt') &&
+        (start == null || (end != null && !end.isAfter(start)))) {
       throw const FormatException('Invalid event schedule');
     }
-    var whole=false;
-    final raw=await _api.patchExactSession('/api/v1/events/${Uri.encodeComponent(baseline.id)}',
-        body:changes,onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    var whole = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/events/${Uri.encodeComponent(baseline.id)}',
+      body: changes,
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
     if (!whole) throw const FormatException('Unconfirmed event update');
-    final event=_eventReceipt(raw,expectedId:baseline.id);
-    if (!event.canManage || event.state!='SCHEDULED' || event.hostId!=baseline.hostId ||
-        event.communityId!=baseline.communityId || event.pageId!=baseline.pageId ||
-        (changes.containsKey('title') && event.title!=_trimEventText(changes['title'])) ||
-        (changes.containsKey('description') && event.description!=_trimEventText(changes['description'])) ||
-        (start!=null && (!_sameTime(event.startsAt,start) || !_sameTime(event.endsAt,end) ||
-            (changes['timezone']!=null && event.timezone!=changes['timezone']))) ||
-        (changes['relocate']==true && !_matchesVenue(event,changes)) ||
-        (changes.containsKey('visibility') && event.visibility!=changes['visibility'])) {
+    final event = _eventReceipt(raw, expectedId: baseline.id);
+    if (!event.canManage ||
+        event.state != 'SCHEDULED' ||
+        event.hostId != baseline.hostId ||
+        event.communityId != baseline.communityId ||
+        event.pageId != baseline.pageId ||
+        (changes.containsKey('title') &&
+            event.title != _trimEventText(changes['title'])) ||
+        (changes.containsKey('description') &&
+            event.description != _trimEventText(changes['description'])) ||
+        (start != null &&
+            (!_sameTime(event.startsAt, start) ||
+                !_sameTime(event.endsAt, end) ||
+                (changes['timezone'] != null &&
+                    event.timezone != changes['timezone']))) ||
+        (changes['relocate'] == true && !_matchesVenue(event, changes)) ||
+        (changes.containsKey('visibility') &&
+            event.visibility != changes['visibility'])) {
       throw const FormatException('Unconfirmed updated event receipt');
     }
     return event;
@@ -532,86 +988,139 @@ class EventService {
   /// local state: the joining link is withheld from anybody who has not answered `GOING`, so a client
   /// that flips its own state and reuses a link it already held would leak it after a withdrawal.
   Future<Event> rsvp(String eventId, String response) async {
-    if (!_rsvpStates.contains(response)) throw const FormatException('Invalid RSVP');
-    var whole=false;
-    final raw=await _api.postExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/rsvp',
-        expectedStatus:200,body:{'status':response},
-        onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!_rsvpStates.contains(response)) {
+      throw const FormatException('Invalid RSVP');
+    }
+    var whole = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/rsvp',
+      expectedStatus: 200,
+      body: {'status': response},
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
     if (!whole) throw const FormatException('Unconfirmed RSVP');
-    final event=_eventReceipt(raw,expectedId:eventId);
-    if (event.viewerRsvp!=response) throw const FormatException('Unconfirmed RSVP standing');
+    final event = _eventReceipt(raw, expectedId: eventId);
+    if (event.viewerRsvp != response) {
+      throw const FormatException('Unconfirmed RSVP standing');
+    }
     return event;
   }
 
   /// A repeat cancellation returns the original current reason. Render only
   /// that actual terminal view; do not claim the newly entered reason won.
-  Future<Event> cancel(String eventId,{required String reason}) async {
-    final text=reason.trim();
-    if (text.isEmpty || text.length>500) throw const FormatException('Invalid cancellation reason');
-    var whole=false;
-    final raw=await _api.postExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/cancel',
-        expectedStatus:200,body:{'reason':text},onHeaders:(headers)=>whole=_wholeEventJson(headers));
+  Future<Event> cancel(String eventId, {required String reason}) async {
+    final text = reason.trim();
+    if (text.isEmpty || text.length > 500) {
+      throw const FormatException('Invalid cancellation reason');
+    }
+    var whole = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/cancel',
+      expectedStatus: 200,
+      body: {'reason': text},
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
     if (!whole) throw const FormatException('Unconfirmed event cancellation');
-    final event=_eventReceipt(raw,expectedId:eventId);
-    if (!event.isCancelled) throw const FormatException('Unconfirmed cancellation state');
+    final event = _eventReceipt(raw, expectedId: eventId);
+    if (!event.isCancelled) {
+      throw const FormatException('Unconfirmed cancellation state');
+    }
     return event;
   }
 
   /// The first page of the roster, for the inline list on the event screen. Host and co-hosts only; 404 to
   /// anybody else.
-  Future<List<EventAttendee>> attendees(String eventId, {String? status, int limit = 50}) async =>
-      (await roster(eventId, status: status, limit: limit)).items;
+  Future<List<EventAttendee>> attendees(
+    String eventId, {
+    String? status,
+    int limit = 50,
+  }) async => (await roster(eventId, status: status, limit: limit)).items;
 
   /// One page of the roster, filtered by answer (`GOING` | `INTERESTED` | `NOT_GOING`) and paged by cursor. The
   /// cursor is bound to the caller and the filter, so a new filter starts from the top.
-  Future<CursorPage<EventAttendee>> roster(String eventId,
-      {String? status, String? cursor, int limit = 50}) async {
-    final json = await _api.get('/api/v1/events/${Uri.encodeComponent(eventId)}/attendees', query: {
-      'limit': limit,
-      'status': ?status,
-      'cursor': ?cursor,
-    });
-    return CursorPage.fromJson(json as Map<String, dynamic>, EventAttendee.fromJson);
+  Future<CursorPage<EventAttendee>> roster(
+    String eventId, {
+    String? status,
+    String? cursor,
+    int limit = 50,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/attendees',
+      query: {'limit': limit, 'status': ?status, 'cursor': ?cursor},
+    );
+    return CursorPage.fromJson(
+      json as Map<String, dynamic>,
+      EventAttendee.fromJson,
+    );
   }
 
   /// Manager-only exact current roster, with the actual opaque continuation.
-  Future<CursorPage<EventAttendee>> rosterExact(String eventId,
-      {String? status,String? cursor,int limit=50}) async {
-    if (status!=null && !_rsvpStates.contains(status)) throw const FormatException('Invalid roster filter');
-    final query=Uri(queryParameters:{'limit':'$limit','status':?status,'cursor':?cursor}).query;
-    var whole=false;
-    final raw=await _api.readExactSession('/api/v1/events/${Uri.encodeComponent(eventId)}/attendees?$query',
-        fresh:true,onHeaders:(headers)=>whole=_wholeEventJson(headers));
-    if (!whole || raw is! Map<String,dynamic> || raw['items'] is! List ||
-        (raw['items'] as List).length>limit) {
+  Future<CursorPage<EventAttendee>> rosterExact(
+    String eventId, {
+    String? status,
+    String? cursor,
+    int limit = 50,
+  }) async {
+    if (status != null && !_rsvpStates.contains(status)) {
+      throw const FormatException('Invalid roster filter');
+    }
+    final query = Uri(
+      queryParameters: {
+        'limit': '$limit',
+        'status': ?status,
+        'cursor': ?cursor,
+      },
+    ).query;
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/events/${Uri.encodeComponent(eventId)}/attendees?$query',
+      fresh: true,
+      onHeaders: (headers) => whole = _wholeEventJson(headers),
+    );
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit) {
       throw const FormatException('Unconfirmed attendee roster');
     }
-    final next=raw['nextCursor'], total=raw['totalCount'];
-    if (next!=null && (next is! String || next.trim().isEmpty || next==cursor) ||
-        total!=null && (total is! int || total<0)) {
+    final next = raw['nextCursor'], total = raw['totalCount'];
+    if (next != null &&
+            (next is! String || next.trim().isEmpty || next == cursor) ||
+        total != null && (total is! int || total < 0)) {
       throw const FormatException('Invalid roster continuation');
     }
-    final items=<EventAttendee>[], ids=<String>{};
+    final items = <EventAttendee>[], ids = <String>{};
     for (final row in raw['items'] as List) {
-      if (row is! Map<String,dynamic> || row['userId'] is! String ||
-          (row['userId'] as String).isEmpty || !ids.add(row['userId'] as String) ||
-          !_rsvpStates.contains(row['status']) || (status!=null && row['status']!=status) ||
-          row['invited'] is! bool || !_eventDate(row['respondedAt'])) {
+      if (row is! Map<String, dynamic> ||
+          row['userId'] is! String ||
+          (row['userId'] as String).isEmpty ||
+          !ids.add(row['userId'] as String) ||
+          !_rsvpStates.contains(row['status']) ||
+          (status != null && row['status'] != status) ||
+          row['invited'] is! bool ||
+          !_eventDate(row['respondedAt'])) {
         throw const FormatException('Invalid attendee standing');
       }
       items.add(EventAttendee.fromJson(row));
     }
-    return CursorPage(items:items,nextCursor:next as String?,totalCount:total as int?);
+    return CursorPage(
+      items: items,
+      nextCursor: next as String?,
+      totalCount: total as int?,
+    );
   }
 
-  Future<void> invite(String eventId, List<String> userIds) => _api
-      .post('/api/v1/events/${Uri.encodeComponent(eventId)}/invites', body: {'userIds': userIds});
+  Future<void> invite(String eventId, List<String> userIds) => _api.post(
+    '/api/v1/events/${Uri.encodeComponent(eventId)}/invites',
+    body: {'userIds': userIds},
+  );
 
-  Future<void> addCohost(String eventId, String userId) => _api
-      .post('/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts', body: {'userId': userId});
+  Future<void> addCohost(String eventId, String userId) => _api.post(
+    '/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts',
+    body: {'userId': userId},
+  );
 
   Future<void> removeCohost(String eventId, String userId) => _api.delete(
-      '/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts/${Uri.encodeComponent(userId)}');
-
-
+    '/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts/${Uri.encodeComponent(userId)}',
+  );
 }
