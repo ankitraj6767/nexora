@@ -37,6 +37,7 @@ class DiscoverScreen extends StatefulWidget {
 
 class _DiscoverScreenState extends State<DiscoverScreen> {
   var _listKey = GlobalKey<PagedListViewState<Post>>();
+  var _headerKey = GlobalKey();
   late final Services _services;
   String? _owner;
   late int _epoch, _session;
@@ -73,6 +74,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _session = session;
       _generation++;
       _listKey = GlobalKey<PagedListViewState<Post>>();
+      _headerKey = GlobalKey();
     });
   }
 
@@ -108,10 +110,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       ),
       body: !current() ? const SizedBox.shrink() : PagedListView<Post>(
         key: key,
-        header: const Column(
+        header: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [_DiscoverHeader(), _RecommendedPostsHeading()],
+          children: [_DiscoverHeader(key:_headerKey), const _RecommendedPostsHeading()],
         ),
         loader: (cursor) async {
           if (!current()) throw StateError('Discover scope retired');
@@ -139,7 +141,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 }
 
 class _DiscoverHeader extends StatefulWidget {
-  const _DiscoverHeader();
+  const _DiscoverHeader({super.key});
 
   @override
   State<_DiscoverHeader> createState() => _DiscoverHeaderState();
@@ -152,6 +154,8 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   List<Community> _communities = const [];
   bool _loaded = false;
   final _followBusy = <String>{};
+  final _dismissBusy = <String>{}, _dismissReview = <String>{};
+  bool _dismissRefreshing = false;
   late final Services _services;
   late int _scopeSession, _scopeEpoch;
   String? _scopeOwner;
@@ -178,6 +182,9 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
       _profiles = const {};
       _communities = const [];
       _followBusy.clear();
+      _dismissBusy.clear();
+      _dismissReview.clear();
+      _dismissRefreshing = false;
       _loaded = false;
     });
     if (owner != null) _load();
@@ -211,7 +218,7 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
     // than replacing content the user can already use.
     final trending = await services.discovery.trending(limit: 8).catchError((_) => <TrendingTerm>[]);
     if (!current()) return;
-    final people = await services.discovery.people(limit: 10).catchError((_) => <Recommendation>[]);
+    final people = await services.discovery.currentPeople(limit: 10).catchError((_) => <Recommendation>[]);
     if (!current()) return;
     final profiles = people.isEmpty
         ? <String, UserSummary>{}
@@ -256,7 +263,8 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
 
   Future<void> _follow(Recommendation recommendation) async {
     if (!_ownsScope || _followBusy.contains(recommendation.candidateId) ||
-        !_people.contains(recommendation)) {
+        _dismissBusy.contains(recommendation.candidateId) || _dismissReview.contains(recommendation.candidateId) ||
+        _dismissRefreshing || !_people.contains(recommendation)) {
       return;
     }
     final owner = _scopeOwner;
@@ -289,19 +297,56 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
   }
 
   Future<void> _dismiss(Recommendation recommendation) async {
-    if (!_ownsScope || !_people.contains(recommendation)) return;
-    final services = NexoraScope.of(context);
-    // Removed locally first, then suppressed server-side. "Not interested" that reappears on the next
-    // load is an animation rather than a control, so the server call is what matters and its failure is
-    // surfaced.
-    setState(() => _people = _people.where((r) => r.candidateId != recommendation.candidateId).toList());
+    final id = recommendation.candidateId;
+    if (!_ownsScope || recommendation.domain!='PEOPLE' || !_people.contains(recommendation) ||
+        _followBusy.contains(id) || _dismissBusy.contains(id) || _dismissReview.contains(id) ||
+        _dismissRefreshing) {
+      return;
+    }
+    final owner = _scopeOwner, session = _scopeSession, epoch = _scopeEpoch;
+    bool current() => mounted && _ownsScope && owner==_scopeOwner && session==_scopeSession &&
+        epoch==_scopeEpoch && _people.contains(recommendation);
+    setState(() => _dismissBusy.add(id));
     try {
-      await services.discovery.dismissRecommendation(
-        domain: recommendation.domain,
-        candidateId: recommendation.candidateId,
-      );
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      await _services.discovery.dismissRecommendation(domain:recommendation.domain,candidateId:id);
+      if (!current()) return;
+      setState(() {
+        _people = _people.where((r) => !identical(r,recommendation)).toList();
+        _dismissBusy.remove(id);
+      });
+    } catch (_) {
+      if (current()) {
+        setState(() {
+          _dismissBusy.remove(id);
+          _dismissReview.add(id);
+        });
+      }
+    }
+  }
+
+  /// This deliberately fetches current suggestions (not a dismissal status).
+  /// Absence from the new set is never presented as confirmation of the old action.
+  Future<void> _refreshSuggestions() async {
+    if (!_ownsScope || _dismissRefreshing || _dismissBusy.isNotEmpty || _followBusy.isNotEmpty) return;
+    final owner = _scopeOwner, session = _scopeSession, epoch = _scopeEpoch;
+    bool current() => mounted && _ownsScope && owner==_scopeOwner &&
+        session==_scopeSession && epoch==_scopeEpoch;
+    setState(() => _dismissRefreshing = true);
+    try {
+      final people = await _services.discovery.currentPeople(limit:10);
+      if (!current()) return;
+      final profiles = people.isEmpty ? <String,UserSummary>{} :
+          await _services.profiles.summaries(people.map((r)=>r.candidateId));
+      if (!current()) return;
+      setState(() {
+        _people = people;
+        _profiles = profiles;
+        _dismissReview.clear();
+      });
+    } catch (_) {
+      if (mounted && current()) showMessage(context,L10n.of(context).discoverRefreshSuggestionsFailed,isError:true);
+    } finally {
+      if (current()) setState(() => _dismissRefreshing = false);
     }
   }
 
@@ -342,6 +387,14 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
             ),
             const SizedBox(height: Space.x8),
           ],
+          if (_dismissReview.isNotEmpty)
+            NoticeBanner(
+              message:l10n.discoverDismissUnconfirmed,
+              icon:Icons.info_outline,tone:NoticeTone.warning,
+              actionLabel:_dismissRefreshing || _dismissBusy.isNotEmpty || _followBusy.isNotEmpty
+                  ? null : l10n.discoverRefreshSuggestions,
+              onAction:_refreshSuggestions,
+            ),
           if (_people.isNotEmpty) ...[
             _SectionLabel(l10n.discoverPeople),
             SizedBox(
@@ -361,11 +414,15 @@ class _DiscoverHeaderState extends State<_DiscoverHeader> {
                   // correct: rendering a card labelled with a raw UUID would be worse than one fewer
                   // suggestion.
                   if (profile == null) return const SizedBox.shrink();
+                  final unavailable = _dismissBusy.contains(recommendation.candidateId) ||
+                      _dismissReview.contains(recommendation.candidateId) ||
+                      _followBusy.contains(recommendation.candidateId) || _dismissRefreshing;
                   return _PersonCard(
+                    key: ValueKey(recommendation.candidateId),
                     profile: profile,
                     reason: recommendation.reason,
-                    onFollow: _followBusy.contains(recommendation.candidateId) ? null : () => _follow(recommendation),
-                    onDismiss: () => _dismiss(recommendation),
+                    onFollow: unavailable ? null : () => _follow(recommendation),
+                    onDismiss: unavailable ? null : () => _dismiss(recommendation),
                   );
                 },
               ),
@@ -463,6 +520,7 @@ class _RecommendedPostsHeading extends StatelessWidget {
 
 class _PersonCard extends StatelessWidget {
   const _PersonCard({
+    super.key,
     required this.profile,
     required this.reason,
     required this.onFollow,
@@ -472,7 +530,7 @@ class _PersonCard extends StatelessWidget {
   final UserSummary profile;
   final String? reason;
   final VoidCallback? onFollow;
-  final VoidCallback onDismiss;
+  final VoidCallback? onDismiss;
 
   @override
   Widget build(BuildContext context) {
@@ -488,25 +546,30 @@ class _PersonCard extends StatelessWidget {
       ),
       child: Column(
         children: [
-          Stack(
-            children: [
+          SizedBox(
+            width:double.infinity,height:48,
+            child:Stack(
+              alignment:Alignment.center,
+              children: [
               GestureDetector(
                 onTap: () => context.push('/u/${profile.handle ?? profile.userId}'),
                 child: Avatar(label: profile.title, seed: profile.userId, size: 44),
               ),
               PositionedDirectional(
-                end: -14,
-                top: -14,
+                end: 0,
+                top: 0,
                 child: IconButton(
                   onPressed: onDismiss,
                   icon: const Icon(Icons.close),
                   iconSize: 14,
                   visualDensity: VisualDensity.compact,
+                  constraints:const BoxConstraints(minWidth:48,minHeight:48),
                   tooltip: l10n.discoverNotInterested,
                   color: colors.textSubtle,
                 ),
               ),
             ],
+            ),
           ),
           const SizedBox(height: Space.x8),
           Text(

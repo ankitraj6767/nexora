@@ -238,23 +238,72 @@ class DiscoveryService {
   Future<List<Recommendation>> shortVideos({int limit = 10}) =>
       _recommendations('/api/v1/recommendations/short-videos', limit);
 
-  /// Records that a suggestion was acted on, so it stops being suggested.
-  Future<void> acceptRecommendation({required String domain, required String candidateId}) async {
-    try {
-      await _api.post(
-          '/api/v1/recommendations/${Uri.encodeComponent(domain)}/${Uri.encodeComponent(candidateId)}/accept');
-    } catch (_) {
-      // The follow itself already succeeded; this only tidies the candidate set.
+  static final _recommendationId = RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$');
+  static const _recommendationDomains = {
+    'PEOPLE','COMMUNITIES','CREATORS','POSTS','SHORT_VIDEOS','TOPICS',
+  };
+
+  /// The current privately filtered suggestion set. A fetch may record SHOWN
+  /// on the server; do not use it as proof a prior dismissal was committed.
+  Future<List<Recommendation>> currentPeople({int limit = 10}) async {
+    final viewer = _viewerId(), session = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() => viewer!=null && _api.hasSession && viewer==_viewerId() &&
+        session==_api.sessionGeneration && epoch==_api.credentialEpoch;
+    if (!current()) throw StateError('Recommendation scope unavailable');
+    var whole = false;
+    final json = await _api.readExactSession('/api/v1/recommendations/people?limit=$limit',
+        fresh:true,onHeaders:(headers) {
+      final h = {for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
+      whole = h['content-type']?.split(';').first.trim().toLowerCase()=='application/json' &&
+          !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
+    });
+    if (!current() || !whole || json is! List || json.length>limit) {
+      throw const FormatException('Unconfirmed current suggestions');
+    }
+    final result = <Recommendation>[], ids = <String>{};
+    for (final row in json) {
+      if (row is! Map<String,dynamic> || row['domain']!='PEOPLE' ||
+          row['candidateId'] is! String || !_recommendationId.hasMatch(row['candidateId'] as String) ||
+          !ids.add(row['candidateId'] as String) || row['score'] is! num ||
+          !(row['score'] as num).isFinite ||
+          (row['reasonCode']!=null && row['reasonCode'] is! String) ||
+          (row['reasonDetail']!=null && row['reasonDetail'] is! int) ||
+          (row['explainable']!=null && row['explainable'] is! bool)) {
+        throw const FormatException('Invalid recommendation');
+      }
+      result.add(Recommendation.fromJson(row));
+    }
+    return result;
+  }
+
+  Future<void> _recommendationAction(String domain,String candidateId,String action) async {
+    final viewer=_viewerId(), session=_api.sessionGeneration, epoch=_api.credentialEpoch;
+    bool current()=>viewer!=null && viewer==_viewerId() && _api.hasSession &&
+        session==_api.sessionGeneration && epoch==_api.credentialEpoch;
+    if (!current() || !_recommendationDomains.contains(domain) ||
+        !_recommendationId.hasMatch(candidateId)) {
+      throw const FormatException('Recommendation target unavailable');
+    }
+    final confirmed=await _api.postExactSessionNoContent(
+      '/api/v1/recommendations/${Uri.encodeComponent(domain)}/${Uri.encodeComponent(candidateId)}/$action');
+    if (!confirmed || !current()) {
+      throw ApiException(status:409,code:'RECOMMENDATION_UNCONFIRMED',
+          message:'The recommendation change could not be confirmed.');
     }
   }
 
-  /// Suppresses a suggestion from **future** sets as well as this one.
-  ///
-  /// That is the difference between "not interested" being a control and being an animation, so unlike
-  /// accept this failure is surfaced to the caller.
+  /// Suggestion bookkeeping is independent of an already confirmed action.
+  Future<void> acceptRecommendation({required String domain, required String candidateId}) async {
+    try {
+      await _recommendationAction(domain,candidateId,'accept');
+    } catch (_) {
+      // A confirmed follow remains confirmed; ranking feedback may be unavailable.
+    }
+  }
+
+  /// Never adopt a local removal from broad HTTP success or an ambiguous outcome.
   Future<void> dismissRecommendation({required String domain, required String candidateId}) =>
-      _api.post(
-          '/api/v1/recommendations/${Uri.encodeComponent(domain)}/${Uri.encodeComponent(candidateId)}/dismiss');
+      _recommendationAction(domain,candidateId,'dismiss');
 
   // ----------------------------------------------------------- feed signals
 
