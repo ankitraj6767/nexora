@@ -4253,5 +4253,6 @@
   "externalLinkEmail": "Send email",
   "externalLinkFailed": "That couldn’t be opened on this device. You can copy it instead.",
   "externalLinkOpenHint": "Opens in another app",
-  "postRepostUnconfirmed": "Couldn’t confirm the repost. Review your posts before trying again."
+  "postRepostUnconfirmed": "Couldn’t confirm the repost. Review your posts before trying again.",
+  "postFeedActionUnconfirmed": "Couldn’t confirm this action. Refresh the feed before trying again."
 }

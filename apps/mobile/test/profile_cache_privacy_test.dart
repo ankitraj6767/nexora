@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/core/api_exception.dart';
 import 'package:nexora_mobile/src/core/token_store.dart';
 import 'package:nexora_mobile/src/services/session_controller.dart';
@@ -77,7 +78,7 @@ void main() {
     await expectLater(harness.services.social.block(_id), throwsA(isA<ApiException>()));
     expect(await harness.services.store.readCachedProfile(_handle, viewerId: 'u-me'), _profile);
 
-    harness.backend.on('POST', block, (_) => FakeBackend.json(null, 204));
+    harness.backend.on('POST', block, (_) => http.Response('', 204));
     await harness.services.social.block(_id);
     expect(harness.backend.calls('POST', block), hasLength(2));
     await _assertPurged(harness);
@@ -94,7 +95,7 @@ void main() {
     harness.backend.on(
       'POST',
       '/api/v1/graph/blocks/$_id',
-      (_) => FakeBackend.json(null, 204),
+      (_) => http.Response('', 204),
     );
 
     final reading = expectLater(

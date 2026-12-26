@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/features/messages/conversation_screen.dart';
 import 'package:nexora_mobile/src/features/profile/profile_screen.dart';
 
@@ -137,7 +138,7 @@ void main() {
             'isSelf': false,
           },
         )
-        ..on('POST', block, (_) => FakeBackend.json(null, 204));
+        ..on('POST', block, (_) => http.Response('', 204));
       await h.boot();
       final labels = await english();
       await pumpScreen(tester, h, const ProfileScreen(handle: 'priya'));

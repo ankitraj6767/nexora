@@ -412,8 +412,13 @@ class SocialService {
 
   // ------------------------------------------------------------------ limits
 
-  Future<void> mute(String targetId) =>
-      _api.post('/api/v1/graph/mutes/${Uri.encodeComponent(targetId)}');
+  Future<void> mute(String targetId) async {
+    if (!await _api.postExactSessionNoContent(
+      '/api/v1/graph/mutes/${Uri.encodeComponent(targetId)}',
+    )) {
+      throw _graphActionUnconfirmed();
+    }
+  }
 
   Future<void> unmute(String targetId) =>
       _api.delete('/api/v1/graph/mutes/${Uri.encodeComponent(targetId)}');
@@ -622,11 +627,23 @@ class SocialService {
   /// unblocking**, so any UI calling this must confirm first and say so.
   Future<void> block(String targetId) async {
     final generation = _api.sessionGeneration;
-    await _api.post('/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}');
-    if (generation == _api.sessionGeneration) {
-      await _profileStore?.forgetCachedProfile(targetId);
+    final epoch = _api.credentialEpoch;
+    if (!await _api.postExactSessionNoContent(
+      '/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}',
+    ) || generation != _api.sessionGeneration || epoch != _api.credentialEpoch) {
+      throw _graphActionUnconfirmed();
+    }
+    await _profileStore?.forgetCachedProfile(targetId);
+    if (generation != _api.sessionGeneration || epoch != _api.credentialEpoch) {
+      throw _graphActionUnconfirmed();
     }
   }
+
+  static ApiException _graphActionUnconfirmed() => ApiException(
+    status: 409,
+    code: 'GRAPH_ACTION_UNCONFIRMED',
+    message: 'The action could not be confirmed. Refresh before retrying.',
+  );
 
   Future<void> unblock(String targetId) =>
       _api.delete('/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}');

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 import 'package:nexora_mobile/src/features/auth/welcome_screen.dart';
 import 'package:nexora_mobile/src/features/home/composer_screen.dart';
@@ -188,7 +189,7 @@ void main() {
       })
       ..on('POST', '/api/v1/graph/blocks/$blockedAuthor', (request) {
         expect(request.headers['Authorization'], 'Bearer access');
-        return FakeBackend.json(null, 204);
+        return http.Response('', 204);
       });
     await bootApp(tester, harness);
     await tester.pumpAndSettle();

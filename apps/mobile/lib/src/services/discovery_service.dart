@@ -190,15 +190,20 @@ class DiscoveryService {
 
   /// Negative feedback on a feed item: `NOT_INTERESTED`, `HIDE_POST`, `HIDE_AUTHOR`.
   ///
-  /// These are hard filters applied before ranking, not weights — which is why they take effect
-  /// immediately and the client may remove the row optimistically.
-  Future<void> feedSignal(String signal, {String? postId, String? authorId}) => _api.post(
-        '/api/v1/feed/signals/${Uri.encodeComponent(signal)}',
-        body: {
-          'postId': ?postId,
-          'authorId': ?authorId,
-        },
+  /// These hard filters are applied server-side. Only an exact own 204
+  /// confirms the write; ambiguity never removes a card optimistically.
+  Future<void> feedSignal(String signal, {String? postId, String? authorId}) async {
+    if (!await _api.postExactSessionNoContent(
+      '/api/v1/feed/signals/${Uri.encodeComponent(signal)}',
+      body: {'postId': ?postId, 'authorId': ?authorId},
+    )) {
+      throw ApiException(
+        status: 409,
+        code: 'FEED_ACTION_UNCONFIRMED',
+        message: 'The action could not be confirmed. Refresh the feed before retrying.',
       );
+    }
+  }
 
   Future<List<SearchResult>> _results(String path, String query, int limit) async {
     final json = await _api.get(path, query: {'q': query, 'limit': limit});

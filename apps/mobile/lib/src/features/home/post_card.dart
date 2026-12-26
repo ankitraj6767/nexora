@@ -132,6 +132,8 @@ class _PostCardState extends State<PostCard> {
   bool _ownerMutationBusy = false;
   bool _ownerMutationUnconfirmed = false;
   bool _repostReview = false;
+  bool _feedActionBusy = false;
+  final Set<String> _feedActionReview = {};
 
   /// The server's answer to an edit, until the parent hands down a newer post.
   Post? _edited;
@@ -207,6 +209,7 @@ class _PostCardState extends State<PostCard> {
       _edited = null;
       _ownerMutationUnconfirmed = false;
       _repostReview = false;
+      _feedActionReview.clear();
     }
   }
 
@@ -810,57 +813,70 @@ class _PostCardState extends State<PostCard> {
     }
   }
 
-  Future<void> _notInterested() async {
-    final l10n = L10n.of(context);
-    try {
-      await _services.discovery.feedSignal('NOT_INTERESTED', postId: _post.id);
-      if (!mounted) return;
-      showMessage(context, l10n.postNotInterestedDone);
-      widget.onRemoved?.call();
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
-    }
-  }
+  bool _canTargetAuthor(Post selected, String? owner) =>
+      selected.authorPage == null &&
+      selected.authorId.isNotEmpty &&
+      selected.authorId != owner;
 
-  Future<void> _hidePost() async {
-    try {
-      await _services.discovery.feedSignal('HIDE_POST', postId: _post.id);
-      if (!mounted) return;
-      widget.onRemoved?.call();
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+  Future<void> _feedAction(
+    String action,
+    Post selected,
+    String? owner,
+    int epoch,
+  ) async {
+    bool current() =>
+        _shareCurrent(selected, owner, epoch) &&
+        _post.authorId == selected.authorId &&
+        _post.authorPage?.pageId == selected.authorPage?.pageId;
+    if (!current() || _feedActionBusy || _feedActionReview.contains(action)) {
+      return;
     }
-  }
-
-  Future<void> _muteAuthor() async {
-    final l10n = L10n.of(context);
-    try {
-      await _services.social.mute(_post.authorId);
-      if (!mounted) return;
-      showMessage(context, l10n.postMutedDone);
-      widget.onRemoved?.call();
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+    if ((action == 'mute' || action == 'block') &&
+        !_canTargetAuthor(selected, owner)) {
+      return;
     }
-  }
-
-  Future<void> _blockAuthor() async {
+    final services = _services;
     final l10n = L10n.of(context);
-    final name = _authorTitle;
-    final confirmed = await confirmDestructive(
-      context,
-      title: l10n.postBlockTitle(name),
-      message: l10n.postBlockBody(Brand.name),
-      confirmLabel: l10n.actionBlock,
-    );
-    if (!confirmed || !mounted) return;
+    setState(() => _feedActionBusy = true);
     try {
-      await _services.social.block(_post.authorId);
-      if (!mounted) return;
-      showMessage(context, l10n.postBlocked);
+      if (action == 'block') {
+        final confirmed = await confirmDestructive(
+          context,
+          title: l10n.postBlockTitle(_authorTitle),
+          message: l10n.postBlockBody(Brand.name),
+          confirmLabel: l10n.actionBlock,
+        );
+        if (!confirmed || !current()) return;
+        await services.social.block(selected.authorId);
+      } else if (action == 'mute') {
+        await services.social.mute(selected.authorId);
+      } else if (action == 'hide' || action == 'notInterested') {
+        await services.discovery.feedSignal(
+          action == 'hide' ? 'HIDE_POST' : 'NOT_INTERESTED',
+          postId: selected.id,
+        );
+      } else {
+        return;
+      }
+      if (!mounted || !current()) return;
+      final notice = switch (action) {
+        'block' => l10n.postBlocked,
+        'mute' => l10n.postMutedDone,
+        'notInterested' => l10n.postNotInterestedDone,
+        _ => null,
+      };
+      if (notice != null) showMessage(context, notice);
       widget.onRemoved?.call();
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (!mounted || !current()) return;
+      if (_ambiguousOwnMutation(error)) {
+        setState(() => _feedActionReview.add(action));
+        showMessage(context, l10n.postFeedActionUnconfirmed, isError: true);
+      } else {
+        showMessage(context, describeError(error), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _feedActionBusy = false);
     }
   }
 
@@ -1001,24 +1017,49 @@ class _PostCardState extends State<PostCard> {
                   ListTile(
                     leading: const Icon(Icons.thumb_down_outlined),
                     title: Text(l10n.postMenuNotInterested),
-                    onTap: () => Navigator.of(context).pop('notInterested'),
+                    enabled:
+                        !_feedActionBusy &&
+                        !_feedActionReview.contains('notInterested'),
+                    onTap:
+                        _feedActionBusy ||
+                            _feedActionReview.contains('notInterested')
+                        ? null
+                        : () => Navigator.of(context).pop('notInterested'),
                   ),
                   ListTile(
                     leading: const Icon(Icons.visibility_off_outlined),
                     title: Text(l10n.postMenuHide),
-                    onTap: () => Navigator.of(context).pop('hide'),
+                    enabled:
+                        !_feedActionBusy && !_feedActionReview.contains('hide'),
+                    onTap: _feedActionBusy || _feedActionReview.contains('hide')
+                        ? null
+                        : () => Navigator.of(context).pop('hide'),
                   ),
-                  ListTile(
-                    leading: const Icon(Icons.volume_off_outlined),
-                    title: Text(l10n.postMenuMute(_authorTitle)),
-                    subtitle: Text(l10n.postMenuMuteBody),
-                    onTap: () => Navigator.of(context).pop('mute'),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.block),
-                    title: Text(l10n.postMenuBlock(_authorTitle)),
-                    onTap: () => Navigator.of(context).pop('block'),
-                  ),
+                  if (_canTargetAuthor(selected, owner))
+                    ListTile(
+                      leading: const Icon(Icons.volume_off_outlined),
+                      title: Text(l10n.postMenuMute(_authorTitle)),
+                      subtitle: Text(l10n.postMenuMuteBody),
+                      enabled:
+                          !_feedActionBusy &&
+                          !_feedActionReview.contains('mute'),
+                      onTap:
+                          _feedActionBusy || _feedActionReview.contains('mute')
+                          ? null
+                          : () => Navigator.of(context).pop('mute'),
+                    ),
+                  if (_canTargetAuthor(selected, owner))
+                    ListTile(
+                      leading: const Icon(Icons.block),
+                      title: Text(l10n.postMenuBlock(_authorTitle)),
+                      enabled:
+                          !_feedActionBusy &&
+                          !_feedActionReview.contains('block'),
+                      onTap:
+                          _feedActionBusy || _feedActionReview.contains('block')
+                          ? null
+                          : () => Navigator.of(context).pop('block'),
+                    ),
                   ListTile(
                     leading: const Icon(Icons.flag_outlined),
                     title: Text(l10n.actionReport),
@@ -1067,13 +1108,10 @@ class _PostCardState extends State<PostCard> {
       case 'unarchive':
         await _setArchived(false);
       case 'notInterested':
-        await _notInterested();
       case 'hide':
-        await _hidePost();
       case 'mute':
-        await _muteAuthor();
       case 'block':
-        await _blockAuthor();
+        await _feedAction(action, selected, owner, epoch);
       case 'report':
         await _report();
     }
