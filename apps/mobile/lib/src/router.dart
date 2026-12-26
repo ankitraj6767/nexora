@@ -80,7 +80,6 @@ import 'features/stories/story_viewer_screen.dart';
 import 'features/stories/stories_screen.dart';
 import 'models/auth.dart';
 import 'models/own_lists.dart';
-import 'models/event.dart';
 import 'services/services.dart';
 import 'services/session_controller.dart';
 import 'widgets/splash.dart';
@@ -386,19 +385,13 @@ GoRouter buildRouter(Services services) {
       ),
 
       // ----------------------------------------------------------------- events
-      GoRoute(path: '/events', builder: (context, state) => const EventsScreen()),
-      // `?community=<id>` creates the event inside that community, as the web's /events/new does. The name rides
-      // in `extra` for display only, so a deep link without it still creates the right event.
+      GoRoute(path: '/events', builder: (context, state) => EventsScreen(initialTab:state.uri.queryParameters['tab']=='mine'?1:0)),
+      // The current community identity and membership are fetched from the selected path/query, not route extras.
       GoRoute(
         path: '/events/new',
         builder: (context, state) {
-          final extra = state.extra;
-          final options = extra is Map<String, dynamic> ? extra : const <String, dynamic>{};
-          final community = state.uri.queryParameters['community'];
-          return EventCreateScreen(
-            communityId: community == null || community.isEmpty ? null : community,
-            communityName: options['communityName'] as String?,
-          );
+          final community=state.uri.queryParameters['community'];
+          return EventCreateScreen(key:ValueKey(community),communityId:community==null||community.isEmpty?null:community);
         },
       ),
       GoRoute(
@@ -414,12 +407,10 @@ GoRouter buildRouter(Services services) {
             builder: (context, state) =>
                 EventAttendeesScreen(eventId: state.pathParameters['eventId']!),
           ),
-          // `extra` carries the loaded event; without it (a deep link) the event is fetched first.
+          // Exact selected path ID is authoritative; the editor revalidates current manager standing.
           GoRoute(
             path: 'edit',
-            builder: (context, state) => state.extra is Event
-                ? EventCreateScreen(existing: state.extra as Event)
-                : EventEditLoader(eventId: state.pathParameters['eventId']!),
+            builder: (context, state) => EventEditLoader(key:ValueKey(state.pathParameters['eventId']),eventId:state.pathParameters['eventId']!),
           ),
         ],
       ),

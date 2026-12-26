@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -5,6 +8,7 @@ import 'package:intl/intl.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/event.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -23,18 +27,12 @@ import '../../widgets/states.dart';
 /// because "where I will be at 8pm on Friday" is the most sensitive thing this product publishes, and
 /// asking for a precise pin on a phone would invite exactly that precision.
 class EventCreateScreen extends StatefulWidget {
-  const EventCreateScreen({super.key, this.existing, this.communityId, this.communityName});
+  const EventCreateScreen({super.key,this.eventId,this.communityId});
 
-  /// The event to edit, or null to create one.
-  final Event? existing;
-
-  /// Creating inside a community (`/events/new?community=<id>`, as the web links it): the event is created with
-  /// `COMMUNITY` visibility and this `communityId`, which the server requires together — it refuses either one
-  /// without the other, and refuses a non-member.
+  /// The selected route identity, never a prior Event containing gated fields.
+  final String? eventId;
+  /// Creating in a current authorized community.
   final String? communityId;
-
-  /// Shown so the host can see where the event is going. Display only; may be null on a deep link.
-  final String? communityName;
 
   @override
   State<EventCreateScreen> createState() => _EventCreateScreenState();
@@ -46,34 +44,83 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
   final _description = TextEditingController();
   final _location = TextEditingController();
   final _onlineUrl = TextEditingController();
-
-  DateTime _startsAt = DateTime.now().add(const Duration(days: 1, hours: 1));
+  DateTime _startsAt = DateTime.now().add(const Duration(days:1,hours:1));
   DateTime? _endsAt;
-  bool _online = false;
-  String _visibility = 'PUBLIC';
-  bool _saving = false;
+  bool _online=false;
+  String _visibility='PUBLIC';
+  bool _saving=false,_loading=true,_retired=false,_reviewOnly=false,_draftChanged=false;
+  Object? _loadError;
+  late final Services _services;
+  String? _owner,_communityName,_attemptId;
+  Event? _baseline;
+  late int _epoch,_session;
+  int _operation=0;
+  StreamSubscription<void>? _credentials;
 
-  bool get _editing => widget.existing != null;
+  bool get _editing=>widget.eventId!=null;
+  String get _contextId=>_editing?'edit:${widget.eventId}':'create:${widget.communityId??'personal'}';
+  String? get _actor=>_services.api.hasSession && _services.session.isValidated &&
+      _services.session.status==AuthStatus.signedIn ? _services.session.profileCacheOwner : null;
+  bool get _ownsScope=>mounted && !_retired && _owner!=null && _owner==_actor &&
+      _epoch==_services.api.credentialEpoch && _session==_services.api.sessionGeneration;
+  bool get _disabled=>_saving || _loading || _reviewOnly || !_ownsScope;
+  bool _current(int operation)=>_ownsScope && operation==_operation;
 
   @override
   void initState() {
     super.initState();
-    if (widget.existing == null && widget.communityId != null) _visibility = 'COMMUNITY';
-    final event = widget.existing;
-    if (event != null) {
-      _title.text = event.title;
-      _description.text = event.description ?? '';
-      _location.text = event.locationName ?? '';
-      _onlineUrl.text = event.onlineUrl ?? '';
-      _startsAt = event.startsAt.toLocal();
-      _endsAt = event.endsAt?.toLocal();
-      _online = event.online;
-      _visibility = event.visibility;
+    _services=NexoraScope.of(context);
+    _owner=_actor;
+    _epoch=_services.api.credentialEpoch;
+    _session=_services.api.sessionGeneration;
+    _services.session.addListener(_sync);
+    _credentials=_services.api.credentialEpochChanges.listen((_)=>_sync());
+    _resetFields();
+    _initialize();
+  }
+
+  void _resetFields() {
+    _title.clear();
+    _description.clear();
+    _location.clear();
+    _onlineUrl.clear();
+    _startsAt=DateTime.now().add(const Duration(days:1,hours:1));
+    _endsAt=null;
+    _online=false;
+    _visibility=widget.communityId==null?'PUBLIC':'COMMUNITY';
+  }
+
+  void _sync() {
+    if (!mounted || _retired) return;
+    final owner=_actor,epoch=_services.api.credentialEpoch,session=_services.api.sessionGeneration;
+    if (_owner==null && owner!=null) {
+      _owner=owner; _epoch=epoch; _session=session;
+      _initialize();
+      return;
+    }
+    if (owner!=_owner || session!=_session) {
+      _operation++;
+      _resetFields();
+      setState(() {
+        _retired=true; _saving=false; _loading=false; _reviewOnly=false;
+        _attemptId=null; _baseline=null; _communityName=null; _loadError=null;
+      });
+      return;
+    }
+    if (epoch==_epoch) return;
+    _epoch=epoch;
+    _operation++;
+    final attempted=_saving;
+    setState(() { _saving=false; if (attempted) _reviewOnly=true; });
+    if (_editing || attempted || widget.communityId!=null) {
+      _initialize(preserveDraft:true);
     }
   }
 
   @override
   void dispose() {
+    _services.session.removeListener(_sync);
+    _credentials?.cancel();
     _title.dispose();
     _description.dispose();
     _location.dispose();
@@ -81,113 +128,222 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
     super.dispose();
   }
 
-  Future<void> _pickDateTime({required bool isStart}) async {
-    final initial = isStart ? _startsAt : (_endsAt ?? _startsAt.add(const Duration(hours: 1)));
-    final date = await showDatePicker(
-      context: context,
-      initialDate: initial,
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-      lastDate: DateTime.now().add(const Duration(days: 730)),
-    );
-    if (date == null || !mounted) return;
-    final time = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(initial),
-    );
-    if (time == null || !mounted) return;
+  static bool _sameTime(DateTime? a,DateTime? b)=>a==null?b==null:b!=null&&a.isAtSameMomentAs(b);
+  static bool _sameBaseline(Event a,Event b)=>a.id==b.id && a.hostId==b.hostId &&
+      a.title==b.title && a.description==b.description && _sameTime(a.startsAt,b.startsAt) &&
+      _sameTime(a.endsAt,b.endsAt) && a.timezone==b.timezone && a.online==b.online &&
+      a.onlineUrl==b.onlineUrl && a.locationName==b.locationName &&
+      a.visibility==b.visibility && a.communityId==b.communityId && a.pageId==b.pageId &&
+      b.canManage && b.state=='SCHEDULED';
 
-    final combined = DateTime(date.year, date.month, date.day, time.hour, time.minute);
-    setState(() {
-      if (isStart) {
-        _startsAt = combined;
-        // Keeping an end before the start would be rejected server-side; nudging it is friendlier than a
-        // validation error the user has to go and fix.
-        if (_endsAt != null && !_endsAt!.isAfter(combined)) {
-          _endsAt = combined.add(const Duration(hours: 1));
-        }
-      } else {
-        _endsAt = combined;
+  void _populate(Event event) {
+    _title.text=event.title;
+    _description.text=event.description??'';
+    _location.text=event.locationName??'';
+    _onlineUrl.text=event.onlineUrl??'';
+    _startsAt=event.startsAt.toLocal();
+    _endsAt=event.endsAt?.toLocal();
+    _online=event.online;
+    _visibility=event.visibility;
+  }
+
+  void _overlay(Map<String,dynamic> payload) {
+    if (payload.containsKey('title')) _title.text=payload['title'] as String;
+    if (payload.containsKey('description')) _description.text=payload['description'] as String? ?? '';
+    if (payload.containsKey('startsAt')) _startsAt=DateTime.parse(payload['startsAt'] as String).toLocal();
+    if (payload.containsKey('endsAt')) {
+      _endsAt=payload['endsAt']==null?null:DateTime.parse(payload['endsAt'] as String).toLocal();
+    }
+    if (payload.containsKey('online')) _online=payload['online'] as bool;
+    if (!_editing || payload['relocate']==true) {
+      _onlineUrl.text=payload['onlineUrl'] as String? ?? '';
+      _location.text=payload['locationName'] as String? ?? '';
+    }
+    if (payload.containsKey('visibility')) _visibility=payload['visibility'] as String;
+  }
+
+  Future<void> _initialize({bool preserveDraft=false}) async {
+    if (!_ownsScope) return;
+    final operation=++_operation,owner=_owner!;
+    setState(() { _loading=true; _loadError=null; });
+    try {
+      // Read only the current owner's local marker. Its payload is not painted
+      // until the actual edit/community authorization is freshly confirmed.
+      final review=await _services.store.readEventReview(_contextId,viewerId:owner);
+      if (!_current(operation)) return;
+      _attemptId=review?['attemptId'] as String?;
+      if (review!=null) _reviewOnly=true;
+      Event? fresh;
+      String? community;
+      if (_editing) {
+        fresh=await _services.events.byIdExact(widget.eventId!);
+        if (!_current(operation)) return;
+        if (!fresh.canManage || fresh.state!='SCHEDULED') throw StateError('Event not currently editable');
+      } else if (widget.communityId!=null) {
+        community=await _services.events.eventCommunityName(widget.communityId!);
+        if (!_current(operation)) return;
       }
+      final changed=preserveDraft && fresh!=null && _baseline!=null &&
+          !_sameBaseline(_baseline!,fresh);
+      if (!preserveDraft || review!=null) {
+        _resetFields();
+        if (fresh!=null) _populate(fresh);
+      } else if (fresh!=null && _baseline==null) {
+        _populate(fresh);
+      }
+      if (review!=null) _overlay(review['payload'] as Map<String,dynamic>);
+      setState(() {
+        _baseline=fresh;_communityName=community;
+        _attemptId=review?['attemptId'] as String?;
+        _reviewOnly=review!=null || changed;
+        _draftChanged=changed && review==null;
+        _loading=false;
+      });
+    } catch (error) {
+      if (!_current(operation)) return;
+      setState(() { _loadError=error; _loading=false; });
+    }
+  }
+
+  Future<void> _pickDateTime({required bool isStart}) async {
+    if (_disabled) return;
+    final operation=_operation;
+    final initial=isStart?_startsAt:(_endsAt??_startsAt.add(const Duration(hours:1)));
+    final now=DateTime.now();
+    final first=initial.isBefore(now.subtract(const Duration(days:1)))?initial:now.subtract(const Duration(days:1));
+    final last=now.add(const Duration(days:730));
+    final date=await showDatePicker(context:context,initialDate:initial,
+        firstDate:first,lastDate:initial.isAfter(last)?initial:last);
+    if (date==null || !mounted || !_current(operation) || _disabled) return;
+    final time=await showTimePicker(context:context,initialTime:TimeOfDay.fromDateTime(initial));
+    if (time==null || !_current(operation) || _disabled) return;
+    final combined=DateTime(date.year,date.month,date.day,time.hour,time.minute);
+    setState(() {
+      if(isStart) {
+        _startsAt=combined;
+        if(_endsAt!=null && !_endsAt!.isAfter(combined)) _endsAt=combined.add(const Duration(hours:1));
+      } else { _endsAt=combined; }
     });
   }
 
+  String? _trim(String text)=>text.trim().isEmpty?null:text.trim();
+  Map<String,Object?> _createPayload()=> <String,Object?>{
+    'title':_title.text.trim(),'startsAt':_startsAt.toUtc().toIso8601String(),
+    'endsAt':_endsAt?.toUtc().toIso8601String(),'description':_trim(_description.text),
+    'visibility':_visibility,'online':_online,'onlineUrl':_online?_trim(_onlineUrl.text):null,
+    'locationName':_online?null:_trim(_location.text),'timezone':eventZoneOffset(_startsAt),
+    'communityId':widget.communityId,
+  };
+
+  Map<String,Object?> _editPayload(Event event) {
+    final title=_title.text.trim(),description=_description.text.trim(),
+        location=_location.text.trim(),onlineUrl=_onlineUrl.text.trim();
+    final changes=<String,Object?>{};
+    if(title!=event.title) changes['title']=title;
+    if(description!=(event.description??'').trim()) changes['description']=description;
+    if(!_sameTime(_startsAt,event.startsAt) || !_sameTime(_endsAt,event.endsAt)) {
+      changes['startsAt']=_startsAt.toUtc().toIso8601String();
+      changes['endsAt']=_endsAt?.toUtc().toIso8601String();
+      changes['timezone']=eventZoneOffset(_startsAt);
+    }
+    if(_online!=event.online || (_online?onlineUrl!=(event.onlineUrl??''):location!=(event.locationName??''))) {
+      changes['relocate']=true;
+      changes['online']=_online;
+      if(_online) { changes['onlineUrl']=onlineUrl; }
+      else if(location.isNotEmpty) { changes['locationName']=location; }
+    }
+    if(_visibility!=event.visibility) changes['visibility']=_visibility;
+    return changes;
+  }
+
   Future<void> _submit() async {
-    if (!(_formKey.currentState?.validate() ?? false)) return;
-    if (_editing) return _submitEdit();
-    final l10n = L10n.of(context);
-    setState(() => _saving = true);
+    if (_disabled || !(_formKey.currentState?.validate()??false)) return;
+    final l10n=L10n.of(context),baseline=_baseline;
+    if (_title.text.trim().length>160 || _description.text.trim().length>5000 ||
+        (!_online && _location.text.trim().length>200)) {
+      showMessage(context,l10n.eventCreateTextLimit,isError:true);
+      return;
+    }
+    if (_editing && baseline==null) return;
+    final payload=Map<String,Object?>.unmodifiable(_editing?_editPayload(baseline!):_createPayload());
+    if (payload.isEmpty) { context.pop();return; }
+    final now=DateTime.now();
+    if (payload.containsKey('startsAt') && (_startsAt.isBefore(now.subtract(const Duration(minutes:5))) ||
+        _startsAt.isAfter(now.add(const Duration(days:730))) || (_endsAt!=null && !_endsAt!.isAfter(_startsAt)))) {
+      showMessage(context,l10n.eventCreateTimeInvalid,isError:true);return;
+    }
+    final operation=++_operation,owner=_owner!,contextId=_contextId,
+        storageGeneration=_services.store.privatePageGeneration,
+        attempt='event-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${Random.secure().nextInt(1<<32).toRadixString(36)}-${Random.secure().nextInt(1<<32).toRadixString(36)}';
+    setState(()=>_saving=true);
+    bool reserved;
     try {
-      final event = await NexoraScope.of(context).events.create(
-            title: _title.text.trim(),
-            startsAt: _startsAt,
-            endsAt: _endsAt,
-            description: _description.text.trim().isEmpty ? null : _description.text.trim(),
-            visibility: _visibility,
-            communityId: _editing ? null : widget.communityId,
-            online: _online,
-            onlineUrl: _online && _onlineUrl.text.trim().isNotEmpty
-                ? _onlineUrl.text.trim()
-                : null,
-            locationName: !_online && _location.text.trim().isNotEmpty
-                ? _location.text.trim()
-                : null,
-            // The device's offset at the start, so other viewers see the host's intent. See eventZoneOffset.
-            timezone: eventZoneOffset(_startsAt),
-          );
-      if (!mounted) return;
-      context.pushReplacement('/e/${event.id}');
-      showMessage(context, l10n.eventCreateCreated);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      showMessage(context, describeError(error), isError: true);
+      reserved=await _services.store.reserveEventReview(contextId,attempt,payload,
+          viewerId:owner,generation:storageGeneration);
+    } catch (_) {
+      if(mounted && _current(operation)) {
+        setState(()=>_saving=false);
+        showMessage(context,l10n.eventEditorDraftUnavailable,isError:true);
+      }
+      return;
+    }
+    if (!_current(operation)) {
+      if(reserved) {
+        // No dispatch occurred. Only the exact local token may be cleared.
+        await _services.store.clearEventReview(contextId,attempt,viewerId:owner,generation:storageGeneration)
+            .catchError((_)=>false);
+      }
+      return;
+    }
+    if(!reserved) {
+      setState(()=>_saving=false);
+      await _initialize(preserveDraft:true);
+      if (mounted && _ownsScope && !_reviewOnly && _loadError==null) {
+        showMessage(context,l10n.eventEditorDraftUnavailable,isError:true);
+      }
+      return;
+    }
+    _attemptId=attempt;
+    try {
+      final event=_editing ? await _services.events.update(baseline!,payload)
+          : await _services.events.create(payload,owner:owner);
+      if(!mounted || !_current(operation)) return;
+      // Current exact receipt known. Queue local cleanup and deliver it
+      // synchronously in this scope; no asynchronous navigation gap.
+      unawaited(_services.store.clearEventReview(contextId,attempt,viewerId:owner,generation:storageGeneration)
+          .then<void>((_){}).catchError((_){}));
+      showMessage(context,_editing?l10n.eventEditSaved:l10n.eventCreateCreated);
+      if(_editing) { context.pop(event); }
+      else { context.pushReplacement('/e/${event.id}'); }
+    } catch (_) {
+      if(!_current(operation)) return;
+      setState(() { _saving=false; _reviewOnly=true; _draftChanged=false; });
     }
   }
 
-  Future<void> _submitEdit() async {
-    final event = widget.existing!;
-    final l10n = L10n.of(context);
-    final title = _title.text.trim();
-    final description = _description.text.trim();
-    final location = _location.text.trim();
-    final onlineUrl = _onlineUrl.text.trim();
-    final changes = <String, Object?>{};
-    if (title != event.title) changes['title'] = title;
-    // An empty string clears the description server-side (trimmed to null); an absent key means "leave it".
-    if (description != (event.description ?? '').trim()) changes['description'] = description;
-    final startChanged = !_startsAt.isAtSameMomentAs(event.startsAt.toLocal());
-    final endChanged =
-        _endsAt?.millisecondsSinceEpoch != event.endsAt?.toLocal().millisecondsSinceEpoch;
-    if (startChanged || endChanged) {
-      // Rescheduling takes the pair together, so a moved start keeps (or clears) its end deliberately.
-      changes['startsAt'] = _startsAt.toUtc().toIso8601String();
-      changes['endsAt'] = _endsAt?.toUtc().toIso8601String();
-      changes['timezone'] = eventZoneOffset(_startsAt);
+  void _openReview() {
+    if(!_ownsScope || !_reviewOnly || _saving) return;
+    if(_editing) { context.push('/e/${widget.eventId}'); }
+    else { context.push('/events?tab=mine'); }
+  }
+
+  Future<void> _discardReview() async {
+    if(!_ownsScope || !_reviewOnly || _saving) return;
+    final operation=_operation,owner=_owner!,contextId=_contextId,attempt=_attemptId,
+        generation=_services.store.privatePageGeneration,l10n=L10n.of(context);
+    final confirmed=await confirmDestructive(context,title:l10n.eventEditorDiscardReview,
+      message:l10n.eventEditorDiscardReviewBody,confirmLabel:l10n.eventEditorDiscardReview);
+    if(!confirmed || !mounted || !_current(operation)) return;
+    if(attempt!=null) {
+      bool cleared=false;
+      try { cleared=await _services.store.clearEventReview(contextId,attempt,viewerId:owner,generation:generation); }
+      catch (_) {}
+      if(!mounted || !_current(operation)) return;
+      if(!cleared) { showMessage(context,l10n.stateErrorGeneric,isError:true);return; }
     }
-    final venueChanged = _online != event.online ||
-        (_online ? onlineUrl != (event.onlineUrl ?? '') : location != (event.locationName ?? ''));
-    if (venueChanged) {
-      changes['relocate'] = true;
-      changes['online'] = _online;
-      if (_online && onlineUrl.isNotEmpty) changes['onlineUrl'] = onlineUrl;
-      if (!_online && location.isNotEmpty) changes['locationName'] = location;
-    }
-    if (_visibility != event.visibility) changes['visibility'] = _visibility;
-    if (changes.isEmpty) {
-      context.pop();
-      return;
-    }
-    setState(() => _saving = true);
-    try {
-      final updated = await NexoraScope.of(context).events.update(event.id, changes);
-      if (!mounted) return;
-      showMessage(context, l10n.eventEditSaved);
-      context.pop(updated);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      showMessage(context, describeError(error), isError: true);
-    }
+    _attemptId=null;
+    _reviewOnly=false;
+    await _initialize();
   }
 
   @override
@@ -208,7 +364,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
           Padding(
             padding: const EdgeInsets.all(Space.x8),
             child: FilledButton(
-              onPressed: _saving ? null : _submit,
+              onPressed: _disabled || _loadError!=null ? null : _submit,
               style: FilledButton.styleFrom(minimumSize: const Size(64, 36)),
               child: _saving
                   ? const SizedBox(
@@ -221,15 +377,31 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
           ),
         ],
       ),
-      body: Form(
+      body: !_ownsScope
+          ? EmptyStateView(title:l10n.eventDetailUnavailableTitle,message:l10n.deleteAccountScreenSessionChanged,icon:Icons.event_busy_outlined)
+          : _loading ? const LoadingState()
+          : _loadError!=null ? Column(children:[
+              Expanded(child:ErrorStateView(error:_loadError!,onRetry:()=>_initialize(preserveDraft:true))),
+              if (_attemptId!=null && _reviewOnly)
+                TextButton(onPressed:_discardReview,child:Text(l10n.eventEditorDiscardReview)),
+            ])
+          : Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.all(Space.x16),
           children: [
+            if (_reviewOnly) ...[
+              NoticeBanner(message:_draftChanged?l10n.eventEditorChanged:l10n.eventEditorReviewRequired,
+                  icon:Icons.info_outline,tone:NoticeTone.warning),
+              Wrap(spacing:Space.x8,children:[
+                TextButton(onPressed:_openReview,child:Text(l10n.eventEditorReviewServer)),
+                TextButton(onPressed:_discardReview,child:Text(l10n.eventEditorDiscardReview)),
+              ]),
+            ],
             TextFormField(
               controller: _title,
-              maxLength: 120,
-              enabled: !_saving,
+              maxLength: 160,
+              enabled: !_disabled,
               textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration(labelText: l10n.eventCreateTitleLabel, counterText: ''),
               validator: (value) =>
@@ -245,7 +417,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                 style: TextStyle(color: colors.textMuted, fontSize: 12),
               ),
               trailing: const Icon(Icons.edit_outlined, size: 18),
-              onTap: _saving ? null : () => _pickDateTime(isStart: true),
+              onTap: _disabled ? null : () => _pickDateTime(isStart: true),
             ),
             ListTile(
               contentPadding: EdgeInsets.zero,
@@ -258,49 +430,47 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
               trailing: _endsAt == null
                   ? const Icon(Icons.add, size: 18)
                   : IconButton(
-                      onPressed: () => setState(() => _endsAt = null),
+                      onPressed: _disabled ? null : () => setState(() => _endsAt = null),
                       icon: const Icon(Icons.close, size: 18),
                       tooltip: l10n.eventCreateClear,
                     ),
-              onTap: _saving ? null : () => _pickDateTime(isStart: false),
+              onTap: _disabled ? null : () => _pickDateTime(isStart: false),
             ),
             const Divider(height: Space.x24),
             SwitchListTile(
               value: _online,
-              onChanged: _saving ? null : (value) => setState(() => _online = value),
+              onChanged: _disabled ? null : (value) => setState(() => _online = value),
               title: Text(l10n.eventCreateOnline),
               contentPadding: EdgeInsets.zero,
             ),
             if (_online)
               TextFormField(
                 controller: _onlineUrl,
-                enabled: !_saving,
+                enabled: !_disabled,
                 keyboardType: TextInputType.url,
+                maxLength:500,
                 decoration: InputDecoration(
                   labelText: l10n.eventsJoinLink,
                   helperText: l10n.eventCreateJoinLinkHelper,
                 ),
                 validator: (value) {
                   final text = value?.trim() ?? '';
-                  if (text.isEmpty) return null;
-                  final uri = Uri.tryParse(text);
-                  if (uri == null || !uri.hasScheme) return l10n.eventCreateLinkInvalid;
-                  return null;
+                  return Event.safeOnlineUrl(text)?null:l10n.eventCreateLinkInvalid;
                 },
               )
             else
               TextFormField(
                 controller: _location,
-                maxLength: 160,
-                enabled: !_saving,
+                maxLength: 200,
+                enabled: !_disabled,
                 decoration: InputDecoration(labelText: l10n.eventCreateWhere, counterText: ''),
               ),
             const SizedBox(height: Space.x16),
             TextFormField(
               controller: _description,
               maxLines: 4,
-              maxLength: 2000,
-              enabled: !_saving,
+              maxLength: 5000,
+              enabled: !_disabled,
               textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration(
                 labelText: l10n.eventCreateDetails,
@@ -322,9 +492,9 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                     const SizedBox(width: Space.x8),
                     Expanded(
                       child: Text(
-                        widget.communityName == null || widget.communityName!.isEmpty
+                        _communityName == null || _communityName!.isEmpty
                             ? l10n.eventCreateInCommunity
-                            : l10n.eventCreateInNamedCommunity(widget.communityName!),
+                            : l10n.eventCreateInNamedCommunity(_communityName!),
                         style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.4),
                       ),
                     ),
@@ -346,7 +516,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
             RadioGroup<String>(
               groupValue: _visibility,
               onChanged: (value) {
-                if (_saving) return;
+                if (_disabled) return;
                 setState(() => _visibility = value ?? _visibility);
               },
               child: Column(
@@ -358,6 +528,7 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
                   ])
                     RadioListTile<String>(
                       value: option.$1,
+                      enabled: !_disabled,
                       title: Text(option.$2),
                       subtitle: Text(option.$3),
                       contentPadding: EdgeInsets.zero,
@@ -383,59 +554,11 @@ class _EventCreateScreenState extends State<EventCreateScreen> {
       DateFormat.yMMMd(locale).add_jm().format(when);
 }
 
-/// `/e/:id/edit` reached without the event in hand (a deep link, a restored route): fetches it, then shows the
-/// edit form. Someone who cannot manage it, or an event that is no longer scheduled, gets a notice rather than a
-/// form whose save would be refused.
-class EventEditLoader extends StatefulWidget {
-  const EventEditLoader({super.key, required this.eventId});
-
+/// Deep links carry only the selected event identifier. The form reads the
+/// current manager projection before exposing any gated edit field.
+class EventEditLoader extends StatelessWidget {
+  const EventEditLoader({super.key,required this.eventId});
   final String eventId;
-
   @override
-  State<EventEditLoader> createState() => _EventEditLoaderState();
-}
-
-class _EventEditLoaderState extends State<EventEditLoader> {
-  Future<Event>? _event;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _event ??= NexoraScope.of(context).events.byId(widget.eventId);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    return FutureBuilder<Event>(
-      future: _event,
-      builder: (context, snapshot) {
-        final event = snapshot.data;
-        if (snapshot.hasError) {
-          return Scaffold(
-            appBar: AppBar(title: Text(l10n.eventEditTitle)),
-            body: ErrorStateView(
-              error: snapshot.error!,
-              onRetry: () => setState(
-                  () => _event = NexoraScope.of(context).events.byId(widget.eventId)),
-            ),
-          );
-        }
-        if (event == null) {
-          return Scaffold(appBar: AppBar(title: Text(l10n.eventEditTitle)), body: const LoadingState());
-        }
-        if (!event.canManage || event.state != 'SCHEDULED') {
-          return Scaffold(
-            appBar: AppBar(title: Text(l10n.eventEditTitle)),
-            body: EmptyStateView(
-              title: l10n.eventDetailUnavailableTitle,
-              message: l10n.eventDetailUnavailableBody,
-              icon: Icons.event_busy_outlined,
-            ),
-          );
-        }
-        return EventCreateScreen(existing: event);
-      },
-    );
-  }
+  Widget build(BuildContext context)=>EventCreateScreen(key:ValueKey(eventId),eventId:eventId);
 }

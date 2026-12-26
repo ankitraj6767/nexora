@@ -39,6 +39,7 @@ class LocalStore {
   static const _storyRepliesKey = 'nx_story_reply_reviews';
   static const _postCreateReviewKey = 'nx_post_create_reviews';
   static const _postContextReviewKey = 'nx_post_context_review_drafts';
+  static const _eventReviewKey = 'nx_event_attempt_reviews';
   static const _recentSearchKey = 'nx_recent_searches';
   static const _profileCacheKey = 'nx_cached_profiles';
   static const _dataSaverKey = 'nx_data_saver';
@@ -225,6 +226,82 @@ class LocalStore {
         value: jsonEncode({'viewerId':viewerId,'data':data}));
   });
 
+  /// A single immutable attempted event request per owner and create/edit
+  /// context. Secure read failure is unknown; it never permits a second send.
+  Future<Map<String,dynamic>?> readEventReview(String contextId,{required String viewerId}) async {
+    final generation=_privatePageGeneration;
+    await _privatePageQueue;
+    if (!_privatePagesReadable || generation!=_privatePageGeneration) throw StateError('Event review unavailable');
+    final raw=await _storage.read(key:_eventReviewKey);
+    if (!_privatePagesReadable || generation!=_privatePageGeneration) throw StateError('Event review retired');
+    if (raw==null) return null;
+    final envelope=jsonDecode(raw);
+    if (envelope is! Map<String,dynamic>) throw const FormatException('Invalid event review');
+    if (envelope['viewerId']!=viewerId) return null;
+    final data=envelope['data'];
+    if (data is! Map<String,dynamic>) throw const FormatException('Invalid event review');
+    final entry=data[contextId];
+    if (entry==null) return null;
+    if (entry is! Map<String,dynamic> || entry['reviewOnly']!=true ||
+        entry['attemptId'] is! String || (entry['attemptId'] as String).isEmpty ||
+        entry['payload'] is! Map<String,dynamic>) {
+      throw const FormatException('Invalid event review entry');
+    }
+    return entry;
+  }
+
+  Future<bool> reserveEventReview(String contextId,String attemptId,Map<String,Object?> payload,
+      {required String viewerId,required int generation}) async {
+    var reserved=false;
+    final encoded=jsonEncode(payload);
+    if (contextId.isEmpty || contextId.length>256 || attemptId.isEmpty ||
+        attemptId.length>128 || encoded.length>16000) {
+      return false;
+    }
+    await _serialPrivatePages(() async {
+      if (!_privatePagesReadable || viewerId.isEmpty || generation!=_privatePageGeneration) return;
+      final raw=await _storage.read(key:_eventReviewKey);
+      final envelope=raw==null?null:jsonDecode(raw);
+      if (raw!=null && envelope is! Map<String,dynamic>) return;
+      final existing=envelope is Map<String,dynamic> && envelope['viewerId']==viewerId ? envelope['data'] : null;
+      if (existing!=null && existing is! Map<String,dynamic>) return;
+      final data=<String,dynamic>{if(existing is Map<String,dynamic>) ...existing};
+      if (data.containsKey(contextId) || data.length>=50 || generation!=_privatePageGeneration) return;
+      data[contextId]={'reviewOnly':true,'attemptId':attemptId,'payload':jsonDecode(encoded)};
+      await _storage.write(key:_eventReviewKey,value:jsonEncode({'viewerId':viewerId,'data':data}));
+      reserved=generation==_privatePageGeneration;
+    });
+    return reserved;
+  }
+
+  /// Retire exactly the local attempt observed by this owner, never a newer
+  /// one or a different context/owner. This does not undo any server event.
+  Future<bool> clearEventReview(String contextId,String attemptId,
+      {required String viewerId,required int generation}) async {
+    var cleared=false;
+    await _serialPrivatePages(() async {
+      if (!_privatePagesReadable || generation!=_privatePageGeneration || viewerId.isEmpty) return;
+      final raw=await _storage.read(key:_eventReviewKey);
+      if (raw==null) { cleared=true; return; }
+      final envelope=jsonDecode(raw);
+      if (envelope is! Map<String,dynamic> || envelope['viewerId']!=viewerId ||
+          envelope['data'] is! Map<String,dynamic>) {
+        return;
+      }
+      final data=Map<String,dynamic>.from(envelope['data'] as Map<String,dynamic>);
+      final entry=data[contextId];
+      if (entry==null) { cleared=true; return; }
+      if (entry is! Map<String,dynamic> || entry['attemptId']!=attemptId ||
+          generation!=_privatePageGeneration) {
+        return;
+      }
+      data.remove(contextId);
+      await _storage.write(key:_eventReviewKey,value:jsonEncode({'viewerId':viewerId,'data':data}));
+      cleared=generation==_privatePageGeneration;
+    });
+    return cleared;
+  }
+
   /// A post response can be lost after the server has accepted the request.
   /// Persist the exact request fingerprint and attempt key before dispatch,
   /// not raw content or a reusable replay instruction.
@@ -392,7 +469,7 @@ class LocalStore {
     return _serialPrivatePages(() async {
       _privatePagesReadable = false;
       var cleared = true;
-      for (final key in [_inboxKey, _notificationsKey, _draftKey, _recentSearchKey, _storyRepliesKey, _postCreateReviewKey, _postContextReviewKey]) {
+      for (final key in [_inboxKey, _notificationsKey, _draftKey, _recentSearchKey, _storyRepliesKey, _postCreateReviewKey, _postContextReviewKey, _eventReviewKey]) {
         try {
           await _storage.delete(key: key);
         } catch (_) {

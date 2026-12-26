@@ -95,16 +95,18 @@ class Event {
 
   /// Whether the joining link is available to this viewer, which is a question about the response and
   /// not about the RSVP.
-  bool get hasJoinLink {
-    final raw = onlineUrl;
-    if (!online || state != 'SCHEDULED' || !(canManage || isGoing) || raw == null ||
-        raw.isEmpty || RegExp(r'[\x00-\x20\x7f]').hasMatch(raw)) {
+  static bool safeOnlineUrl(String? raw) {
+    if (raw==null || raw.isEmpty || raw.length>500 ||
+        RegExp(r'[\x00-\x20\x7f]').hasMatch(raw)) {
       return false;
     }
-    final url = Uri.tryParse(raw);
-    return url != null && (url.scheme == 'https' || url.scheme == 'http') &&
+    final url=Uri.tryParse(raw);
+    return url!=null && (url.scheme=='https' || url.scheme=='http') &&
         url.host.isNotEmpty && url.userInfo.isEmpty;
   }
+
+  bool get hasJoinLink => online && state=='SCHEDULED' &&
+      (canManage || isGoing) && safeOnlineUrl(onlineUrl);
 
   String get hostTitle => (hostDisplayName != null && hostDisplayName!.isNotEmpty)
       ? hostDisplayName!

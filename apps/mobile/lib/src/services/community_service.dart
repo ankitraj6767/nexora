@@ -397,42 +397,111 @@ class EventService {
     return _eventReceipt(raw,expectedId:eventId);
   }
 
-  Future<Event> create({
-    required String title,
-    required DateTime startsAt,
-    DateTime? endsAt,
-    String? description,
-    String visibility = 'PUBLIC',
-    bool online = false,
-    String? onlineUrl,
-    String? locationName,
-    double? locationLat,
-    double? locationLon,
-    String? timezone,
-    String? communityId,
-    String? coverMediaId,
-  }) async {
-    final json = await _api.post('/api/v1/events', body: {
-      'title': title,
-      'startsAt': startsAt.toUtc().toIso8601String(),
-      'visibility': visibility,
-      'online': online,
-      if (endsAt != null) 'endsAt': endsAt.toUtc().toIso8601String(),
-      'description': ?description,
-      'onlineUrl': ?onlineUrl,
-      'locationName': ?locationName,
-      'locationLat': ?locationLat,
-      'locationLon': ?locationLon,
-      'timezone': ?timezone,
-      'communityId': ?communityId,
-      'coverMediaId': ?coverMediaId,
-    });
-    return Event.fromJson(json as Map<String, dynamic>);
+  /// Current community context for the event form; route extras are display
+  /// hints only and never proof of current membership or the target's name.
+  Future<String> eventCommunityName(String communityId) async {
+    var whole=false;
+    final raw=await _api.readExactSession('/api/v1/communities/${Uri.encodeComponent(communityId)}',
+        fresh:true,onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole || raw is! Map<String,dynamic> || raw['id']!=communityId ||
+        raw['name'] is! String || (raw['name'] as String).trim().isEmpty ||
+        raw['canRead']!=true || raw['viewerBanned']!=false ||
+        !const {'MEMBER','MODERATOR','OWNER'}.contains(raw['viewerRole'])) {
+      throw const FormatException('Community event context unavailable');
+    }
+    return raw['name'] as String;
   }
 
-  Future<Event> update(String eventId, Map<String, Object?> changes) async {
-    final json = await _api.patch('/api/v1/events/${Uri.encodeComponent(eventId)}', body: changes);
-    return Event.fromJson(json as Map<String, dynamic>);
+  static String? _trimEventText(Object? value) {
+    if (value==null) return null;
+    if (value is! String) throw const FormatException('Invalid event text');
+    final trimmed=value.trim();
+    return trimmed.isEmpty?null:trimmed;
+  }
+
+  static DateTime? _requestTime(Object? value) {
+    if (value==null) return null;
+    if (value is! String) throw const FormatException('Invalid event time');
+    final parsed=DateTime.tryParse(value);
+    if (parsed==null) throw const FormatException('Invalid event time');
+    return parsed;
+  }
+
+  static bool _sameTime(DateTime? a,DateTime? b) =>
+      a==null ? b==null : b!=null && a.isAtSameMomentAs(b);
+
+  static bool _matchesVenue(Event event,Map<String,Object?> body) =>
+      event.online==body['online'] &&
+      event.onlineUrl==(body['online']==true?_trimEventText(body['onlineUrl']):null) &&
+      event.locationName==(body['online']==true?null:_trimEventText(body['locationName']));
+
+  static void _validateVenue(Map<String,Object?> body) {
+    if (body['online'] is! bool || (body['online']==true && !Event.safeOnlineUrl(_trimEventText(body['onlineUrl']))) ||
+        (body['online']==false && body['onlineUrl']!=null) ||
+        (_trimEventText(body['locationName'])?.length ?? 0)>200) {
+      throw const FormatException('Invalid event venue');
+    }
+  }
+
+  /// One exact 201. The caller reserves the same immutable request in the
+  /// owner/context review beforehand. No automatic replay or guessed receipt.
+  Future<Event> create(Map<String,Object?> body,{required String owner}) async {
+    final start=_requestTime(body['startsAt']), end=_requestTime(body['endsAt']);
+    final title=_trimEventText(body['title']), description=_trimEventText(body['description']);
+    final visibility=body['visibility'], community=body['communityId'];
+    if (owner.isEmpty || body.keys.any((key)=>!const {'title','startsAt','endsAt','description','visibility','online','onlineUrl','locationName','timezone','communityId'}.contains(key)) ||
+        (community!=null && (community is! String || community.isEmpty)) ||
+        title==null || title.length>160 || (description?.length??0)>5000 ||
+        start==null || (end!=null && !end.isAfter(start)) || !_eventVisibility.contains(visibility) ||
+        (visibility=='COMMUNITY')!=(community is String && community.isNotEmpty) ||
+        body['timezone'] is! String || (body['timezone'] as String).isEmpty ||
+        (body['timezone'] as String).length>64) {
+      throw const FormatException('Invalid event request');
+    }
+    _validateVenue(body);
+    var whole=false;
+    final raw=await _api.postExactSession('/api/v1/events',expectedStatus:201,body:body,
+        onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole) throw const FormatException('Unconfirmed created event');
+    final event=_eventReceipt(raw);
+    if (!RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$').hasMatch(event.id) ||
+        event.hostId!=owner || !event.canManage || event.state!='SCHEDULED' ||
+        event.title!=title || event.description!=description || !event.startsAt.isAtSameMomentAs(start) ||
+        !_sameTime(event.endsAt,end) || event.visibility!=visibility || event.communityId!=community ||
+        event.pageId!=null || event.timezone!=body['timezone'] || !_matchesVenue(event,body)) {
+      throw const FormatException('Unconfirmed created event receipt');
+    }
+    return event;
+  }
+
+  /// One exact 200 with the actual selected manager event and changed fields.
+  Future<Event> update(Event baseline,Map<String,Object?> changes) async {
+    if (!baseline.canManage || baseline.state!='SCHEDULED' || changes.isEmpty ||
+        changes.keys.any((key)=>!const {'title','description','startsAt','endsAt','timezone',
+          'relocate','online','onlineUrl','locationName','visibility'}.contains(key))) {
+      throw const FormatException('Invalid event update');
+    }
+    if (changes['relocate']==true) _validateVenue(changes);
+    final start=_requestTime(changes['startsAt']),end=_requestTime(changes['endsAt']);
+    if (changes.containsKey('startsAt') && (start==null || (end!=null && !end.isAfter(start)))) {
+      throw const FormatException('Invalid event schedule');
+    }
+    var whole=false;
+    final raw=await _api.patchExactSession('/api/v1/events/${Uri.encodeComponent(baseline.id)}',
+        body:changes,onHeaders:(headers)=>whole=_wholeEventJson(headers));
+    if (!whole) throw const FormatException('Unconfirmed event update');
+    final event=_eventReceipt(raw,expectedId:baseline.id);
+    if (!event.canManage || event.state!='SCHEDULED' || event.hostId!=baseline.hostId ||
+        event.communityId!=baseline.communityId || event.pageId!=baseline.pageId ||
+        (changes.containsKey('title') && event.title!=_trimEventText(changes['title'])) ||
+        (changes.containsKey('description') && event.description!=_trimEventText(changes['description'])) ||
+        (start!=null && (!_sameTime(event.startsAt,start) || !_sameTime(event.endsAt,end) ||
+            (changes['timezone']!=null && event.timezone!=changes['timezone']))) ||
+        (changes['relocate']==true && !_matchesVenue(event,changes)) ||
+        (changes.containsKey('visibility') && event.visibility!=changes['visibility'])) {
+      throw const FormatException('Unconfirmed updated event receipt');
+    }
+    return event;
   }
 
   /// Answers an event.

@@ -13,7 +13,8 @@ import '../../widgets/states.dart';
 
 /// Events: discover, yours, and invitations.
 class EventsScreen extends StatelessWidget {
-  const EventsScreen({super.key});
+  const EventsScreen({super.key,this.initialTab=0});
+  final int initialTab;
 
   @override
   Widget build(BuildContext context) {
@@ -22,6 +23,7 @@ class EventsScreen extends StatelessWidget {
 
     return DefaultTabController(
       length: 3,
+      initialIndex:initialTab,
       child: Scaffold(
         appBar: AppBar(
           title: Text(l10n.eventsTitle),

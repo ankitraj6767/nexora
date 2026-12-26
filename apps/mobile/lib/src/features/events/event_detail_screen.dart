@@ -310,8 +310,14 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                   ? null
                   : () async {
                       if (!_selected(event,generation)) return;
-                      final updated = await context.push<Event>('/e/${event.id}/edit', extra: event);
-                      if (updated != null && _selected(event,generation)) await _load();
+                      final owner=_owner,session=_session;
+                      final updated = await context.push<Event>('/e/${event.id}/edit');
+                      // Never adopt the editor's old projection. Same owner
+                      // and target may still reread after a routine refresh.
+                      if (updated!=null && _ownsScope && owner==_owner &&
+                          session==_session && event.id==_target) {
+                        await _load();
+                      }
                     },
               icon: const Icon(Icons.edit_outlined),
               tooltip: l10n.eventEditTitle,
