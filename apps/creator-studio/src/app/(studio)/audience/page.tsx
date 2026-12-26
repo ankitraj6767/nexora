@@ -1,8 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { api, apiOrForbidden } from '@/lib/api';
+import { api, apiOrForbidden, ApiError, redirectUnauthenticated } from '@/lib/api';
+import { checkedFollowerSeries, FOLLOWER_WINDOW } from './follower-receipt';
 import { compactCount, exactCount, shortDate } from '@/lib/format';
-import { AccessNotice, PageHeader, StatTile, EmptyState, PageStatePill } from '@/components/ui';
+import {
+  AccessNotice,
+  ErrorNote,
+  PageHeader,
+  StatTile,
+  EmptyState,
+  PageStatePill,
+} from '@/components/ui';
 import { DailyBars } from '@/components/DailyBars';
 import {
   MANAGED_PAGE_LIMIT,
@@ -42,9 +50,19 @@ export default async function AudiencePage() {
   const pages = pageList?.items ?? [];
   const pageAudience = listedPageAudience(pageList);
   const personalFollowers = availableCount(me.followerCount);
-  const series = await apiOrForbidden<CreatorFollowerSeries>(
-    '/api/v1/creators/me/followers/series?days=30',
-  );
+  let series: CreatorFollowerSeries | null = null,
+    seriesDenied = false;
+  try {
+    series = checkedFollowerSeries(
+      await api<unknown>(`/api/v1/creators/me/followers/series?days=${FOLLOWER_WINDOW}`, {
+        expectedStatus: 200,
+        cache: 'no-store',
+      }),
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.isUnauthenticated) await redirectUnauthenticated();
+    if (error instanceof ApiError && error.isForbidden) seriesDenied = true;
+  }
 
   return (
     <>
@@ -74,7 +92,11 @@ export default async function AudiencePage() {
         <FollowerGrowth series={series} />
       ) : (
         <div className="mb-24">
-          <AccessNotice what="profile follower growth" />
+          {seriesDenied ? (
+            <AccessNotice what="profile follower growth" />
+          ) : (
+            <ErrorNote message="Profile follower growth could not be confirmed right now." />
+          )}
         </div>
       )}
       <h2 className="mb-12 text-sm font-semibold uppercase tracking-wide text-text-muted">
