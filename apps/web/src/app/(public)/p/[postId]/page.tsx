@@ -469,7 +469,7 @@ export default async function PostPage({
           postId={post.id}
           postLanguage={post.language}
           comments={comments}
-          reportViewerId={ownerId}
+          viewerId={ownerId}
           reportOptions={reasons}
           sort={sort}
           sorts={COMMENT_SORTS}

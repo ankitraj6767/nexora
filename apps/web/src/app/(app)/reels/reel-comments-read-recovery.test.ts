@@ -105,6 +105,9 @@ function setup() {
       deleteComment: writes,
       reactToComment: writes,
     },
+    '@/app/(public)/p/[postId]/useCommentSubmission': {
+      useCommentSubmission: () => ({ ownerMatches: true, frozen: false }),
+    },
     './reel-comment-actions': { reelComments: read },
   };
   load(source, (scope) => {

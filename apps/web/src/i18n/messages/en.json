@@ -499,6 +499,8 @@
     }
   },
   "comments": {
+    "writeUnconfirmed": "We couldn’t confirm whether your comment was posted. Your draft is still here.",
+    "reviewThread": "Review the thread (opens in a new tab)",
     "heading": "Comments",
     "loadError": "We could not load the comments.",
     "empty": "No comments yet.",

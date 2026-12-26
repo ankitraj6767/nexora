@@ -8,12 +8,9 @@ import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { Dialog } from '../../_ui/Dialog';
 import { Avatar } from '../Avatar';
-import {
-  createComment,
-  deleteComment,
-  reactToComment,
-} from '@/app/(public)/p/[postId]/comment-actions';
+import { deleteComment, reactToComment } from '@/app/(public)/p/[postId]/comment-actions';
 import { reelComments } from './reel-comment-actions';
+import { useCommentSubmission } from '@/app/(public)/p/[postId]/useCommentSubmission';
 
 type Sort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -50,10 +47,12 @@ type Thread =
  */
 export function ReelComments({
   postId,
+  viewerId,
   open,
   onClose,
 }: {
   postId: string;
+  viewerId?: string;
   open: boolean;
   onClose: () => void;
 }) {
@@ -63,6 +62,16 @@ export function ReelComments({
   const [canComment, setCanComment] = useState(false);
   const [replyTo, setReplyTo] = useState<{ id: string; handle: string } | null>(null);
   const seq = useRef(0);
+  // Dialog unmounts children when closed; the exact draft/uncertain receipt must live here instead.
+  const submission = useCommentSubmission({
+    postId,
+    viewerId,
+    parentCommentId: replyTo?.id,
+    onConfirmed: (comment, submittedParent) => {
+      setReplyTo((current) => (current?.id === submittedParent ? null : current));
+      added(comment);
+    },
+  });
 
   const loadFirst = useCallback(
     async (order: Sort) => {
@@ -137,6 +146,7 @@ export function ReelComments({
       if (current.status !== 'ready') {
         return current;
       }
+      if (containsComment(current.comments, comment.id)) return current;
       const parentId = comment.parentCommentId;
       if (!parentId) {
         return { ...current, comments: [comment, ...current.comments] };
@@ -218,8 +228,10 @@ export function ReelComments({
                     <ReelComment
                       postId={postId}
                       comment={comment}
-                      canComment={canComment}
-                      onReply={(target) => setReplyTo(target)}
+                      canComment={canComment && !submission.frozen}
+                      onReply={(target) => {
+                        if (!submission.frozen) setReplyTo(target);
+                      }}
                       onRemoved={removed}
                     />
                   </li>
@@ -247,15 +259,12 @@ export function ReelComments({
               </div>
             ) : null}
 
-            {canComment ? (
+            {canComment && submission.ownerMatches ? (
               <ReelCommentComposer
                 postId={postId}
                 replyTo={replyTo}
+                submission={submission}
                 onCancelReply={() => setReplyTo(null)}
-                onPosted={(comment) => {
-                  setReplyTo(null);
-                  added(comment);
-                }}
               />
             ) : (
               <p className="rounded-md bg-surface-sunken p-12 text-sm text-text-muted">
@@ -285,21 +294,17 @@ function ReelCommentComposer({
   postId,
   replyTo,
   onCancelReply,
-  onPosted,
+  submission,
 }: {
   postId: string;
   replyTo: { id: string; handle: string } | null;
   onCancelReply: () => void;
-  onPosted: (comment: CommentView) => void;
+  submission: ReturnType<typeof useCommentSubmission>;
 }) {
   const t = useT();
   const fieldId = useId();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
-  const [text, setText] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [held, setHeld] = useState(false);
-  const [isPending, startTransition] = useTransition();
-  const length = Array.from(text).length;
+  const { text, error, held, length, pending, unconfirmed, frozen } = submission;
   const over = length > MAX_BODY;
 
   useEffect(() => {
@@ -308,22 +313,6 @@ function ReelCommentComposer({
       fieldRef.current?.focus();
     }
   }, [replyTo]);
-
-  function submit() {
-    setError(null);
-    setHeld(false);
-    startTransition(async () => {
-      const result = await createComment(postId, text, replyTo?.id);
-      if (!result.ok || !result.comment) {
-        // Nothing is cleared on a failure: the words stay in the box.
-        setError(result.error ?? t('comments.postFailed'));
-        return;
-      }
-      setText('');
-      setHeld(Boolean(result.comment.pendingReview));
-      onPosted(result.comment);
-    });
-  }
 
   return (
     <div className="space-y-8 border-t border-border pt-12">
@@ -334,6 +323,7 @@ function ReelCommentComposer({
             type="button"
             className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
             onClick={onCancelReply}
+            disabled={frozen}
           >
             {t('common.cancel')}
           </button>
@@ -346,7 +336,8 @@ function ReelCommentComposer({
         ref={fieldRef}
         id={fieldId}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => submission.change(event.target.value)}
+        readOnly={frozen}
         placeholder={replyTo ? t('comments.replyPlaceholder') : t('comments.placeholder')}
         rows={2}
         className="nx-input resize-y"
@@ -355,6 +346,21 @@ function ReelCommentComposer({
         <p role="alert" className="text-sm text-danger">
           {error}
         </p>
+      ) : null}
+      {unconfirmed ? (
+        <div className="space-y-4">
+          <p role="alert" className="text-sm text-danger">
+            {t('comments.writeUnconfirmed')}
+          </p>
+          <a
+            href={`/p/${postId}#comments-heading`}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable text-sm underline"
+          >
+            {t('comments.reviewThread')}
+          </a>
+        </div>
       ) : null}
       {held ? (
         <p aria-live="polite" className="text-sm text-text-muted">
@@ -372,16 +378,12 @@ function ReelCommentComposer({
         ) : null}
         <button
           type="button"
-          onClick={submit}
-          disabled={isPending || text.trim() === '' || over}
+          onClick={submission.submit}
+          disabled={frozen || text.trim() === '' || over}
           className="nx-btn-primary px-20"
         >
           <span aria-live="polite">
-            {isPending
-              ? t('composer.posting')
-              : replyTo
-                ? t('comments.reply')
-                : t('comments.submit')}
+            {pending ? t('composer.posting') : replyTo ? t('comments.reply') : t('comments.submit')}
           </span>
         </button>
       </div>
@@ -528,6 +530,12 @@ function ReelComment({
         </ul>
       ) : null}
     </div>
+  );
+}
+
+function containsComment(comments: CommentView[], id: string): boolean {
+  return comments.some(
+    (comment) => comment.id === id || containsComment(comment.replies ?? [], id),
   );
 }
 

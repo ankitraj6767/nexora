@@ -5,6 +5,11 @@ import { api, ApiError } from '@/lib/api';
 import type { CommentView, ReactionState } from '@/lib/types';
 import type { ActionResult } from '@/app/(app)/actions';
 import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
+import {
+  canonicalCommentBody,
+  confirmedCommentCreate,
+  validCommentScope,
+} from '@/lib/comment-receipt';
 
 /**
  * Comment mutations.
@@ -34,23 +39,39 @@ function failure(error: unknown, fallback: string): ActionResult {
 export async function createComment(
   postId: string,
   body: string,
-  parentCommentId?: string,
+  parentCommentId: string | undefined,
+  expectedViewerId: string,
 ): Promise<ActionResult & { comment?: CommentView }> {
-  if (body.trim() === '') {
-    return { ok: false, error: 'Write something first.' };
-  }
+  const scope = { postId, viewerId: expectedViewerId, parentCommentId, body };
+  if (!validCommentScope(scope)) return { ok: false, code: 'COMMENT_SCOPE_CHANGED' };
+  // This verifies only the current authenticated actor and exact post id. The comment API, not
+  // this client, decides whether that actor may reply and whether the parent is visible.
+  if (!(await verifyCurrentPostOwner(postId, expectedViewerId)))
+    return { ok: false, code: 'COMMENT_SCOPE_CHANGED' };
 
   let created: CommentView;
   try {
     created = await api<CommentView>(`/api/v1/posts/${postId}/comments`, {
       method: 'POST',
       body: {
-        body: body.trim(),
+        body: canonicalCommentBody(body),
         ...(parentCommentId ? { parentCommentId } : {}),
       },
+      expectedStatus: 201,
+      rejectRedirect: true,
+      noRetry: true,
     });
+    if (!confirmedCommentCreate(created, scope))
+      return { ok: false, code: 'COMMENT_WRITE_UNCONFIRMED' };
   } catch (error) {
-    return failure(error, 'We could not post that comment.');
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![401, 408, 409].includes(error.status)
+    )
+      return failure(error, 'We could not post that comment.');
+    return { ok: false, code: 'COMMENT_WRITE_UNCONFIRMED' };
   }
 
   revalidatePath(`/p/${postId}`);

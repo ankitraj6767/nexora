@@ -14,7 +14,6 @@ import { useLocale } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import {
   approveComment,
-  createComment,
   deleteComment,
   hideComment,
   pinComment,
@@ -24,6 +23,7 @@ import {
 import { Translatable } from '@/app/_post/Translatable';
 import { commentThreadFingerprint } from './comment-thread-fingerprint';
 import { readSortedComments } from './comment-sort-actions';
+import { useCommentSubmission } from './useCommentSubmission';
 
 export type CommentSort = 'OLDEST' | 'NEWEST' | 'MOST_LIKED' | 'RELEVANT';
 
@@ -70,7 +70,7 @@ export function CommentThread({
   postId,
   postLanguage,
   comments,
-  reportViewerId,
+  viewerId,
   reportOptions = [],
   canComment,
   /** Copy for why commenting is closed, straight from the server's refusal. */
@@ -92,7 +92,7 @@ export function CommentThread({
    */
   postLanguage?: string;
   comments: CommentView[];
-  reportViewerId?: string;
+  viewerId?: string;
   reportOptions?: ReasonOption[];
   canComment: boolean;
   closedReason?: React.ReactNode;
@@ -304,8 +304,8 @@ export function CommentThread({
         </p>
       ) : null}
 
-      {canComment ? (
-        <CommentComposer postId={postId} />
+      {canComment && viewerId ? (
+        <CommentComposer postId={postId} viewerId={viewerId} />
       ) : (
         // Stated rather than a disabled box. A greyed-out textarea does not explain itself, and the
         // server already wrote the reason.
@@ -327,7 +327,7 @@ export function CommentThread({
                 postId={postId}
                 postLanguage={postLanguage}
                 comment={comment}
-                reportViewerId={reportViewerId}
+                viewerId={viewerId}
                 reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}
@@ -351,52 +351,40 @@ function countComments(comments: CommentView[]): number {
 
 function CommentComposer({
   postId,
+  viewerId,
   parentCommentId,
   onDone,
-  autoFocus = false,
+  focusRequested = false,
 }: {
   postId: string;
+  viewerId: string;
   parentCommentId?: string;
   onDone?: () => void;
-  autoFocus?: boolean;
+  focusRequested?: boolean;
 }) {
   const { t } = useLocale();
-  const [text, setText] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [held, setHeld] = useState(false);
-  const [isPending, startTransition] = useTransition();
-
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusRequested) fieldRef.current?.focus();
+  }, [focusRequested]);
   const { track } = useAnalytics();
-  const length = Array.from(text).length;
-  const over = length > MAX_BODY;
-
-  function submit() {
-    setError(null);
-    setHeld(false);
-    startTransition(async () => {
-      const result = await createComment(postId, text, parentCommentId);
-      if (!result.ok) {
-        // The text is deliberately not cleared. Brief §45: do not silently lose user-created content.
-        setError(result.error ?? t('comments.postFailed'));
-        return;
-      }
-      // The length only; the comment itself never leaves for analytics.
+  const submission = useCommentSubmission({
+    postId,
+    viewerId,
+    parentCommentId,
+    onConfirmed: (comment) => {
       track('comment_created', {
         postId,
         isReply: Boolean(parentCommentId),
-        bodyLength: Array.from(text.trim()).length,
-        commentId: result.comment?.id,
+        bodyLength: Array.from(comment.body ?? '').length,
+        commentId: comment.id,
       });
-      setText('');
-      if (result.comment?.pendingReview) {
-        // Labelled, not hidden. The comment exists and its author can see it; saying so is what
-        // separates this from shadow banning.
-        setHeld(true);
-      } else {
-        onDone?.();
-      }
-    });
-  }
+      if (!comment.pendingReview) onDone?.();
+    },
+  });
+  const { text, error, held, pending, unconfirmed, frozen, length } = submission;
+  const over = length > MAX_BODY;
+  if (!submission.ownerMatches) return null;
 
   return (
     <div className={parentCommentId ? 'mt-8' : 'nx-card p-16'}>
@@ -405,19 +393,14 @@ function CommentComposer({
       </label>
       <textarea
         id={`comment-${parentCommentId ?? 'root'}`}
+        ref={fieldRef}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => submission.change(event.target.value)}
+        readOnly={frozen}
         placeholder={parentCommentId ? t('comments.replyPlaceholder') : t('comments.placeholder')}
         rows={parentCommentId ? 2 : 3}
         // No maxLength: it truncates a paste silently, which loses text without saying so.
         className="nx-input resize-y"
-        /* eslint-disable-next-line jsx-a11y/no-autofocus -- Only auto-focused when this composer mounts
-           in response to the user pressing Reply (see the call site), never on page load; the rule cannot
-           tell those apart. Focusing the field a user just asked for is what WAI-ARIA recommends — the
-           objection to autoFocus is focus moving before a screen reader has announced the page, which
-           cannot happen here because the page is already announced. Block comment rather than `//`
-           because a line directive applies to the next *line*, which would be another comment. */
-        autoFocus={autoFocus}
       />
 
       {error ? (
@@ -426,6 +409,21 @@ function CommentComposer({
         </p>
       ) : null}
 
+      {unconfirmed ? (
+        <div className="mt-8 space-y-4">
+          <p role="alert" className="text-sm text-danger">
+            {t('comments.writeUnconfirmed')}
+          </p>
+          <a
+            href={`/p/${postId}#comments-heading`}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable text-sm underline"
+          >
+            {t('comments.reviewThread')}
+          </a>
+        </div>
+      ) : null}
       {held ? (
         <p aria-live="polite" className="mt-8 text-sm text-text-muted">
           {t('comments.heldNotice')}
@@ -443,19 +441,27 @@ function CommentComposer({
         ) : null}
 
         {parentCommentId && onDone ? (
-          <button type="button" onClick={onDone} className="nx-btn-ghost px-12 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              submission.discard();
+              onDone();
+            }}
+            disabled={frozen}
+            className="nx-btn-ghost px-12 text-xs"
+          >
             {t('common.cancel')}
           </button>
         ) : null}
 
         <button
           type="button"
-          onClick={submit}
-          disabled={isPending || text.trim() === '' || over}
+          onClick={submission.submit}
+          disabled={frozen || text.trim() === '' || over}
           className="nx-btn-primary px-20"
         >
           <span aria-live="polite">
-            {isPending
+            {pending
               ? t('composer.posting')
               : parentCommentId
                 ? t('comments.reply')
@@ -471,7 +477,7 @@ function CommentItem({
   postId,
   postLanguage,
   comment,
-  reportViewerId,
+  viewerId,
   reportOptions,
   interactive,
   canPin,
@@ -483,7 +489,7 @@ function CommentItem({
   postId: string;
   postLanguage?: string;
   comment: CommentView;
-  reportViewerId?: string;
+  viewerId?: string;
   reportOptions: ReasonOption[];
   interactive: boolean;
   canPin: boolean;
@@ -496,6 +502,7 @@ function CommentItem({
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
+  const [replyMounted, setReplyMounted] = useState(false);
   const [removed, setRemoved] = useState(false);
   const [hidden, setHidden] = useState(false);
   /** The body fetched with `showMuted`, once the viewer chose to see a collapsed comment. */
@@ -695,7 +702,10 @@ function CommentItem({
                   {comment.canReply ? (
                     <button
                       type="button"
-                      onClick={() => setReplying(!replying)}
+                      onClick={() => {
+                        setReplyMounted(true);
+                        setReplying(!replying);
+                      }}
                       className="nx-btn-ghost min-h-0 px-8 py-4 text-xs"
                       aria-expanded={replying}
                     >
@@ -719,17 +729,17 @@ function CommentItem({
                     </button>
                   ) : null}
 
-                  {reportViewerId &&
-                  comment.authorId !== reportViewerId &&
+                  {viewerId &&
+                  comment.authorId !== viewerId &&
                   !comment.isOwn &&
                   comment.state === 'PUBLISHED' &&
                   !comment.pendingReview &&
                   !hidden ? (
                     <ReportDialog
-                      key={`${reportViewerId}:${comment.id}`}
+                      key={`${viewerId}:${comment.id}`}
                       targetType="COMMENT"
                       targetId={comment.id}
-                      expectedViewerId={reportViewerId}
+                      expectedViewerId={viewerId}
                       targetLabel={t('reportHistory.commentTarget')}
                       sourceSurface="COMMENT_THREAD"
                       reasons={reportOptions}
@@ -801,16 +811,16 @@ function CommentItem({
                 </p>
               ) : null}
 
-              {replying ? (
-                <CommentComposer
-                  postId={postId}
-                  parentCommentId={comment.id}
-                  onDone={() => setReplying(false)}
-                  /* eslint-disable-next-line jsx-a11y/no-autofocus -- Reached only when `replying` is true,
-                     i.e. the user has just pressed Reply. Focus-on-interaction, not focus-on-load; see the
-                     fuller note in CommentComposer. */
-                  autoFocus
-                />
+              {replyMounted && viewerId && comment.canReply ? (
+                <div hidden={!replying} className={replying ? undefined : 'hidden'}>
+                  <CommentComposer
+                    postId={postId}
+                    viewerId={viewerId}
+                    parentCommentId={comment.id}
+                    onDone={() => setReplying(false)}
+                    focusRequested={replying}
+                  />
+                </div>
               ) : null}
             </div>
           </header>
@@ -825,7 +835,7 @@ function CommentItem({
                 postId={postId}
                 postLanguage={postLanguage}
                 comment={reply}
-                reportViewerId={reportViewerId}
+                viewerId={viewerId}
                 reportOptions={reportOptions}
                 interactive={interactive}
                 canPin={canPin}

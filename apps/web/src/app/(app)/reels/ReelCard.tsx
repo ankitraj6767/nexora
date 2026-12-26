@@ -146,7 +146,9 @@ export function ReelCard({ video, viewerId }: { video: ShortVideoView; viewerId?
         </div>
       </div>
       <ReelComments
+        key={`${viewerId ?? ''}:${video.postId}`}
         postId={video.postId}
+        viewerId={viewerId}
         open={commentsOpen}
         onClose={() => setCommentsOpen(false)}
       />
