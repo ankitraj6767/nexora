@@ -157,6 +157,39 @@ Individual successful gates and their exact source revisions must not be conflat
   capacity, legal review, signed store releases and operator approval remain distinct
   external gates.
 
+## Interim evidence checkpoint — 26 December 2026, 23:34 IST
+
+The preceding pending checkpoint now has an aggregate result for its exact older source.
+This does not certify subsequent main or authorize a public release.
+
+- Hosted [CI 549 at 3c38e86](https://github.com/ankitraj6767/nexora/actions/runs/51983063109)
+  completed successfully at 23:34:06 IST. Its staff browser suite passed 60 with one
+  known empty dead-letter-queue skip, without flaky cases; Chromium recorded 199 passes,
+  four optional video skips and one lost-receipt retry flake (the retry passed);
+  mobile web passed 200 with four optional video skips and no flakes. Creator Studio
+  browser passed 20/20. This is an exact-source, aggregate required-CI success; it
+  is not a claim of zero skips or zero intermittent failure.
+- The same exact run passed backend verification 29 suites / 2,555 assertions,
+  PostgreSQL 68 classes / 160 tests, web 1,970, staff 515 and Creator Studio 386 unit
+  tests; Flutter passed 1,002 with one skip, six synthetic host checks plus unsigned
+  iOS and APK build checks. All six container checks passed. The earlier cancellation
+  witness was corrected on this exact revision; the separate lost-receipt flake was
+  subsequently addressed in newer source and still requires exact hosted requalification.
+- At this later checkpoint the observed main was
+  [99e4e4a](https://github.com/ankitraj6767/nexora/commit/99e4e4a87e7430aa0bfde982270f66c327368bfb),
+  with [CI 559](https://github.com/ankitraj6767/nexora/actions/runs/51986760802) active,
+  [direct API contract](https://github.com/ankitraj6767/nexora/actions/runs/51986760922)
+  successful and [Deploy](https://github.com/ankitraj6767/nexora/actions/runs/51986760778)
+  skipped. The currently observed revision is not the older successful 3c38e86
+  checkpoint, and does not yet have a completed aggregate result.
+- Keep the final freeze table pending. Exact current integrated browser/native/Creator/
+  staff/backend results, skipped video runtime, synthetic mail/push, installed Android/
+  iOS behavior, wider P0 cross-client journeys and P1/P2 master scope remain separate
+  coding/acceptance evidence requirements. Real providers, manual staging/production
+  deployment, protected backup restore, measured scale, legal review, signed store builds
+  and operator approval remain external. No production deployment or feature flag
+  enablement is implied by CI 549.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |
