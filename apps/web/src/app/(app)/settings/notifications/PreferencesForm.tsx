@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import {
   setCategoryChannels,
   setNotificationDelivery,
@@ -126,6 +126,15 @@ export function PreferencesForm({
   const [saved, setSaved] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const saving = useRef(false);
+  const mounted = useRef(false);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    setReady(true);
+    return () => {
+      mounted.current = false;
+    };
+  }, [userId, binding]);
   const [quietBaseline, setQuietBaseline] = useState(() => quietHours(initial));
   const [quietDraft, setQuietDraft] = useState(() => ({
     start: initial.quietHoursStart ?? 22,
@@ -155,7 +164,8 @@ export function PreferencesForm({
   };
 
   const toggle = (category: string, channel: Channel) => {
-    if (pending || saving.current || retiredRef.current || !available[channel]) return;
+    if (!mounted.current || pending || saving.current || retiredRef.current || !available[channel])
+      return;
     const before = rows.find((row) => row.category === category);
     if (!before) return;
 
@@ -167,6 +177,7 @@ export function PreferencesForm({
     startTransition(async () => {
       try {
         const result = await setCategoryChannels(userId, binding, category, before, after);
+        if (!mounted.current) return;
         if (!result.ok) {
           if (result.code === 'NOTIFICATION_PREFS_REVIEW') retire();
           else setError(result.error ?? t('notificationPrefs.saveFailed'));
@@ -178,9 +189,14 @@ export function PreferencesForm({
           !result.view ||
           !confirmed ||
           !rows.every((row) => returnedCategories.has(row.category)) ||
-          !sameChannels(confirmed, after) ||
-          !(await verifyCurrentStepUpScope(userId, binding)).ok
+          !sameChannels(confirmed, after)
         ) {
+          retire();
+          return;
+        }
+        const own = await verifyCurrentStepUpScope(userId, binding);
+        if (!mounted.current) return;
+        if (!own.ok) {
           retire();
           return;
         }
@@ -189,7 +205,7 @@ export function PreferencesForm({
         present(result.view);
         setSaved(t('notificationPrefs.savedOne', { label: describe(category, t).label }));
       } catch {
-        retire();
+        if (mounted.current) retire();
       } finally {
         saving.current = false;
       }
@@ -197,13 +213,14 @@ export function PreferencesForm({
   };
 
   const saveDelivery = (change: DeliveryChange) => {
-    if (pending || saving.current || retiredRef.current) return;
+    if (!mounted.current || pending || saving.current || retiredRef.current) return;
     saving.current = true;
     setError(null);
     setSaved(null);
     startTransition(async () => {
       try {
         const result = await setNotificationDelivery(userId, binding, change);
+        if (!mounted.current) return;
         if (!result.ok) {
           if (result.code === 'NOTIFICATION_PREFS_REVIEW') retire();
           else setError(result.error ?? t('notificationPrefs.saveFailed'));
@@ -213,22 +230,27 @@ export function PreferencesForm({
         if (
           !result.view ||
           !deliveryMatches(result.view, change) ||
-          !rows.every((row) => returned.has(row.category)) ||
-          !(await verifyCurrentStepUpScope(userId, binding)).ok
+          !rows.every((row) => returned.has(row.category))
         ) {
+          retire();
+          return;
+        }
+        const own = await verifyCurrentStepUpScope(userId, binding);
+        if (!mounted.current) return;
+        if (!own.ok) {
           retire();
           return;
         }
         present(result.view, change.kind === 'quiet');
         setSaved(t('notificationPrefs.deliverySaved'));
       } catch {
-        retire();
+        if (mounted.current) retire();
       } finally {
         saving.current = false;
       }
     });
   };
-  const deliveryDisabled = pending || retired;
+  const deliveryDisabled = !ready || pending || retired;
   const clockLabel = (hour: number) => String(hour).padStart(2, '0') + ':00';
 
   const groups = new Map<MessageKey, CategoryPreference[]>();
@@ -320,9 +342,10 @@ export function PreferencesForm({
               className="nx-input"
               value={quietDraft.start}
               disabled={deliveryDisabled}
-              onChange={(event) =>
-                setQuietDraft((previous) => ({ ...previous, start: Number(event.target.value) }))
-              }
+              onChange={(event) => {
+                if (mounted.current)
+                  setQuietDraft((previous) => ({ ...previous, start: Number(event.target.value) }));
+              }}
             >
               {Array.from({ length: 24 }, (_, hour) => (
                 <option key={hour} value={hour}>
@@ -340,9 +363,10 @@ export function PreferencesForm({
               className="nx-input"
               value={quietDraft.end}
               disabled={deliveryDisabled}
-              onChange={(event) =>
-                setQuietDraft((previous) => ({ ...previous, end: Number(event.target.value) }))
-              }
+              onChange={(event) => {
+                if (mounted.current)
+                  setQuietDraft((previous) => ({ ...previous, end: Number(event.target.value) }));
+              }}
             >
               {Array.from({ length: 24 }, (_, hour) => (
                 <option key={hour} value={hour}>
@@ -412,7 +436,7 @@ export function PreferencesForm({
                           type="checkbox"
                           className="nx-focusable h-20 w-20 accent-accent"
                           checked={available[channel.key] ? row[channel.key] : false}
-                          disabled={!available[channel.key] || pending || retired}
+                          disabled={!ready || !available[channel.key] || pending || retired}
                           onChange={() => toggle(row.category, channel.key)}
                           aria-label={t('notificationPrefs.cellLabel', {
                             label,

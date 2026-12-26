@@ -22,9 +22,10 @@ test.describe('preferences', () => {
       .click();
     await expect(page.getByRole('heading', { name: 'Notifications', level: 1 })).toBeVisible();
 
-    const preferences = page.getByRole('main');
+    const preferences = page.locator('main#main');
     const reactions = preferences.getByLabel('Reactions to your posts — In app', { exact: true });
     await expect(reactions).toBeChecked();
+    await expect(reactions).toBeEnabled();
     // Controlled settings do not optimistically flip before the exact native receipt.
     await reactions.click();
     await expect(preferences.getByText(/reactions to your posts: saved/i)).toBeVisible();

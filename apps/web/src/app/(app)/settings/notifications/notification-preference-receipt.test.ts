@@ -93,10 +93,12 @@ const load = compileFunction(output, ['exports', 'require']) as (
   dependency: (id: string) => unknown,
 ) => void;
 
-function mount() {
+function mount(deferMount = false) {
   const slots: unknown[] = [];
   let hook = 0;
   let pending: Promise<void> | undefined;
+  let hydrate: (() => (() => void) | undefined) | undefined;
+  let cleanup: (() => void) | undefined;
   const dep: Record<string, unknown> = {
     react: {
       useState: (initialState: unknown) => {
@@ -118,6 +120,10 @@ function mount() {
         const at = hook++;
         if (!(at in slots)) slots[at] = { current: initialState };
         return slots[at];
+      },
+      useEffect: (fn: () => (() => void) | undefined) => {
+        if (deferMount) hydrate ??= fn;
+        else cleanup ??= fn();
       },
       useTransition: () => [
         Boolean(pending),
@@ -144,12 +150,20 @@ function mount() {
   });
   function render() {
     hook = 0;
-    const nodes = elements(
+    let nodes = elements(
       compiled.PreferencesForm({ initial, userId: 'fixture-owner', binding: 'fixture-binding' }),
     );
+    if (!deferMount) {
+      hook = 0;
+      nodes = elements(
+        compiled.PreferencesForm({ initial, userId: 'fixture-owner', binding: 'fixture-binding' }),
+      );
+    }
     return {
       error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
       line: (text: string) => nodes.some(({ props }) => props.children === text),
+      selectDisabled: () =>
+        nodes.filter(({ type }) => type === 'select').map(({ props }) => props.disabled),
       channel(category: string, channel: Channel) {
         const label = `notificationPrefs.cellLabel:notificationPrefs.category.${category}:notificationPrefs.channel${channel}`;
         const match = nodes.find(({ props }) => props['aria-label'] === label)?.props;
@@ -168,7 +182,14 @@ function mount() {
       },
     };
   }
-  return { render, getPending: () => pending };
+  return {
+    render,
+    getPending: () => pending,
+    hydrate: () => {
+      cleanup ??= hydrate?.();
+    },
+    detach: () => cleanup?.(),
+  };
 }
 
 beforeEach(() => {
@@ -176,6 +197,25 @@ beforeEach(() => {
   mockTransport.mockReset();
   vi.mocked(readNotificationPreferences).mockResolvedValue(initial);
   vi.mocked(verifyCurrentStepUpScope).mockResolvedValue({ ok: true });
+});
+
+it('SSR disables native categories and delivery selectors until the owning client mounts', async () => {
+  const form = mount(true);
+  const ssr = form.render();
+  expect(ssr.channel('FOLLOW', 'Email').disabled).toBe(true);
+  expect(ssr.selectDisabled()).toEqual([true, true, true]);
+  ssr.channel('FOLLOW', 'Email').change();
+  expect(api).not.toHaveBeenCalled();
+  form.hydrate();
+  mockTransport.mockResolvedValueOnce(
+    projection([row('FOLLOW', { email: false }), row('MESSAGE')]),
+  );
+  const current = form.render();
+  expect(current.channel('FOLLOW', 'Email').disabled).toBe(false);
+  expect(current.selectDisabled()).toEqual([false, false, false]);
+  await current.channel('FOLLOW', 'Email').choose();
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(form.render().channel('FOLLOW', 'Email').checked).toBe(false);
 });
 
 describe('notification settings use confirmed server readback', () => {
@@ -308,5 +348,23 @@ it('retires late acknowledgements when the owner changes after dispatch', async 
   expect(latest.error).toBe('notificationPrefs.saveUnconfirmed');
   expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
   expect(latest.channel('FOLLOW', 'Email').disabled).toBe(true);
+  expect(api).toHaveBeenCalledOnce();
+});
+
+it('retires the mounted projection if the owning component detaches before its exact receipt', async () => {
+  const form = mount();
+  let finish!: (view: NotificationPreferencesView) => void;
+  mockTransport.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  form.render().channel('FOLLOW', 'Email').change();
+  form.detach();
+  finish(projection([row('FOLLOW', { email: false }), row('MESSAGE')]));
+  await form.getPending();
+  const latest = form.render();
+  expect(latest.channel('FOLLOW', 'Email').checked).toBe(true);
+  expect(latest.line('notificationPrefs.savedOne:notificationPrefs.category.FOLLOW')).toBe(false);
   expect(api).toHaveBeenCalledOnce();
 });
