@@ -11,7 +11,8 @@ import {
   webOrigin,
   type OAuthProviderSlug,
 } from '@/lib/oauth';
-import type { LoginResponse } from '@/lib/types';
+import { completeLoginJson, confirmedLoginReceipt } from '@/lib/login-receipts';
+import { confirmedOAuthSignup } from '@/lib/oauth-signin-receipts';
 import { confirmedLink } from '@/lib/oauth-link-receipts';
 import { verifyCurrentStepUpScope } from '@/app/(app)/settings/security/step-up-actions';
 
@@ -23,10 +24,6 @@ import { verifyCurrentStepUpScope } from '@/app/(app)/settings/security/step-up-
  * is missing on that first request. Rather than weakening the cookie to `SameSite=None`, the first POST answers
  * with a page that re-posts the same fields to this URL from our own origin, where the cookie is sent.
  */
-
-interface OAuthSignInResponse extends LoginResponse {
-  signup?: { ticket: string; email: string; suggestedName?: string; expiresAt?: string };
-}
 
 export async function GET(
   request: NextRequest,
@@ -180,11 +177,18 @@ async function complete(
     }
   }
 
-  let outcome: OAuthSignInResponse;
+  let outcome: unknown;
+  let whole = false;
   try {
-    outcome = await api<OAuthSignInResponse>(`/api/v1/auth/oauth/${provider}/code`, {
+    outcome = await api<unknown>(`/api/v1/auth/oauth/${provider}/code`, {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeLoginJson(headers);
+      },
       body: {
         code: received.code,
         codeVerifier: attempt.verifier,
@@ -197,25 +201,32 @@ async function complete(
     return failTo(error instanceof ApiError ? error.code : 'OAUTH_FAILED');
   }
 
-  if (outcome.status === 'SIGNUP_REQUIRED' && outcome.signup?.ticket) {
-    await savePendingSignup(
-      {
-        ticket: outcome.signup.ticket,
-        provider,
-        email: outcome.signup.email,
-        ...(outcome.signup.suggestedName ? { suggestedName: outcome.signup.suggestedName } : {}),
-      },
-      outcome.signup.expiresAt,
-    );
+  if (!whole) return failTo('OAUTH_FAILED');
+  const signup = confirmedOAuthSignup(outcome);
+  if (signup) {
+    try {
+      await savePendingSignup(
+        {
+          ticket: signup.ticket,
+          provider,
+          email: signup.email,
+          ...(signup.suggestedName ? { suggestedName: signup.suggestedName } : {}),
+        },
+        signup.expiresAt,
+      );
+    } catch {
+      return failTo('SESSION_NOT_PERSISTED');
+    }
     await queueAnalyticsEvent('registration_started', { method: provider });
     return go('/register/oauth');
   }
-
+  const login = confirmedLoginReceipt(outcome);
+  if (!login) return failTo('OAUTH_FAILED');
   const applied = await applyLoginOutcome(outcome);
   if ('error' in applied) {
     return failTo(applied.code);
   }
-  if (outcome.status === 'AUTHENTICATED') {
+  if (login.status === 'AUTHENTICATED') {
     await queueAnalyticsEvent('login_completed', { method: provider, mfaUsed: false });
   }
   return go(applied.next);

@@ -5,7 +5,7 @@ import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { applyLoginOutcome } from '@/lib/login-outcome';
 import { queueAnalyticsEvent } from '@/lib/analytics/pending';
-import type { LoginResponse } from '@/lib/types';
+import { completeLoginJson, confirmedLoginReceipt } from '@/lib/login-receipts';
 import type { AssertionOptionsJSON } from '@/lib/webauthn-client';
 import type { FormState } from './actions';
 
@@ -61,12 +61,19 @@ export async function finishPasskeyLogin(response: string): Promise<FormState> {
     };
   }
 
-  let outcome: LoginResponse;
+  let outcome: unknown;
+  let whole = false;
   try {
-    outcome = await api<LoginResponse>('/api/v1/auth/webauthn/login', {
+    outcome = await api<unknown>('/api/v1/auth/webauthn/login', {
       method: 'POST',
       anonymous: true,
       body: { response },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeLoginJson(headers);
+      },
     });
   } catch (error) {
     if (error instanceof ApiError) {
@@ -75,11 +82,17 @@ export async function finishPasskeyLogin(response: string): Promise<FormState> {
     return { error: UNREACHABLE };
   }
 
+  const receipt = whole ? confirmedLoginReceipt(outcome) : null;
+  if (!receipt)
+    return {
+      error: 'We could not confirm passkey sign-in. Start a fresh sign-in.',
+      code: 'UNEXPECTED_LOGIN_STATUS',
+    };
   const applied = await applyLoginOutcome(outcome);
   if ('error' in applied) {
     return applied;
   }
-  if (outcome.status === 'AUTHENTICATED') {
+  if (receipt.status === 'AUTHENTICATED') {
     // mfaUsed: the ceremony required user verification, and the session's amr (["webauthn"]) satisfies the MFA
     // policy — so this is reported the way the server treats it.
     await queueAnalyticsEvent('login_completed', { method: 'passkey', mfaUsed: true });

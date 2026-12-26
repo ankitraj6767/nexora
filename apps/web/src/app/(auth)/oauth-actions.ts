@@ -2,13 +2,13 @@
 
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { brand } from '@nexora/design-tokens';
 import { api, ApiError } from '@/lib/api';
 import { isCountryCode, preferredLocale } from '@/lib/locale-options';
 import { signupOnboardingDestination } from '@/lib/onboarding-session';
 import { applyLoginOutcome } from '@/lib/login-outcome';
 import { clearPendingSignup, readPendingSignup } from '@/lib/oauth';
-import type { LoginResponse } from '@/lib/types';
+import { completeLoginJson, confirmedLoginReceipt } from '@/lib/login-receipts';
+import { clearInviteToken, readInviteToken } from '@/lib/invite-cookie';
 import type { FormState } from './actions';
 import { queueAnalyticsEvent } from '@/lib/analytics/pending';
 
@@ -23,10 +23,8 @@ function field(data: FormData, name: string): string | undefined {
  * a birth date (the age gate) and a country (the privacy region). The ticket comes from an httpOnly cookie set by
  * the callback, never from the form.
  */
-export async function completeOAuthSignup(
-  _previous: FormState,
-  data: FormData,
-): Promise<FormState> {
+export async function completeOAuthSignup(previous: FormState, data: FormData): Promise<FormState> {
+  if (previous.code === 'OAUTH_SIGNUP_REVIEW') return previous;
   const pending = await readPendingSignup();
   if (!pending) {
     return {
@@ -47,11 +45,28 @@ export async function completeOAuthSignup(
     return { error: 'Choose the country you live in.' };
   }
 
-  let outcome: LoginResponse;
+  // The invite is scoped to /register, which includes this same-origin completion page.
+  const inviteToken = await readInviteToken();
+  const review = async (): Promise<FormState> => {
+    await clearPendingSignup();
+    return {
+      code: 'OAUTH_SIGNUP_REVIEW',
+      error:
+        'We could not confirm account creation. Start a fresh sign-in before trying to create an account again.',
+    };
+  };
+  let outcome: unknown;
+  let whole = false;
   try {
-    outcome = await api<LoginResponse>('/api/v1/auth/oauth/signup', {
+    outcome = await api<unknown>('/api/v1/auth/oauth/signup', {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeLoginJson(headers);
+      },
       body: {
         ticket: pending.ticket,
         handle,
@@ -60,23 +75,32 @@ export async function completeOAuthSignup(
         countryCode,
         ...(locale ? { locale } : {}),
         ...(timezone ? { timezone } : {}),
+        ...(inviteToken ? { inviteToken } : {}),
       },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
-      if (error.code === 'OAUTH_FAILED') {
-        await clearPendingSignup();
-      }
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.status !== 425 &&
+      error.code !== 'UNKNOWN' &&
+      error.code !== 'OAUTH_FAILED'
+    ) {
       return { error: error.fieldMessage('handle') ?? error.message, code: error.code };
     }
-    return { error: `We could not reach ${brand.name}. Check your connection and try again.` };
+    return review();
   }
 
+  const receipt = whole ? confirmedLoginReceipt(outcome) : null;
+  if (!receipt) return review();
   await clearPendingSignup();
+  if (inviteToken) await clearInviteToken();
   const applied = await applyLoginOutcome(outcome);
   if ('error' in applied) {
-    return applied;
+    return { code: 'OAUTH_SIGNUP_REVIEW', error: applied.error };
   }
   await queueAnalyticsEvent('registration_completed', { method: pending.provider });
-  redirect(outcome.status === 'AUTHENTICATED' ? await signupOnboardingDestination() : applied.next);
+  redirect(receipt.status === 'AUTHENTICATED' ? await signupOnboardingDestination() : applied.next);
 }

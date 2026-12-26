@@ -76,11 +76,18 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
   }
 
   let outcome: LoginResponse;
+  let whole = false;
   try {
     outcome = await api<LoginResponse>('/api/v1/auth/login', {
       method: 'POST',
       anonymous: true,
       body: { identifier, password },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
   } catch (error) {
     if (error instanceof ApiError) {
@@ -92,6 +99,11 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
     return { error: UNREACHABLE };
   }
 
+  if (!whole)
+    return {
+      error: 'We could not confirm sign-in. Try signing in again.',
+      code: 'UNEXPECTED_LOGIN_STATUS',
+    };
   return finishLogin(outcome, 'password');
 }
 
@@ -99,13 +111,19 @@ export async function signIn(_previous: FormState, data: FormData): Promise<Form
  * What every first-factor step shares once the API has answered: on to the second factor, or into the app.
  * Used by the password and the text-message sign-in, so the checks below cannot drift between them.
  */
-async function finishLogin(outcome: LoginResponse, method: LoginMethod): Promise<FormState> {
+async function finishLogin(outcome: unknown, method: LoginMethod): Promise<FormState> {
+  const receipt = confirmedLoginReceipt(outcome);
+  if (!receipt)
+    return {
+      error: 'We could not confirm sign-in. Try signing in again.',
+      code: 'UNEXPECTED_LOGIN_STATUS',
+    };
   const applied = await applyLoginOutcome(outcome);
   if ('error' in applied) {
     return applied;
   }
   // Signed in unless a second factor is still owed; `completeMfa` records that case.
-  if (outcome.status === 'AUTHENTICATED') {
+  if (receipt.status === 'AUTHENTICATED') {
     await queueAnalyticsEvent('login_completed', { method, mfaUsed: false });
   }
   redirect(applied.next);
@@ -290,31 +308,28 @@ export async function signOut(): Promise<void> {
 
 // ------------------------------------------------------------------ second factor
 
-/**
- * Persists the session an `AUTHENTICATED` login response carries, or explains why it cannot.
- *
- * @returns `null` on success, so the caller can redirect outside any try block
- */
-async function persistAuthenticated(outcome: LoginResponse): Promise<FormState | null> {
-  if (outcome.status !== 'AUTHENTICATED' || !outcome.tokens) {
-    return {
-      error: `${brand.name} returned a sign-in result this app does not understand.`,
-      code: 'UNEXPECTED_LOGIN_STATUS',
-    };
+const LOGIN_REVIEW = 'LOGIN_REVIEW';
+function loginReview(
+  error = 'We could not confirm sign-in. Start a fresh sign-in rather than repeating an uncertain code or assertion.',
+): FormState {
+  return { code: LOGIN_REVIEW, error };
+}
+/** Persists only an exact authenticated response; callers redirect outside catch on success. */
+async function persistAuthenticated(outcome: unknown): Promise<FormState | null> {
+  const receipt = confirmedLoginReceipt(outcome);
+  if (receipt?.status !== 'AUTHENTICATED') return loginReview();
+  const tokens = toSessionTokens(receipt.tokens);
+  if (!tokens) return loginReview();
+  let persisted = false;
+  try {
+    persisted = await setSession(tokens);
+  } catch {
+    /* exact native response, local failure */
   }
-  const tokens = toSessionTokens(outcome.tokens);
-  if (!tokens) {
-    return {
-      error: `${brand.name} signed you in but did not return a session. Try again.`,
-      code: 'TOKENS_MISSING',
-    };
-  }
-  if (!(await setSession(tokens))) {
-    return {
-      error: 'Signed in, but the session could not be saved. Check that cookies are enabled.',
-      code: 'SESSION_NOT_PERSISTED',
-    };
-  }
+  if (!persisted)
+    return loginReview(
+      'Signed in, but the session could not be saved. Check that cookies are enabled and start a fresh sign-in.',
+    );
   await clearMfaChallenge();
   return null;
 }
@@ -332,7 +347,8 @@ async function ticketGone(): Promise<FormState> {
 }
 
 /** Completes sign-in with an authenticator code or a recovery code. */
-export async function completeMfa(_previous: FormState, data: FormData): Promise<FormState> {
+export async function completeMfa(previous: FormState, data: FormData): Promise<FormState> {
+  if (previous.code === LOGIN_REVIEW) return previous;
   const challenge = await readMfaChallenge();
   if (!challenge) {
     return ticketGone();
@@ -344,27 +360,40 @@ export async function completeMfa(_previous: FormState, data: FormData): Promise
     return { error: 'Enter the six-digit code from your authenticator app, or a recovery code.' };
   }
 
-  let outcome: LoginResponse;
+  let outcome: unknown;
+  let whole = false;
   try {
-    outcome = await api<LoginResponse>('/api/v1/auth/mfa', {
+    outcome = await api<unknown>('/api/v1/auth/mfa', {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
       body: { mfaTicket: challenge.ticket, code },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       if (error.code === 'SESSION_REVOKED') {
         return ticketGone();
+      }
+      if (error.code === 'ACCOUNT_RESTRICTED') {
+        await clearMfaChallenge();
+        return loginReview(error.message);
       }
       // A wrong code leaves the ticket usable until its attempt cap, so the cookie is kept — dropping it
       // would force the password again after one typo.
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    await clearMfaChallenge();
+    return loginReview();
   }
 
-  const failed = await persistAuthenticated(outcome);
+  const failed = whole ? await persistAuthenticated(outcome) : loginReview();
   if (failed) {
+    await clearMfaChallenge();
     return failed;
   }
   await queueAnalyticsEvent('login_completed', { mfaUsed: true });
@@ -387,9 +416,10 @@ async function deviceTicketGone(): Promise<FormState> {
  * leaves it usable until its attempt cap, so the cookie is kept.
  */
 export async function completeDeviceVerification(
-  _previous: FormState,
+  previous: FormState,
   data: FormData,
 ): Promise<FormState> {
+  if (previous.code === LOGIN_REVIEW) return previous;
   const challenge = await readDeviceChallenge();
   if (!challenge) {
     return deviceTicketGone();
@@ -399,25 +429,38 @@ export async function completeDeviceVerification(
     return { error: 'Enter the six-digit code we sent you.' };
   }
 
-  let outcome: LoginResponse;
+  let outcome: unknown;
+  let whole = false;
   try {
-    outcome = await api<LoginResponse>('/api/v1/auth/login/device/verify', {
+    outcome = await api<unknown>('/api/v1/auth/login/device/verify', {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
       body: { deviceTicket: challenge.ticket, code },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       if (error.code === 'SESSION_REVOKED') {
         return deviceTicketGone();
       }
+      if (error.code === 'ACCOUNT_RESTRICTED') {
+        await clearDeviceChallenge();
+        return loginReview(error.message);
+      }
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    await clearDeviceChallenge();
+    return loginReview();
   }
 
-  const failed = await persistAuthenticated(outcome);
+  const failed = whole ? await persistAuthenticated(outcome) : loginReview();
   if (failed) {
+    await clearDeviceChallenge();
     return failed;
   }
   await clearDeviceChallenge();
@@ -426,35 +469,59 @@ export async function completeDeviceVerification(
 }
 
 /** Sends a fresh code on the same ticket. The API caps this per ticket and meters it per account. */
-export async function resendDeviceCode(_previous: FormState): Promise<FormState> {
+export async function resendDeviceCode(previous: FormState): Promise<FormState> {
+  if (previous.code === LOGIN_REVIEW) return previous;
   const challenge = await readDeviceChallenge();
   if (!challenge) {
     return deviceTicketGone();
   }
-  let outcome: LoginResponse;
+  let outcome: unknown;
+  let whole = false;
   try {
-    outcome = await api<LoginResponse>('/api/v1/auth/login/device/resend', {
+    outcome = await api<unknown>('/api/v1/auth/login/device/resend', {
       method: 'POST',
       anonymous: true,
       body: { deviceTicket: challenge.ticket },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       if (error.code === 'SESSION_REVOKED') {
         return deviceTicketGone();
       }
+      if (error.code === 'ACCOUNT_RESTRICTED') {
+        await clearDeviceChallenge();
+        return loginReview(error.message);
+      }
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    await clearDeviceChallenge();
+    return loginReview();
   }
-  const device = outcome.deviceVerification;
-  if (device?.deviceTicket) {
-    await setDeviceChallenge({
-      ticket: device.deviceTicket,
-      ...(device.channel ? { channel: device.channel } : {}),
-      ...(device.destinationHint ? { destinationHint: device.destinationHint } : {}),
-      ...(device.expiresAt ? { expiresAt: device.expiresAt } : {}),
-    });
+  const receipt = whole ? confirmedLoginReceipt(outcome) : null;
+  if (
+    receipt?.status !== 'DEVICE_VERIFICATION_REQUIRED' ||
+    receipt.device.ticket !== challenge.ticket
+  ) {
+    await clearDeviceChallenge();
+    return loginReview();
+  }
+  let persisted = false;
+  try {
+    persisted = await setDeviceChallenge(receipt.device);
+  } catch {
+    /* review before using another code */
+  }
+  if (!persisted) {
+    await clearDeviceChallenge();
+    return loginReview(
+      'A new code was requested, but this browser could not save the verification step. Start a fresh sign-in.',
+    );
   }
   return { notice: 'A new code is on its way.' };
 }
@@ -526,25 +593,38 @@ export async function finishPasskeySignIn(response: string): Promise<FormState> 
     return { error: 'Your passkey did not return a usable response. Try again.' };
   }
 
-  let outcome: LoginResponse;
+  let outcome: unknown;
+  let whole = false;
   try {
-    outcome = await api<LoginResponse>('/api/v1/auth/webauthn/assertion', {
+    outcome = await api<unknown>('/api/v1/auth/webauthn/assertion', {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
       body: { mfaTicket: challenge.ticket, response },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       if (error.code === 'SESSION_REVOKED') {
         return ticketGone();
       }
+      if (error.code === 'ACCOUNT_RESTRICTED') {
+        await clearMfaChallenge();
+        return loginReview(error.message);
+      }
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    await clearMfaChallenge();
+    return loginReview();
   }
 
-  const failed = await persistAuthenticated(outcome);
+  const failed = whole ? await persistAuthenticated(outcome) : loginReview();
   if (failed) {
+    await clearMfaChallenge();
     return failed;
   }
   await queueAnalyticsEvent('login_completed', { mfaUsed: true });

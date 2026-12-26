@@ -127,3 +127,14 @@ it('retires ambiguous phone sign-in credential and secondary actions, returning 
   expect(html).not.toContain('Synthetic resend');
   expect(html).not.toContain('name="password"');
 });
+
+it.each(['LOGIN_REVIEW', 'OAUTH_SIGNUP_REVIEW'])(
+  'retires the underlying consumed credential and secondary controls on %s',
+  (code) => {
+    const html = render({ code, error: 'Start a fresh sign-in' }, { secondary: true });
+    expect(html).toContain('href="/login"');
+    expect(html).not.toContain('Confirm recovery');
+    expect(html).not.toContain('Synthetic resend');
+    expect(html).not.toContain('name="token"');
+  },
+);

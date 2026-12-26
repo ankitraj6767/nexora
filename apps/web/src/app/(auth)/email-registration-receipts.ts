@@ -1,4 +1,4 @@
-import type { TokenResponse } from '@/lib/types';
+import { completeLoginJson, completeSessionReceipt } from '@/lib/login-receipts';
 
 /** The native uniform response masks exactly the email submitted, not an account lookup. */
 function maskedSubmittedEmail(email: string): string {
@@ -30,39 +30,6 @@ export function confirmedEmailPending(value: unknown, requestedEmail: string): b
     receipt.validForSeconds > 0
   );
 }
-function token(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && !/\s/.test(value);
-}
-function instant(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) &&
-    Number.isFinite(Date.parse(value))
-  );
-}
-/** The native flat TokenResponse must be complete before local session persistence. */
-export function confirmedEmailSession(value: unknown): value is TokenResponse {
-  const receipt = row(value);
-  return (
-    !!receipt &&
-    receipt.tokenType === 'Bearer' &&
-    token(receipt.accessToken) &&
-    token(receipt.refreshToken) &&
-    typeof receipt.expiresIn === 'number' &&
-    Number.isSafeInteger(receipt.expiresIn) &&
-    receipt.expiresIn > 0 &&
-    instant(receipt.accessTokenExpiresAt) &&
-    instant(receipt.refreshTokenExpiresAt) &&
-    typeof receipt.sessionId === 'string' &&
-    /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(receipt.sessionId)
-  );
-}
-export function completeAuthJson(headers: Headers): boolean {
-  const media = headers.get('content-type');
-  return (
-    !headers.has('content-range') &&
-    media !== null &&
-    !media.includes(',') &&
-    media.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
-  );
-}
+/** Email and phone registration share the same flat native TokenResponse. */
+export const confirmedEmailSession = completeSessionReceipt;
+export const completeAuthJson = completeLoginJson;

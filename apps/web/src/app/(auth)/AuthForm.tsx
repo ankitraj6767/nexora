@@ -82,7 +82,9 @@ export function AuthForm({
     state.code === 'REGISTRATION_REVIEW' || state.code === 'VERIFICATION_REVIEW';
   const phoneReview = state.code === 'PHONE_REGISTRATION_REVIEW';
   const phoneSignInReview = state.code === 'PHONE_SIGNIN_REVIEW';
-  const review = recoveryReview || verificationReview || phoneReview || phoneSignInReview;
+  const loginReview = state.code === 'LOGIN_REVIEW' || state.code === 'OAUTH_SIGNUP_REVIEW';
+  const review =
+    recoveryReview || verificationReview || phoneReview || phoneSignInReview || loginReview;
   const signInHref = phoneSignInReview && state.next === '/login/phone' ? state.next : undefined;
   const phoneHref = phoneReview && state.next === '/register/phone' ? state.next : undefined;
   const verifyHref =

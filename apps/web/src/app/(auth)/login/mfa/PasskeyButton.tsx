@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { beginPasskeySignIn, finishPasskeySignIn } from '../../actions';
 import { describeWebauthnError, getAssertion, webauthnSupported } from '@/lib/webauthn-client';
@@ -14,29 +14,42 @@ export function PasskeyButton({ primary }: { primary: boolean }) {
   const t = useT();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const [review, setReview] = useState(false);
+  const retired = useRef(false),
+    inFlight = useRef(false);
 
   const run = () => {
+    if (retired.current || inFlight.current) return;
     setError(null);
     if (!webauthnSupported()) {
       setError(t('auth.mfa.noPasskeySupport'));
       return;
     }
+    inFlight.current = true;
     startTransition(async () => {
-      const begun = await beginPasskeySignIn();
-      if (!begun.ok) {
-        setError(begun.error);
-        return;
-      }
-      let response: string;
       try {
-        response = await getAssertion(begun.options);
-      } catch (caught) {
-        setError(describeWebauthnError(caught));
-        return;
-      }
-      const result = await finishPasskeySignIn(response);
-      if (result.error) {
-        setError(result.error);
+        const begun = await beginPasskeySignIn();
+        if (!begun.ok) {
+          setError(begun.error);
+          return;
+        }
+        let response: string;
+        try {
+          response = await getAssertion(begun.options);
+        } catch (caught) {
+          setError(describeWebauthnError(caught));
+          return;
+        }
+        const result = await finishPasskeySignIn(response);
+        if (result.error) {
+          setError(result.error);
+          if (result.code === 'LOGIN_REVIEW') {
+            retired.current = true;
+            setReview(true);
+          }
+        }
+      } finally {
+        inFlight.current = false;
       }
     });
   };
@@ -51,16 +64,22 @@ export function PasskeyButton({ primary }: { primary: boolean }) {
           {error}
         </div>
       ) : null}
-      <button
-        type="button"
-        onClick={run}
-        disabled={pending}
-        className={`${primary ? 'nx-btn-primary' : 'nx-btn-secondary'} w-full`}
-      >
-        <span aria-live="polite">
-          {pending ? t('auth.mfa.waitingPasskey') : t('auth.mfa.usePasskey')}
-        </span>
-      </button>
+      {review ? (
+        <a href="/login" className="nx-btn-primary w-full">
+          {t('auth.backToSignIn')}
+        </a>
+      ) : (
+        <button
+          type="button"
+          onClick={run}
+          disabled={pending}
+          className={`${primary ? 'nx-btn-primary' : 'nx-btn-secondary'} w-full`}
+        >
+          <span aria-live="polite">
+            {pending ? t('auth.mfa.waitingPasskey') : t('auth.mfa.usePasskey')}
+          </span>
+        </button>
+      )}
     </div>
   );
 }
