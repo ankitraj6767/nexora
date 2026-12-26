@@ -449,6 +449,24 @@ The dated follow-ups below record V1085 and V1086 separately.
   back to it. Historical replies already removed are not reconstructed, and
   aggregate comment counters are a separate verification concern.
 
+### V1094 additive page timeline keyset index
+
+- **27 December 2026 (IST).** [0123f9b6](https://github.com/ankitraj6767/nexora/commit/0123f9b6da05456b1ec5a0ef05980c7658e8d241)
+  integrates `V1094__page_timeline_keyset.sql` (exact blob
+  `ec0abd4f3e94b950febbf85178184901c02cb5a6`) and an additive signed-cursor
+  page timeline route. The older timestamp route and prior index remain.
+  Fresh 87 migrations and the real PostgreSQL tests 4/4 passed; the additive
+  upgrade from V1093 retained the synthetic row and both valid indexes,
+  and the focused upgraded suite passed 26/26.
+- The synthetic tied-timestamp plan supports a bounded complete timestamp/UUID
+  keyset seek, not a production latency or capacity claim. The new endpoint never
+  returns private page operator IDs or a false end: a bounded scan unable to
+  establish a visible boundary returns explicit unavailable.
+- During the authorized migration window, assess ordinary index build write locks,
+  storage and index maintenance overhead on the staging workload; do not drop
+  the retained legacy index as a shortcut. Verify every API replica and the new
+  client route before the manual release. No live migration or deployment occurred.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,
