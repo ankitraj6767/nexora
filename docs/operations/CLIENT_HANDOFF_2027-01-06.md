@@ -283,6 +283,32 @@ The dated follow-ups below record V1085 and V1086 separately.
   an uncertain owner action, not automatic repetition. Hosted integrated
   verification and operator staging acceptance remain separate.
 
+### V1089 community quarantine provenance — inactive stage 1
+
+- **27 December 2026 (IST).** Integrated additive migration
+  `V1089__community_quarantine_provenance.sql` (exact blob
+  `e1d1f4ea7c70cd97440c6514b539de26a7c8d884`) introduces nullable active
+  decision/expiry markers and constrained community quarantine receipt rows
+  recording application, duration and eventual `REVERSED` or `EXPIRED`
+  end reason. A nullable moderation enforcement-version marker separates
+  later explicitly supported decisions from legacy rows. Existing indefinite
+  quarantines and prior decisions are retained without approval eligibility
+  or a historical backfill. The receipt records its case/community relationship,
+  not copied owner or reviewer identifiers; moderation retains its own authority.
+- Disposable PostgreSQL verified one upgrade migration from V1088, independent
+  fresh application through all 82 migrations and 5/5 provenance database tests.
+  These are synthetic stage-1 results, not a production migration, live staff
+  decision, or completed quarantine/reversal/expiry feature.
+- This integration is **inactive infrastructure only**. Do not expose, enable,
+  or claim the staff quarantine workflow before the remaining enforcement and
+  role/independent-approval stages are integrated, exact hosted tests pass and
+  the operator explicitly qualifies the rollout. This stage alone provides no
+  new API capability. Review ordinary DDL/index build locks, storage and
+  constraints on protected staging with authorized backup/rollback evidence;
+  preserve legacy rows and durable provenance. Do not release or reclassify
+  historical quarantines to repair a migration. No production activation or
+  migration has been performed.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,
