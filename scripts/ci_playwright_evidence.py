@@ -16,6 +16,8 @@ VIDEO_SKIPS = {
     ("video.spec.ts", "a PUBLIC reel is published from the reels page"),
     ("video.spec.ts", "a FRIENDS reel is published from the reels page"),
     ("video.spec.ts", "a video story plays in the viewer"),
+    ("video.spec.ts", "a visible non-own reel can be reported and own history truthfully shows its canonical post"),
+    ("video.spec.ts", "own reel edits its exact companion and media, then lost delete receipt stays locked for independent review"),
 }
 STAFF_EMPTY = (
     "operations.spec.ts",

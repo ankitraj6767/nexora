@@ -54,6 +54,34 @@ class EvidenceTest(unittest.TestCase):
         _, optional = verify(listing, actual, "web", "chromium")
         self.assertEqual(optional["provider"], 1)
 
+    def test_new_video_reel_journeys_optional_only_for_missing_transcoder(self):
+        titles = [
+            "a visible non-own reel can be reported and own history truthfully shows its canonical post",
+            "own reel edits its exact companion and media, then lost delete receipt stays locked for independent review",
+        ]
+        listing, actual = reports([
+            spec(1, "one"),
+            *[spec(i + 2, title, "video.spec.ts", "skipped", ["skipped"], "the API has no transcoder")
+              for i, title in enumerate(titles)],
+        ])
+        _, optional = verify(listing, actual, "web", "chromium")
+        self.assertEqual(optional["provider"], 2)
+
+    def test_new_video_reel_journeys_wrong_file_or_reason_rejected(self):
+        titles = [
+            "a visible non-own reel can be reported and own history truthfully shows its canonical post",
+            "own reel edits its exact companion and media, then lost delete receipt stays locked for independent review",
+        ]
+        for title in titles:
+            with self.subTest(title=title, case="wrong-file"):
+                with self.assertRaisesRegex(EvidenceError, "unexpected-skip"):
+                    verify(*reports([spec(1, "one"), spec(2, title, "other.spec.ts",
+                        "skipped", ["skipped"], "the API has no transcoder")]), "web", "chromium")
+            with self.subTest(title=title, case="wrong-reason"):
+                with self.assertRaisesRegex(EvidenceError, "unexpected-skip-reason"):
+                    verify(*reports([spec(1, "one"), spec(2, title, "video.spec.ts",
+                        "skipped", ["skipped"], "different provider reason")]), "web", "chromium")
+
     def test_retired_video_title_not_allowed(self):
         with self.assertRaisesRegex(EvidenceError, "unexpected-skip"):
             verify(*reports([spec(1, "one"), spec(2, "a reel is published from the reels page",
