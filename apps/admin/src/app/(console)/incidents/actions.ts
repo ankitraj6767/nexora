@@ -1,11 +1,19 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { INCIDENT_SUMMARY_MAX, INCIDENT_TITLE_MAX } from '@/lib/limits';
 import { isUuid, isoInstant } from '@/lib/validate';
-import type { Incident, IncidentSeverity, IncidentStatus } from '@/lib/types';
+import type { Incident, IncidentSeverity, IncidentStatus, ProfileView } from '@/lib/types';
+import {
+  SEVERITIES,
+  STATUSES,
+  RUNBOOK,
+  incidentView,
+  sameIncident,
+  exactOpened,
+  exactEdited,
+} from './receipt';
 
 /**
  * Incident writes: open and update. There is no delete — an incident opened in error is resolved with a
@@ -14,10 +22,6 @@ import type { Incident, IncidentSeverity, IncidentStatus } from '@/lib/types';
  * Both need `admin:incident:write` and are audited server-side with the state before and after. Times arrive as
  * ISO instants converted in the browser, for the reason `announcements/actions.ts` gives.
  */
-
-const SEVERITIES: readonly IncidentSeverity[] = ['SEV1', 'SEV2', 'SEV3', 'SEV4'];
-const STATUSES: readonly IncidentStatus[] = ['OPEN', 'MITIGATED', 'RESOLVED'];
-const RUNBOOK = /^RB-\d{2,3}$/;
 
 export interface IncidentInput {
   title: string;
@@ -32,6 +36,14 @@ export interface IncidentInput {
 }
 
 function check(input: IncidentInput): ActionResult | null {
+  if (
+    !input ||
+    typeof input.title !== 'string' ||
+    typeof input.startedAt !== 'string' ||
+    typeof input.summary !== 'string' ||
+    typeof input.runbookId !== 'string'
+  )
+    return { error: 'The incident draft is invalid.' };
   const fieldErrors: Record<string, string> = {};
   const title = input.title.trim();
   if (title.length === 0 || title.length > INCIDENT_TITLE_MAX) {
@@ -59,68 +71,121 @@ function check(input: IncidentInput): ActionResult | null {
   return null;
 }
 
-export async function openIncident(
-  input: IncidentInput,
-): Promise<ActionResult & { incident?: Incident }> {
-  const invalid = check(input);
-  if (invalid) {
-    return invalid;
-  }
-  const runbook = input.runbookId.trim().toUpperCase();
-  let incident: Incident;
-  try {
-    incident = await api<Incident>('/api/v1/admin/incidents', {
-      method: 'POST',
-      body: {
-        title: input.title.trim(),
-        severity: input.severity,
-        ...(input.startedAt ? { startedAt: isoInstant(input.startedAt) } : {}),
-        ...(input.summary.trim() ? { summary: input.summary.trim() } : {}),
-        ...(runbook ? { runbookId: runbook } : {}),
-      },
-    });
-  } catch (error) {
-    return describeFailure(error, 'admin:incident:write');
-  }
-  revalidatePath('/incidents');
-  revalidatePath('/');
-  return { incident, success: `Opened ${incident.severity} “${incident.title}”.` };
+const PATH = '/api/v1/admin/incidents';
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+type IncidentResult = ActionResult & { incident?: Incident; check?: true };
+function unconfirmed(written: boolean): IncidentResult {
+  return {
+    check: true,
+    error: written
+      ? 'The incident change could not be confirmed. Read the current incident before another decision.'
+      : 'The current incident or staff actor could not be confirmed. No change was attempted. Read the incident first.',
+  };
 }
-
-/**
- * Saves every field the form shows. An empty runbook sends `clearRunbook: true` and an empty summary clears it,
- * so what the operator sees is what is stored.
- */
-export async function updateIncident(
-  incidentId: string,
-  input: IncidentInput,
-): Promise<ActionResult & { incident?: Incident }> {
-  if (!isUuid(incidentId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  const invalid = check(input);
-  if (invalid) {
-    return invalid;
-  }
-  const runbook = input.runbookId.trim().toUpperCase();
-  let incident: Incident;
-  try {
-    incident = await api<Incident>(`/api/v1/admin/incidents/${encodeURIComponent(incidentId)}`, {
-      method: 'PATCH',
-      body: {
-        title: input.title.trim(),
-        severity: input.severity,
-        ...(input.status ? { status: input.status } : {}),
-        ...(input.startedAt ? { startedAt: isoInstant(input.startedAt) } : {}),
-        summary: input.summary.trim(),
-        ...(runbook ? { runbookId: runbook } : { clearRunbook: true }),
-      },
-    });
-  } catch (error) {
+function refusal(error: unknown, written: boolean): IncidentResult {
+  if (
+    error instanceof ApiError &&
+    ((error.status === 400 && error.code === 'VALIDATION_FAILED' && error.fieldErrors.length > 0) ||
+      (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+      (error.status === 403 && ['FORBIDDEN', 'MFA_REQUIRED'].includes(error.code)))
+  )
     return describeFailure(error, 'admin:incident:write');
+  return unconfirmed(written);
+}
+function expectedOf(input: IncidentInput, status: IncidentStatus) {
+  return {
+    title: input.title.trim(),
+    severity: input.severity,
+    status,
+    startedAt: isoInstant(input.startedAt) ?? undefined,
+    summary: input.summary.trim() || null,
+    runbookId: input.runbookId.trim().toUpperCase() || null,
+  };
+}
+export async function openIncident(input: IncidentInput): Promise<IncidentResult> {
+  const invalid = check(input);
+  if (invalid) return invalid;
+  const expected = expectedOf(input, 'OPEN');
+  let actor: string;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', READ);
+    if (!isUuid(me?.userId))
+      return { error: 'The current staff actor could not be confirmed. No incident was opened.' };
+    actor = me.userId;
+  } catch (error) {
+    return refusal(error, false);
   }
-  revalidatePath('/incidents');
-  revalidatePath(`/incidents/${incidentId}`);
-  revalidatePath('/');
-  return { incident, success: `Saved. “${incident.title}” is ${incident.status.toLowerCase()}.` };
+  try {
+    const incident = incidentView(
+      await api<unknown>(PATH, {
+        method: 'POST',
+        expectedStatus: 201,
+        body: {
+          title: expected.title,
+          severity: expected.severity,
+          ...(expected.startedAt ? { startedAt: expected.startedAt } : {}),
+          ...(expected.summary ? { summary: expected.summary } : {}),
+          ...(expected.runbookId ? { runbookId: expected.runbookId } : {}),
+        },
+      }),
+    );
+    if (!incident || !exactOpened(incident, expected, actor)) return unconfirmed(true);
+    return { incident, success: `Opened ${incident.severity} “${incident.title}”.` };
+  } catch (error) {
+    return refusal(error, true);
+  }
+}
+export async function reloadIncident(displayed: Incident): Promise<IncidentResult> {
+  const target = incidentView(displayed);
+  if (!target) return { error: 'That is not a valid incident.' };
+  try {
+    const incident = incidentView(
+      await api<unknown>(`${PATH}/${encodeURIComponent(target.id)}`, READ),
+    );
+    if (incident?.id !== target.id) return unconfirmed(false);
+    return { incident };
+  } catch (error) {
+    return refusal(error, false);
+  }
+}
+export async function updateIncident(
+  displayed: Incident,
+  input: IncidentInput,
+): Promise<IncidentResult> {
+  const target = incidentView(displayed);
+  if (!target) return { error: 'That is not a valid incident.' };
+  const invalid = check(input);
+  if (invalid) return invalid;
+  const expected = expectedOf(input, input.status ?? target.status);
+  const path = `${PATH}/${encodeURIComponent(target.id)}`;
+  let actor: string;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', READ);
+    if (!isUuid(me?.userId)) return unconfirmed(false);
+    actor = me.userId;
+    const fresh = incidentView(await api<unknown>(path, READ));
+    if (!fresh || !sameIncident(fresh, target)) return unconfirmed(false);
+  } catch (error) {
+    return refusal(error, false);
+  }
+  try {
+    const incident = incidentView(
+      await api<unknown>(path, {
+        method: 'PATCH',
+        expectedStatus: 200,
+        body: {
+          title: expected.title,
+          severity: expected.severity,
+          status: expected.status,
+          ...(expected.startedAt ? { startedAt: expected.startedAt } : {}),
+          summary: expected.summary ?? '',
+          ...(expected.runbookId ? { runbookId: expected.runbookId } : { clearRunbook: true }),
+        },
+      }),
+    );
+    if (!incident || !exactEdited(incident, target, expected, actor)) return unconfirmed(true);
+    return { incident, success: `Saved. “${incident.title}” is ${incident.status.toLowerCase()}.` };
+  } catch (error) {
+    return refusal(error, true);
+  }
 }

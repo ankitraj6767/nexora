@@ -1,12 +1,13 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
 import { INCIDENT_SUMMARY_MAX, INCIDENT_TITLE_MAX } from '@/lib/limits';
 import type { Incident, IncidentSeverity, IncidentStatus } from '@/lib/types';
 import { ConfirmButton, Feedback } from '../Confirm';
-import { openIncident, updateIncident, type IncidentInput } from './actions';
+import { openIncident, reloadIncident, updateIncident, type IncidentInput } from './actions';
+import { isUuid } from '@/lib/validate';
 import { SEVERITIES, STATUSES } from './display';
 
 /** An ISO instant as a `datetime-local` value in the browser's zone. */
@@ -28,7 +29,7 @@ function toInstant(local: string): string {
     return '';
   }
   const date = new Date(local);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  return Number.isNaN(date.getTime()) ? local : date.toISOString();
 }
 
 /**
@@ -50,9 +51,58 @@ export function IncidentForm({ existing }: { existing?: Incident }) {
   const [severity, setSeverity] = useState<IncidentSeverity>(existing?.severity ?? 'SEV3');
   const [status, setStatus] = useState<IncidentStatus>(existing?.status ?? 'OPEN');
   const [startedAt, setStartedAt] = useState(toLocalInput(existing?.startedAt));
+  const [startEdited, setStartEdited] = useState(false);
   const [summary, setSummary] = useState(existing?.summary ?? '');
   const [runbookId, setRunbookId] = useState(existing?.runbookId ?? '');
   const [result, setResult] = useState<ActionResult | null>(null);
+  const [reviewed, setReviewed] = useState<{
+    source: Incident | undefined;
+    incident: Incident;
+  } | null>(null);
+  const current = reviewed?.source === existing ? (reviewed?.incident ?? existing) : existing;
+  const [blocked, setBlocked] = useState(false),
+    [busy, setBusy] = useState(false);
+  const [review, setReview] = useState<ActionResult | null>(null);
+  const inFlight = useRef(false),
+    locked = useRef(false);
+  const readCurrent = async (target: Incident, afterConfirmed = false) => {
+    try {
+      const response = await reloadIncident(target);
+      if (!response.incident) {
+        setReview({ error: response.error ?? 'The current incident could not be read.' });
+        return;
+      }
+      const fresh = response.incident;
+      setReviewed({ source: existing, incident: fresh });
+      if (afterConfirmed || !startEdited) setStartedAt(toLocalInput(fresh.startedAt));
+      if (afterConfirmed) setStartEdited(false);
+      setReview(
+        afterConfirmed
+          ? null
+          : {
+              success:
+                'Current incident read. Compare the stored incident and your retained draft before deciding.',
+            },
+      );
+      locked.current = false;
+      setBlocked(false);
+      router.refresh();
+    } catch {
+      setReview({ error: 'The current incident could not be read. Try the read again.' });
+    }
+  };
+  const refresh = async () => {
+    if (!current || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setReview(null);
+    try {
+      await readCurrent(current);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   const fieldError = (field: string) => result?.fieldErrors?.[field];
   const describe = (field: string, hintId?: string) =>
@@ -68,7 +118,7 @@ export function IncidentForm({ existing }: { existing?: Incident }) {
     title,
     severity,
     ...(existing ? { status } : {}),
-    startedAt: toInstant(startedAt),
+    startedAt: existing && !startEdited ? '' : toInstant(startedAt),
     summary,
     runbookId,
   });
@@ -78,6 +128,43 @@ export function IncidentForm({ existing }: { existing?: Incident }) {
   return (
     <div className="space-y-16 p-16">
       <Feedback result={result} />
+      {review ? <Feedback result={review} /> : null}
+      {blocked ? (
+        existing ? (
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            disabled={busy}
+            onClick={() => void refresh()}
+          >
+            Read current incident
+          </button>
+        ) : (
+          <a
+            href="/incidents"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-sm underline"
+          >
+            Check current incidents in a new tab
+          </a>
+        )
+      ) : null}
+      {review?.success && current ? (
+        <section
+          aria-label="Current stored incident"
+          className="rounded-md border border-border p-12 text-xs text-text-muted"
+        >
+          <p>
+            {current.title} · {current.severity} · {current.status}
+          </p>
+          <p>
+            Started {new Date(current.startedAt).toLocaleString()} ·{' '}
+            {current.runbookId ?? 'No runbook'}
+          </p>
+          <p className="whitespace-pre-wrap">{current.summary ?? 'No summary'}</p>
+        </section>
+      ) : null}
       <div>
         <label htmlFor={`${id}-title`} className="nx-label">
           Title
@@ -151,7 +238,10 @@ export function IncidentForm({ existing }: { existing?: Incident }) {
             type="datetime-local"
             className="nx-input"
             value={startedAt}
-            onChange={(event) => setStartedAt(event.target.value)}
+            onChange={(event) => {
+              setStartedAt(event.target.value);
+              setStartEdited(true);
+            }}
             aria-invalid={Boolean(fieldError('startedAt'))}
             aria-describedby={describe('startedAt', `${id}-started-hint`)}
           />
@@ -207,30 +297,72 @@ export function IncidentForm({ existing }: { existing?: Incident }) {
         title={existing ? `Save “${title.trim()}”?` : `Open a ${severity} incident?`}
         confirmLabel={existing ? 'Save' : 'Open incident'}
         pendingLabel="Saving…"
-        disabled={!ready}
+        disabled={!ready || blocked || busy}
         onConfirm={async () => {
+          if (inFlight.current || locked.current) return;
+          inFlight.current = true;
+          setBusy(true);
           setResult(null);
-          const outcome = existing
-            ? await updateIncident(existing.id, input())
-            : await openIncident(input());
-          setResult(outcome);
-          if (outcome.incident && !existing) {
-            router.push(`/incidents/${outcome.incident.id}`);
+          setReview(null);
+          try {
+            const outcome = current
+              ? await updateIncident(current, input())
+              : await openIncident(input());
+            setResult(outcome);
+            if (outcome.check) {
+              locked.current = true;
+              setBlocked(true);
+            }
+            if (outcome.success && outcome.incident && isUuid(outcome.incident.id)) {
+              if (!existing) {
+                locked.current = true;
+                setBlocked(true);
+                window.location.assign(`/incidents/${outcome.incident.id}`);
+              } else {
+                // The write response can precede storage timestamp precision normalization. Read the exact
+                // persisted record before permitting another edit, not an optimistic second write.
+                setReviewed({ source: existing, incident: outcome.incident });
+                locked.current = true;
+                setBlocked(true);
+                await readCurrent(outcome.incident, true);
+              }
+            } else if (outcome.success) {
+              locked.current = true;
+              setBlocked(true);
+              setResult({
+                error:
+                  'The incident change could not be confirmed. Read the current incident before another decision.',
+              });
+            }
+          } catch {
+            locked.current = true;
+            setBlocked(true);
+            setResult({
+              error:
+                'The incident change could not be confirmed. Read the current incident before another decision.',
+            });
+          } finally {
+            inFlight.current = false;
+            setBusy(false);
           }
         }}
       >
         <p>
           <strong>{severity}</strong> · {existing ? statusLabel : 'Open'} ·{' '}
-          {startedAt ? `started ${new Date(startedAt).toLocaleString()}` : 'started now'}
+          {existing && (!startEdited || !startedAt)
+            ? `started ${new Date(current?.startedAt ?? existing.startedAt).toLocaleString()}`
+            : startedAt
+              ? `started ${new Date(startedAt).toLocaleString()}`
+              : 'started now'}
           {runbookId.trim() ? ` · ${runbookId.trim().toUpperCase()}` : ''}
         </p>
-        {existing && existing.status !== status ? (
+        {current && current.status !== status ? (
           <p>
-            Moving from {existing.status.toLowerCase()} to {status.toLowerCase()}
+            Moving from {current.status.toLowerCase()} to {status.toLowerCase()}
             {status === 'RESOLVED'
               ? ' stamps the resolution time now.'
               : status === 'MITIGATED'
-                ? existing.status === 'RESOLVED'
+                ? current.status === 'RESOLVED'
                   ? ' re-opens it and clears the resolution time.'
                   : ' stamps the mitigation time now.'
                 : ' re-opens it and clears the mitigation and resolution times.'}
@@ -239,7 +371,9 @@ export function IncidentForm({ existing }: { existing?: Incident }) {
         <p className="whitespace-pre-wrap rounded-md bg-surface-sunken p-8 text-xs">
           {title.trim()}
         </p>
-        <p className="text-xs">Recorded on the audit trail with the state before and after.</p>
+        <p className="text-xs">
+          Changes are recorded on the audit trail with the state before and after.
+        </p>
       </ConfirmButton>
     </div>
   );
