@@ -201,6 +201,121 @@ test.describe('communities', () => {
     ).toBeVisible();
   });
 
+  test('owner exact sparse settings clear optional text, force private approval, and a lost second save keeps its draft for review', async ({
+    page,
+    context,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic community settings only',
+    );
+    const owner = await createVerifiedAccount('cmsettingsowner'),
+      stranger = await createVerifiedAccount('cmsettingsstranger');
+    const token = await tokenFor(owner),
+      strangerToken = await tokenFor(stranger);
+    const slug = uniqueSlug('settings');
+    const community = await createCommunity(owner, {
+      slug,
+      name: 'Synthetic settings original',
+      description: 'Original details',
+      visibility: 'PUBLIC',
+      postApprovalRequired: true,
+    });
+    await apiAs(token, 'PATCH', `/api/v1/communities/${community.id}`, {
+      category: 'Original category',
+    });
+    await signIn(page, owner);
+    const path = `/c/${slug}/manage`;
+    await page.goto(path);
+    const main = page.locator('main#main');
+    const name = main.getByLabel('Name', { exact: true }),
+      description = main.getByLabel('Description', { exact: true }),
+      category = main.getByLabel('Category', { exact: true });
+    const approval = main.getByRole('checkbox', { name: /Review join requests/i }),
+      invites = main.getByRole('checkbox', { name: /Members can invite people/i });
+    const save = main.getByRole('button', { name: 'Save settings', exact: true });
+    await description.fill('');
+    await category.fill('');
+    await main.getByRole('radio', { name: /Private/ }).check();
+    await expect(approval).toBeChecked();
+    await invites.uncheck();
+    await save.click();
+    await expect(main.getByText('Saved.', { exact: true })).toBeVisible();
+    await expect(save).toBeDisabled();
+    const first = await apiAs<{
+      visibility: string;
+      approvalRequired: boolean;
+      description?: string;
+      category?: string;
+      memberInviteEnabled: boolean;
+      postApprovalRequired: boolean;
+    }>(token, 'GET', `/api/v1/communities/${community.id}`);
+    expect(first).toMatchObject({
+      visibility: 'PRIVATE',
+      approvalRequired: true,
+      memberInviteEnabled: false,
+      postApprovalRequired: true,
+    });
+    expect(first.description ?? null).toBeNull();
+    expect(first.category ?? null).toBeNull();
+    const blocked = await fetch(`${API_URL}/api/v1/communities/by-slug/${slug}`, {
+      headers: {
+        Authorization: `Bearer ${strangerToken}`,
+        'X-Nexora-Platform': 'web',
+        'X-Nexora-App-Version': '0.1.0',
+      },
+    });
+    expect(blocked.status).toBe(404);
+
+    const draft = 'Synthetic settings revised';
+    await name.fill(draft);
+    await expect(save).toBeEnabled();
+    let writes = 0;
+    await page.route(`**${path}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(draft)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await save.click();
+    await expect(main.getByRole('alert')).toContainText(
+      'We couldn’t confirm your community settings.',
+    );
+    await expect(name).toHaveValue(draft);
+    await expect(save).toBeDisabled();
+    expect(writes).toBe(1);
+    const current = await apiAs<{
+      name: string;
+      visibility: string;
+      approvalRequired: boolean;
+      memberInviteEnabled: boolean;
+      postApprovalRequired: boolean;
+    }>(token, 'GET', `/api/v1/communities/${community.id}`);
+    expect(current).toMatchObject({
+      name: draft,
+      visibility: 'PRIVATE',
+      approvalRequired: true,
+      memberInviteEnabled: false,
+      postApprovalRequired: true,
+    });
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review current settings (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    await expect(review.locator('main#main').getByLabel('Name', { exact: true })).toHaveValue(
+      draft,
+    );
+    await review.close();
+    expect(writes).toBe(1);
+  });
+
   test('a PUBLIC community shows its members and announcements to a non-member', async ({
     browser,
   }) => {

@@ -5,6 +5,16 @@ import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { communityPostReceipt } from '@/lib/community-post-receipt';
 import {
+  communitySettingsBase,
+  communitySettingsBody,
+  exactCommunitySettingsOwner,
+  exactCommunitySettingsReceipt,
+  sameCommunitySettings,
+  type CommunitySettingsScope,
+  type CommunitySettingsPatch,
+  type CommunitySettingsBase,
+} from '@/lib/community-settings-receipt';
+import {
   communityCreateBody,
   exactCommunityCreateReceipt,
   type CommunityCreateDraft,
@@ -15,7 +25,6 @@ import type {
   Page,
   CommunityRuleView,
   CommunityView,
-  CommunityVisibility,
   InviteCreated,
   JoinOutcome,
   PostView,
@@ -195,36 +204,45 @@ export async function createCommunity(
 /**
  * Updates settings. Owner only.
  *
- * <h2>Every field is "leave it alone" when absent, never "clear it"</h2>
- * That is the server's contract and it has a consequence worth stating: there is no way to clear a description
- * through this endpoint. A caller that sends `description: ''` sets it to an empty string, which is a different
- * thing from unset, and this action passes that through rather than pretending either is a deletion.
+ * <h2>Every field is "leave it alone" when absent; explicit blanks clear optional text</h2>
+ * The backend normalizes explicitly empty or whitespace description/category to absent; omission leaves unchanged.
  *
  * The slug is deliberately not updatable — changing it would break every link anybody has shared, and the old
  * address would either 404 or become claimable by somebody else.
  */
 export async function updateCommunity(
-  communityId: string,
-  slug: string,
-  changes: {
-    name?: string;
-    description?: string;
-    category?: string;
-    visibility?: CommunityVisibility;
-    approvalRequired?: boolean;
-    memberInviteEnabled?: boolean;
-  },
-): Promise<ActionResult> {
+  scope: CommunitySettingsScope,
+  changes: CommunitySettingsPatch,
+): Promise<ActionResult & { settings?: CommunitySettingsBase; unconfirmed?: boolean }> {
+  const body = communitySettingsBody(scope, changes);
+  const unknown = { ok: false, unconfirmed: true } as const;
+  if (!body) return { ok: false };
+  if (await communityViewer(scope.viewerId)) return unknown;
+  const read = { expectedStatus: 200, rejectRedirect: true } as const;
   try {
-    await api<CommunityView>(`/api/v1/communities/${communityId}`, {
+    const current = await api<CommunityView>(`/api/v1/communities/${scope.communityId}`, read);
+    if (
+      !exactCommunitySettingsOwner(current, scope) ||
+      !sameCommunitySettings(communitySettingsBase(current), scope.base)
+    )
+      return unknown;
+  } catch {
+    return unknown;
+  }
+  try {
+    const updated = await api<CommunityView>(`/api/v1/communities/${scope.communityId}`, {
       method: 'PATCH',
-      body: changes,
+      body,
+      ...read,
+      noRetry: true,
     });
-    refresh(slug);
-    revalidatePath(`/c/${slug}/manage`);
-    return { ok: true };
+    if (!exactCommunitySettingsReceipt(updated, scope, body)) return unknown;
+    // Return only the exact authorized editable fields. The caller owns the confirmed projection; no competing Flight.
+    return { ok: true, settings: communitySettingsBase(updated) };
   } catch (error) {
-    return failure(error, 'We could not save those settings.');
+    if (error instanceof ApiError && [400, 422].includes(error.status))
+      return failure(error, 'We could not save those settings.');
+    return unknown;
   }
 }
 

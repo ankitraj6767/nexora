@@ -79,7 +79,11 @@ export default async function ManagePage({ params }: { params: Promise<{ slug: s
         </p>
       </div>
 
-      <SettingsForm community={community} />
+      <SettingsForm
+        key={`${community.ownerId}:${community.id}`}
+        community={community}
+        viewerId={community.ownerId}
+      />
 
       <RulesEditor communityId={community.id} slug={community.slug} rules={rules ?? []} />
 
