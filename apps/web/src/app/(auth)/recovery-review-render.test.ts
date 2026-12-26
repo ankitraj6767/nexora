@@ -6,12 +6,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 import type { FormState } from './actions';
-function render(state: FormState) {
+function render(
+  state: FormState,
+  options?: { secondary?: boolean; pending?: boolean; blocked?: boolean },
+) {
   const exports: Record<string, unknown> = {};
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: { useActionState: () => [state, () => undefined, false] },
-    'react-dom': { useFormStatus: () => ({ pending: false }) },
+    'react-dom': { useFormStatus: () => ({ pending: options?.pending ?? false }) },
     '@/i18n/client': { useT: () => (key: string) => key },
   };
   const code = ts.transpileModule(
@@ -34,6 +37,10 @@ function render(state: FormState) {
       action: () => Promise.resolve({}),
       submitLabel: 'Confirm recovery',
       pendingLabel: 'Saving',
+      interactionPending: options?.blocked ?? false,
+      afterSubmit: options?.secondary
+        ? createElement('button', { type: 'button' }, 'Synthetic resend')
+        : undefined,
       children: [
         createElement('input', {
           key: 'token',
@@ -85,4 +92,28 @@ it('does not offer a fresh verification action after native verification with lo
   expect(html).toContain('href="/login"');
   expect(html).not.toContain('href="/verify');
   expect(html).not.toContain('Confirm recovery');
+});
+
+it('retires all phone registration secondary controls together with an uncertain or already verified form', () => {
+  const uncertain = render(
+    { code: 'PHONE_REGISTRATION_REVIEW', next: '/register/phone', error: 'Review' },
+    { secondary: true },
+  );
+  expect(uncertain).toContain('href="/register/phone"');
+  expect(uncertain).toContain('href="/login"');
+  expect(uncertain).not.toContain('Synthetic resend');
+  expect(uncertain).not.toContain('name="password"');
+  const confirmed = render(
+    { code: 'PHONE_REGISTRATION_REVIEW', error: 'Sign in' },
+    { secondary: true },
+  );
+  expect(confirmed).not.toContain('href="/register/phone"');
+  expect(confirmed).not.toContain('Synthetic resend');
+});
+it('disables secondary controls while verifying and submit while another deliberate action is pending', () => {
+  const verifying = render({}, { secondary: true, pending: true });
+  expect(verifying).toContain('<fieldset disabled');
+  expect(verifying).toContain('Synthetic resend');
+  const requesting = render({}, { secondary: true, blocked: true });
+  expect(requesting).toMatch(/<button type="submit"[^>]*disabled/);
 });

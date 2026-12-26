@@ -12,7 +12,7 @@ import {
   readDeviceChallenge,
   setDeviceChallenge,
 } from '@/lib/device-challenge';
-import type { LoginResponse, TokenResponse } from '@/lib/types';
+import type { LoginResponse } from '@/lib/types';
 import {
   returningOnboardingDestination,
   signupOnboardingDestination,
@@ -26,6 +26,10 @@ import {
   confirmedEmailPending,
   confirmedEmailSession,
 } from './email-registration-receipts';
+import {
+  confirmedPhoneRegistrationPending,
+  registrationPhone,
+} from './phone-registration-receipts';
 
 /** Shown when the API could not be reached at all: a network failure, not a refusal. */
 const UNREACHABLE = `We could not reach ${brand.name}. Check your connection and try again.`;
@@ -778,11 +782,14 @@ function phoneNumber(raw: string | undefined): string | undefined {
   return compact && /^\+?\d{6,20}$/.test(compact) ? compact : undefined;
 }
 
-/** `VerificationPendingResponse` — the same shape email registration answers with. */
-interface PhoneCodeSent {
-  destinationHint?: string;
-  channel?: string;
-  validForSeconds?: number;
+const PHONE_REGISTRATION_REVIEW = 'PHONE_REGISTRATION_REVIEW';
+function phoneRegistrationReview(): FormState {
+  return {
+    code: PHONE_REGISTRATION_REVIEW,
+    error:
+      'We could not confirm the registration. Try signing in, or check your text messages before starting a fresh registration. Do not repeat an uncertain code.',
+    next: '/register/phone',
+  };
 }
 
 /**
@@ -799,17 +806,32 @@ export async function startPhoneRegistration(phone: string): Promise<{
   error?: string;
   code?: string;
 }> {
-  const number = phoneNumber(phone);
+  const number = registrationPhone(phone);
   if (!number) {
     return { ok: false, error: 'Enter your phone number with the country code, like +91.' };
   }
   const locale = preferredLocale((await headers()).get('accept-language'));
   try {
-    const sent = await api<PhoneCodeSent>('/api/v1/auth/register/phone/start', {
+    let whole = false;
+    const raw = await api<unknown>('/api/v1/auth/register/phone/start', {
       method: 'POST',
       anonymous: true,
       body: { phoneE164: number, ...(locale ? { locale } : {}) },
+      expectedStatus: 202,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
+    const sent = whole ? confirmedPhoneRegistrationPending(raw, number) : null;
+    if (!sent)
+      return {
+        ok: false,
+        code: PHONE_REGISTRATION_REVIEW,
+        error:
+          'We could not confirm the registration request. Check your text messages before requesting a fresh code.',
+      };
     await queueAnalyticsEvent('registration_started', { method: 'phone' });
     return {
       ok: true,
@@ -818,14 +840,19 @@ export async function startPhoneRegistration(phone: string): Promise<{
       validForSeconds: sent.validForSeconds,
     };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       return {
         ok: false,
         error: error.fieldMessage('phoneE164') ?? error.message,
         code: error.code,
       };
     }
-    return { ok: false, error: UNREACHABLE };
+    return {
+      ok: false,
+      code: PHONE_REGISTRATION_REVIEW,
+      error:
+        'We could not confirm the registration request. Check your text messages before requesting a fresh code.',
+    };
   }
 }
 
@@ -837,10 +864,11 @@ export async function startPhoneRegistration(phone: string): Promise<{
  * only once the account exists.
  */
 export async function verifyPhoneRegistration(
-  _previous: FormState,
+  previous: FormState,
   data: FormData,
 ): Promise<FormState> {
-  const phone = phoneNumber(field(data, 'phone'));
+  if (previous.code === PHONE_REGISTRATION_REVIEW) return previous;
+  const phone = registrationPhone(field(data, 'phone') ?? '');
   const code = field(data, 'code')?.replace(/\s/g, '');
   const handle = field(data, 'handle');
   const displayName = field(data, 'displayName');
@@ -866,11 +894,18 @@ export async function verifyPhoneRegistration(
   const chosenPassword = typeof password === 'string' && password !== '' ? password : undefined;
   const inviteToken = await readInviteToken();
 
-  let envelope: TokenResponse;
+  let envelope: unknown;
+  let whole = false;
   try {
-    envelope = await api<TokenResponse>('/api/v1/auth/register/phone/verify', {
+    envelope = await api<unknown>('/api/v1/auth/register/phone/verify', {
       method: 'POST',
       anonymous: true,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
       body: {
         phone,
         code,
@@ -885,25 +920,27 @@ export async function verifyPhoneRegistration(
       },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return phoneRegistrationReview();
   }
 
-  await clearInviteToken();
-
+  if (!whole || !confirmedEmailSession(envelope)) return phoneRegistrationReview();
   const tokens = toSessionTokens(envelope);
-  if (!tokens) {
-    return {
-      error: `Your account was created but ${brand.name} did not return a session. Try signing in.`,
-      code: 'TOKENS_MISSING',
-    };
+  if (!tokens) return phoneRegistrationReview();
+  // Only the exact verified account receipt makes the invite redemption final here.
+  await clearInviteToken();
+  let persisted = false;
+  try {
+    persisted = await setSession(tokens);
+  } catch {
+    /* review the known native outcome */
   }
-  if (!(await setSession(tokens))) {
+  if (!persisted) {
     return {
-      error: 'Account created, but the session could not be saved. Check that cookies are enabled.',
-      code: 'SESSION_NOT_PERSISTED',
+      error: 'Your account was created, but the session could not be saved. Try signing in again.',
+      code: PHONE_REGISTRATION_REVIEW,
     };
   }
   await queueAnalyticsEvent('registration_completed', { method: 'phone' });

@@ -16,10 +16,12 @@ function SubmitButton({
   label,
   pendingLabel,
   variant,
+  blocked = false,
 }: {
   label: string;
   pendingLabel: string;
   variant: 'primary' | 'secondary';
+  blocked?: boolean;
 }) {
   const { pending } = useFormStatus();
 
@@ -27,11 +29,20 @@ function SubmitButton({
     <button
       type="submit"
       className={`${variant === 'primary' ? 'nx-btn-primary' : 'nx-btn-secondary'} w-full`}
-      disabled={pending}
+      disabled={pending || blocked}
     >
       {/* aria-live so a screen reader announces the state change rather than silently swapping text. */}
       <span aria-live="polite">{pending ? pendingLabel : label}</span>
     </button>
+  );
+}
+
+function SecondaryControls({ children }: { children: React.ReactNode }) {
+  const { pending } = useFormStatus();
+  return (
+    <fieldset disabled={pending} className="min-w-0">
+      {children}
+    </fieldset>
   );
 }
 
@@ -40,6 +51,10 @@ interface AuthFormProps {
   submitLabel: string;
   pendingLabel: string;
   children: React.ReactNode;
+  /** Optional sibling controls that disappear when the credential form is retired. */
+  afterSubmit?: React.ReactNode;
+  /** Another deliberate action is already pending in a multi-step form. */
+  interactionPending?: boolean;
   /** Secondary style for a form that is not the screen's main task, e.g. "send a new code". */
   variant?: 'primary' | 'secondary';
 }
@@ -56,6 +71,8 @@ export function AuthForm({
   submitLabel,
   pendingLabel,
   children,
+  afterSubmit,
+  interactionPending = false,
   variant = 'primary',
 }: AuthFormProps) {
   const [state, formAction] = useActionState(action, {});
@@ -63,12 +80,19 @@ export function AuthForm({
   const recoveryReview = state.code === 'RECOVERY_REVIEW';
   const verificationReview =
     state.code === 'REGISTRATION_REVIEW' || state.code === 'VERIFICATION_REVIEW';
-  const review = recoveryReview || verificationReview;
+  const phoneReview = state.code === 'PHONE_REGISTRATION_REVIEW';
+  const review = recoveryReview || verificationReview || phoneReview;
+  const phoneHref = phoneReview && state.next === '/register/phone' ? state.next : undefined;
   const verifyHref =
     verificationReview && state.next?.startsWith('/verify?email=') ? state.next : undefined;
 
   return (
-    <form action={formAction} className="space-y-16" noValidate>
+    <form
+      action={formAction}
+      className="space-y-16"
+      noValidate
+      onSubmit={interactionPending ? (event) => event.preventDefault() : undefined}
+    >
       {state.error ? (
         <div
           role="alert"
@@ -101,12 +125,22 @@ export function AuthForm({
             <a href={verifyHref} className="nx-btn-secondary w-full">
               {t('auth.verify.title')}
             </a>
+          ) : phoneHref ? (
+            <a href={phoneHref} className="nx-btn-secondary w-full">
+              {t('auth.phoneRegister.title')}
+            </a>
           ) : null}
         </div>
       ) : (
         <>
           {children}
-          <SubmitButton label={submitLabel} pendingLabel={pendingLabel} variant={variant} />
+          <SubmitButton
+            label={submitLabel}
+            pendingLabel={pendingLabel}
+            variant={variant}
+            blocked={interactionPending}
+          />
+          {afterSubmit ? <SecondaryControls>{afterSubmit}</SecondaryControls> : null}
         </>
       )}
     </form>
