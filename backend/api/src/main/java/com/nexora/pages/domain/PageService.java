@@ -532,7 +532,7 @@ public class PageService implements PageAccess {
     @Transactional
     public List<PageMemberView> assignRole(NexoraPrincipal actor, UUID pageId, UUID userId,
                                            PageRole role) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = lockedAdminPage(actor, pageId);
         PageEntity page = resolved.page();
         Instant now = clock.instant();
 
@@ -572,7 +572,7 @@ public class PageService implements PageAccess {
     /** Removes a role. Admin only, and never the last admin or the owner. */
     @Transactional
     public void removeRole(NexoraPrincipal actor, UUID pageId, UUID userId) {
-        PageAuthority.Resolved resolved = authority.requireAdmin(actor, pageId);
+        PageAuthority.Resolved resolved = lockedAdminPage(actor, pageId);
         PageEntity page = resolved.page();
 
         if (userId.equals(page.getOwnerUserId())) {
