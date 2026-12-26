@@ -4321,5 +4321,14 @@
   "@pageInsightsUtcWindow": {"placeholders": {"start": {"type": "String"}, "end": {"type": "String"}}},
   "pageEditReviewUnconfirmed": "The page changed or the save could not be confirmed. Your draft is shown for review; it will not be sent again automatically.",
   "pageEditReviewRefresh": "Review current page (discard draft)",
-  "pageEditReviewReadFailed": "Current page could not be read. Your draft is still here for review."
+  "pageEditReviewReadFailed": "Current page could not be read. Your draft is still here for review.",
+  "pageRolesAccessUnavailable": "Your current page role could not authorize this roster.",
+  "pageRolesBounded": "Only visible role holders in this bounded roster are shown. Missing people may still have a role.",
+  "pageRolesGrantConfirm": "Give {name} the {role} role?",
+  "pageRolesGrantMayChange": "This grants the selected role or changes an existing role. A person not shown in the current roster may still have access.",
+  "pageRolesReviewTitle": "Role change needs review",
+  "pageRolesReviewBody": "The current page or role changed, or the action could not be confirmed. Refresh the roster to review; the change will not be sent again automatically.",
+  "pageRolesOwnerRow": "Owner · Admin",
+  "pageRolesCannotChangeOwner": "The page owner’s role cannot be changed here.",
+  "@pageRolesGrantConfirm": {"placeholders": {"name": {"type": "String"}, "role": {"type": "String"}}}
 }

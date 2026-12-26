@@ -8,25 +8,46 @@ class PageService {
 
   final NexoraApiClient _api;
 
-  Future<CursorPage<PageProfile>> discover({String? cursor, int limit = 20}) async {
-    final json = await _api.get('/api/v1/pages', query: {'cursor': cursor, 'limit': limit});
+  Future<CursorPage<PageProfile>> discover({
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/pages',
+      query: {'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
-  Future<CursorPage<PageProfile>> search(String query, {String? cursor, int limit = 20}) async {
-    final json =
-        await _api.get('/api/v1/pages/search', query: {'q': query, 'cursor': cursor, 'limit': limit});
+  Future<CursorPage<PageProfile>> search(
+    String query, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/pages/search',
+      query: {'q': query, 'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
   /// Pages the caller holds a role on.
   Future<CursorPage<PageProfile>> mine({String? cursor, int limit = 30}) async {
-    final json = await _api.get('/api/v1/pages/mine', query: {'cursor': cursor, 'limit': limit});
+    final json = await _api.get(
+      '/api/v1/pages/mine',
+      query: {'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
-  Future<CursorPage<PageProfile>> following({String? cursor, int limit = 30}) async {
-    final json = await _api.get('/api/v1/pages/following', query: {'cursor': cursor, 'limit': limit});
+  Future<CursorPage<PageProfile>> following({
+    String? cursor,
+    int limit = 30,
+  }) async {
+    final json = await _api.get(
+      '/api/v1/pages/following',
+      query: {'cursor': cursor, 'limit': limit},
+    );
     return _page(json);
   }
 
@@ -35,45 +56,68 @@ class PageService {
     return PageProfile.fromJson(json as Map<String, dynamic>);
   }
 
-  static bool _wholePageJson(Map<String,String> headers) {
-    final h={for(final entry in headers.entries) entry.key.toLowerCase():entry.value};
-    final type=h['content-type'];
-    return type!=null && !type.contains(',') &&
-        type.split(';').first.trim().toLowerCase()=='application/json' &&
-        !h.containsKey('content-range') && !h.containsKey('x-next-cursor');
+  static bool _wholePageJson(Map<String, String> headers) {
+    final h = {
+      for (final entry in headers.entries) entry.key.toLowerCase(): entry.value,
+    };
+    final type = h['content-type'];
+    return type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json' &&
+        !h.containsKey('content-range') &&
+        !h.containsKey('x-next-cursor');
   }
 
-  static PageProfile _pageReceipt(Object? raw,String pageId) {
-    if(raw is! Map<String,dynamic> || raw['id']!=pageId ||
-        raw['slug'] is! String || (raw['slug'] as String).isEmpty ||
-        raw['name'] is! String || (raw['name'] as String).trim().isEmpty ||
-        (raw['category']!=null && raw['category'] is! String) ||
-        raw['ownerUserId'] is! String || (raw['ownerUserId'] as String).isEmpty ||
-        !const {'DRAFT','PUBLISHED','UNPUBLISHED'}.contains(raw['state']) ||
-        raw['followerCount'] is! int || (raw['followerCount'] as int)<0 ||
-        raw['viewerFollows'] is! bool || raw['verified'] is! bool || raw['canPublish'] is! bool ||
-        (raw['viewerRole']!=null && !const {'ADMIN','EDITOR','ANALYST'}.contains(raw['viewerRole'])) ||
-        (raw['state']!='PUBLISHED' && raw['viewerRole']==null) ||
-        (raw['canPublish']==true && (raw['state']!='PUBLISHED' ||
-            !const {'ADMIN','EDITOR'}.contains(raw['viewerRole']))) ||
-        raw['createdAt'] is! String || DateTime.tryParse(raw['createdAt'] as String)==null) {
+  static PageProfile _pageReceipt(Object? raw, String pageId) {
+    if (raw is! Map<String, dynamic> ||
+        raw['id'] != pageId ||
+        raw['slug'] is! String ||
+        (raw['slug'] as String).isEmpty ||
+        raw['name'] is! String ||
+        (raw['name'] as String).trim().isEmpty ||
+        (raw['category'] != null && raw['category'] is! String) ||
+        raw['ownerUserId'] is! String ||
+        (raw['ownerUserId'] as String).isEmpty ||
+        !const {'DRAFT', 'PUBLISHED', 'UNPUBLISHED'}.contains(raw['state']) ||
+        raw['followerCount'] is! int ||
+        (raw['followerCount'] as int) < 0 ||
+        raw['viewerFollows'] is! bool ||
+        raw['verified'] is! bool ||
+        raw['canPublish'] is! bool ||
+        (raw['viewerRole'] != null &&
+            !const {
+              'ADMIN',
+              'EDITOR',
+              'ANALYST',
+            }.contains(raw['viewerRole'])) ||
+        (raw['state'] != 'PUBLISHED' && raw['viewerRole'] == null) ||
+        (raw['canPublish'] == true &&
+            (raw['state'] != 'PUBLISHED' ||
+                !const {'ADMIN', 'EDITOR'}.contains(raw['viewerRole']))) ||
+        raw['createdAt'] is! String ||
+        DateTime.tryParse(raw['createdAt'] as String) == null) {
       throw const FormatException('Unconfirmed current page');
     }
     return PageProfile.fromJson(raw);
   }
 
   Future<PageProfile> byIdExact(String pageId) async {
-    var complete=false;
-    final raw=await _api.readExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}',
-        fresh:true,onHeaders:(headers)=>complete=_wholePageJson(headers));
-    if(!complete) throw const FormatException('Unconfirmed page response');
-    return _pageReceipt(raw,pageId);
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(pageId)}',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) throw const FormatException('Unconfirmed page response');
+    return _pageReceipt(raw, pageId);
   }
 
   /// By slug. A `DRAFT` page answers `404` to non-role-holders, so a not-found result is not evidence
   /// the slug is available.
   Future<PageProfile> bySlug(String slug) async {
-    final json = await _api.get('/api/v1/pages/by-slug/${Uri.encodeComponent(slug)}');
+    final json = await _api.get(
+      '/api/v1/pages/by-slug/${Uri.encodeComponent(slug)}',
+    );
     return PageProfile.fromJson(json as Map<String, dynamic>);
   }
 
@@ -83,147 +127,245 @@ class PageService {
     String? description,
     String? category,
   }) async {
-    final json = await _api.post('/api/v1/pages', body: {
-      'name': name,
-      'slug': slug,
-      'description': ?description,
-      'category': ?category,
-    });
+    final json = await _api.post(
+      '/api/v1/pages',
+      body: {
+        'name': name,
+        'slug': slug,
+        'description': ?description,
+        'category': ?category,
+      },
+    );
     return PageProfile.fromJson(json as Map<String, dynamic>);
   }
 
   /// Sparse contact/CTA update with the exact current admin PageView receipt.
-  Future<PageProfile> updateContacts(PageProfile baseline,Map<String,Object?> changes) async {
-    const fields={'contactPhone','contactEmail','contactAddress','websiteUrl','ctaType','ctaUrl'};
-    if(!baseline.isAdmin || changes.isEmpty || changes.entries.any((e)=>!fields.contains(e.key) || e.value is! String)) {
+  Future<PageProfile> updateContacts(
+    PageProfile baseline,
+    Map<String, Object?> changes,
+  ) async {
+    const fields = {
+      'contactPhone',
+      'contactEmail',
+      'contactAddress',
+      'websiteUrl',
+      'ctaType',
+      'ctaUrl',
+    };
+    if (!baseline.isAdmin ||
+        changes.isEmpty ||
+        changes.entries.any(
+          (e) => !fields.contains(e.key) || e.value is! String,
+        )) {
       throw const FormatException('Invalid page contact update');
     }
-    var complete=false;
-    final raw=await _api.patchExactSession('/api/v1/pages/${Uri.encodeComponent(baseline.id)}',
-        body:Map<String,Object?>.unmodifiable(changes),onHeaders:(headers)=>complete=_wholePageJson(headers));
-    if(!complete) throw const FormatException('Unconfirmed page contact update');
-    final page=_pageReceipt(raw,baseline.id);
-    if(!page.isAdmin || page.ownerUserId!=baseline.ownerUserId) {
+    var complete = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(baseline.id)}',
+      body: Map<String, Object?>.unmodifiable(changes),
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) {
+      throw const FormatException('Unconfirmed page contact update');
+    }
+    final page = _pageReceipt(raw, baseline.id);
+    if (!page.isAdmin || page.ownerUserId != baseline.ownerUserId) {
       throw const FormatException('Unconfirmed page contact authority');
     }
-    final current={'contactPhone':page.contactPhone,'contactEmail':page.contactEmail,
-      'contactAddress':page.contactAddress,'websiteUrl':page.websiteUrl,'ctaType':page.ctaType,'ctaUrl':page.ctaUrl};
-    for(final entry in changes.entries) {
-      final value=(entry.value as String).trim();
-      if(current[entry.key]!=(value.isEmpty?null:value)) {
+    final current = {
+      'contactPhone': page.contactPhone,
+      'contactEmail': page.contactEmail,
+      'contactAddress': page.contactAddress,
+      'websiteUrl': page.websiteUrl,
+      'ctaType': page.ctaType,
+      'ctaUrl': page.ctaUrl,
+    };
+    for (final entry in changes.entries) {
+      final value = (entry.value as String).trim();
+      if (current[entry.key] != (value.isEmpty ? null : value)) {
         throw const FormatException('Unconfirmed page contact value');
       }
     }
-    if(changes.containsKey('ctaType') && {null,'CALL','EMAIL'}.contains(page.ctaType) && page.ctaUrl!=null) {
+    if (changes.containsKey('ctaType') &&
+        {null, 'CALL', 'EMAIL'}.contains(page.ctaType) &&
+        page.ctaUrl != null) {
       throw const FormatException('Unconfirmed page CTA clearing');
     }
     return page;
   }
 
-  Future<void> delete(String pageId) => _api.delete('/api/v1/pages/${Uri.encodeComponent(pageId)}');
+  Future<void> delete(String pageId) =>
+      _api.delete('/api/v1/pages/${Uri.encodeComponent(pageId)}');
 
   /// Exact selected page state receipt; a timeline read is not its proof.
-  Future<PageProfile> setState(String pageId,String state) async {
-    if(!const {'DRAFT','PUBLISHED','UNPUBLISHED'}.contains(state)) {
+  Future<PageProfile> setState(String pageId, String state) async {
+    if (!const {'DRAFT', 'PUBLISHED', 'UNPUBLISHED'}.contains(state)) {
       throw const FormatException('Invalid page state');
     }
-    var complete=false;
-    final raw=await _api.postExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/state',
-        expectedStatus:200,body:{'state':state},onHeaders:(headers)=>complete=_wholePageJson(headers));
-    if(!complete) throw const FormatException('Unconfirmed page state');
-    final page=_pageReceipt(raw,pageId);
-    if(page.state!=state || !page.isAdmin) throw const FormatException('Unconfirmed page state receipt');
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(pageId)}/state',
+      expectedStatus: 200,
+      body: {'state': state},
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) throw const FormatException('Unconfirmed page state');
+    final page = _pageReceipt(raw, pageId);
+    if (page.state != state || !page.isAdmin) {
+      throw const FormatException('Unconfirmed page state receipt');
+    }
     return page;
   }
 
-  Future<PageProfile> follow(String pageId)=>_followReceipt(pageId,true);
-  Future<PageProfile> unfollow(String pageId)=>_followReceipt(pageId,false);
+  Future<PageProfile> follow(String pageId) => _followReceipt(pageId, true);
+  Future<PageProfile> unfollow(String pageId) => _followReceipt(pageId, false);
 
-  Future<PageProfile> _followReceipt(String pageId,bool desired) async {
-    var complete=false;
-    final path='/api/v1/pages/${Uri.encodeComponent(pageId)}/followers';
-    void headers(Map<String,String> h)=>complete=_wholePageJson(h);
-    final raw=desired?await _api.postExactSession(path,expectedStatus:200,onHeaders:headers):
-        await _api.deleteExactSessionJson(path,onHeaders:headers);
-    if(!complete) throw const FormatException('Unconfirmed page follow');
-    final page=_pageReceipt(raw,pageId);
-    if(page.viewerFollows!=desired) throw const FormatException('Unconfirmed page follow state');
+  Future<PageProfile> _followReceipt(String pageId, bool desired) async {
+    var complete = false;
+    final path = '/api/v1/pages/${Uri.encodeComponent(pageId)}/followers';
+    void headers(Map<String, String> h) => complete = _wholePageJson(h);
+    final raw = desired
+        ? await _api.postExactSession(
+            path,
+            expectedStatus: 200,
+            onHeaders: headers,
+          )
+        : await _api.deleteExactSessionJson(path, onHeaders: headers);
+    if (!complete) throw const FormatException('Unconfirmed page follow');
+    final page = _pageReceipt(raw, pageId);
+    if (page.viewerFollows != desired) {
+      throw const FormatException('Unconfirmed page follow state');
+    }
     return page;
   }
 
   /// Exact current-role insights for a UTC day window; no invented default metrics.
-  Future<PageInsights> insights(String pageId,{int days=30}) async {
-    if(days<1 || days>90) throw const FormatException('Invalid insights window');
-    var complete=false;
-    final raw=await _api.readExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/insights?days=$days',
-        fresh:true,onHeaders:(headers)=>complete=_wholePageJson(headers));
-    if(!complete) throw const FormatException('Unconfirmed insights response');
-    final result=PageInsights.fromExact(raw,pageId);
-    if(result.to.difference(result.from).inDays!=days) {
+  Future<PageInsights> insights(String pageId, {int days = 30}) async {
+    if (days < 1 || days > 90) {
+      throw const FormatException('Invalid insights window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(pageId)}/insights?days=$days',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) throw const FormatException('Unconfirmed insights response');
+    final result = PageInsights.fromExact(raw, pageId);
+    if (result.to.difference(result.from).inDays != days) {
       throw const FormatException('Unconfirmed insights window');
     }
     return result;
   }
 
-  /// Everybody holding a role on the page. Admin only.
+  /// Current authorized, privacy-filtered and bounded roster; absence is not membership proof.
   Future<List<PageMember>> members(String pageId) async {
-    final json = await _api.get('/api/v1/pages/${Uri.encodeComponent(pageId)}/roles');
-    return PageMember.listFrom(json);
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(pageId)}/roles',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) throw const FormatException('Unconfirmed page roster');
+    return PageMember.listExact(raw);
   }
 
-  /// Grants or changes a role, answering with the whole roster. `ANALYST` exists so "let the agency see
-  /// the numbers" does not require handing over the ability to post.
-  Future<List<PageMember>> assignRole(String pageId, {required String userId, required String role}) async {
-    final json = await _api.post('/api/v1/pages/${Uri.encodeComponent(pageId)}/roles',
-        body: {'userId': userId, 'role': role});
-    return PageMember.listFrom(json);
+  Future<List<PageMember>> assignRole(
+    String pageId, {
+    required String userId,
+    required String role,
+  }) async {
+    if (userId.isEmpty ||
+        !const {'ADMIN', 'EDITOR', 'ANALYST'}.contains(role)) {
+      throw const FormatException('Invalid page role');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(pageId)}/roles',
+      expectedStatus: 200,
+      body: {'userId': userId, 'role': role},
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) throw const FormatException('Unconfirmed page role change');
+    final roster = PageMember.listExact(raw);
+    if (!roster.any((row) => row.userId == userId && row.role == role)) {
+      throw const FormatException(
+        'Selected page role not confirmed in visible roster',
+      );
+    }
+    return roster;
   }
 
-  Future<void> revokeRole(String pageId, String userId) => _api.delete(
-      '/api/v1/pages/${Uri.encodeComponent(pageId)}/roles/${Uri.encodeComponent(userId)}');
-
-  Future<void> transferOwnership(String pageId, String userId) =>
-      _api.post('/api/v1/pages/${Uri.encodeComponent(pageId)}/owner', body: {'userId': userId});
+  Future<void> revokeRole(String pageId, String userId) async {
+    if (userId.isEmpty ||
+        !await _api.deleteExactSessionNoContent(
+          '/api/v1/pages/${Uri.encodeComponent(pageId)}/roles/${Uri.encodeComponent(userId)}',
+          requireEmptyBody: true,
+        )) {
+      throw const FormatException('Unconfirmed page role removal');
+    }
+  }
 
   /// Exact pending request receipt, separate from the verified badge.
-  Future<PageVerificationRequest> requestVerification(String pageId,
-      {required String owner,required List<String> evidence}) async {
-    final references=evidence.map((row)=>row.trim()).toList(growable:false);
-    if(owner.isEmpty || references.length>10 ||
-        references.any((row)=>row.isEmpty || row.length>500)) {
+  Future<PageVerificationRequest> requestVerification(
+    String pageId, {
+    required String owner,
+    required List<String> evidence,
+  }) async {
+    final references = evidence
+        .map((row) => row.trim())
+        .toList(growable: false);
+    if (owner.isEmpty ||
+        references.length > 10 ||
+        references.any((row) => row.isEmpty || row.length > 500)) {
       throw const FormatException('Invalid verification references');
     }
-    var complete=false;
-    final raw=await _api.postExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/verification',
-        expectedStatus:201,body:{'evidence':references},onHeaders:(headers)=>complete=_wholePageJson(headers));
-    if(!complete) throw const FormatException('Unconfirmed verification intake');
-    final receipt=PageVerificationRequest.fromExact(raw,pageId);
-    if(!receipt.isPending || receipt.requestedBy!=owner) {
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(pageId)}/verification',
+      expectedStatus: 201,
+      body: {'evidence': references},
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete) {
+      throw const FormatException('Unconfirmed verification intake');
+    }
+    final receipt = PageVerificationRequest.fromExact(raw, pageId);
+    if (!receipt.isPending || receipt.requestedBy != owner) {
       throw const FormatException('Unconfirmed verification request standing');
     }
     return receipt;
   }
 
   /// Current admin-only verification history; no guessed status from a missing reply.
-  Future<List<PageVerificationRequest>> verificationHistory(String pageId) async {
-    var complete=false;
-    final raw=await _api.readExactSession('/api/v1/pages/${Uri.encodeComponent(pageId)}/verification',
-        fresh:true,onHeaders:(headers)=>complete=_wholePageJson(headers));
-    if(!complete || raw is! List || raw.length>20) {
+  Future<List<PageVerificationRequest>> verificationHistory(
+    String pageId,
+  ) async {
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/pages/${Uri.encodeComponent(pageId)}/verification',
+      fresh: true,
+      onHeaders: (headers) => complete = _wholePageJson(headers),
+    );
+    if (!complete || raw is! List || raw.length > 20) {
       throw const FormatException('Unconfirmed verification history');
     }
-    final result=<PageVerificationRequest>[],ids=<String>{};
-    for(final entry in raw) {
-      final request=PageVerificationRequest.fromExact(entry,pageId);
-      if(!ids.add(request.id)) throw const FormatException('Duplicate verification request');
+    final result = <PageVerificationRequest>[], ids = <String>{};
+    for (final entry in raw) {
+      final request = PageVerificationRequest.fromExact(entry, pageId);
+      if (!ids.add(request.id)) {
+        throw const FormatException('Duplicate verification request');
+      }
       result.add(request);
     }
-    result.sort((a,b)=>b.createdAt.compareTo(a.createdAt));
+    result.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return result;
   }
 
   static CursorPage<PageProfile> _page(Object? json) {
-    if (json is Map<String, dynamic>) return CursorPage.fromJson(json, PageProfile.fromJson);
+    if (json is Map<String, dynamic>) {
+      return CursorPage.fromJson(json, PageProfile.fromJson);
+    }
     return CursorPage.fromArray(json, PageProfile.fromJson);
   }
 }

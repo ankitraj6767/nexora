@@ -262,7 +262,6 @@
   "communitiesJoinNeedsApproval": "الانضمام يتطلب موافقة",
   "communitiesInviteCountUnavailable": "الدعوات (العدد غير متاح)",
   "communitiesInviteCountLastKnown": "الدعوات (آخر عدد معروف: {count})",
-  "@communitiesInviteCountLastKnown": {"placeholders": {"count": {"type": "int"}}},
   "communitiesInvitations": "الدعوات",
   "communitiesRestrictedNotice": "انضم لرؤية المنشورات والأعضاء.",
   "eventsTitle": "الفعاليات",
@@ -2238,5 +2237,13 @@
   "pageInsightsDailyValues": "عرض القيم اليومية",
   "pageEditReviewUnconfirmed": "تغيرت الصفحة أو تعذر تأكيد الحفظ. تظهر مسودتك للمراجعة ولن تُرسل مجددًا تلقائيًا.",
   "pageEditReviewRefresh": "مراجعة الصفحة الحالية (تجاهل المسودة)",
-  "pageEditReviewReadFailed": "تعذرت قراءة الصفحة الحالية. لا تزال مسودتك متاحة للمراجعة."
+  "pageEditReviewReadFailed": "تعذرت قراءة الصفحة الحالية. لا تزال مسودتك متاحة للمراجعة.",
+  "pageRolesAccessUnavailable": "لم يخول دورك الحالي في الصفحة عرض هذه القائمة.",
+  "pageRolesBounded": "لا تظهر إلا الأدوار المرئية ضمن هذه القائمة المحدودة. قد يكون للأشخاص غير الظاهرين دور أيضًا.",
+  "pageRolesGrantConfirm": "منح {name} دور {role}؟",
+  "pageRolesGrantMayChange": "يمنح هذا الدور المحدد أو يغير دورًا قائمًا. قد يملك شخص غير ظاهر في القائمة الحالية صلاحية وصول.",
+  "pageRolesReviewTitle": "تغيير الدور بحاجة إلى مراجعة",
+  "pageRolesReviewBody": "تغيرت الصفحة أو الدور الحالي أو تعذر تأكيد الإجراء. حدّث القائمة للمراجعة ولن يُرسل التغيير تلقائيًا مرة أخرى.",
+  "pageRolesOwnerRow": "المالك · مشرف",
+  "pageRolesCannotChangeOwner": "لا يمكن تغيير دور مالك الصفحة هنا."
 }

@@ -113,137 +113,185 @@ class PageProfile {
             : null;
       default:
         final url = ctaUrl;
-        return url != null && PageContactRules.isValidCtaUrl(url) ? Uri.parse(url.trim()) : null;
+        return url != null && PageContactRules.isValidCtaUrl(url)
+            ? Uri.parse(url.trim())
+            : null;
     }
   }
 
   bool get hasCta => ctaTarget != null;
 
   /// Whether any contact detail is present, so an empty Contact card is never drawn.
-  bool get hasContact => [contactPhone, contactEmail, contactAddress, websiteUrl]
-      .any((value) => value != null && value.trim().isNotEmpty);
+  bool get hasContact => [
+    contactPhone,
+    contactEmail,
+    contactAddress,
+    websiteUrl,
+  ].any((value) => value != null && value.trim().isNotEmpty);
 
   factory PageProfile.fromJson(Map<String, dynamic> json) => PageProfile(
-        id: json['id'] as String,
-        slug: json['slug'] as String? ?? '',
-        name: json['name'] as String? ?? '',
-        description: json['description'] as String?,
-        category: json['category'] as String?,
-        state: json['state'] as String? ?? 'DRAFT',
-        followerCount: (json['followerCount'] as num?)?.toInt() ?? 0,
-        ownerUserId: json['ownerUserId'] as String?,
-        viewerRole: json['viewerRole'] as String?,
-        viewerFollows: json['viewerFollows'] as bool? ?? false,
-        verified: json['verified'] as bool? ?? false,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        coverMediaId: json['coverMediaId'] as String?,
-        contactEmail: json['contactEmail'] as String?,
-        contactPhone: json['contactPhone'] as String?,
-        contactAddress: json['contactAddress'] as String?,
-        websiteUrl: json['websiteUrl'] as String?,
-        ctaType: json['ctaType'] as String?,
-        ctaUrl: json['ctaUrl'] as String?,
-        createdAt: _date(json['createdAt']),
-        // Defaults to false, which is the safe direction: a missing field hides a composer rather than
-        // offering one that would be refused.
-        canPublish: json['canPublish'] as bool? ?? false,
-      );
+    id: json['id'] as String,
+    slug: json['slug'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    description: json['description'] as String?,
+    category: json['category'] as String?,
+    state: json['state'] as String? ?? 'DRAFT',
+    followerCount: (json['followerCount'] as num?)?.toInt() ?? 0,
+    ownerUserId: json['ownerUserId'] as String?,
+    viewerRole: json['viewerRole'] as String?,
+    viewerFollows: json['viewerFollows'] as bool? ?? false,
+    verified: json['verified'] as bool? ?? false,
+    avatarMediaId: json['avatarMediaId'] as String?,
+    coverMediaId: json['coverMediaId'] as String?,
+    contactEmail: json['contactEmail'] as String?,
+    contactPhone: json['contactPhone'] as String?,
+    contactAddress: json['contactAddress'] as String?,
+    websiteUrl: json['websiteUrl'] as String?,
+    ctaType: json['ctaType'] as String?,
+    ctaUrl: json['ctaUrl'] as String?,
+    createdAt: _date(json['createdAt']),
+    // Defaults to false, which is the safe direction: a missing field hides a composer rather than
+    // offering one that would be refused.
+    canPublish: json['canPublish'] as bool? ?? false,
+  );
 }
 
 /// The actual verification intake/history receipt, not the public badge.
 class PageVerificationRequest {
-  const PageVerificationRequest({required this.id,required this.pageId,required this.requestedBy,
-    required this.state,required this.createdAt,this.decidedAt,this.decisionNote});
-  final String id,pageId,requestedBy,state;
+  const PageVerificationRequest({
+    required this.id,
+    required this.pageId,
+    required this.requestedBy,
+    required this.state,
+    required this.createdAt,
+    this.decidedAt,
+    this.decisionNote,
+  });
+  final String id, pageId, requestedBy, state;
   final DateTime createdAt;
   final DateTime? decidedAt;
   final String? decisionNote;
 
-  bool get isPending=>state=='PENDING';
+  bool get isPending => state == 'PENDING';
 
-  static PageVerificationRequest fromExact(Object? raw,String pageId) {
-    if(raw is! Map<String,dynamic> || raw['id'] is! String ||
-        !RegExp(r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$').hasMatch(raw['id'] as String) ||
-        raw['pageId']!=pageId || raw['requestedBy'] is! String || (raw['requestedBy'] as String).isEmpty ||
-        !const {'PENDING','APPROVED','REJECTED'}.contains(raw['state']) ||
-        raw['createdAt'] is! String || DateTime.tryParse(raw['createdAt'] as String)==null ||
-        (raw['decisionNote']!=null && raw['decisionNote'] is! String) ||
-        (raw['state']=='PENDING'?raw['decidedAt']!=null:
-          raw['decidedAt'] is! String || DateTime.tryParse(raw['decidedAt'] as String)==null)) {
+  static PageVerificationRequest fromExact(Object? raw, String pageId) {
+    if (raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !RegExp(
+          r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+        ).hasMatch(raw['id'] as String) ||
+        raw['pageId'] != pageId ||
+        raw['requestedBy'] is! String ||
+        (raw['requestedBy'] as String).isEmpty ||
+        !const {'PENDING', 'APPROVED', 'REJECTED'}.contains(raw['state']) ||
+        raw['createdAt'] is! String ||
+        DateTime.tryParse(raw['createdAt'] as String) == null ||
+        (raw['decisionNote'] != null && raw['decisionNote'] is! String) ||
+        (raw['state'] == 'PENDING'
+            ? raw['decidedAt'] != null
+            : raw['decidedAt'] is! String ||
+                  DateTime.tryParse(raw['decidedAt'] as String) == null)) {
       throw const FormatException('Unconfirmed page verification request');
     }
-    return PageVerificationRequest(id:raw['id'] as String,pageId:pageId,
-      requestedBy:raw['requestedBy'] as String,state:raw['state'] as String,
-      createdAt:DateTime.parse(raw['createdAt'] as String),
-      decidedAt:raw['decidedAt']==null?null:DateTime.parse(raw['decidedAt'] as String),
-      decisionNote:raw['decisionNote'] as String?);
+    return PageVerificationRequest(
+      id: raw['id'] as String,
+      pageId: pageId,
+      requestedBy: raw['requestedBy'] as String,
+      state: raw['state'] as String,
+      createdAt: DateTime.parse(raw['createdAt'] as String),
+      decidedAt: raw['decidedAt'] == null
+          ? null
+          : DateTime.parse(raw['decidedAt'] as String),
+      decisionNote: raw['decisionNote'] as String?,
+    );
   }
 }
 
 /// Actual server projection of currently surviving follows in a UTC calendar window.
 /// It cannot distinguish unfollows, churn, reach or post performance.
 class PageInsights {
-  const PageInsights({required this.pageId,required this.from,required this.to,
-    required this.followerCount,required this.followersGained,required this.netGrowthOnly,
-    required this.series});
+  const PageInsights({
+    required this.pageId,
+    required this.from,
+    required this.to,
+    required this.followerCount,
+    required this.followersGained,
+    required this.netGrowthOnly,
+    required this.series,
+  });
   final String pageId;
-  final DateTime from,to;
-  final int followerCount,followersGained;
+  final DateTime from, to;
+  final int followerCount, followersGained;
   final bool netGrowthOnly;
   final List<InsightPoint> series;
 
   static DateTime _day(Object? value) {
-    if(value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
+    if (value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(value)) {
       throw const FormatException('Unconfirmed insights date');
     }
-    final day=DateTime.tryParse('${value}T00:00:00Z');
-    if(day==null || day.toIso8601String().substring(0,10)!=value) {
+    final day = DateTime.tryParse('${value}T00:00:00Z');
+    if (day == null || day.toIso8601String().substring(0, 10) != value) {
       throw const FormatException('Unconfirmed insights date');
     }
     return day;
   }
 
   static DateTime _midnight(Object? value) {
-    if(value is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$').hasMatch(value)) {
+    if (value is! String ||
+        !RegExp(r'^\d{4}-\d{2}-\d{2}T00:00:00(?:\.0+)?Z$').hasMatch(value)) {
       throw const FormatException('Unconfirmed UTC insights boundary');
     }
-    return _day(value.substring(0,10));
+    return _day(value.substring(0, 10));
   }
 
-  static PageInsights fromExact(Object? raw,String pageId) {
-    if(raw is! Map<String,dynamic> || raw['pageId']!=pageId ||
-        raw['followerCount'] is! int || (raw['followerCount'] as int)<0 ||
-        raw['followersGained'] is! int || (raw['followersGained'] as int)<0 ||
-        raw['netGrowthOnly']!=true || raw['series'] is! List) {
+  static PageInsights fromExact(Object? raw, String pageId) {
+    if (raw is! Map<String, dynamic> ||
+        raw['pageId'] != pageId ||
+        raw['followerCount'] is! int ||
+        (raw['followerCount'] as int) < 0 ||
+        raw['followersGained'] is! int ||
+        (raw['followersGained'] as int) < 0 ||
+        raw['netGrowthOnly'] != true ||
+        raw['series'] is! List) {
       throw const FormatException('Unconfirmed page insights');
     }
-    final from=_midnight(raw['from']),to=_midnight(raw['to']);
-    final days=to.difference(from).inDays;
-    if(days<1 || days>90) {
+    final from = _midnight(raw['from']), to = _midnight(raw['to']);
+    final days = to.difference(from).inDays;
+    if (days < 1 || days > 90) {
       throw const FormatException('Unconfirmed insights window');
     }
-    final points=<InsightPoint>[];
-    for(final entry in raw['series'] as List) {
-      if(entry is! Map<String,dynamic> || entry['gained'] is! int || (entry['gained'] as int)<0) {
+    final points = <InsightPoint>[];
+    for (final entry in raw['series'] as List) {
+      if (entry is! Map<String, dynamic> ||
+          entry['gained'] is! int ||
+          (entry['gained'] as int) < 0) {
         throw const FormatException('Unconfirmed insights series');
       }
-      final day=_day(entry['date']);
-      if(day!=from.add(Duration(days:points.length)) || !day.isBefore(to)) {
+      final day = _day(entry['date']);
+      if (day != from.add(Duration(days: points.length)) || !day.isBefore(to)) {
         throw const FormatException('Unconfirmed insights series date');
       }
-      points.add(InsightPoint(date:day,value:entry['gained'] as int));
+      points.add(InsightPoint(date: day, value: entry['gained'] as int));
     }
-    if(points.length!=days || points.fold<int>(0,(sum,p)=>sum+p.value)!=raw['followersGained']) {
+    if (points.length != days ||
+        points.fold<int>(0, (sum, p) => sum + p.value) !=
+            raw['followersGained']) {
       throw const FormatException('Unconfirmed insights totals');
     }
-    return PageInsights(pageId:pageId,from:from,to:to,
-      followerCount:raw['followerCount'] as int,followersGained:raw['followersGained'] as int,
-      netGrowthOnly:raw['netGrowthOnly'] as bool,series:List.unmodifiable(points));
+    return PageInsights(
+      pageId: pageId,
+      from: from,
+      to: to,
+      followerCount: raw['followerCount'] as int,
+      followersGained: raw['followersGained'] as int,
+      netGrowthOnly: raw['netGrowthOnly'] as bool,
+      series: List.unmodifiable(points),
+    );
   }
 }
 
 class InsightPoint {
-  const InsightPoint({required this.date,required this.value});
+  const InsightPoint({required this.date, required this.value});
   final DateTime date;
   final int value;
 }
@@ -251,7 +299,7 @@ class InsightPoint {
 DateTime? _date(Object? value) =>
     value is String && value.isNotEmpty ? DateTime.tryParse(value) : null;
 
-/// One person holding a role on a page — the API's `PageMemberView`.
+/// One visible person holding a page role. The current roster is privacy-filtered and bounded.
 class PageMember {
   const PageMember({
     required this.userId,
@@ -259,39 +307,50 @@ class PageMember {
     this.handle,
     this.displayName,
     this.avatarMediaId,
-    this.since,
+    this.grantedBy,
+    required this.since,
   });
-
-  final String userId;
-
-  /// `ADMIN` | `EDITOR` | `ANALYST`.
-  final String role;
-  final String? handle;
-  final String? displayName;
-  final String? avatarMediaId;
-  final DateTime? since;
-
+  final String userId, role;
+  final String? handle, displayName, avatarMediaId, grantedBy;
+  final DateTime since;
   String get title => (displayName != null && displayName!.isNotEmpty)
       ? displayName!
-      : (handle != null && handle!.isNotEmpty ? '@$handle' : 'Someone');
-
-  factory PageMember.fromJson(Map<String, dynamic> json) => PageMember(
-        userId: json['userId'] as String? ?? '',
-        role: json['role'] as String? ?? 'ANALYST',
-        handle: json['handle'] as String?,
-        displayName: json['displayName'] as String?,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        since: DateTime.tryParse(json['since'] as String? ?? ''),
+      : (handle != null && handle!.isNotEmpty ? '@$handle' : '');
+  static List<PageMember> listExact(Object? raw) {
+    if (raw is! List || raw.length > 50) {
+      throw const FormatException('Unconfirmed page roster');
+    }
+    final rows = <PageMember>[], seen = <String>{};
+    for (final entry in raw) {
+      if (entry is! Map<String, dynamic> ||
+          entry['userId'] is! String ||
+          (entry['userId'] as String).isEmpty ||
+          !seen.add(entry['userId'] as String) ||
+          !const {'ADMIN', 'EDITOR', 'ANALYST'}.contains(entry['role']) ||
+          entry['since'] is! String ||
+          DateTime.tryParse(entry['since'] as String) == null ||
+          [
+            'handle',
+            'displayName',
+            'avatarMediaId',
+            'grantedBy',
+          ].any((field) => entry[field] != null && entry[field] is! String)) {
+        throw const FormatException('Unconfirmed page member');
+      }
+      final row = PageMember(
+        userId: entry['userId'] as String,
+        role: entry['role'] as String,
+        handle: entry['handle'] as String?,
+        displayName: entry['displayName'] as String?,
+        avatarMediaId: entry['avatarMediaId'] as String?,
+        grantedBy: entry['grantedBy'] as String?,
+        since: DateTime.parse(entry['since'] as String),
       );
-
-  static List<PageMember> listFrom(Object? json) {
-    final items = json is List
-        ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
-    return items
-        .whereType<Map<String, dynamic>>()
-        .map(PageMember.fromJson)
-        .where((member) => member.userId.isNotEmpty)
-        .toList(growable: false);
+      if (row.title.isEmpty) {
+        throw const FormatException('Unconfirmed page member identity');
+      }
+      rows.add(row);
+    }
+    return List.unmodifiable(rows);
   }
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../l10n/generated/app_localizations.dart';
 import '../models/search.dart';
@@ -14,19 +15,37 @@ import 'states.dart';
 ///
 /// Debounced for the same reason the new-conversation picker is: the suggest endpoint is rate limited,
 /// and a request per keystroke would spend the budget before a name is finished.
-Future<SearchResult?> showUserPicker(BuildContext context, {required String title, String? excludeUserId}) {
+Future<SearchResult?> showUserPicker(
+  BuildContext context, {
+  required String title,
+  String? excludeUserId,
+  bool Function()? scopeCurrent,
+  ValueListenable<bool>? scopeRetired,
+}) {
   return showModalBottomSheet<SearchResult>(
     context: context,
     isScrollControlled: true,
-    builder: (context) => _UserPicker(title: title, excludeUserId: excludeUserId),
+    builder: (context) => _UserPicker(
+      title: title,
+      excludeUserId: excludeUserId,
+      scopeCurrent: scopeCurrent,
+      scopeRetired: scopeRetired,
+    ),
   );
 }
 
 class _UserPicker extends StatefulWidget {
-  const _UserPicker({required this.title, this.excludeUserId});
+  const _UserPicker({
+    required this.title,
+    this.excludeUserId,
+    this.scopeCurrent,
+    this.scopeRetired,
+  });
 
   final String title;
   final String? excludeUserId;
+  final bool Function()? scopeCurrent;
+  final ValueListenable<bool>? scopeRetired;
 
   @override
   State<_UserPicker> createState() => _UserPickerState();
@@ -44,8 +63,12 @@ class _UserPickerState extends State<_UserPicker> {
   StreamSubscription<void>? _credentialChanges;
   int _sequence = 0;
 
-  bool get _ownsScope => _owner != null && _owner == _services.session.profileCacheOwner &&
-      _session == _services.api.sessionGeneration;
+  bool get _ownsScope =>
+      _owner != null &&
+      _owner == _services.session.profileCacheOwner &&
+      _session == _services.api.sessionGeneration &&
+      (widget.scopeCurrent?.call() ?? true) &&
+      !(widget.scopeRetired?.value ?? false);
 
   @override
   void initState() {
@@ -54,7 +77,10 @@ class _UserPickerState extends State<_UserPicker> {
     _owner = _services.session.profileCacheOwner;
     _session = _services.api.sessionGeneration;
     _services.session.addListener(_retire);
-    _credentialChanges = _services.api.credentialEpochChanges.listen((_) => _retire());
+    widget.scopeRetired?.addListener(_retire);
+    _credentialChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _retire(),
+    );
   }
 
   void _retire() {
@@ -72,6 +98,7 @@ class _UserPickerState extends State<_UserPicker> {
   @override
   void dispose() {
     _services.session.removeListener(_retire);
+    widget.scopeRetired?.removeListener(_retire);
     _credentialChanges?.cancel();
     _debounce?.cancel();
     _query.dispose();
@@ -84,25 +111,42 @@ class _UserPickerState extends State<_UserPicker> {
     final sequence = ++_sequence;
     final trimmed = value.trim();
     if (trimmed.length < 2) {
-      setState(() { _results = const []; _searching = false; _error = null; });
+      setState(() {
+        _results = const [];
+        _searching = false;
+        _error = null;
+      });
       return;
     }
     setState(() => _results = const []);
-    _debounce = Timer(const Duration(milliseconds: 300), () => _search(trimmed, sequence));
+    _debounce = Timer(
+      const Duration(milliseconds: 300),
+      () => _search(trimmed, sequence),
+    );
   }
 
   Future<void> _search(String query, int sequence) async {
-    bool current() => mounted && _ownsScope && sequence == _sequence && _query.text.trim() == query;
+    bool current() =>
+        mounted &&
+        _ownsScope &&
+        sequence == _sequence &&
+        _query.text.trim() == query;
     if (!current()) return;
     setState(() {
       _searching = true;
       _error = null;
     });
     try {
-      final results = await NexoraScope.of(context).discovery.suggestUsers(query, limit: 12);
+      final results = await NexoraScope.of(
+        context,
+      ).discovery.suggestUsers(query, limit: 12);
       if (!current()) return;
       setState(() {
-        _results = results.where((row) => row.kind == 'USER' && row.id != widget.excludeUserId).toList();
+        _results = results
+            .where(
+              (row) => row.kind == 'USER' && row.id != widget.excludeUserId,
+            )
+            .toList();
         _searching = false;
       });
     } catch (error) {
@@ -119,7 +163,9 @@ class _UserPickerState extends State<_UserPicker> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
       child: SafeArea(
         child: SizedBox(
           height: MediaQuery.of(context).size.height * 0.6,
@@ -128,7 +174,10 @@ class _UserPickerState extends State<_UserPicker> {
             children: [
               Padding(
                 padding: const EdgeInsets.all(Space.x16),
-                child: Text(widget.title, style: Theme.of(context).textTheme.titleMedium),
+                child: Text(
+                  widget.title,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Space.x16),
@@ -156,7 +205,10 @@ class _UserPickerState extends State<_UserPicker> {
               if (_error != null)
                 Padding(
                   padding: const EdgeInsets.all(Space.x16),
-                  child: Text(describeError(_error!), style: TextStyle(color: colors.danger)),
+                  child: Text(
+                    describeError(_error!),
+                    style: TextStyle(color: colors.danger),
+                  ),
                 ),
               Expanded(
                 child: ListView(
@@ -166,7 +218,9 @@ class _UserPickerState extends State<_UserPicker> {
                         minTileHeight: 56,
                         leading: Avatar(label: result.title, seed: result.id),
                         title: Text(result.title),
-                        subtitle: result.handle == null ? null : Text('@${result.handle}'),
+                        subtitle: result.handle == null
+                            ? null
+                            : Text('@${result.handle}'),
                         onTap: () {
                           if (_ownsScope) Navigator.of(context).pop(result);
                         },
