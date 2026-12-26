@@ -30,6 +30,8 @@ import {
   confirmedPhoneRegistrationPending,
   registrationPhone,
 } from './phone-registration-receipts';
+import { confirmedPhoneSignInRequest } from './phone-signin-receipts';
+import { confirmedLoginReceipt } from '@/lib/login-receipts';
 
 /** Shown when the API could not be reached at all: a network failure, not a refusal. */
 const UNREACHABLE = `We could not reach ${brand.name}. Check your connection and try again.`;
@@ -722,52 +724,107 @@ export async function resendVerification(previous: FormState, data: FormData): P
 
 // ------------------------------------------------------------------ phone sign-in
 
+const PHONE_SIGNIN_REVIEW = 'PHONE_SIGNIN_REVIEW';
+function phoneSignInReview(): FormState {
+  return {
+    code: PHONE_SIGNIN_REVIEW,
+    error:
+      'We could not confirm sign-in. Start a fresh sign-in attempt instead of repeating an uncertain code.',
+    next: '/login/phone',
+  };
+}
 /**
  * Texts a sign-in code. The server answers identically whether or not the number is on an account, and its
  * notice is shown as-is — any other wording here would undo that.
  */
-export async function requestPhoneSignIn(
-  phone: string,
-): Promise<{ ok: boolean; notice?: string; error?: string; code?: string }> {
-  if (!phone.trim()) {
+export async function requestPhoneSignIn(phone: string): Promise<{
+  ok: boolean;
+  phone?: string;
+  notice?: string;
+  validFor?: string;
+  error?: string;
+  code?: string;
+}> {
+  const number = registrationPhone(phone);
+  if (!number) {
     return { ok: false, error: 'Enter your phone number with the country code.' };
   }
   try {
-    const result = await api<{ notice: string }>('/api/v1/auth/login/phone', {
+    let whole = false;
+    const result = await api<unknown>('/api/v1/auth/login/phone', {
       method: 'POST',
       anonymous: true,
-      body: { phone: phone.trim() },
+      body: { phone: number },
+      expectedStatus: 202,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
-    return { ok: true, notice: result.notice };
+    const receipt = whole ? confirmedPhoneSignInRequest(result) : null;
+    if (!receipt)
+      return {
+        ok: false,
+        code: PHONE_SIGNIN_REVIEW,
+        error:
+          'We could not confirm the sign-in request. Check your text messages before requesting a fresh code.',
+      };
+    return { ok: true, phone: number, ...receipt };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       return { ok: false, error: error.fieldMessage('phone') ?? error.message, code: error.code };
     }
-    return { ok: false, error: UNREACHABLE };
+    return {
+      ok: false,
+      code: PHONE_SIGNIN_REVIEW,
+      error:
+        'We could not confirm the sign-in request. Check your text messages before requesting a fresh code.',
+    };
   }
 }
 
 /** Redeems the texted code, then continues exactly as a correct password would. */
-export async function verifyPhoneSignIn(_previous: FormState, data: FormData): Promise<FormState> {
-  const phone = field(data, 'phone');
+export async function verifyPhoneSignIn(previous: FormState, data: FormData): Promise<FormState> {
+  if (previous.code === PHONE_SIGNIN_REVIEW) return previous;
+  const phone = registrationPhone(field(data, 'phone') ?? '');
   const code = field(data, 'code')?.replace(/\s/g, '');
   if (!phone || !code || !/^\d{6}$/.test(code)) {
     return { error: 'Enter the six-digit code from the text message.' };
   }
   let outcome: LoginResponse;
+  let whole = false;
   try {
     outcome = await api<LoginResponse>('/api/v1/auth/login/phone/verify', {
       method: 'POST',
       anonymous: true,
       body: { phone, code },
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+      onHeaders: (headers) => {
+        whole = completeAuthJson(headers);
+      },
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownAuthRefusal(error)) {
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return phoneSignInReview();
   }
-  return finishLogin(outcome, 'phone');
+  if (!whole || !confirmedLoginReceipt(outcome)) return phoneSignInReview();
+  // A valid native MFA/device challenge still requires its real second step. If local
+  // persistence fails, the consumed phone code cannot start that step again.
+  let applied: Awaited<ReturnType<typeof applyLoginOutcome>>;
+  try {
+    applied = await applyLoginOutcome(outcome);
+  } catch {
+    return phoneSignInReview();
+  }
+  if ('error' in applied) return { ...phoneSignInReview(), error: applied.error };
+  if (outcome.status === 'AUTHENTICATED')
+    await queueAnalyticsEvent('login_completed', { method: 'phone', mfaUsed: false });
+  redirect(applied.next);
 }
 
 // ------------------------------------------------------------------ phone-first registration and recovery

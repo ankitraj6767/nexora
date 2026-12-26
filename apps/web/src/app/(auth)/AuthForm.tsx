@@ -81,7 +81,9 @@ export function AuthForm({
   const verificationReview =
     state.code === 'REGISTRATION_REVIEW' || state.code === 'VERIFICATION_REVIEW';
   const phoneReview = state.code === 'PHONE_REGISTRATION_REVIEW';
-  const review = recoveryReview || verificationReview || phoneReview;
+  const phoneSignInReview = state.code === 'PHONE_SIGNIN_REVIEW';
+  const review = recoveryReview || verificationReview || phoneReview || phoneSignInReview;
+  const signInHref = phoneSignInReview && state.next === '/login/phone' ? state.next : undefined;
   const phoneHref = phoneReview && state.next === '/register/phone' ? state.next : undefined;
   const verifyHref =
     verificationReview && state.next?.startsWith('/verify?email=') ? state.next : undefined;
@@ -128,6 +130,10 @@ export function AuthForm({
           ) : phoneHref ? (
             <a href={phoneHref} className="nx-btn-secondary w-full">
               {t('auth.phoneRegister.title')}
+            </a>
+          ) : signInHref ? (
+            <a href={signInHref} className="nx-btn-secondary w-full">
+              {t('auth.phoneSignIn')}
             </a>
           ) : null}
         </div>

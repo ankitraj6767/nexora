@@ -1,9 +1,11 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { AuthForm } from '../../AuthForm';
 import { requestPhoneSignIn, verifyPhoneSignIn } from '../../actions';
+import { registrationPhone } from '../../phone-registration-receipts';
+import { confirmedPhoneSignInRequest } from '../../phone-signin-receipts';
 
 /**
  * Two steps on one screen: the number, then the texted code. The number stays in this component's state and
@@ -12,26 +14,77 @@ import { requestPhoneSignIn, verifyPhoneSignIn } from '../../actions';
 export function PhoneSignIn({ hint }: { hint: string }) {
   const t = useT();
   const [phone, setPhone] = useState('');
-  const [sent, setSent] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [challenge, setChallenge] = useState<{ phone: string; notice: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const [review, setReview] = useState(false);
+  const lock = useRef(false),
+    retired = useRef(false),
+    mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const unclear =
+    'We could not confirm the sign-in request. Check your text messages before requesting a fresh code.';
 
   const send = (event?: React.FormEvent) => {
     event?.preventDefault();
+    if (lock.current || retired.current) return;
+    lock.current = true;
     setError(null);
-    startTransition(async () => {
-      const result = await requestPhoneSignIn(phone);
-      if (!result.ok) {
-        setError(result.error ?? t('auth.phoneLogin.sendError'));
-        return;
+    const requested = challenge?.phone ?? phone;
+    const number = registrationPhone(requested);
+    const path = window.location.pathname;
+    const current = () => mounted.current && window.location.pathname === path;
+    const retire = (message: string) => {
+      retired.current = true;
+      if (current()) {
+        setError(message);
+        setReview(true);
       }
-      setSent(true);
-      setNotice(result.notice ?? null);
+    };
+    startTransition(async () => {
+      try {
+        const result = await requestPhoneSignIn(requested);
+        if (!current()) return;
+        if (result.code === 'PHONE_SIGNIN_REVIEW') {
+          retire(result.error ?? unclear);
+          return;
+        }
+        if (!result.ok) {
+          setError(result.error ?? t('auth.phoneLogin.sendError'));
+          return;
+        }
+        const receipt = confirmedPhoneSignInRequest(result);
+        if (!number || result.phone !== number || !receipt) {
+          retire(unclear);
+          return;
+        }
+        setChallenge({ phone: number, notice: receipt.notice });
+      } catch {
+        retire(unclear);
+      } finally {
+        lock.current = false;
+      }
     });
   };
 
-  if (!sent) {
+  if (review)
+    return (
+      <div role="alert" className="space-y-16">
+        <p>{error ?? unclear}</p>
+        <a href="/login" className="nx-btn-primary w-full">
+          {t('auth.backToSignIn')}
+        </a>
+        <a href="/login/phone" className="nx-btn-secondary w-full">
+          {t('auth.phoneSignIn')}
+        </a>
+      </div>
+    );
+  if (!challenge) {
     return (
       <form onSubmit={send} className="space-y-16" noValidate>
         {error ? (
@@ -55,6 +108,7 @@ export function PhoneSignIn({ hint }: { hint: string }) {
             placeholder="+91 98765 43210"
             className="nx-input"
             value={phone}
+            disabled={pending}
             onChange={(event) => setPhone(event.target.value)}
             aria-describedby="phone-help"
             autoFocus
@@ -79,20 +133,53 @@ export function PhoneSignIn({ hint }: { hint: string }) {
 
   return (
     <div className="space-y-16">
-      {notice ? (
+      <div
+        role="status"
+        className="rounded-md border border-border bg-surface-sunken px-12 py-8 text-sm text-text"
+      >
+        {challenge.notice}
+      </div>
+      {error ? (
         <div
-          role="status"
-          className="rounded-md border border-border bg-surface-sunken px-12 py-8 text-sm text-text"
+          role="alert"
+          className="rounded-md border border-danger bg-danger-subtle px-12 py-8 text-sm text-text"
         >
-          {notice}
+          {error}
         </div>
       ) : null}
       <AuthForm
         action={verifyPhoneSignIn}
         submitLabel={t('auth.signInSubmit')}
         pendingLabel={t('auth.checking')}
+        interactionPending={pending}
+        afterSubmit={
+          <div className="flex justify-between gap-8">
+            <button
+              type="button"
+              className="nx-btn-ghost"
+              onClick={() => {
+                if (lock.current || retired.current) return;
+                setChallenge(null);
+                setError(null);
+              }}
+              disabled={pending}
+            >
+              {t('auth.phoneRegister.differentNumber')}
+            </button>
+            <button
+              type="button"
+              className="nx-btn-ghost"
+              onClick={() => send()}
+              disabled={pending}
+            >
+              <span aria-live="polite">
+                {pending ? t('common.sending') : t('auth.phoneRegister.resend')}
+              </span>
+            </button>
+          </div>
+        }
       >
-        <input type="hidden" name="phone" value={phone} />
+        <input type="hidden" name="phone" value={challenge.phone} />
         <div>
           <label className="nx-label" htmlFor="code">
             {t('auth.phoneRegister.code')}
@@ -110,23 +197,6 @@ export function PhoneSignIn({ hint }: { hint: string }) {
           />
         </div>
       </AuthForm>
-      <div className="flex justify-between gap-8">
-        <button
-          type="button"
-          className="nx-btn-ghost"
-          onClick={() => {
-            setSent(false);
-            setNotice(null);
-          }}
-        >
-          {t('auth.phoneRegister.differentNumber')}
-        </button>
-        <button type="button" className="nx-btn-ghost" onClick={() => send()} disabled={pending}>
-          <span aria-live="polite">
-            {pending ? t('common.sending') : t('auth.phoneRegister.resend')}
-          </span>
-        </button>
-      </div>
     </div>
   );
 }

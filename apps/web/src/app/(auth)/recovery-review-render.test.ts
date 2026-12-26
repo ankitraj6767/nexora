@@ -117,3 +117,13 @@ it('disables secondary controls while verifying and submit while another deliber
   const requesting = render({}, { secondary: true, blocked: true });
   expect(requesting).toMatch(/<button type="submit"[^>]*disabled/);
 });
+it('retires ambiguous phone sign-in credential and secondary actions, returning only to a fresh sign-in path', () => {
+  const html = render(
+    { code: 'PHONE_SIGNIN_REVIEW', next: '/login/phone', error: 'Review' },
+    { secondary: true },
+  );
+  expect(html).toContain('href="/login/phone"');
+  expect(html).toContain('href="/login"');
+  expect(html).not.toContain('Synthetic resend');
+  expect(html).not.toContain('name="password"');
+});
