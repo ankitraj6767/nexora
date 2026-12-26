@@ -58,11 +58,20 @@ const { default: BlockedPage } = compile<{ default: Page }>(
     '@/lib/api': { api: read, ApiError: FixtureApiError },
     '@/lib/people': { hydratePeople: hydrate },
     '../../PersonRow': { PersonRow },
+    '../own-list-scope': {
+      ownListScope: () => Promise.resolve({ userId: 'owner', binding: 'binding' }),
+    },
     './UnblockButton': {
-      UnblockButton: ({ targetId, handle }: { targetId: string; handle?: string }) =>
+      UnblockButton: ({
+        targetId,
+        owner,
+      }: {
+        targetId: string;
+        owner: { userId: string; binding: string };
+      }) =>
         createElement(
           'button',
-          { 'data-fixture-target': targetId, 'data-fixture-handle': handle },
+          { 'data-fixture-target': targetId, 'data-fixture-owner': owner.userId },
           'Unblock',
         ),
     },
@@ -102,10 +111,16 @@ it('unavailable rows may render the explicit relationship-owned undo, never an o
 });
 
 it('the owner can unblock the exact own block record when its profile is omitted', async () => {
-  read.mockResolvedValueOnce([{ userId: blockedId, since }]);
+  read.mockImplementationOnce((_path: string, opts: { onHeaders: (headers: Headers) => void }) => {
+    opts.onHeaders(new Headers({ 'content-type': 'application/json' }));
+    return Promise.resolve([{ userId: blockedId, since }]);
+  });
   hydrate.mockResolvedValueOnce(new Map());
   const html = renderToStaticMarkup(await BlockedPage());
-  expect(read).toHaveBeenCalledExactlyOnceWith('/api/v1/graph/blocks?limit=100');
+  expect(read).toHaveBeenCalledExactlyOnceWith(
+    '/api/v1/graph/blocks?limit=100',
+    expect.objectContaining({ expectedStatus: 200, noRetry: true, rejectRedirect: true }),
+  );
   expect(hydrate).toHaveBeenCalledExactlyOnceWith([blockedId]);
   expect(html).toContain('Not available');
   expect(html).toContain(`data-fixture-target="${blockedId}"`);
@@ -117,7 +132,10 @@ it('the owner can unblock the exact own block record when its profile is omitted
 });
 
 it('does not duplicate the undo control when a visible row has both action props', async () => {
-  read.mockResolvedValueOnce([{ userId: blockedId, since }]);
+  read.mockImplementationOnce((_path: string, opts: { onHeaders: (headers: Headers) => void }) => {
+    opts.onHeaders(new Headers({ 'content-type': 'application/json' }));
+    return Promise.resolve([{ userId: blockedId, since }]);
+  });
   hydrate.mockResolvedValueOnce(
     new Map([
       [blockedId, { userId: blockedId, handle: 'visible-fixture', displayName: 'Visible fixture' }],
@@ -125,7 +143,7 @@ it('does not duplicate the undo control when a visible row has both action props
   );
   const html = renderToStaticMarkup(await BlockedPage());
   expect(html.match(/>Unblock<\/button>/g)).toHaveLength(1);
-  expect(html).toContain('data-fixture-handle="visible-fixture"');
+  expect(html).toContain('data-fixture-owner="owner"');
   expect(html).toContain('href="/u/visible-fixture"');
   expect(html).toContain('flex flex-wrap items-center gap-12 p-12 sm:flex-nowrap');
   expect(html).toContain('w-full min-w-0 sm:w-auto sm:max-w-[60%] sm:shrink-0');

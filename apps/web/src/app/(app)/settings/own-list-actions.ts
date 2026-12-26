@@ -1,9 +1,10 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { getT } from '@/i18n/server';
 import type { ActionResult } from '../actions';
+import { verifyCurrentStepUpScope } from './security/step-up-actions';
+import type { OwnListScope } from './own-list-scope';
 import {
   fetchOwnListPage,
   type OwnListCursor,
@@ -20,12 +21,15 @@ import {
  * only ever answer for that account, so this adds no access.
  */
 
-export type OwnListPageResult = { ok: true; page: OwnListPage } | { ok: false; error: string };
+export type OwnListPageResult =
+  | { ok: true; page: OwnListPage }
+  | { ok: false; error: string; code?: 'OUTCOME_UNCONFIRMED' };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KINDS: readonly OwnListKind[] = ['muted', 'restricted', 'closeFriends'];
 
 export async function loadOwnListPage(
+  owner: OwnListScope,
   kind: OwnListKind,
   cursor: OwnListCursor,
 ): Promise<OwnListPageResult> {
@@ -38,11 +42,27 @@ export async function loadOwnListPage(
     return { ok: false, error: t('settings.ownLists.loadMoreFailed') };
   }
   try {
-    return {
-      ok: true,
-      page: await fetchOwnListPage(kind, { before: cursor.before, beforeId: cursor.beforeId }),
-    };
+    if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok)
+      return {
+        ok: false,
+        error: t('settings.ownLists.changeUnconfirmed'),
+        code: 'OUTCOME_UNCONFIRMED',
+      };
+    const page = await fetchOwnListPage(kind, { before: cursor.before, beforeId: cursor.beforeId });
+    if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok)
+      return {
+        ok: false,
+        error: t('settings.ownLists.changeUnconfirmed'),
+        code: 'OUTCOME_UNCONFIRMED',
+      };
+    return { ok: true, page };
   } catch (error) {
+    if (error instanceof ApiError && [401, 403].includes(error.status))
+      return {
+        ok: false,
+        error: t('settings.ownLists.changeUnconfirmed'),
+        code: 'OUTCOME_UNCONFIRMED',
+      };
     return {
       ok: false,
       error: error instanceof ApiError ? error.message : t('settings.ownLists.loadMoreFailed'),
@@ -57,22 +77,59 @@ export async function loadOwnListPage(
  * non-friend with `NOT_A_FRIEND` on `targetId`, and the screen says that in the reader's language rather than
  * showing a generic validation message.
  */
-export async function addCloseFriendFromSettings(targetId: string): Promise<ActionResult> {
-  if (!UUID.test(targetId)) {
-    return { ok: false, code: 'INVALID' };
-  }
+const unconfirmed = { ok: false, code: 'OUTCOME_UNCONFIRMED' } as const;
+type MutableKind = OwnListKind | 'blocked';
+
+export async function removeOwnListAccount(
+  owner: OwnListScope,
+  kind: MutableKind,
+  targetId: string,
+): Promise<ActionResult> {
+  if (typeof targetId !== 'string' || !UUID.test(targetId) || ![...KINDS, 'blocked'].includes(kind))
+    return unconfirmed;
   try {
+    if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) return unconfirmed;
+    const path =
+      kind === 'blocked'
+        ? `/api/v1/graph/blocks/${targetId}`
+        : kind === 'muted'
+          ? `/api/v1/graph/mutes/${targetId}`
+          : kind === 'restricted'
+            ? `/api/v1/graph/restrictions/${targetId}`
+            : `/api/v1/graph/close-friends/${targetId}`;
+    await api<void>(path, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    // The exact own native DELETE is idempotent. A profile-gated relationship is not an
+    // own-list authority, and absence from a bounded page cannot verify removal.
+    return (await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok
+      ? { ok: true }
+      : unconfirmed;
+  } catch {
+    return unconfirmed;
+  }
+}
+
+export async function addCloseFriendFromSettings(
+  owner: OwnListScope,
+  targetId: string,
+): Promise<ActionResult> {
+  if (typeof targetId !== 'string' || !UUID.test(targetId)) return { ok: false, code: 'INVALID' };
+  try {
+    if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) return unconfirmed;
     await api<void>(`/api/v1/graph/close-friends/${targetId}`, {
       method: 'POST',
       noRetry: true,
+      rejectRedirect: true,
       expectedStatus: 204,
     });
-    revalidatePath('/settings/close-friends');
-    return { ok: true };
   } catch (error) {
     if (
       error instanceof ApiError &&
-      [400, 401, 403, 404, 422].includes(error.status) &&
+      [400, 404, 422].includes(error.status) &&
       error.code !== 'UNKNOWN'
     ) {
       return {
@@ -81,6 +138,16 @@ export async function addCloseFriendFromSettings(targetId: string): Promise<Acti
         code: error.fieldCode('targetId') ?? error.code,
       };
     }
-    return { ok: false, code: 'OUTCOME_UNCONFIRMED' };
+    return unconfirmed;
+  }
+  try {
+    if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) return unconfirmed;
+    const page = await fetchOwnListPage('closeFriends', null);
+    return page.rows.some((row) => row.userId === targetId) &&
+      (await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok
+      ? { ok: true }
+      : unconfirmed;
+  } catch {
+    return unconfirmed;
   }
 }

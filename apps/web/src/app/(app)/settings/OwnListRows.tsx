@@ -4,21 +4,19 @@ import { useEffect, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
-import type { ActionResult } from '../actions';
-import { removeCloseFriend, unmute, unrestrict } from '../graph-actions';
 import { PersonRow } from '../PersonRow';
-import { loadOwnListPage } from './own-list-actions';
+import { loadOwnListPage, removeOwnListAccount } from './own-list-actions';
+import type { OwnListScope } from './own-list-scope';
+import { verifyCurrentStepUpScope } from './security/step-up-actions';
 import type { OwnListCursor, OwnListKind, OwnListRow } from './own-lists';
 
 /**
  * The rows of one of the caller's own lists, the undo control on each, and "Load more" beneath them.
  *
- * <h2>Confirmed, then optimistic, then rolled back if the server says no</h2>
- * Each undo is confirmed inline first, because every one of them re-exposes the caller to somebody they chose to
- * hear less from (or, for close friends, stops sharing with somebody they chose). Once confirmed, the row leaves
- * the list immediately; if the server refuses, it goes back in its original place with the server's reason. The
- * row is keyed by `userId` from the list, never by anything hydration returned, so the control works on a row
- * whose name was withheld.
+ * <h2>Confirmed-only</h2>
+ * Keep the owned row until the exact current owner mutation is confirmed. An uncertain
+ * outcome cannot be repeated from this view. A previous in-flight page must not reinsert
+ * a confirmed removal or expose rows from a different signed-in owner.
  *
  * <h2>Keyboard and focus</h2>
  * As `GraphListRows`: appended rows take focus, and a polite status line says what happened, including after a
@@ -64,23 +62,14 @@ const SCOPE_LABEL = {
   NOTIFICATIONS: 'settings.mutedPage.scopeNOTIFICATIONS',
 } as const satisfies Record<NonNullable<OwnListRow['scope']>, MessageKey>;
 
-function undoAction(kind: OwnListKind, row: OwnListRow): Promise<ActionResult> {
-  const handle = row.summary?.handle;
-  if (kind === 'muted') {
-    return unmute(row.userId, handle);
-  }
-  if (kind === 'restricted') {
-    return unrestrict(row.userId, handle);
-  }
-  return removeCloseFriend(row.userId, handle);
-}
-
 export function OwnListRows({
   kind,
+  owner,
   initialRows,
   initialNext,
 }: {
   kind: OwnListKind;
+  owner: OwnListScope;
   initialRows: OwnListRow[];
   initialNext: OwnListCursor | null;
 }) {
@@ -95,6 +84,26 @@ export function OwnListRows({
   const [loading, startLoading] = useTransition();
   const listRef = useRef<HTMLUListElement>(null);
   const focusUserId = useRef<string | null>(null);
+  const pendingRows = useRef(new Set<string>());
+  const removed = useRef(new Set<string>());
+  const loadLock = useRef(false);
+  const retiredRef = useRef(false);
+  const [retired, setRetired] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [owner.userId, owner.binding]);
+  const retire = () => {
+    retiredRef.current = true;
+    if (!mounted.current) return;
+    setRetired(true);
+    setConfirming(null);
+    setStatus('');
+    setError(t('settings.ownLists.changeUnconfirmed'));
+  };
 
   useEffect(() => {
     const id = focusUserId.current;
@@ -114,71 +123,96 @@ export function OwnListRows({
     (row.summary ? `@${row.summary.handle}` : t('settings.ownLists.thisAccount'));
 
   async function undo(row: OwnListRow) {
-    setConfirming(null);
+    if (
+      retiredRef.current ||
+      pendingRows.current.has(row.userId) ||
+      removed.current.has(row.userId)
+    )
+      return;
+    pendingRows.current.add(row.userId);
     setError(null);
-    const index = rows.findIndex((candidate) => candidate.userId === row.userId);
-    // Optimistic: out of the list now, back in its place if the server refuses.
-    setRows((current) => current.filter((candidate) => candidate.userId !== row.userId));
     setRemoving((current) => new Set(current).add(row.userId));
-    setStatus(t(copy.done, { name: nameOf(row) }));
-
-    const result = await undoAction(kind, row);
-
-    setRemoving((current) => {
-      const updated = new Set(current);
-      updated.delete(row.userId);
-      return updated;
-    });
-    if (!result.ok) {
-      setRows((current) => {
-        if (current.some((candidate) => candidate.userId === row.userId)) {
-          return current;
+    try {
+      const result = await removeOwnListAccount(owner, kind, row.userId);
+      if (!mounted.current || retiredRef.current) return;
+      if (!result.ok) {
+        if (result.code === 'OUTCOME_UNCONFIRMED') retire();
+        else {
+          setConfirming(null);
+          setError(result.error ?? t(copy.failed));
         }
-        const restored = [...current];
-        restored.splice(Math.min(Math.max(index, 0), restored.length), 0, row);
-        return restored;
-      });
-      setStatus('');
-      setError(result.error ?? t(copy.failed));
+        return;
+      }
+      if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) {
+        retire();
+        return;
+      }
+      if (!mounted.current || retiredRef.current) return;
+      removed.current.add(row.userId);
+      setRows((current) => current.filter((candidate) => candidate.userId !== row.userId));
+      setConfirming(null);
+      setStatus(t(copy.done, { name: nameOf(row) }));
+    } catch {
+      retire();
+    } finally {
+      pendingRows.current.delete(row.userId);
+      if (mounted.current)
+        setRemoving((current) => {
+          const updated = new Set(current);
+          updated.delete(row.userId);
+          return updated;
+        });
     }
   }
 
   function loadMore() {
-    if (!next || loading) {
-      return;
-    }
+    if (!next || loadLock.current || retiredRef.current) return;
+    loadLock.current = true;
     const cursor = next;
-    // A page can overlap the already-seen rows, including a confirmed undo still in flight.
-    const seen = new Set([...rows.map((row) => row.userId), ...removing]);
     setError(null);
     startLoading(async () => {
-      const result = await loadOwnListPage(kind, cursor);
-      if (!result.ok) {
-        setError(result.error);
-        return;
-      }
-      const fresh = result.page.rows.filter((row) => {
-        if (seen.has(row.userId)) return false;
-        seen.add(row.userId);
-        return true;
-      });
-      if (fresh.length > 0) {
-        focusUserId.current = fresh[0]?.userId ?? null;
-        // Don't replay the request-time rows: an undo or its refusal may already have updated them.
-        setRows((current) => {
-          const currentIds = new Set(current.map((row) => row.userId));
-          const additions = fresh.filter((row) => !currentIds.has(row.userId));
-          return additions.length > 0 ? [...current, ...additions] : current;
+      try {
+        const result = await loadOwnListPage(owner, kind, cursor);
+        if (!mounted.current || retiredRef.current) return;
+        if (!result.ok) {
+          if (result.code === 'OUTCOME_UNCONFIRMED') retire();
+          else setError(result.error);
+          return;
+        }
+        if (!(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) {
+          retire();
+          return;
+        }
+        if (!mounted.current || retiredRef.current) return;
+        const seen = new Set([...rows.map((row) => row.userId), ...removed.current]);
+        const fresh = result.page.rows.filter((row) => {
+          if (seen.has(row.userId)) return false;
+          seen.add(row.userId);
+          return true;
         });
+        if (fresh.length > 0) {
+          focusUserId.current = fresh[0]?.userId ?? null;
+          setRows((current) => {
+            const ids = new Set(current.map((row) => row.userId));
+            const additions = fresh.filter(
+              (row) => !ids.has(row.userId) && !removed.current.has(row.userId),
+            );
+            return additions.length > 0 ? [...current, ...additions] : current;
+          });
+        }
+        setNext(result.page.next);
+        setStatus(
+          fresh.length > 0
+            ? t(result.page.next ? 'graphList.loaded' : 'graphList.loadedEnd', {
+                count: fresh.length,
+              })
+            : t('graphList.end'),
+        );
+      } catch {
+        retire();
+      } finally {
+        loadLock.current = false;
       }
-      setNext(result.page.next);
-      setStatus(
-        fresh.length > 0
-          ? t(result.page.next ? 'graphList.loaded' : 'graphList.loadedEnd', {
-              count: fresh.length,
-            })
-          : t('graphList.end'),
-      );
     });
   }
 
@@ -193,7 +227,21 @@ export function OwnListRows({
         </p>
       ) : null}
 
-      {rows.length > 0 ? (
+      {retired ? (
+        <a
+          href={
+            kind === 'muted'
+              ? '/settings/muted'
+              : kind === 'restricted'
+                ? '/settings/restricted'
+                : '/settings/close-friends'
+          }
+          className="nx-btn-secondary"
+        >
+          {t('settings.ownLists.reviewList')}
+        </a>
+      ) : null}
+      {rows.length > 0 && !retired ? (
         <ul ref={listRef} className="nx-card divide-y divide-border">
           {rows.map((row) => {
             // Every row in this list is an authenticated, caller-owned relationship record.
@@ -225,7 +273,7 @@ export function OwnListRows({
                       <button
                         type="button"
                         onClick={() => void undo(row)}
-                        disabled={removing.has(row.userId)}
+                        disabled={retired || removing.has(row.userId)}
                         className="nx-btn-secondary px-12 text-xs"
                       >
                         {removing.has(row.userId) ? t(copy.undoing) : t(copy.undo)}
@@ -235,6 +283,7 @@ export function OwnListRows({
                 ) : (
                   <button
                     type="button"
+                    disabled={retired || removing.has(row.userId)}
                     onClick={() => setConfirming(row.userId)}
                     aria-label={`${t(copy.undo)}: ${nameOf(row)}`}
                     className="nx-btn-secondary px-12 text-xs"
@@ -259,24 +308,25 @@ export function OwnListRows({
         </ul>
       ) : null}
 
-      {next ? (
+      {next && !retired ? (
         <div className="flex justify-center pb-24">
           <button
             type="button"
             className="nx-btn-secondary"
             onClick={loadMore}
-            aria-disabled={loading}
+            disabled={loading || retired}
+            aria-disabled={loading || retired}
             aria-busy={loading}
           >
             {loading ? t('common.loading') : t('graphList.loadMore')}
           </button>
         </div>
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && !retired ? (
         // Everything on the list was undone from this screen.
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t(copy.empty)}</h2>
         </div>
-      ) : rows.length > initialRows.length ? (
+      ) : rows.length > initialRows.length && !retired ? (
         <p className="pb-24 text-center text-xs text-text-subtle">{t('graphList.end')}</p>
       ) : null}
     </>

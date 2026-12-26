@@ -6,6 +6,7 @@ import { hydratePeople } from '@/lib/people';
 import type { BlockedView, ProfileSummary } from '@/lib/types';
 import { PersonRow } from '../../PersonRow';
 import { UnblockButton } from './UnblockButton';
+import { ownListScope } from '../own-list-scope';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('settings.blocked') };
@@ -32,11 +33,41 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 export default async function BlockedPage() {
   const t = await getT();
+  const owner = await ownListScope();
   let blocks: BlockedView[] | null = null;
   let error: string | null = null;
 
   try {
-    blocks = await api<BlockedView[]>('/api/v1/graph/blocks?limit=100');
+    if (!owner) throw new Error('Own list unavailable');
+    let whole = false;
+    const data = await api<unknown>('/api/v1/graph/blocks?limit=100', {
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+      boundedJsonBytes: 65536,
+      onHeaders(headers) {
+        whole =
+          !headers.has('content-range') &&
+          headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+      },
+    });
+    if (!whole || !Array.isArray(data) || data.length > 100)
+      throw new Error('Own block list unavailable');
+    const seen = new Set<string>();
+    blocks = data.map((value: unknown) => {
+      if (!value || typeof value !== 'object') throw new Error('Own block row unavailable');
+      const row = value as Record<string, unknown>;
+      if (
+        typeof row.userId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.userId) ||
+        seen.has(row.userId) ||
+        typeof row.since !== 'string' ||
+        !Number.isFinite(Date.parse(row.since))
+      )
+        throw new Error('Own block row unavailable');
+      seen.add(row.userId);
+      return { userId: row.userId, since: row.since };
+    });
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t('settings.blockedPage.loadError');
   }
@@ -82,14 +113,20 @@ export default async function BlockedPage() {
         </div>
       ) : null}
 
-      {blocks && blocks.length > 0 ? (
+      {blocks && owner && blocks.length > 0 ? (
         <>
           <ul className="nx-card divide-y divide-border">
             {blocks.map((block) => {
               const summary = people.get(block.userId);
               // This is the caller's own block record, not a profile-derived action. The server
               // authorizes the removal; it must stay reachable even when hydration hides the profile.
-              const action = <UnblockButton targetId={block.userId} handle={summary?.handle} />;
+              const action = (
+                <UnblockButton
+                  key={owner.userId + ':' + owner.binding + ':' + block.userId}
+                  owner={owner}
+                  targetId={block.userId}
+                />
+              );
               return (
                 <li key={block.userId}>
                   <PersonRow

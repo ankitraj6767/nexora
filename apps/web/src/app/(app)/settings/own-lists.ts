@@ -72,9 +72,60 @@ function summaryOf(row: ListedAccountView): ProfileSummary | undefined {
  * The paths are written out per list rather than interpolated, so each endpoint stays greppable and
  * `scripts/verify-web-endpoints.sh` can check it exists on the server.
  */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function validRows(value: unknown): value is ListedAccountView[] {
+  if (!Array.isArray(value) || value.length > OWN_LIST_PAGE_SIZE) return false;
+  const seen = new Set<string>();
+  return value.every((entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const row = entry as Record<string, unknown>;
+    if (
+      typeof row.userId !== 'string' ||
+      !UUID.test(row.userId) ||
+      seen.has(row.userId) ||
+      typeof row.since !== 'string' ||
+      !Number.isFinite(Date.parse(row.since)) ||
+      (row.handle != null && typeof row.handle !== 'string') ||
+      (row.displayName != null && typeof row.displayName !== 'string')
+    )
+      return false;
+    seen.add(row.userId);
+    return true;
+  });
+}
+function validMutes(rows: ListedAccountView[]): rows is MutedAccountView[] {
+  return rows.every((value) => {
+    const row = value as Partial<MutedAccountView>;
+    return (
+      ['ALL', 'FEED', 'NOTIFICATIONS'].includes(row.scope ?? '') &&
+      (row.expiresAt == null ||
+        (typeof row.expiresAt === 'string' && Number.isFinite(Date.parse(row.expiresAt))))
+    );
+  });
+}
 async function fetchRows(kind: OwnListKind, cursor: OwnListCursor | null): Promise<OwnListRow[]> {
+  let whole = false;
+  const options = {
+    expectedStatus: 200,
+    noRetry: true,
+    rejectRedirect: true,
+    boundedJsonBytes: 65536,
+    onHeaders(headers: Headers) {
+      whole =
+        !headers.has('content-range') &&
+        headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/json';
+    },
+  };
+  const path =
+    kind === 'muted'
+      ? `/api/v1/graph/mutes?${query(cursor)}`
+      : kind === 'restricted'
+        ? `/api/v1/graph/restrictions?${query(cursor)}`
+        : `/api/v1/graph/close-friends?${query(cursor)}`;
+  const rows = await api<unknown>(path, options);
+  if (!whole || !validRows(rows)) throw new Error('Own list unavailable');
   if (kind === 'muted') {
-    const rows = await api<MutedAccountView[]>(`/api/v1/graph/mutes?${query(cursor)}`);
+    if (!validMutes(rows)) throw new Error('Own list unavailable');
     return rows.map((row) => ({
       userId: row.userId,
       since: row.since,
@@ -83,10 +134,6 @@ async function fetchRows(kind: OwnListKind, cursor: OwnListCursor | null): Promi
       expiresAt: row.expiresAt ?? null,
     }));
   }
-  const rows =
-    kind === 'restricted'
-      ? await api<ListedAccountView[]>(`/api/v1/graph/restrictions?${query(cursor)}`)
-      : await api<ListedAccountView[]>(`/api/v1/graph/close-friends?${query(cursor)}`);
   return rows.map((row) => ({ userId: row.userId, since: row.since, summary: summaryOf(row) }));
 }
 

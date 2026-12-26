@@ -4,6 +4,7 @@ import type { MessageKey } from '@/i18n/translate';
 import { ApiError } from '@/lib/api';
 import { fetchOwnListPage, type OwnListKind, type OwnListPage as Page } from './own-lists';
 import { OwnListRows } from './OwnListRows';
+import { ownListScope, type OwnListScope } from './own-list-scope';
 
 /**
  * The shell shared by the muted, restricted and close-friends settings screens: heading, lead, and the three
@@ -45,9 +46,11 @@ const COPY = {
 
 export async function OwnListPage({
   kind,
+  owner,
   children,
 }: {
   kind: OwnListKind;
+  owner?: OwnListScope | null;
   /** Rendered between the lead and the list; the close-friends screen puts its search here. */
   children?: React.ReactNode;
 }) {
@@ -57,6 +60,9 @@ export async function OwnListPage({
   let page: Page | null = null;
   let error: string | null = null;
   try {
+    const scope = owner === undefined ? await ownListScope() : owner;
+    if (!scope) throw new Error('Own list unavailable');
+    owner = scope;
     page = await fetchOwnListPage(kind, null);
   } catch (caught) {
     error = caught instanceof ApiError ? caught.message : t(copy.loadError);
@@ -76,7 +82,7 @@ export async function OwnListPage({
         <p className="mt-4 text-sm text-text-muted">{t(copy.lead)}</p>
       </div>
 
-      {children}
+      {owner ? children : null}
 
       {error ? (
         <div role="alert" className="nx-card p-24 text-center">
@@ -94,11 +100,14 @@ export async function OwnListPage({
         </div>
       ) : null}
 
-      {page && page.rows.length > 0 ? (
+      {page && owner && page.rows.length > 0 ? (
         <OwnListRows
           // Keyed by the first page's ids, so a refresh after an add remounts with the new first page instead of
           // keeping the rows this component already holds.
-          key={page.rows.map((row) => row.userId).join(',')}
+          key={
+            owner.userId + ':' + owner.binding + ':' + page.rows.map((row) => row.userId).join(',')
+          }
+          owner={owner}
           kind={kind}
           initialRows={page.rows}
           initialNext={page.next}

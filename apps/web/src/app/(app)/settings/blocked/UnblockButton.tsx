@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
-import { unblock } from '../../graph-actions';
+import { removeOwnListAccount } from '../own-list-actions';
+import type { OwnListScope } from '../own-list-scope';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 
 /**
  * Unblocks one account.
@@ -16,12 +18,56 @@ import { unblock } from '../../graph-actions';
  * The copy states what unblocking does *not* do, because the intuition is usually wrong: blocking
  * destroys follow edges in both directions and unblocking does not bring them back.
  */
-export function UnblockButton({ targetId, handle }: { targetId: string; handle?: string }) {
+export function UnblockButton({ targetId, owner }: { targetId: string; owner: OwnListScope }) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [isPending, startTransition] = useTransition();
+  const [retired, setRetired] = useState(false);
+  const locked = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [owner.userId, owner.binding, targetId]);
+  function retire() {
+    if (mounted.current) {
+      setRetired(true);
+      setError(t('settings.ownLists.changeUnconfirmed'));
+    }
+  }
+  function remove() {
+    if (locked.current || retired) return;
+    locked.current = true;
+    setError(null);
+    startTransition(async () => {
+      try {
+        const result = await removeOwnListAccount(owner, 'blocked', targetId);
+        if (!mounted.current) return;
+        if (!result.ok || !(await verifyCurrentStepUpScope(owner.userId, owner.binding)).ok) {
+          retire();
+          return;
+        }
+        if (mounted.current) setDone(true);
+      } catch {
+        retire();
+      } finally {
+        locked.current = false;
+      }
+    });
+  }
+  if (retired)
+    return (
+      <div role="alert">
+        <p>{error}</p>
+        <a href="/settings/blocked" className="nx-btn-secondary">
+          {t('settings.ownLists.reviewList')}
+        </a>
+      </div>
+    );
 
   if (done) {
     return (
@@ -48,18 +94,7 @@ export function UnblockButton({ targetId, handle }: { targetId: string; handle?:
           </button>
           <button
             type="button"
-            onClick={() =>
-              startTransition(async () => {
-                setError(null);
-                const result = await unblock(targetId, handle);
-                if (result.ok) {
-                  setDone(true);
-                } else {
-                  setError(result.error ?? t('settings.blockedPage.unblockFailed'));
-                  setConfirming(false);
-                }
-              })
-            }
+            onClick={remove}
             disabled={isPending}
             className="nx-btn-secondary max-w-full whitespace-normal px-12 text-xs"
           >

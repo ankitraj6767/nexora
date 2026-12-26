@@ -4,6 +4,7 @@ import { api } from '@/lib/api';
 import { readSearchParams } from '@/lib/search-params';
 import type { SearchResults } from '@/lib/types';
 import { OwnListPage } from '../OwnListPage';
+import { ownListScope } from '../own-list-scope';
 import { AddCloseFriend, type Candidate } from './AddCloseFriend';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -33,12 +34,14 @@ export default async function CloseFriendsPage({
   const query = (params?.q ?? '').trim();
   const t = await getT();
 
+  const owner = await ownListScope();
   let candidates: Candidate[] | null = null;
   let searchError = params === null;
-  if (query !== '') {
+  if (query !== '' && owner) {
     try {
       const results = await api<SearchResults>(
         `/api/v1/search/users?q=${encodeURIComponent(query)}&limit=15`,
+        { noRetry: true, rejectRedirect: true, expectedStatus: 200, boundedJsonBytes: 65536 },
       );
       candidates = results.results
         .filter((hit) => hit.type === 'USER' && hit.handle)
@@ -54,7 +57,7 @@ export default async function CloseFriendsPage({
   }
 
   return (
-    <OwnListPage kind="closeFriends">
+    <OwnListPage kind="closeFriends" owner={owner}>
       <section aria-labelledby="add-close-friends" className="nx-card space-y-12 p-16">
         <div>
           <h2 id="add-close-friends" className="text-base font-semibold">
@@ -103,7 +106,13 @@ export default async function CloseFriendsPage({
           </p>
         ) : null}
 
-        {candidates && candidates.length > 0 ? <AddCloseFriend candidates={candidates} /> : null}
+        {owner && candidates && candidates.length > 0 ? (
+          <AddCloseFriend
+            key={owner.userId + ':' + owner.binding}
+            owner={owner}
+            candidates={candidates}
+          />
+        ) : null}
       </section>
     </OwnListPage>
   );

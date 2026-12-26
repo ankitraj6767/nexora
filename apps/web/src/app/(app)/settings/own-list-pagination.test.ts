@@ -8,8 +8,9 @@ import { expect, it, vi } from 'vitest';
 import type { OwnListCursor, OwnListKind, OwnListPage, OwnListRow } from './own-lists';
 
 type Component = typeof import('./OwnListRows').OwnListRows;
-type Result = { ok: true; page: OwnListPage } | { ok: false; error: string };
-type Undo = { ok: boolean; error?: string };
+type Result = { ok: true; page: OwnListPage } | { ok: false; error: string; code?: string };
+type Undo = { ok: boolean; error?: string; code?: string };
+const owner = { userId: 'owner', binding: 'binding' };
 const when = '2026-06-01T00:00:00Z';
 const one = row('first');
 const two = row('confirmed');
@@ -50,8 +51,9 @@ function mount(initialRows = [one], kind: OwnListKind = 'muted') {
   const focused: string[] = [];
   let index = 0;
   let loading: Promise<void> | undefined;
-  const read = vi.fn<(kind: string, after: OwnListCursor) => Promise<Result>>();
-  const undo = vi.fn<() => Promise<Undo>>();
+  const read =
+    vi.fn<(scope: typeof owner, kind: string, after: OwnListCursor) => Promise<Result>>();
+  const undo = vi.fn<(scope: typeof owner, kind: string, id: string) => Promise<Undo>>();
   const nonMuteActions = vi.fn();
   class Row {
     constructor(private readonly id: string) {}
@@ -116,16 +118,12 @@ function mount(initialRows = [one], kind: OwnListKind = 'muted') {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/lib/format': { absoluteTime: () => when },
-    '../graph-actions': {
-      unmute: undo,
-      unrestrict: nonMuteActions,
-      removeCloseFriend: nonMuteActions,
-    },
     '../PersonRow': {
       PersonRow: ({ summary, action, unavailableAction }: Props) =>
         jsx('div', { children: [summary?.displayName, summary ? action : unavailableAction] }),
     },
-    './own-list-actions': { loadOwnListPage: read },
+    './own-list-actions': { loadOwnListPage: read, removeOwnListAccount: undo },
+    './security/step-up-actions': { verifyCurrentStepUpScope: () => Promise.resolve({ ok: true }) },
   };
   const exports = {} as { OwnListRows: Component };
   const load = compileFunction(output, ['exports', 'require', 'HTMLElement']) as (
@@ -146,6 +144,7 @@ function mount(initialRows = [one], kind: OwnListKind = 'muted') {
     index = 0;
     const tree = exports.OwnListRows({
       kind,
+      owner,
       initialRows,
       initialNext: cursor(one.userId),
     });
@@ -212,34 +211,36 @@ it('does not restore a confirmed removal from an earlier request snapshot and st
   test.undo.mockResolvedValueOnce({ ok: true });
   test.unmute();
   await Promise.resolve();
+  await Promise.resolve();
   expect(test.current()).toEqual([one.userId]);
 
   waiting.resolve({ ok: true, page: { rows: [two, three, three], next: null } });
   await test.loaded();
   expect(test.current()).toEqual([one.userId, three.userId]);
   expect(test.focused.at(-1)).toBe(three.userId);
-  expect(test.undo).toHaveBeenCalledExactlyOnceWith(two.userId, two.summary?.handle);
+  expect(test.undo).toHaveBeenCalledExactlyOnceWith(owner, 'muted', two.userId);
   expect(test.nonMuteActions).not.toHaveBeenCalled();
   expect(test.read.mock.calls).toEqual([
-    ['muted', cursor(one.userId)],
-    ['muted', cursor(two.userId)],
+    [owner, 'muted', cursor(one.userId)],
+    [owner, 'muted', cursor(two.userId)],
   ]);
 });
 
-it('retains the confirmed control flow and restores a refused removal even if the append finished first', async () => {
+it('does not announce or remove a pending/refused mutation even if the append finishes first', async () => {
   const test = mount();
   await existingSecondPage(test);
   const waiting = deferred<Result>();
   const refusal = deferred<Undo>();
   test.undo.mockReturnValueOnce(refusal.promise);
   test.unmute();
-  expect(test.current()).toEqual([one.userId]);
+  expect(test.current()).toEqual([one.userId, two.userId]);
+  expect(test.html()).not.toContain('settings.mutedPage.done');
   test.read.mockReturnValueOnce(waiting.promise);
   test.loadMore();
 
   waiting.resolve({ ok: true, page: { rows: [two, three], next: null } });
   await test.loaded();
-  expect(test.current()).toEqual([one.userId, three.userId]);
+  expect(test.current()).toEqual([one.userId, two.userId, three.userId]);
   expect(test.focused.at(-1)).toBe(three.userId);
 
   refusal.resolve({ ok: false, error: 'Fixture removal refused.' });
@@ -266,12 +267,22 @@ it.each(['muted', 'restricted', 'closeFriends'] as const)(
   async (kind) => {
     const withheld = { userId: 'withheld-relationship-fixture', since: when };
     const test = mount([withheld], kind);
-    const handler = kind === 'muted' ? test.undo : test.nonMuteActions;
+    const handler = test.undo;
     handler.mockResolvedValueOnce({ ok: true });
     expect(test.html()).toContain('settings.ownLists.thisAccount');
     expect(test.html()).not.toContain(withheld.userId);
     test.undoUnavailable();
     await Promise.resolve();
-    expect(handler).toHaveBeenCalledExactlyOnceWith(withheld.userId, undefined);
+    expect(handler).toHaveBeenCalledExactlyOnceWith(owner, kind, withheld.userId);
   },
 );
+
+it('retires a stale owner list rather than presenting an uncertain removal as success', async () => {
+  const test = mount();
+  await existingSecondPage(test);
+  test.undo.mockResolvedValueOnce({ ok: false, code: 'OUTCOME_UNCONFIRMED' });
+  test.unmute();
+  await Promise.resolve();
+  expect(test.html()).toContain('settings.ownLists.reviewList');
+  expect(test.html()).not.toContain('settings.mutedPage.done');
+});

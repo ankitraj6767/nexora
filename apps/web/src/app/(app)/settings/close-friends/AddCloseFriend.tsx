@@ -1,11 +1,12 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useT } from '@/i18n/client';
 import type { ProfileSummary } from '@/lib/types';
 import { PersonRow } from '../../PersonRow';
 import { addCloseFriendFromSettings } from '../own-list-actions';
+import type { OwnListScope } from '../own-list-scope';
+import { verifyCurrentStepUpScope } from '../security/step-up-actions';
 
 export type Candidate = ProfileSummary;
 
@@ -19,12 +20,24 @@ type RowState =
  * Only a confirmed result becomes "Added". A lost confirmation leaves the row locked
  * until the reader explicitly opens their private list, without repeating the action.
  */
-export function AddCloseFriend({ candidates }: { candidates: Candidate[] }) {
+export function AddCloseFriend({
+  candidates,
+  owner,
+}: {
+  candidates: Candidate[];
+  owner: OwnListScope;
+}) {
   const t = useT();
-  const router = useRouter();
   const [states, setStates] = useState<Record<string, RowState>>({});
   const locked = useRef(new Set<string>());
   const [status, setStatus] = useState('');
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, [owner.userId, owner.binding]);
 
   async function add(candidate: Candidate) {
     const name = candidate.displayName ?? `@${candidate.handle}`;
@@ -32,18 +45,22 @@ export function AddCloseFriend({ candidates }: { candidates: Candidate[] }) {
     locked.current.add(candidate.userId);
     setStates((current) => ({ ...current, [candidate.userId]: { phase: 'adding' } }));
     setStatus(t('settings.closeFriendsPage.adding'));
-    const result = await addCloseFriendFromSettings(candidate.userId).catch(() => ({
+    const result = await addCloseFriendFromSettings(owner, candidate.userId).catch(() => ({
       ok: false,
       code: 'OUTCOME_UNCONFIRMED',
       error: undefined,
     }));
-    if (result.ok) {
+    if (!mounted.current) return;
+    if (
+      result.ok &&
+      (await verifyCurrentStepUpScope(owner.userId, owner.binding).catch(() => null))?.ok
+    ) {
       setStates((current) => ({ ...current, [candidate.userId]: { phase: 'added' } }));
       setStatus(t('settings.closeFriendsPage.added'));
-      router.refresh();
       return;
     }
-    if (result.code === 'OUTCOME_UNCONFIRMED') {
+    if (!mounted.current) return;
+    if (result.ok || result.code === 'OUTCOME_UNCONFIRMED') {
       setStates((current) => ({ ...current, [candidate.userId]: { phase: 'unconfirmed' } }));
       setStatus('');
       return;
@@ -89,7 +106,10 @@ export function AddCloseFriend({ candidates }: { candidates: Candidate[] }) {
               />
               {state.phase === 'added' ? (
                 <p className="px-12 pb-12 text-xs text-text-muted">
-                  {t('settings.closeFriendsPage.added')}
+                  {t('settings.closeFriendsPage.added')}{' '}
+                  <a href="/settings/close-friends" className="text-brand">
+                    {t('settings.closeFriendsPage.checkList')}
+                  </a>
                 </p>
               ) : state.phase === 'unconfirmed' ? (
                 <div className="flex flex-col items-start gap-8 px-12 pb-12">

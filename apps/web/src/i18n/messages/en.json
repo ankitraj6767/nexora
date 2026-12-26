@@ -704,7 +704,9 @@
     },
     "ownLists": {
       "thisAccount": "this account",
-      "loadMoreFailed": "We could not load more of this list. Try again."
+      "loadMoreFailed": "We could not load more of this list. Try again.",
+      "changeUnconfirmed": "We couldn’t confirm this account list or change. Review your list before trying again.",
+      "reviewList": "Review my list"
     },
     "mutedPage": {
       "lead": "Muted accounts don’t know they’re muted. You still follow them, and you can visit their profile at any time.",
