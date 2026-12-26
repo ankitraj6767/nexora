@@ -1552,6 +1552,16 @@ list every highlight once. Highlights and poll votes are in the account export a
 | GET    | `/reports/reasons`                                   | — (the taxonomy, localised)      |
 | POST   | `/appeals` · GET `/appeals/{id}` · GET `/appeals/me` | `appeals:appeal:create/read:own` |
 
+Report creation accepts `POST`, `PROFILE` (`USER` alias), `COMMENT`, `MESSAGE`, `STORY` and
+`SHORT_VIDEO`. For a reel, submit `targetType: SHORT_VIDEO` with the **reel item id**, not the
+companion post id. The server requires the current readable reel and its matching live companion
+post with the same owner; it records the canonical `POST` target for the report, moderation case,
+journal and outbox. This shares the direct-post deduplication boundary (`ALREADY_REPORTED`).
+Own report history therefore presents the canonical `POST` target type, not a second reel record;
+it does not expose the target id, case id or moderation outcome. The existing `201` receipt remains
+`{ reportId, caseId, severity, escalated, contentLimited }`. Unsupported target types and missing or
+withheld targets are not found; the alias does not broaden visibility or waive self-report policy.
+
 ### 2.13 `/api/v1/moderation` (staff)
 
 | Method     | Path                                                                               | Perm                                                                        |
