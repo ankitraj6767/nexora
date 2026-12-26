@@ -25094,6 +25094,55 @@
         ]
       }
     },
+    "/api/v1/posts/page/{pageId}/page": {
+      "get": {
+        "operationId": "pageTimelinePage",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pageId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagePostView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "post-controller"
+        ]
+      }
+    },
     "/api/v1/posts/public": {
       "get": {
         "operationId": "publicRecent",

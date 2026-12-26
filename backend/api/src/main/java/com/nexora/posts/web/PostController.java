@@ -203,6 +203,17 @@ public class PostController {
         return posts.pageTimeline(CurrentPrincipal.get(), pageId, before, limit);
     }
 
+    /** Signed, visible-row continuation for a published page's timeline. */
+    @GetMapping("/page/{pageId}/page")
+    @PermitAnonymous(reason = "A page is a public presence. This is the same current page and per-post gate "
+            + "as the legacy public timeline, with an authorized signed continuation.", enrichedWhenAuthenticated = true)
+    public com.nexora.platform.pagination.Page<PostView> pageTimelinePage(
+            @PathVariable UUID pageId,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return posts.pageTimelinePage(CurrentPrincipal.get(), pageId, cursor, limit);
+    }
+
     // ------------------------------------------------------------------ community posts
 
     /**

@@ -679,6 +679,69 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         return project(viewer, posts.findPageTimeline(pageId, before, Limit.of(size)));
     }
 
+    static final String PAGE_TIMELINE_ENDPOINT = "posts.page.timeline";
+    static final int PAGE_TIMELINE_SCAN_MAX = 500;
+    private static final int PAGE_TIMELINE_SCAN_BATCH = 50;
+
+    /** Stable additive signed continuation. The cursor never contains a withheld post's ID or timestamp. */
+    @Transactional(readOnly = true)
+    public com.nexora.platform.pagination.Page<PostView> pageTimelinePage(
+            NexoraPrincipal viewer, UUID pageId, String cursor, int limit) {
+        if (pages.summary(pageId).filter(page -> pageId.equals(page.pageId())).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
+        }
+        consumeListBudget(viewer);
+        int size = Math.min(Math.max(limit, 1), limits().pageSizeMax());
+        UUID viewerId = viewerIdOf(viewer);
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash(pageId);
+        var after = cursors.decode(cursor, viewerId, PAGE_TIMELINE_ENDPOINT, filter);
+        Instant scanAt = after.map(value -> com.nexora.platform.pagination.CursorKeys.instant(value.sortKey())).orElse(null);
+        UUID scanId = after.map(com.nexora.platform.pagination.Cursor::lastId).orElse(null);
+        List<PostView> visible = new ArrayList<>(size + 1);
+        int scanned = 0;
+        while (scanned < PAGE_TIMELINE_SCAN_MAX) {
+            int take = Math.min(PAGE_TIMELINE_SCAN_BATCH, PAGE_TIMELINE_SCAN_MAX - scanned);
+            List<PostEntity> fetched = scanId == null
+                    ? posts.findPageTimelineKeysetFirst(pageId, take + 1)
+                    : posts.findPageTimelineKeysetAfter(pageId, scanAt, scanId, take + 1);
+            boolean more = fetched.size() > take;
+            List<PostEntity> window = more ? fetched.subList(0, take) : fetched;
+            if (window.isEmpty()) {
+                return com.nexora.platform.pagination.Page.last(visible);
+            }
+            List<PostView> hydrated = hydrateOrdered(viewer, window.stream().map(PostEntity::getId).toList());
+            // A page taken down during hydration has no byline. Never return its body on this page timeline.
+            if (hydrated.stream().anyMatch(item -> item.authorPage() == null
+                    || !pageId.equals(item.authorPage().pageId()))) {
+                throw NexoraException.notFound(ErrorCode.PAGE_NOT_FOUND);
+            }
+            visible.addAll(hydrated);
+            if (visible.size() > size) {
+                return pageTimelineContinuation(visible.subList(0, size), viewerId, filter);
+            }
+            if (!more) {
+                return com.nexora.platform.pagination.Page.last(visible);
+            }
+            // Raw boundary is local to this bounded scan, never a client continuation.
+            PostEntity last = window.get(window.size() - 1);
+            scanAt = last.getCreatedAt();
+            scanId = last.getId();
+            scanned += window.size();
+        }
+        if (visible.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return pageTimelineContinuation(visible, viewerId, filter);
+    }
+
+    private com.nexora.platform.pagination.Page<PostView> pageTimelineContinuation(
+            List<PostView> items, UUID viewerId, String filter) {
+        PostView last = items.get(items.size() - 1);
+        return com.nexora.platform.pagination.Page.of(items, cursors.encode(
+                new com.nexora.platform.pagination.Cursor(last.createdAt().toString(), last.id(),
+                        viewerId, PAGE_TIMELINE_ENDPOINT, filter, clock.instant())));
+    }
+
     // ------------------------------------------------------------------ community posts
 
     /**

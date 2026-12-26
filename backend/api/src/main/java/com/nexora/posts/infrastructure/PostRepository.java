@@ -155,6 +155,24 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
                                            @Param("before") Instant before,
                                            Limit limit);
 
+    /** Additive signed timeline: exact descending timestamp and UUID order; legacy timestamp API remains. */
+    @Query(value = """
+            SELECT p.* FROM posts_post p WHERE p.author_page_id=:pageId
+              AND p.deleted_at IS NULL AND p.state='PUBLISHED' AND p.archived_at IS NULL
+            ORDER BY p.created_at DESC,p.id DESC LIMIT :size
+            """, nativeQuery = true)
+    List<PostEntity> findPageTimelineKeysetFirst(@Param("pageId") UUID pageId, @Param("size") int size);
+
+    /** Tuple comparison lets PostgreSQL seek both index keys rather than scan an entire timestamp tie. */
+    @Query(value = """
+            SELECT p.* FROM posts_post p WHERE p.author_page_id=:pageId
+              AND p.deleted_at IS NULL AND p.state='PUBLISHED' AND p.archived_at IS NULL
+              AND (p.created_at,p.id)<(:before,:beforeId)
+            ORDER BY p.created_at DESC,p.id DESC LIMIT :size
+            """, nativeQuery = true)
+    List<PostEntity> findPageTimelineKeysetAfter(@Param("pageId") UUID pageId, @Param("before") Instant before,
+                                                 @Param("beforeId") UUID beforeId, @Param("size") int size);
+
     /** Dispatches on the cursor so callers do not repeat the branch. */
     default List<PostEntity> findPageTimeline(UUID pageId, Instant before, Limit limit) {
         return before == null
