@@ -1,17 +1,11 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { apiOrForbidden } from '@/lib/api';
-import {
-  deadlineLabel,
-  humanise,
-  relativeTime,
-  severityPill,
-  shortId,
-  timestamp,
-} from '@/lib/format';
-import type { AuditEntry, CaseSummary, Page, PendingDecision, QueueSummary } from '@/lib/types';
-import { Panel, NoAccess, Empty } from '../Panel';
-import { ConfirmDecision } from './ConfirmDecision';
+import { deadlineLabel, humanise, severityPill, shortId, timestamp } from '@/lib/format';
+import type { AuditEntry, CaseSummary, Page, QueueSummary } from '@/lib/types';
+import { Panel, NoAccess, Empty, ErrorState } from '../Panel';
+import { PendingReviewTable } from './PendingReviewTable';
+import { readPendingReviews } from './pending-review';
 
 export const metadata: Metadata = { title: 'Escalations & decisions' };
 
@@ -50,9 +44,7 @@ const DECISION_ACTIONS = [
  */
 export default async function EscalationsPage() {
   const [pending, queues, ...history] = await Promise.all([
-    apiOrForbidden<PendingDecision[]>(
-      '/api/v1/moderation/decisions/awaiting-confirmation?limit=50',
-    ),
+    readPendingReviews(),
     apiOrForbidden<QueueSummary[]>('/api/v1/moderation/queues'),
     ...DECISION_ACTIONS.map((action) =>
       apiOrForbidden<AuditEntry[]>(
@@ -91,59 +83,18 @@ export default async function EscalationsPage() {
         title="Awaiting a second approver"
         description="Severe decisions await independent approval before enforcement. Appeals may still reverse them."
       >
-        {pending === null ? (
-          <NoAccess permission="moderation:case:read" />
-        ) : pending.length === 0 ? (
+        {pending.status !== 'ready' ? (
+          pending.status === 'denied' ? (
+            <NoAccess permission="moderation:case:read" />
+          ) : (
+            <ErrorState message="Pending decisions could not be confirmed. Refresh the queue." />
+          )
+        ) : pending.rows.length === 0 ? (
           <Empty hint="Permanent bans and law-enforcement referrals wait here until an independent senior reviewer confirms.">
             Nothing is waiting for confirmation.
           </Empty>
         ) : (
-          <table className="nx-table">
-            <thead>
-              <tr>
-                <th scope="col">Decision</th>
-                <th scope="col">Action</th>
-                <th scope="col">Rule cited</th>
-                <th scope="col">Case</th>
-                <th scope="col">Waiting</th>
-                <th scope="col">
-                  <span className="sr-only">Confirm</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {pending.map((decision) => (
-                <tr key={decision.decisionId}>
-                  <td title={decision.decisionId} className="nx-num">
-                    {shortId(decision.decisionId)}
-                  </td>
-                  <td>
-                    <span className="nx-pill-danger">{humanise(decision.action)}</span>
-                  </td>
-                  <td>
-                    <code className="text-xs">{decision.policyRule}</code>
-                  </td>
-                  <td>
-                    <Link
-                      href={`/cases/${decision.caseId}`}
-                      title={decision.caseId}
-                      className="nx-focusable rounded-sm font-medium text-accent-text underline"
-                    >
-                      {shortId(decision.caseId)}
-                    </Link>
-                  </td>
-                  <td title={timestamp(decision.createdAt)}>{relativeTime(decision.createdAt)}</td>
-                  <td className="text-right">
-                    <ConfirmDecision
-                      decisionId={decision.decisionId}
-                      action={decision.action}
-                      policyRule={decision.policyRule}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <PendingReviewTable rows={pending.rows} />
         )}
       </Panel>
 
