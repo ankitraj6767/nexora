@@ -27,6 +27,7 @@ REQUIRED = {
     "com.nexora.auth.infrastructure.SessionStepUpReceiptDbTest": 1,
     "com.nexora.comments.domain.HiddenCommentReceiptDbTest": 1,
     "com.nexora.communities.domain.CommunityQuarantineProvenanceDbTest": 5,
+    "com.nexora.communities.domain.CommunityQuarantineReadGateDbTest": 2,
     "com.nexora.communities.domain.CommunityReaderPageDbTest": 2,
     "com.nexora.communities.domain.InviteDecisionDbTest": 1,
     "com.nexora.communities.domain.InviteInboxVisibilityDbTest": 1,
