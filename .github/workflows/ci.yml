@@ -712,14 +712,6 @@ jobs:
           tar -xzf kubeconform.tar.gz kubeconform
           sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
 
-      - name: Cache pinned strict Kubernetes schemas
-        # The downloaded bytes are checked against the committed lock on every run.
-        # No restore prefix: a different schema version or lock gets a distinct cache.
-        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        with:
-          path: ${{ runner.temp }}/nexora-kubeconform-v1.31.0
-          key: kubeconform-strict-v1.31.0-a64000ec7cecb7d86ae4253c596abdeb6c0c0e14-${{ hashFiles('infrastructure/kubernetes/schema-lock/v1.31.0.sha256') }}
-
       - name: Validate the Kubernetes manifests
         working-directory: infrastructure/kubernetes
         # `kubectl kustomize` rather than a standalone kustomize binary: kubectl is
@@ -735,13 +727,13 @@ jobs:
         # that does not exist is the most common kustomize error.
         run: |
           set -euo pipefail
-          # Use only checksum-verified files from the immutable upstream release.
+          # Use only vendored, checksum-verified files from the immutable upstream release.
           # A new resource kind must add an exact schema to the lock, not silently
           # fall back to an unpinned network request or skip validation.
           schema_dir="$(mktemp -d "${RUNNER_TEMP}/nexora-kubeconform-verified.XXXXXX")"
           trap 'rm -rf -- "$schema_dir"' EXIT
           bash "${GITHUB_WORKSPACE}/scripts/prepare-kubeconform-schemas.sh" \
-            "${KUBERNETES_VERSION}" "${RUNNER_TEMP}/nexora-kubeconform-v1.31.0" "$schema_dir"
+            "${KUBERNETES_VERSION}" "$schema_dir"
           status=0
           for overlay in overlays/*/; do
             name="$(basename "$overlay")"
