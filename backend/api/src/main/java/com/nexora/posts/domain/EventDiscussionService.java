@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -55,6 +56,8 @@ public class EventDiscussionService {
     static final String ENDPOINT = "posts.event.discussion";
     static final int DEFAULT_PAGE = 20;
     static final int MAX_PAGE = 50;
+    static final int SCAN_MAX = 500;
+    static final int SCAN_BATCH = 50;
 
     /**
      * Host plus co-hosts told about one entry. {@code events} caps co-hosts at twenty; this is the second bound at
@@ -99,8 +102,9 @@ public class EventDiscussionService {
      * The thread, newest first, as this viewer may see it.
      *
      * <p>{@code EVENT_NOT_FOUND} for a viewer who may not see the event, rather than an empty page — an empty page
-     * would confirm the event exists. Entries the per-post gate withholds are dropped, so a page can be short;
-     * {@code nextCursor} is the only end signal.
+     * would confirm the event exists. A bounded scan collects readable entries before choosing a cursor from the
+     * last visible item. A short page may continue; a scan that cannot find any visible item or establish
+     * exhaustion is unavailable rather than exposing a withheld row or claiming the thread has ended.
      */
     @Transactional(readOnly = true)
     public Page<PostView> thread(NexoraPrincipal viewer, UUID eventId, String cursor, Integer limit) {
@@ -117,21 +121,43 @@ public class EventDiscussionService {
         String filter = SignedCursor.filterHash(eventId);
         Optional<Cursor> after = cursors.decode(cursor, viewerId, ENDPOINT, filter);
 
-        List<PostEntity> fetched = after.isEmpty()
-                ? threads.findThreadFirstPage(eventId, Limit.of(size + 1))
-                : threads.findThreadAfter(eventId, CursorKeys.instant(after.get().sortKey()),
-                        after.get().lastId(), Limit.of(size + 1));
-
-        boolean more = fetched.size() > size;
-        List<PostEntity> window = more ? fetched.subList(0, size) : fetched;
-        List<PostView> items = postService.hydrateOrdered(viewer,
-                window.stream().map(PostEntity::getId).toList());
-        if (!more) {
-            return Page.last(items);
+        Instant scanAt = after.map(value -> CursorKeys.instant(value.sortKey())).orElse(null);
+        UUID scanId = after.map(Cursor::lastId).orElse(null);
+        List<PostView> visible = new ArrayList<>(size + 1);
+        int scanned = 0;
+        while (scanned < SCAN_MAX) {
+            int take = Math.min(SCAN_BATCH, SCAN_MAX - scanned);
+            List<PostEntity> fetched = scanId == null
+                    ? threads.findThreadFirstPage(eventId, Limit.of(take + 1))
+                    : threads.findThreadAfter(eventId, scanAt, scanId, Limit.of(take + 1));
+            boolean more = fetched.size() > take;
+            List<PostEntity> window = more ? fetched.subList(0, take) : fetched;
+            if (window.isEmpty()) {
+                return Page.last(visible);
+            }
+            visible.addAll(postService.hydrateOrdered(viewer, window.stream().map(PostEntity::getId).toList()));
+            if (visible.size() > size) {
+                return continuation(visible.subList(0, size), viewerId, filter);
+            }
+            if (!more) {
+                return Page.last(visible);
+            }
+            // Internal iteration only: a withheld candidate's ID/time is never encoded in the client cursor.
+            PostEntity tail = window.get(window.size() - 1);
+            scanAt = tail.getCreatedAt();
+            scanId = tail.getId();
+            scanned += window.size();
         }
-        // From the last row fetched, not the last shown, so a page whose tail the gate withheld still advances.
-        PostEntity last = window.get(window.size() - 1);
-        return Page.of(items, cursors.encode(new Cursor(last.getCreatedAt().toString(), last.getId(),
+        // A bounded scan cannot prove exhaustion. Only a visible row can establish a safe continuation.
+        if (visible.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return continuation(visible, viewerId, filter);
+    }
+
+    private Page<PostView> continuation(List<PostView> items, UUID viewerId, String filter) {
+        PostView last = items.get(items.size() - 1);
+        return Page.of(items, cursors.encode(new Cursor(last.createdAt().toString(), last.id(),
                 viewerId, ENDPOINT, filter, clock.instant())));
     }
 
