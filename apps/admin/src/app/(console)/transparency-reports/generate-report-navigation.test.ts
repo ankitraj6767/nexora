@@ -5,7 +5,13 @@ import { expect, test } from 'vitest';
 import { isUuid } from '@/lib/validate';
 
 type Report = { id: string; status: string; periodStart: string; periodEnd: string };
-type Outcome = { report?: Report; success?: string; error?: string; fieldErrors?: object };
+type Outcome = {
+  report?: Report;
+  success?: string;
+  error?: string;
+  fieldErrors?: object;
+  check?: true;
+};
 type Element = { type: unknown; props: Record<string, unknown> };
 type Component = (props: {
   defaultStart: string;
@@ -186,4 +192,19 @@ test('a successful background completion does not hijack a changed route, cursor
     expect(f.routerPushes).toEqual([]);
     expect(f.backendCalls).toHaveLength(1);
   }
+});
+
+test('lost receipt blocks duplicate generation and preserves selected dates for explicit list readback', async () => {
+  const f = fixture();
+  const pending = f.submit();
+  const duplicate = f.submit();
+  f.settle({ check: true, error: 'Synthetic unconfirmed' });
+  await Promise.all([pending, duplicate]);
+  await f.submit();
+  expect(f.backendCalls).toHaveLength(1);
+  expect(f.assignments).toEqual([]);
+  const rendered = JSON.stringify(f.render());
+  expect(rendered).toContain('Check reports in a new tab');
+  expect(rendered).toContain(report.periodStart);
+  expect(rendered).toContain(report.periodEnd);
 });

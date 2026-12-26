@@ -32,6 +32,8 @@ export function GenerateReportForm({
 }) {
   const id = useId();
   const mounted = useRef(false);
+  const inFlightOrUnconfirmed = useRef(false);
+  const [blocked, setBlocked] = useState(false);
   const [periodStart, setPeriodStart] = useState(defaultStart);
   const [periodEnd, setPeriodEnd] = useState(defaultEnd);
   const [pending, setPending] = useState(false);
@@ -55,6 +57,8 @@ export function GenerateReportForm({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (inFlightOrUnconfirmed.current) return;
+    inFlightOrUnconfirmed.current = true;
     const originHref = window.location.href;
     setPending(true);
     setResult(null);
@@ -74,8 +78,23 @@ export function GenerateReportForm({
         report.periodEnd === periodEnd &&
         isUuid(report.id)
       ) {
+        setBlocked(true);
         window.location.assign(`/transparency-reports/${report.id}`);
+      } else if (outcome.check || outcome.success || !outcome.error) {
+        setBlocked(true);
+        setResult({
+          error:
+            'The generated draft could not be confirmed here. Check the report list before generating another draft.',
+        });
+      } else {
+        inFlightOrUnconfirmed.current = false;
       }
+    } catch {
+      setBlocked(true);
+      setResult({
+        error:
+          'The generated draft could not be confirmed. Check the report list before generating another draft.',
+      });
     } finally {
       setPending(false);
     }
@@ -84,6 +103,16 @@ export function GenerateReportForm({
   return (
     <form className="space-y-16 p-16" onSubmit={submit} noValidate>
       <Feedback result={result} />
+      {blocked ? (
+        <a
+          href="/transparency-reports"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-sm underline"
+        >
+          Check reports in a new tab
+        </a>
+      ) : null}
 
       <div className="grid gap-16 sm:grid-cols-2">
         <div>
@@ -132,7 +161,7 @@ export function GenerateReportForm({
       <button
         type="submit"
         className="nx-btn-primary"
-        disabled={pending || !periodStart || !periodEnd}
+        disabled={blocked || pending || !periodStart || !periodEnd}
       >
         {pending ? 'Generating…' : 'Generate draft'}
       </button>

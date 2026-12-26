@@ -102,7 +102,7 @@ export default async function TransparencyReportPage({
               <p className="text-sm text-text-muted">
                 Publishing makes this report public to everyone and cannot be undone.
               </p>
-              <PublishReport id={report.id} period={period} />
+              <PublishReport report={report} period={period} />
             </div>
           ) : null}
         </div>

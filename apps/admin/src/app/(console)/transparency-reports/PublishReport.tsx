@@ -1,10 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
 import { ConfirmButton, Feedback } from '../Confirm';
-import { publishReport } from './actions';
+import { publishReport, readReport } from './actions';
+import type { TransparencyReport } from '@/lib/types';
 
 /**
  * Publishes a draft.
@@ -13,24 +14,89 @@ import { publishReport } from './actions';
  * dialogue says exactly that — who will be able to read it, that it cannot be withdrawn or edited, and
  * which period it covers — rather than asking "are you sure?".
  */
-export function PublishReport({ id, period }: { id: string; period: string }) {
+export function PublishReport({ report, period }: { report: TransparencyReport; period: string }) {
   const router = useRouter();
   const [result, setResult] = useState<ActionResult | null>(null);
+  const [current, setCurrent] = useState(report);
+  const inFlight = useRef(false);
+  const locked = useRef(false);
+  const [blocked, setBlocked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const readCurrent = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const response = await readReport(current);
+      if (!response.report) {
+        setResult({ error: response.error ?? 'The current report could not be read.' });
+        return;
+      }
+      setCurrent(response.report);
+      if (response.report.status === 'PUBLISHED') {
+        setResult({
+          success:
+            'The current report is published and its public snapshot was read. This does not attribute the earlier action.',
+        });
+        router.refresh();
+        return;
+      }
+      locked.current = false;
+      setBlocked(false);
+      setResult({ success: 'Current draft read. Review the report before deciding again.' });
+    } catch {
+      setResult({ error: 'The current report could not be read. Try the read again.' });
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-8">
       <Feedback result={result} />
+      {blocked ? (
+        <button
+          type="button"
+          className="nx-btn-secondary"
+          disabled={busy}
+          onClick={() => void readCurrent()}
+        >
+          Read current report
+        </button>
+      ) : null}
       <ConfirmButton
         label="Publish report"
         title={`Publish the report for ${period}?`}
         confirmLabel="Publish permanently"
         pendingLabel="Publishing…"
+        disabled={blocked || busy || current.status !== 'DRAFT'}
         onConfirm={async () => {
+          if (locked.current || inFlight.current) return;
+          inFlight.current = true;
+          setBusy(true);
           setResult(null);
-          const outcome = await publishReport(id);
-          setResult(outcome);
-          if (outcome.success) {
-            router.refresh();
+          try {
+            const outcome = await publishReport(current);
+            setResult(outcome);
+            if (outcome.check || outcome.success) {
+              locked.current = true;
+              setBlocked(true);
+            }
+            if (outcome.success && outcome.report?.status === 'PUBLISHED') {
+              setCurrent(outcome.report);
+              router.refresh();
+            }
+          } catch {
+            locked.current = true;
+            setBlocked(true);
+            setResult({
+              error:
+                'The publication could not be confirmed. Read the current report before another decision.',
+            });
+          } finally {
+            inFlight.current = false;
+            setBusy(false);
           }
         }}
       >

@@ -1,78 +1,120 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import { isoDate, isUuid } from '@/lib/validate';
-import type { TransparencyReport } from '@/lib/types';
-
-/**
- * Transparency report writes: generate a draft, and publish one.
- *
- * <h2>The server is the validator for the period</h2>
- * "The last day must be before today (UTC)" and "at most 366 days" are enforced by
- * `TransparencyReportService.validatePeriod`, and its field errors (`periodEnd` → `NOT_COMPLETE`,
- * `TOO_LONG`, `BEFORE_START`) come back through `describeFailure` keyed by field, so the form places them
- * next to the input that caused them. This only checks that both values are real calendar dates, because
- * "today" in the browser's zone is not the server's UTC day and a second opinion here would disagree with
- * it for part of every day.
- */
+import type { ProfileView, TransparencyReport } from '@/lib/types';
+import { exactPublicReceipt, reportView, sameSnapshot } from './receipt';
 
 const PERMISSION = 'admin:transparency-report:write';
-
+const PATH = '/api/v1/admin/transparency-reports';
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+type ReportResult = ActionResult & { report?: TransparencyReport; check?: true };
+function unconfirmed(written: boolean): ReportResult {
+  return {
+    check: true,
+    error: written
+      ? 'The report action could not be confirmed. Read the current report list or detail before another decision.'
+      : 'The current report or staff actor could not be confirmed. No write was attempted. Read the current report first.',
+  };
+}
+function refusal(error: unknown, written: boolean): ReportResult {
+  if (
+    error instanceof ApiError &&
+    ((error.status === 400 && error.code === 'VALIDATION_FAILED' && error.fieldErrors.length > 0) ||
+      (error.status === 401 && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) ||
+      (error.status === 403 && ['FORBIDDEN', 'MFA_REQUIRED'].includes(error.code)))
+  )
+    return describeFailure(error, PERMISSION);
+  return unconfirmed(written);
+}
 export async function generateReport(
   periodStart: string,
   periodEnd: string,
-): Promise<ActionResult & { report?: TransparencyReport }> {
+): Promise<ReportResult> {
   const fieldErrors: Record<string, string> = {};
-  const start = isoDate(periodStart);
-  const end = isoDate(periodEnd);
-  if (!start) {
-    fieldErrors.periodStart = 'Choose the first day of the period.';
-  }
-  if (!end) {
-    fieldErrors.periodEnd = 'Choose the last day of the period.';
-  }
-  if (!start || !end) {
-    return { error: 'Fix the highlighted fields.', fieldErrors };
-  }
-
-  let report: TransparencyReport;
+  const start = isoDate(periodStart),
+    end = isoDate(periodEnd);
+  if (!start) fieldErrors.periodStart = 'Choose the first day of the period.';
+  if (!end) fieldErrors.periodEnd = 'Choose the last day of the period.';
+  if (!start || !end) return { error: 'Fix the highlighted fields.', fieldErrors };
+  let actor: string;
   try {
-    report = await api<TransparencyReport>('/api/v1/admin/transparency-reports', {
-      method: 'POST',
-      body: { periodStart: start, periodEnd: end },
-    });
+    const me = await api<ProfileView>('/api/v1/users/me', READ);
+    if (!isUuid(me?.userId))
+      return { error: 'The staff actor could not be confirmed. No generation was attempted.' };
+    actor = me.userId;
   } catch (error) {
-    return describeFailure(error, PERMISSION);
+    return refusal(error, false);
   }
-  revalidatePath('/transparency-reports');
-  return {
-    report,
-    success: `Draft generated for ${report.periodStart} to ${report.periodEnd}. It is not public until it is published.`,
-  };
-}
-
-/** Publishes a draft. Idempotent on the server: publishing a published report returns it unchanged. */
-export async function publishReport(reportId: string): Promise<ActionResult> {
-  if (!isUuid(reportId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  let report: TransparencyReport;
   try {
-    report = await api<TransparencyReport>(
-      `/api/v1/admin/transparency-reports/${encodeURIComponent(reportId)}/publish`,
-      { method: 'POST' },
+    const report = reportView(
+      await api<unknown>(PATH, {
+        method: 'POST',
+        expectedStatus: 201,
+        body: { periodStart: start, periodEnd: end },
+      }),
     );
+    if (
+      report?.status !== 'DRAFT' ||
+      report.generatedBy !== actor ||
+      report.periodStart !== start ||
+      report.periodEnd !== end
+    )
+      return unconfirmed(true);
+    return {
+      report,
+      success: `Draft generated for ${report.periodStart} to ${report.periodEnd}. It is not public until it is published.`,
+    };
   } catch (error) {
-    return describeFailure(error, PERMISSION);
+    return refusal(error, true);
   }
-  revalidatePath('/transparency-reports');
-  revalidatePath(`/transparency-reports/${reportId}`);
-  return {
-    success:
-      report.status === 'PUBLISHED'
-        ? 'Published. Anyone can now read this report, signed in or not.'
-        : 'The server did not report it as published. Reload to see its current state.',
-  };
+}
+export async function readReport(displayed: TransparencyReport): Promise<ReportResult> {
+  const target = reportView(displayed);
+  if (!target) return { error: 'The displayed report is invalid.' };
+  try {
+    const report = reportView(await api<unknown>(`${PATH}/${encodeURIComponent(target.id)}`, READ));
+    if (!report || !sameSnapshot(report, target)) return unconfirmed(false);
+    if (report.status === 'PUBLISHED') {
+      const result = await api<unknown>(
+        `/api/v1/transparency/reports/${encodeURIComponent(target.id)}`,
+        { ...READ, anonymous: true },
+      );
+      if (!exactPublicReceipt(result, report)) return unconfirmed(false);
+    }
+    return { report };
+  } catch (error) {
+    return refusal(error, false);
+  }
+}
+export async function publishReport(displayed: TransparencyReport): Promise<ReportResult> {
+  const target = reportView(displayed);
+  if (target?.status !== 'DRAFT') return { error: 'That is not a valid draft report.' };
+  const path = `${PATH}/${encodeURIComponent(target.id)}`;
+  try {
+    const fresh = reportView(await api<unknown>(path, READ));
+    if (fresh?.status !== 'DRAFT' || !sameSnapshot(fresh, target)) return unconfirmed(false);
+  } catch (error) {
+    return refusal(error, false);
+  }
+  let report: TransparencyReport | null;
+  try {
+    report = reportView(
+      await api<unknown>(`${path}/publish`, { method: 'POST', expectedStatus: 200 }),
+    );
+    if (report?.status !== 'PUBLISHED' || !sameSnapshot(report, target)) return unconfirmed(true);
+  } catch (error) {
+    return refusal(error, true);
+  }
+  try {
+    const publiclyReadable = await api<unknown>(
+      `/api/v1/transparency/reports/${encodeURIComponent(target.id)}`,
+      { ...READ, anonymous: true },
+    );
+    if (!exactPublicReceipt(publiclyReadable, report)) return unconfirmed(true);
+    return { report, success: 'Published. Anyone can now read this report, signed in or not.' };
+  } catch {
+    return unconfirmed(true);
+  }
 }
