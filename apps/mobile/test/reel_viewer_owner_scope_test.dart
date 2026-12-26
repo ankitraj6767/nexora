@@ -62,7 +62,7 @@ void main() {
       ..on('GET', feed, (_) => [reel()])
       ..on('PUT', reaction, (_) async {
         await reactionGate.future;
-        return http.Response('', 204);
+        return {'total':1,'breakdown':{'LIKE':1},'ownReaction':'LIKE'};
       })
       ..on('PUT', bookmark, (request) async {
         expect(jsonDecode(request.body),{'preserveExisting':true});

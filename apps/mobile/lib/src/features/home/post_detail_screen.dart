@@ -7,6 +7,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/comment.dart';
 import '../../models/post.dart';
 import '../../services/outbox.dart';
+import '../../services/reaction_intent.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
@@ -649,6 +650,49 @@ class CommentTile extends StatefulWidget {
 
 class _CommentTileState extends State<CommentTile> {
   bool _expanded = false;
+  bool _reactionBusy = false;
+  late final Services _reactionServices;
+  late final String? _reactionOwner;
+  late final int _reactionSession;
+  StreamSubscription<ReactionQueueReceipt>? _reactionReceipts;
+
+  bool get _reactionScope =>
+      mounted &&
+      _reactionOwner != null &&
+      _reactionServices.api.hasSession &&
+      _reactionServices.session.status == AuthStatus.signedIn &&
+      _reactionServices.session.profileCacheOwner == _reactionOwner &&
+      _reactionServices.api.sessionGeneration == _reactionSession;
+
+  @override
+  void initState() {
+    super.initState();
+    _reactionServices = NexoraScope.of(context);
+    _reactionOwner = _reactionServices.session.profileCacheOwner;
+    _reactionSession = _reactionServices.api.sessionGeneration;
+    _reactionReceipts = _reactionServices.outbox.reactionReceipts.listen((
+      receipt,
+    ) {
+      if (!_reactionScope ||
+          _reactionBusy ||
+          receipt.owner != _reactionOwner ||
+          receipt.epoch != _reactionServices.api.credentialEpoch ||
+          receipt.targetType != 'COMMENT' ||
+          receipt.targetId != _comment.id) {
+        return;
+      }
+      setState(() {
+        _comment.viewerReaction = receipt.summary.viewerReaction;
+        _comment.reactionCount = receipt.summary.total;
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _reactionReceipts?.cancel();
+    super.dispose();
+  }
 
   /// The body fetched with `showMuted`, once the viewer chose to see a collapsed comment.
   String? _revealed;
@@ -721,40 +765,103 @@ class _CommentTileState extends State<CommentTile> {
   }
 
   Future<void> _toggleReaction() async {
-    final services = NexoraScope.of(context);
-    final previous = _comment.viewerReaction;
-    final next = previous == null ? 'LIKE' : null;
-
-    setState(() {
-      _comment.viewerReaction = next;
-      _comment.reactionCount =
-          (_comment.reactionCount + (next == null ? -1 : 1)).clamp(0, 1 << 31);
-    });
-
+    if (!_reactionScope || _reactionBusy) return;
+    final selected = _comment;
+    final services = _reactionServices;
+    final epoch = services.api.credentialEpoch;
+    final l10n = L10n.of(context);
+    final target = selected.id;
+    bool current() =>
+        _reactionScope &&
+        _comment.id == target &&
+        services.api.credentialEpoch == epoch;
+    final queue = services.outbox;
+    setState(() => _reactionBusy = true);
     try {
-      if (next == null) {
-        await services.reactions.unreact(
-          targetType: 'COMMENT',
-          targetId: _comment.id,
-        );
-      } else {
-        await services.reactions.react(
-          targetType: 'COMMENT',
-          targetId: _comment.id,
-          reactionType: next,
-        );
+      final review = queue.reviewedReactionFor('COMMENT', target);
+      if (review != null) {
+        final summary = await queue.reconcileReaction(review);
+        if (!mounted || !current()) return;
+        if (summary != null) {
+          setState(() {
+            _comment.viewerReaction = summary.viewerReaction;
+            _comment.reactionCount = summary.total;
+          });
+        }
+        if (summary == null ||
+            queue.reviewedReactionFor('COMMENT', target) != null) {
+          showMessage(context, l10n.postReactionUnconfirmed, isError: true);
+        }
+        return;
       }
-    } catch (error) {
-      if (!mounted) return;
+      final pending = queue.pendingReactionFor('COMMENT', target);
+      final chosen = pending == null
+          ? selected.viewerReaction
+          : pending.reactionType;
+      String? desired;
+      if (chosen == null) {
+        final types = await services.reactions.types();
+        if (!current()) return;
+        desired = types.isEmpty ? 'LIKE' : types.first.key;
+      }
+      final previous = _comment.viewerReaction, count = _comment.reactionCount;
+      final edited = _comment;
       setState(() {
-        _comment.viewerReaction = previous;
-        _comment.reactionCount =
-            (_comment.reactionCount + (next == null ? 1 : -1)).clamp(
-              0,
-              1 << 31,
-            );
+        edited.viewerReaction = desired;
+        if (previous == null && desired != null) edited.reactionCount++;
+        if (previous != null && desired == null) {
+          edited.reactionCount = (count - 1).clamp(0, 1 << 31);
+        }
       });
-      showMessage(context, describeError(error), isError: true);
+      final outcome = await changeReactionIntent(
+        services: services,
+        targetType: 'COMMENT',
+        targetId: target,
+        owner: _reactionOwner!,
+        desired: desired,
+        current: current,
+      );
+      if (!mounted || !current()) return;
+      switch (outcome.kind) {
+        case ReactionIntentKind.confirmed:
+          final summary = outcome.summary!;
+          setState(() {
+            _comment.viewerReaction = summary.viewerReaction;
+            _comment.reactionCount = summary.total;
+          });
+          if (desired != null) {
+            services.analytics.record(
+              'reaction_added',
+              properties: {
+                'targetType': 'COMMENT',
+                'targetId': target,
+                'reactionType': desired,
+                'previousType': previous,
+              },
+            );
+          }
+        case ReactionIntentKind.queued:
+          showMessage(context, l10n.postReactionQueued);
+        case ReactionIntentKind.refused:
+        case ReactionIntentKind.review:
+          if (identical(_comment, edited)) {
+            setState(() {
+              edited.viewerReaction = previous;
+              edited.reactionCount = count;
+            });
+          }
+          showMessage(
+            context,
+            outcome.kind == ReactionIntentKind.refused
+                ? describeError(outcome.error!)
+                : l10n.postReactionUnconfirmed,
+            isError: true,
+          );
+        case ReactionIntentKind.retired:
+          break;
+      }
+    } finally {
+      if (mounted) setState(() => _reactionBusy = false);
     }
   }
 
@@ -858,7 +965,6 @@ class _CommentTileState extends State<CommentTile> {
     final l10n = L10n.of(context);
     final replies = _comment.replies;
     final visibleReplies = _expanded ? replies : replies.take(2).toList();
-    final reacted = _comment.viewerReaction != null;
 
     return Padding(
       // Indented by server-reported depth, capped so a deep thread does not squeeze text to one word per
@@ -969,16 +1075,41 @@ class _CommentTileState extends State<CommentTile> {
                         ),
                       Row(
                         children: [
-                          ActionButton(
-                            icon: reacted
-                                ? Icons.thumb_up_alt_rounded
-                                : Icons.thumb_up_alt_outlined,
-                            label: _comment.reactionCount == 0
-                                ? ''
-                                : '${_comment.reactionCount}',
-                            active: reacted,
-                            onTap: _toggleReaction,
-                            semanticLabel: l10n.commentLike,
+                          ListenableBuilder(
+                            listenable: _reactionServices.outbox,
+                            builder: (context, _) {
+                              final queue = _reactionServices.outbox;
+                              final review = queue.reviewedReactionFor(
+                                'COMMENT',
+                                _comment.id,
+                              );
+                              final pending = queue.pendingReactionFor(
+                                'COMMENT',
+                                _comment.id,
+                              );
+                              final reacted =
+                                  (pending == null
+                                      ? _comment.viewerReaction
+                                      : pending.reactionType) !=
+                                  null;
+                              return ActionButton(
+                                icon: review != null && !_reactionBusy
+                                    ? Icons.error_outline
+                                    : reacted
+                                    ? Icons.thumb_up_alt_rounded
+                                    : Icons.thumb_up_alt_outlined,
+                                label: _comment.reactionCount == 0
+                                    ? ''
+                                    : '${_comment.reactionCount}',
+                                active: reacted,
+                                onTap: _reactionBusy ? null : _toggleReaction,
+                                semanticLabel: review != null && !_reactionBusy
+                                    ? l10n.postReactionCheck
+                                    : pending != null
+                                    ? l10n.postReactionPending
+                                    : l10n.commentLike,
+                              );
+                            },
                           ),
                           if (_comment.canReply)
                             ActionButton(

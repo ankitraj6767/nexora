@@ -10,7 +10,10 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/media.dart';
 import '../../models/short_video.dart';
 import '../../models/user_summary.dart';
+import '../../services/outbox.dart';
+import '../../services/reaction_intent.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -303,6 +306,7 @@ class _ReelPageState extends State<_ReelPage> {
   ShortVideo get _video => widget.video;
   bool _followBusy = false;
   bool _reactionBusy = false;
+  StreamSubscription<ReactionQueueReceipt>? _reactionReceipts;
   bool _bookmarkBusy = false;
   bool _bookmarkReview=false;
   late final Services _services;
@@ -314,7 +318,8 @@ class _ReelPageState extends State<_ReelPage> {
   bool get _current =>
       mounted &&
       !_retired &&
-      _owner != null &&
+      _owner != null && _services.api.hasSession &&
+      _services.session.status==AuthStatus.signedIn &&
       _owner == _services.session.profileCacheOwner &&
       _session == _services.api.sessionGeneration;
 
@@ -337,6 +342,17 @@ class _ReelPageState extends State<_ReelPage> {
     _services = NexoraScope.of(context);
     _owner = _services.session.profileCacheOwner;
     _session = _services.api.sessionGeneration;
+    _reactionReceipts=_services.outbox.reactionReceipts.listen((receipt) {
+      if (!_current || _reactionBusy || receipt.owner!=_owner ||
+          receipt.epoch!=_services.api.credentialEpoch ||
+          receipt.targetType!='POST' || receipt.targetId!=_video.postId) {
+        return;
+      }
+      setState(() {
+        _video.viewerReaction=receipt.summary.viewerReaction;
+        _video.reactionCount=receipt.summary.total;
+      });
+    });
     _services.session.addListener(_scopeChanged);
     _credentials = _services.api.credentialEpochChanges.listen(
       (_) => _scopeChanged(),
@@ -372,6 +388,7 @@ class _ReelPageState extends State<_ReelPage> {
     _retired = true;
     _services.session.removeListener(_scopeChanged);
     _credentials?.cancel();
+    _reactionReceipts?.cancel();
     _player?.removeListener(_onTick);
     _player?.dispose();
     super.dispose();
@@ -554,41 +571,68 @@ class _ReelPageState extends State<_ReelPage> {
   }
 
   Future<void> _toggleReaction() async {
-    if (!mounted || !_current || _reactionBusy) return;
-    final video = _video;
-    final services = NexoraScope.of(context);
-    final previous = _video.viewerReaction;
-    final next = previous == null ? 'LIKE' : null;
-    setState(() {
-      _reactionBusy = true;
-      video.viewerReaction = next;
-      _video.reactionCount = (_video.reactionCount + (next == null ? -1 : 1))
-          .clamp(0, 1 << 31);
-    });
+    if (!_current || _reactionBusy) return;
+    final video=_video;
+    final services=_services;
+    final epoch=services.api.credentialEpoch;
+    final l10n=L10n.of(context);
+    final target=video.postId;
+    bool current()=>_current && _video==video && services.api.credentialEpoch==epoch;
+    final queue=services.outbox;
+    setState(()=>_reactionBusy=true);
     try {
-      // Through the *post* route, because a reel is a post.
-      if (next == null) {
-        await services.reactions.unreact(
-          targetType: 'POST',
-          targetId: _video.postId,
-        );
-      } else {
-        await services.reactions.react(
-          targetType: 'POST',
-          targetId: _video.postId,
-          reactionType: next,
-        );
+      final review=queue.reviewedReactionFor('POST',target);
+      if (review!=null) {
+        final state=await queue.reconcileReaction(review);
+        if (!mounted || !current()) return;
+        if (state!=null) {
+          setState(() {
+            video.viewerReaction=state.viewerReaction;video.reactionCount=state.total;
+          });
+        }
+        if (state==null || queue.reviewedReactionFor('POST',target)!=null) {
+          showMessage(context,l10n.postReactionUnconfirmed,isError:true);
+        }
+        return;
       }
-    } catch (error) {
-      if (!mounted || !_current || _video != video) return;
+      final pending=queue.pendingReactionFor('POST',target);
+      final chosen=pending==null?video.viewerReaction:pending.reactionType;
+      String? desired;
+      if (chosen==null) {
+        final types=await services.reactions.types();
+        if (!current()) return;
+        desired=types.isEmpty?'LIKE':types.first.key;
+      }
+      final previous=video.viewerReaction, count=video.reactionCount;
       setState(() {
-        video.viewerReaction = previous;
-        _video.reactionCount = (_video.reactionCount + (next == null ? 1 : -1))
-            .clamp(0, 1 << 31);
+        video.viewerReaction=desired;
+        if (previous==null && desired!=null) video.reactionCount++;
+        if (previous!=null && desired==null) video.reactionCount=(count-1).clamp(0,1<<31);
       });
-      showMessage(context, describeError(error), isError: true);
+      final outcome=await changeReactionIntent(services:services,targetType:'POST',
+          targetId:target,owner:_owner!,desired:desired,current:current);
+      if (!mounted || !current()) return;
+      switch(outcome.kind) {
+        case ReactionIntentKind.confirmed:
+          final summary=outcome.summary!;
+          setState(() {video.viewerReaction=summary.viewerReaction;video.reactionCount=summary.total;});
+          if (desired!=null) {
+            services.analytics.record('reaction_added',properties:{
+              'targetType':'POST','targetId':target,'reactionType':desired,'previousType':previous,
+            });
+          }
+        case ReactionIntentKind.queued:
+          showMessage(context,l10n.postReactionQueued);
+        case ReactionIntentKind.refused:
+        case ReactionIntentKind.review:
+          setState(() {video.viewerReaction=previous;video.reactionCount=count;});
+          showMessage(context,outcome.kind==ReactionIntentKind.refused
+              ?describeError(outcome.error!):l10n.postReactionUnconfirmed,isError:true);
+        case ReactionIntentKind.retired:
+          break;
+      }
     } finally {
-      if (_current) setState(() => _reactionBusy = false);
+      if (current()) setState(()=>_reactionBusy=false);
     }
   }
 
@@ -836,14 +880,19 @@ class _ReelPageState extends State<_ReelPage> {
                   ),
                   Column(
                     children: [
-                      _OverlayAction(
-                        icon: _video.viewerReaction != null
-                            ? Icons.favorite
-                            : Icons.favorite_border,
-                        label: compactCount(_video.reactionCount),
-                        active: _video.viewerReaction != null,
-                        onTap: _toggleReaction,
-                      ),
+                      ListenableBuilder(listenable:_services.outbox,builder:(context,_) {
+                        final queue=_services.outbox;
+                        final review=queue.reviewedReactionFor('POST',_video.postId);
+                        final pending=queue.pendingReactionFor('POST',_video.postId);
+                        final reacted=(pending==null?_video.viewerReaction:pending.reactionType)!=null;
+                        return _OverlayAction(
+                          icon:review!=null&&!_reactionBusy?Icons.error_outline:reacted?Icons.favorite:Icons.favorite_border,
+                          label:compactCount(_video.reactionCount),
+                          active:reacted,
+                          semanticLabel:review!=null&&!_reactionBusy?l10n.postReactionCheck:pending!=null?l10n.postReactionPending:null,
+                          onTap:_toggleReaction,
+                        );
+                      }),
                       _OverlayAction(
                         icon: Icons.mode_comment_outlined,
                         label: compactCount(_video.commentCount),
