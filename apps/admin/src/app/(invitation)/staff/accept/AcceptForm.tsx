@@ -7,10 +7,21 @@ import { acceptInvitation, switchAccount, type AcceptState } from './actions';
 
 /**
  * The one control on the page: accept. The form posts no fields — the token stays in its httpOnly cookie
- * and is read by the action — so a plain `<form>` works before hydration too.
+ * and is read by the action. Queued submits stop after a confirmed or uncertain result.
  */
 export function AcceptForm({ handle }: { handle: string | undefined }) {
-  const [state, action, pending] = useActionState<AcceptState, FormData>(acceptInvitation, {});
+  const [state, action, pending] = useActionState<AcceptState, FormData>(async (previous, data) => {
+    if (previous.accepted || previous.actionUnconfirmed) return previous;
+    try {
+      return await acceptInvitation(previous, data);
+    } catch {
+      return {
+        actionUnconfirmed: true,
+        error:
+          'The invitation acceptance could not be confirmed. Check your current access or ask the inviter to review the invitation before trying again.',
+      };
+    }
+  }, {});
   const accepted = state.accepted;
 
   if (accepted) {
@@ -60,14 +71,30 @@ export function AcceptForm({ handle }: { handle: string | undefined }) {
         </p>
       ) : null}
 
+      {state.actionUnconfirmed ? (
+        <div className="space-y-8">
+          <p className="text-sm text-text-muted">
+            No second acceptance will be sent automatically. Use the current console access or ask
+            the person who invited you to check whether the invitation was accepted or awaits
+            approval.
+          </p>
+          <Link href="/" className="nx-btn-secondary inline-flex">
+            Check current console access
+          </Link>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-8">
         <form action={action}>
-          <button type="submit" className="nx-btn-primary" disabled={pending}>
+          <button
+            type="submit"
+            className="nx-btn-primary"
+            disabled={pending || Boolean(state.actionUnconfirmed)}
+          >
             {pending ? 'Accepting…' : 'Accept invitation'}
           </button>
         </form>
         <form action={switchAccount}>
-          <button type="submit" className="nx-btn-ghost">
+          <button type="submit" className="nx-btn-ghost" disabled={pending}>
             {handle
               ? `Not @${handle}? Sign in with another account`
               : 'Sign in with another account'}

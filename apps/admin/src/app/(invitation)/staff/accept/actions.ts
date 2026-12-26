@@ -9,6 +9,7 @@ import { INVITATION_COOKIE, INVITATION_PATH } from '@/lib/invitation';
 import { INVITATION_TOKEN_MAX } from '@/lib/limits';
 import { clearSession } from '@/lib/session';
 import type { StaffInvitationAccepted } from '@/lib/types';
+import { checkedAcceptance } from './accept-receipt';
 
 export interface AcceptState extends ActionResult {
   accepted?: StaffInvitationAccepted;
@@ -48,19 +49,24 @@ export async function acceptInvitation(
     };
   }
 
-  let accepted: StaffInvitationAccepted;
+  let accepted: StaffInvitationAccepted | null;
   try {
-    accepted = await api<StaffInvitationAccepted>('/api/v1/staff/invitations/accept', {
-      method: 'POST',
-      body: { token },
-    });
+    accepted = checkedAcceptance(
+      await api<unknown>('/api/v1/staff/invitations/accept', {
+        method: 'POST',
+        expectedStatus: 200,
+        noRetry: true,
+        body: { token },
+      }),
+    );
   } catch (error) {
     if (error instanceof ApiError) {
-      if (error.isUnauthenticated) {
+      if (error.isUnauthenticated && ['UNAUTHENTICATED', 'SESSION_REVOKED'].includes(error.code)) {
         redirect(SIGN_IN);
       }
-      const reference = error.requestId ? ` (request ${error.requestId})` : '';
-      if (error.status === 404) {
+      const reference =
+        error.requestId && !error.requestId.includes(token) ? ` (request ${error.requestId})` : '';
+      if (error.status === 404 && error.code === 'NOT_FOUND') {
         return {
           unusable: true,
           code: error.code,
@@ -68,19 +74,48 @@ export async function acceptInvitation(
         };
       }
       if (error.needsStrongerFactor) {
-        return { needsFactor: true, code: error.code, error: `${error.message}${reference}` };
+        return {
+          needsFactor: true,
+          code: error.code,
+          error: error.message.includes(token)
+            ? 'This session does not carry the required factor.'
+            : `${error.message}${reference}`,
+        };
       }
     }
-    return describeFailure(error, undefined);
+    if (
+      error instanceof ApiError &&
+      [400, 403, 409, 422, 429].includes(error.status) &&
+      error.code !== 'UNKNOWN'
+    ) {
+      const failure = describeFailure(error, undefined);
+      return JSON.stringify(failure).includes(token) ? unconfirmedAcceptance() : failure;
+    }
+    return unconfirmedAcceptance();
   }
 
-  jar.delete({ name: INVITATION_COOKIE, path: INVITATION_PATH });
+  if (!accepted) return unconfirmedAcceptance();
+  // The invitation is consumed only after an authoritative native receipt. If local cookie deletion
+  // fails, the confirmed backend acceptance remains true; no second acceptance is sent.
+  try {
+    jar.delete({ name: INVITATION_COOKIE, path: INVITATION_PATH });
+  } catch {
+    /* The server has already consumed the token. */
+  }
   return {
     accepted,
     success:
       accepted.outcome === 'GRANTED'
         ? `Accepted. Your account now holds ${humanise(accepted.role)}.`
         : `Accepted. Granting ${humanise(accepted.role)} needs a second administrator's approval; you will hold it once they approve.`,
+  };
+}
+
+function unconfirmedAcceptance(): AcceptState {
+  return {
+    actionUnconfirmed: true,
+    error:
+      'The invitation acceptance could not be confirmed. Check your current access or ask the inviter to review the invitation before trying again.',
   };
 }
 
