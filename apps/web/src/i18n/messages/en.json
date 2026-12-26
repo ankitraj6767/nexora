@@ -1330,6 +1330,7 @@
     "noAlt": "No description"
   },
   "messages": {
+    "confirmedReadPending": "Message confirmed. Review the conversation for the latest view.",
     "filter": "Filter conversations",
     "filterPlaceholder": "Filter by name",
     "filterEmpty": "No conversations match “{query}”.",

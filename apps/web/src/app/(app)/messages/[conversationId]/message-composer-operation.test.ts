@@ -99,6 +99,9 @@ function mount() {
     '../../media-actions': { setMediaAltText: vi.fn() },
     '@/lib/upload-client': { ACCEPTED_IMAGE_TYPES: ['image/png'] },
     './VoiceNoteRecorder': { VoiceNoteRecorder: placeholder },
+    './ConfirmedMessageProjection': {
+      useConfirmedMessageProjection: () => ({ accept: () => false }),
+    },
     './message-send-key': { isMessageSendKey: vi.fn() },
     '../../composer/GifPicker': { GifPicker: placeholder },
     '@/lib/message-attachments': { messageAttachmentSlots: () => 1 },

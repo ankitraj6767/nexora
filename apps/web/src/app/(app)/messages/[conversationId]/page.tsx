@@ -21,6 +21,7 @@ import { Avatar } from '../../Avatar';
 import { MessageBubble } from './MessageBubble';
 import { reportReasons } from '@/app/(app)/report-actions';
 import { MessageComposer } from './MessageComposer';
+import { ConfirmedMessageProvider, ConfirmedMessageList } from './ConfirmedMessageProjection';
 import { MarkRead } from './MarkRead';
 import { LiveConversation } from './LiveConversation';
 import { getT } from '@/i18n/server';
@@ -151,167 +152,184 @@ export default async function ConversationPage({
     .map(participantName);
 
   return (
-    <section aria-labelledby="conversation-heading" className="space-y-16">
-      {/*
+    <ConfirmedMessageProvider
+      key={JSON.stringify([viewerId, conversation.id, olderPage])}
+      viewerId={viewerId}
+      conversationId={conversation.id}
+      enabled={!olderPage && !pendingIncoming && conversation.readOnly !== true}
+      source={JSON.stringify(
+        history.map((message) => [message.id, message.editedFlag, message.deletedForEveryone]),
+      )}
+      sourceIds={history.map((message) => message.id)}
+      latestSentAt={newest?.sentAt}
+    >
+      <section aria-labelledby="conversation-heading" className="space-y-16">
+        {/*
         Marks the conversation read once, client-side after mount.
 
         Not done during this render, and that is a hard constraint rather than a preference: a Server
         Component may not mutate, and calling `revalidatePath` for the page currently rendering would
         loop. Doing it on mount also matches what "read" means — the messages were actually on screen.
       */}
-      {newest && !pendingIncoming ? (
-        <MarkRead
-          key={viewerId + ':' + conversation.id}
-          viewerId={viewerId}
-          conversationId={conversation.id}
-          throughMessageId={newest.id}
-        />
-      ) : null}
+        {newest && !pendingIncoming ? (
+          <MarkRead
+            key={viewerId + ':' + conversation.id}
+            viewerId={viewerId}
+            conversationId={conversation.id}
+            throughMessageId={newest.id}
+          />
+        ) : null}
 
-      {/*
+        {/*
         Live through the server-side realtime relay (/api/realtime), which holds the bearer token so this page's
         script never sees it; falls back to polling when the relay or gateway is unreachable.
       */}
-      <LiveConversation viewerId={viewerId} conversationId={conversation.id} />
+        <LiveConversation viewerId={viewerId} conversationId={conversation.id} />
 
-      <header className="nx-card flex items-center gap-12 p-12">
-        {originCursor ? (
-          <a
-            href={inboxReturnHref(originBefore, originCursor)}
-            aria-label={t('messages.backToInbox')}
-            className="nx-btn-ghost px-8"
-          >
-            <span aria-hidden="true">←</span>
-          </a>
-        ) : (
-          <Link
-            href={inboxReturnHref(originBefore)}
-            prefetch={originBefore ? false : undefined}
-            aria-label={t('messages.backToInbox')}
-            className={`nx-btn-ghost px-8${originBefore ? '' : ' lg:hidden'}`}
-          >
-            <span aria-hidden="true">←</span>
-          </Link>
-        )}
+        <header className="nx-card flex items-center gap-12 p-12">
+          {originCursor ? (
+            <a
+              href={inboxReturnHref(originBefore, originCursor)}
+              aria-label={t('messages.backToInbox')}
+              className="nx-btn-ghost px-8"
+            >
+              <span aria-hidden="true">←</span>
+            </a>
+          ) : (
+            <Link
+              href={inboxReturnHref(originBefore)}
+              prefetch={originBefore ? false : undefined}
+              aria-label={t('messages.backToInbox')}
+              className={`nx-btn-ghost px-8${originBefore ? '' : ' lg:hidden'}`}
+            >
+              <span aria-hidden="true">←</span>
+            </Link>
+          )}
 
-        <Avatar displayName={title} size="md" />
+          <Avatar displayName={title} size="md" />
 
-        <div className="min-w-0 flex-1">
-          <h1 id="conversation-heading" className="truncate text-base font-bold text-text">
-            {title}
-          </h1>
-          <p className="truncate text-xs text-text-muted">
-            {conversation.type === 'GROUP'
-              ? conversation.participants.length >= 16
-                ? t('messages.membersShown', { count: conversation.participants.length })
-                : t('common.members', { count: conversation.participants.length })
-              : others[0]?.handle
-                ? `@${others[0].handle}`
-                : t('messages.accountUnavailable')}
-          </p>
-        </div>
+          <div className="min-w-0 flex-1">
+            <h1 id="conversation-heading" className="truncate text-base font-bold text-text">
+              {title}
+            </h1>
+            <p className="truncate text-xs text-text-muted">
+              {conversation.type === 'GROUP'
+                ? conversation.participants.length >= 16
+                  ? t('messages.membersShown', { count: conversation.participants.length })
+                  : t('common.members', { count: conversation.participants.length })
+                : others[0]?.handle
+                  ? `@${others[0].handle}`
+                  : t('messages.accountUnavailable')}
+            </p>
+          </div>
 
-        {/*
+          {/*
           Group settings live on their own page rather than in a dropdown here. Renaming, adding and
           removing members are consequential and benefit from room to explain themselves — particularly
           "remove", which is irreversible from the removed person's side.
         */}
-        {conversation.type === 'GROUP' ? (
-          <Link href={`/messages/${conversation.id}/details`} className="nx-btn-secondary">
-            {t('messages.details')}
-          </Link>
-        ) : (
-          <Link href={`/messages/${conversation.id}/details`} className="nx-btn-ghost">
-            {t('messages.options')}
-          </Link>
-        )}
-      </header>
+          {conversation.type === 'GROUP' ? (
+            <Link href={`/messages/${conversation.id}/details`} className="nx-btn-secondary">
+              {t('messages.details')}
+            </Link>
+          ) : (
+            <Link href={`/messages/${conversation.id}/details`} className="nx-btn-ghost">
+              {t('messages.options')}
+            </Link>
+          )}
+        </header>
 
-      {searchConversationId && canSearchConversation(conversation, searchConversationId) ? (
-        <Link
-          href={conversationSearchHref(searchConversationId)}
-          prefetch={false}
-          className="nx-btn-secondary inline-flex"
-        >
-          {t('messages.searchInConversation')}
-        </Link>
-      ) : null}
+        {searchConversationId && canSearchConversation(conversation, searchConversationId) ? (
+          <Link
+            href={conversationSearchHref(searchConversationId)}
+            prefetch={false}
+            className="nx-btn-secondary inline-flex"
+          >
+            {t('messages.searchInConversation')}
+          </Link>
+        ) : null}
 
-      {/*
+        {/*
         A count, never names. `omittedMembers` tells us how many accounts refused the add; naming them
         would report their privacy setting back to the person it was set against.
       */}
-      {omitted && Number(omitted) > 0 ? (
-        <div className="nx-card border-warning bg-warning-subtle p-12">
-          <p className="text-sm text-text">
-            {t('messages.omittedCount', { count: Number(omitted) })}
-          </p>
-          <p className="mt-2 text-xs text-text-muted">{t('messages.omittedHint')}</p>
-        </div>
-      ) : null}
-
-      {conversation.muted ? (
-        <p className="text-xs text-text-muted">
-          {t('messages.mutedNote')}{' '}
-          <Link href={`/messages/${conversation.id}/details`} className="underline">
-            {t('messages.change')}
-          </Link>
-        </p>
-      ) : null}
-
-      {/* Native signed-history navigation cannot be cancelled by a concurrent read/realtime refresh. */}
-      {olderPage || olderPosition ? (
-        <nav
-          aria-label={t(olderPage ? 'messages.pagination' : 'messages.olderMessages')}
-          className={olderPage ? 'flex flex-wrap justify-center gap-8' : 'flex justify-center'}
-        >
-          {olderPage ? (
-            <a
-              href={conversationFromInboxHref(
-                conversation.id,
-                originBefore,
-                undefined,
-                originCursor,
-              )}
-              className="nx-btn-secondary"
-            >
-              {t('messages.backToLatest')}
-            </a>
-          ) : null}
-          {olderPosition ? (
-            <a
-              href={messageHistoryHref(conversation.id, originBefore, olderPosition, originCursor)}
-              className="nx-btn-secondary"
-            >
-              {t('messages.olderMessages')}
-            </a>
-          ) : null}
-        </nav>
-      ) : null}
-
-      {ordered.length === 0 ? (
-        <div className="nx-card p-24 text-center">
-          <p className="text-sm font-medium text-text">
-            {olderPosition
-              ? t('messages.emptyHistoryPage')
-              : olderPage
-                ? t('messages.noOlderMessages')
-                : t('messages.noMessages')}
-          </p>
-          {!olderPosition ? (
-            <p className="mt-4 text-xs text-text-muted">
-              {olderPage ? t('messages.startOfConversation') : t('messages.noMessagesHint')}
+        {omitted && Number(omitted) > 0 ? (
+          <div className="nx-card border-warning bg-warning-subtle p-12">
+            <p className="text-sm text-text">
+              {t('messages.omittedCount', { count: Number(omitted) })}
             </p>
-          ) : null}
-        </div>
-      ) : (
-        /*
-          A list, not a sequence of divs. A conversation is an ordered collection and announcing it as
-          "list, 30 items" gives a screen-reader user the length and their position in it, which a run
-          of unlabelled containers does not.
-        */
-        <ol className="space-y-8">
-          {ordered.map((message, index) => (
+            <p className="mt-2 text-xs text-text-muted">{t('messages.omittedHint')}</p>
+          </div>
+        ) : null}
+
+        {conversation.muted ? (
+          <p className="text-xs text-text-muted">
+            {t('messages.mutedNote')}{' '}
+            <Link href={`/messages/${conversation.id}/details`} className="underline">
+              {t('messages.change')}
+            </Link>
+          </p>
+        ) : null}
+
+        {/* Native signed-history navigation cannot be cancelled by a concurrent read/realtime refresh. */}
+        {olderPage || olderPosition ? (
+          <nav
+            aria-label={t(olderPage ? 'messages.pagination' : 'messages.olderMessages')}
+            className={olderPage ? 'flex flex-wrap justify-center gap-8' : 'flex justify-center'}
+          >
+            {olderPage ? (
+              <a
+                href={conversationFromInboxHref(
+                  conversation.id,
+                  originBefore,
+                  undefined,
+                  originCursor,
+                )}
+                className="nx-btn-secondary"
+              >
+                {t('messages.backToLatest')}
+              </a>
+            ) : null}
+            {olderPosition ? (
+              <a
+                href={messageHistoryHref(
+                  conversation.id,
+                  originBefore,
+                  olderPosition,
+                  originCursor,
+                )}
+                className="nx-btn-secondary"
+              >
+                {t('messages.olderMessages')}
+              </a>
+            ) : null}
+          </nav>
+        ) : null}
+
+        <ConfirmedMessageList
+          reviewHref={conversationFromInboxHref(
+            conversation.id,
+            originBefore,
+            undefined,
+            originCursor,
+          )}
+          empty={
+            <div className="nx-card p-24 text-center">
+              <p className="text-sm font-medium text-text">
+                {olderPosition
+                  ? t('messages.emptyHistoryPage')
+                  : olderPage
+                    ? t('messages.noOlderMessages')
+                    : t('messages.noMessages')}
+              </p>
+              {!olderPosition ? (
+                <p className="mt-4 text-xs text-text-muted">
+                  {olderPage ? t('messages.startOfConversation') : t('messages.noMessagesHint')}
+                </p>
+              ) : null}
+            </div>
+          }
+          rows={ordered.map((message, index) => (
             <li key={message.id}>
               <MessageBubble
                 message={message}
@@ -330,55 +348,55 @@ export default async function ConversationPage({
               />
             </li>
           ))}
-        </ol>
-      )}
+        />
 
-      {typingNames.length > 0 ? (
-        /*
+        {typingNames.length > 0 ? (
+          /*
           aria-live="polite" so a screen reader mentions it without interrupting. Not "assertive": a
           typing indicator is the definition of low-priority, and it is also transient — the server
           sends no "stopped typing" signal, so this expires on its own between polls.
         */
-        <p aria-live="polite" className="px-12 text-xs italic text-text-muted">
-          {typingNames.length === 1
-            ? t('messages.typingOne', { name: typingNames[0] ?? '' })
-            : t('messages.typingMany', { count: typingNames.length })}
-        </p>
-      ) : null}
+          <p aria-live="polite" className="px-12 text-xs italic text-text-muted">
+            {typingNames.length === 1
+              ? t('messages.typingOne', { name: typingNames[0] ?? '' })
+              : t('messages.typingMany', { count: typingNames.length })}
+          </p>
+        ) : null}
 
-      {conversation.readOnly === true ? (
-        <div
-          role="status"
-          className="mx-12 mb-12 rounded-lg border border-border bg-surface-sunken p-12 text-sm"
-        >
-          <p className="font-semibold text-text">{t('messages.readOnlyTitle')}</p>
-          <p className="mt-4 text-text-muted">{t('messages.readOnlyBody')}</p>
-        </div>
-      ) : pendingIncoming ? (
-        <RequestDecision
-          requestId={pendingIncoming.requestId}
-          conversationId={conversation.id}
-          senderName={others[0] ? participantName(others[0]) : t('messages.thisPerson')}
-        />
-      ) : (
-        <MessageComposer
-          key={viewerId + ':' + conversation.id}
-          viewerId={viewerId}
-          conversationId={conversation.id}
-          maxAttachments={meta?.attachments?.maxPerMessage}
-          gifSearch={meta?.capabilities?.gifSearch ?? false}
-          gifProvider={meta?.gifProvider ?? null}
-          voice={
-            meta?.attachments
-              ? {
-                  allowedTypes: meta.attachments.allowedAudioTypes,
-                  maxSeconds: meta.attachments.maxAudioSeconds,
-                  maxBytes: meta.attachments.maxAudioBytes,
-                }
-              : undefined
-          }
-        />
-      )}
-    </section>
+        {conversation.readOnly === true ? (
+          <div
+            role="status"
+            className="mx-12 mb-12 rounded-lg border border-border bg-surface-sunken p-12 text-sm"
+          >
+            <p className="font-semibold text-text">{t('messages.readOnlyTitle')}</p>
+            <p className="mt-4 text-text-muted">{t('messages.readOnlyBody')}</p>
+          </div>
+        ) : pendingIncoming ? (
+          <RequestDecision
+            requestId={pendingIncoming.requestId}
+            conversationId={conversation.id}
+            senderName={others[0] ? participantName(others[0]) : t('messages.thisPerson')}
+          />
+        ) : (
+          <MessageComposer
+            key={viewerId + ':' + conversation.id}
+            viewerId={viewerId}
+            conversationId={conversation.id}
+            maxAttachments={meta?.attachments?.maxPerMessage}
+            gifSearch={meta?.capabilities?.gifSearch ?? false}
+            gifProvider={meta?.gifProvider ?? null}
+            voice={
+              meta?.attachments
+                ? {
+                    allowedTypes: meta.attachments.allowedAudioTypes,
+                    maxSeconds: meta.attachments.maxAudioSeconds,
+                    maxBytes: meta.attachments.maxAudioBytes,
+                  }
+                : undefined
+            }
+          />
+        )}
+      </section>
+    </ConfirmedMessageProvider>
   );
 }

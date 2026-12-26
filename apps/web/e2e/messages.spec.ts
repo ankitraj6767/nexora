@@ -257,7 +257,23 @@ test.describe('messaging', () => {
        * in the action layer rather than passed to a component) and this asserts the UI does not
        * reintroduce it by any other route.
        */
-      await expect(strangerPage.getByText(probe)).toBeVisible();
+      await expect(
+        strangerPage.locator('main#main').getByText(probe, { exact: true }),
+      ).toBeVisible();
+      await expect(strangerPage.locator('main#main').getByText(probe, { exact: true })).toHaveCount(
+        1,
+      );
+      const senderToken = await tokenFor(stranger);
+      const senderConversation = new URL(strangerPage.url()).pathname.split('/').at(-1);
+      expect(senderConversation).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+      const realMessages = await apiAs<{ id: string; body?: string; clientId?: string }[]>(
+        senderToken,
+        'GET',
+        `/api/v1/conversations/${senderConversation}/messages?limit=50`,
+      );
+      const confirmed = realMessages.filter(({ body }) => body === probe);
+      expect(confirmed).toHaveLength(1);
+      expect(confirmed[0]?.clientId).toBeTruthy();
       await expect(strangerPage.getByText(/message request/i)).toHaveCount(0);
       await expect(strangerPage.getByText(/not delivered|pending|filtered/i)).toHaveCount(0);
 

@@ -149,6 +149,11 @@ function fixture({
       MessageBubble: ({ message }: { message: MessageView }) =>
         createElement('p', {}, message.body),
     },
+    './ConfirmedMessageProjection': {
+      ConfirmedMessageProvider: ({ children }: { children: ReactNode }) => children,
+      ConfirmedMessageList: ({ rows, empty }: { rows: ReactNode[]; empty: ReactNode }) =>
+        rows.length ? createElement('ol', {}, rows) : empty,
+    },
     './MessageComposer': {
       MessageComposer: () => createElement('textarea', { id: 'fixture-composer' }),
     },

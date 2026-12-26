@@ -21,6 +21,8 @@ import { GifPicker } from '../../composer/GifPicker';
 import { messageAttachmentSlots } from '@/lib/message-attachments';
 import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
 import { useConnectivity } from '../../../_connectivity/ConnectivityProvider';
+import type { MessageView } from '@/lib/types';
+import { useConfirmedMessageProjection } from './ConfirmedMessageProjection';
 
 /**
  * The message input.
@@ -90,6 +92,7 @@ export function MessageComposer({
   const lastTypingSentAt = useRef(0);
   const router = useRouter();
   const { track } = useAnalytics();
+  const projection = useConfirmedMessageProjection();
   const fileRef = useRef<HTMLInputElement>(null);
   const gifFileRef = useRef<HTMLInputElement>(null);
   const [gifOpen, setGifOpen] = useState(false);
@@ -120,7 +123,12 @@ export function MessageComposer({
   const replayRetired = useRef(false);
   const capabilityRead = useRef(0);
 
-  function confirmed(submitted: Submitted, measured = true) {
+  function confirmed(
+    submitted: Submitted,
+    message: MessageView | undefined,
+    measured = true,
+    alreadyRead = false,
+  ) {
     if (visit.current !== submitted.visit) return;
     const { assets, body: sentBody, revision, startedAt } = submitted;
     if (measured)
@@ -141,7 +149,9 @@ export function MessageComposer({
     replayRetired.current = false;
     setUnconfirmed(false);
     setError(null);
-    router.refresh();
+    // Text receipt bridges an uncommitted/stale Flight view, never an optimistic message.
+    if (!projection.accept(message, submitted.body, submitted.options, alreadyRead))
+      router.refresh();
     inputRef.current?.focus();
   }
 
@@ -218,7 +228,7 @@ export function MessageComposer({
         attemptedWrite = true;
         const result = await sendMessage(conversationId, submitted.body, submitted.options);
         if (visit.current !== submitted.visit) return;
-        if (result.ok) confirmed(submitted);
+        if (result.ok) confirmed(submitted, result.message);
         else if (
           result.code === 'MESSAGE_WRITE_UNCONFIRMED' ||
           result.code === 'DRAFT_SCOPE_CHANGED'
@@ -245,7 +255,8 @@ export function MessageComposer({
     void (async () => {
       try {
         const result = await checkSentMessage(conversationId, submitted.body, submitted.options);
-        if (result.ok && pendingReceipt.current === submitted) confirmed(submitted, false);
+        if (result.ok && pendingReceipt.current === submitted)
+          confirmed(submitted, result.message, false, true);
         else if (
           !replayRetired.current &&
           pendingReceipt.current === submitted &&
@@ -277,7 +288,7 @@ export function MessageComposer({
       try {
         const result = await retryKeyedMessage(conversationId, submitted.body, submitted.options);
         if (visit.current !== submitted.visit || pendingReceipt.current !== submitted) return;
-        if (result.ok) confirmed(submitted, false);
+        if (result.ok) confirmed(submitted, result.message, false);
         else if (
           result.code === 'MESSAGE_REPLAY_CONFLICT' ||
           result.code?.startsWith('DRAFT_SCOPE_')
