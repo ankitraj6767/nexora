@@ -232,13 +232,16 @@ test.describe('events', () => {
     await page.getByLabel('Where (optional)').fill('Cubbon Park, main gate');
     await page.getByRole('button', { name: 'Create event' }).click();
 
-    // The action redirects to the new event on success.
+    // The exact confirmed receipt opens the real event document. Scope to committed main,
+    // never the duplicate hidden streaming buffer outside it.
     await page.waitForURL(/\/e\/[0-9a-f-]{36}$/, { timeout: 30_000 });
-
+    const createdMain = page.locator('main#main');
     await expect(
-      page.getByRole('heading', { name: 'Playwright Morning Ride', level: 1 }),
+      createdMain.getByRole('heading', { name: 'Playwright Morning Ride', level: 1 }),
     ).toBeVisible();
-    await expect(page.getByText('Cubbon Park, main gate')).toBeVisible();
+    const venue = createdMain.getByText('Cubbon Park, main gate', { exact: true });
+    await expect(venue).toHaveCount(1);
+    await expect(venue).toBeVisible();
 
     /*
      * One going, not zero. The host attends their own event, written in the create transaction — and this
@@ -252,16 +255,16 @@ test.describe('events', () => {
      * and failed on strict mode — which is Playwright doing its job, since a test that matched any one of those
      * would have passed while the count itself was wrong.
      */
-    await expect(page.getByText(/^\d+ going$/)).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Your answer' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Going' })).toHaveAttribute(
+    await expect(createdMain.getByText(/^1 going$/)).toBeVisible();
+    await expect(createdMain.getByRole('group', { name: 'Your answer' })).toBeVisible();
+    await expect(createdMain.getByRole('button', { name: 'Going' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
 
     // Host controls are present, and offer cancelling rather than deleting.
-    await expect(page.getByRole('heading', { name: 'You host this event' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Cancel this event' })).toBeVisible();
+    await expect(createdMain.getByRole('heading', { name: 'You host this event' })).toBeVisible();
+    await expect(createdMain.getByRole('button', { name: 'Cancel this event' })).toBeVisible();
   });
 
   test('the joining link is withheld until a guest says they are going', async ({ page }) => {
@@ -455,7 +458,10 @@ test.describe('events', () => {
       .click();
     const review = await reviewPromise;
     const reviewMain = review.locator('main#main');
-    await expect(reviewMain.getByText(message, { exact: true })).toBeVisible();
+    const cancellation = reviewMain.getByRole('alert');
+    await expect(cancellation).toHaveCount(1);
+    await expect(cancellation).toHaveText(`Cancelled by the host: ${message}`);
+    await expect(cancellation).toBeVisible();
     await expect(
       reviewMain.getByRole('button', { name: 'Cancel this event', exact: true }),
     ).toHaveCount(0);
