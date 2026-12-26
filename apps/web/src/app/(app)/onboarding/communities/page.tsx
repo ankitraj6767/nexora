@@ -58,7 +58,8 @@ export default async function OnboardingCommunities() {
               <li key={community.id}>
                 <CommunitySuggestion
                   key={owner.userId + ':' + owner.binding + ':' + community.id}
-                  viewerId={owner.userId}
+                  owner={owner}
+                  reviewHref="/onboarding/communities"
                   recommendation={pick}
                   community={community}
                 />

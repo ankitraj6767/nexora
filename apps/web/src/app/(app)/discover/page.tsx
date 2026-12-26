@@ -6,7 +6,6 @@ import { hydratePeople } from '@/lib/people';
 import { hasConfirmedEmptyGraphSuggestions, worthShowing } from '@/lib/recommendations';
 import { compactCount } from '@/lib/format';
 import { getT } from '@/i18n/server';
-import { getViewer } from '@/lib/viewer';
 import { ownListScope } from '../settings/own-list-scope';
 import { PersonSuggestion } from './PersonSuggestion';
 import { CommunitySuggestion } from './CommunitySuggestion';
@@ -54,8 +53,7 @@ export async function generateMetadata(): Promise<Metadata> {
 const PER_SECTION = 6;
 
 export default async function DiscoverPage() {
-  const [t, viewer, owner] = await Promise.all([getT(), getViewer(), ownListScope()]);
-  const viewerId = viewer.kind === 'signed-in' ? viewer.me.userId : undefined;
+  const [t, owner] = await Promise.all([getT(), ownListScope()]);
   const [trending, people, creators, communityPicks, recommended] = await Promise.all([
     api<Trending>('/api/v1/search/trending?limit=10').catch(() => null),
     api<RecommendationView[]>(`/api/v1/recommendations/people?limit=${PER_SECTION}`).catch(
@@ -261,8 +259,12 @@ export default async function DiscoverPage() {
             {resolvedCommunities.map(({ pick, community }) => (
               <li key={pick.candidateId}>
                 <CommunitySuggestion
-                  key={(viewerId ?? 'unavailable') + ':' + community.id}
-                  viewerId={viewerId}
+                  key={
+                    (owner ? owner.userId + ':' + owner.binding : 'unavailable') +
+                    ':' +
+                    community.id
+                  }
+                  owner={owner}
                   recommendation={pick}
                   community={community}
                 />

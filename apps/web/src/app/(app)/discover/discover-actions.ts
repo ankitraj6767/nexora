@@ -55,7 +55,7 @@ export async function acceptSuggestion(
   domain: RecommendationDomain,
   candidateId: string,
 ): Promise<ActionResult> {
-  if (domain === 'PEOPLE' || domain === 'CREATORS') return personReview;
+  if (domain === 'PEOPLE' || domain === 'CREATORS' || domain === 'COMMUNITIES') return personReview;
   try {
     await api<void>(`/api/v1/recommendations/${domain}/${candidateId}/accept`, { method: 'POST' });
     return { ok: true };
@@ -76,7 +76,7 @@ export async function dismissSuggestion(
   domain: RecommendationDomain,
   candidateId: string,
 ): Promise<ActionResult> {
-  if (domain === 'PEOPLE' || domain === 'CREATORS') return personReview;
+  if (domain === 'PEOPLE' || domain === 'CREATORS' || domain === 'COMMUNITIES') return personReview;
   try {
     await api<void>(`/api/v1/recommendations/${domain}/${candidateId}/dismiss`, { method: 'POST' });
     return { ok: true };
@@ -228,6 +228,89 @@ export async function followFromSuggestion(
     }).catch(() => undefined);
     if (!(await own(owner))) return personReview;
     return { ok: true, pending: receipt.pending, changed: true };
+  } catch {
+    return personReview;
+  }
+}
+
+/** Recommendation membership uses the same native JOINED/REQUESTED contract as the
+ * community page, with the additional rendered account/session and current readback.
+ * It never bypasses the community's own visibility, ban or approval policy. */
+type SuggestedMembership = 'JOINED' | 'REQUESTED';
+type CommunityStanding = SuggestedMembership | 'JOINABLE';
+function communityStanding(value: unknown, id: string): CommunityStanding | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (
+    row.id !== id ||
+    row.canRead !== true ||
+    row.viewerBanned !== false ||
+    row.quarantined !== false ||
+    typeof row.viewerRequestPending !== 'boolean'
+  )
+    return null;
+  if (row.viewerRole === 'MEMBER' || row.viewerRole === 'MODERATOR' || row.viewerRole === 'OWNER')
+    return row.viewerRequestPending === false ? 'JOINED' : null;
+  if (row.viewerRole != null) return null;
+  return row.viewerRequestPending ? 'REQUESTED' : 'JOINABLE';
+}
+async function readSuggestedMembership(id: string): Promise<CommunityStanding | null> {
+  return communityStanding(await exactJson(`/api/v1/communities/${id}`), id);
+}
+function joinReceipt(value: unknown, id: string): SuggestedMembership | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (
+    row.state === 'JOINED' &&
+    row.requestId == null &&
+    communityStanding(row.community, id) === 'JOINED'
+  )
+    return 'JOINED';
+  if (row.state === 'REQUESTED' && targetValid(row.requestId) && row.community == null)
+    return 'REQUESTED';
+  return null;
+}
+export async function joinSuggestedCommunity(
+  owner: OwnListScope,
+  communityId: string,
+): Promise<ActionResult & { state?: SuggestedMembership; changed?: boolean }> {
+  if (!targetValid(communityId) || !(await own(owner))) return personReview;
+  try {
+    const before = await readSuggestedMembership(communityId);
+    if (!before || !(await own(owner))) return personReview;
+    if (before !== 'JOINABLE') return { ok: true, state: before, changed: false };
+    const state = joinReceipt(
+      await exactJson(`/api/v1/communities/${communityId}/join`, 'POST'),
+      communityId,
+    );
+    if (!state || !(await own(owner))) return personReview;
+    const saved = await readSuggestedMembership(communityId);
+    if (saved !== state || !(await own(owner))) return personReview;
+    await api<void>(`/api/v1/recommendations/COMMUNITIES/${communityId}/accept`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    }).catch(() => undefined);
+    if (!(await own(owner))) return personReview;
+    return { ok: true, state, changed: true };
+  } catch {
+    return personReview;
+  }
+}
+export async function dismissSuggestedCommunity(
+  owner: OwnListScope,
+  communityId: string,
+): Promise<ActionResult> {
+  if (!targetValid(communityId) || !(await own(owner))) return personReview;
+  try {
+    await api<void>(`/api/v1/recommendations/COMMUNITIES/${communityId}/dismiss`, {
+      method: 'POST',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    return (await own(owner)) ? { ok: true } : personReview;
   } catch {
     return personReview;
   }
