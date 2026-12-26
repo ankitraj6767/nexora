@@ -75,6 +75,7 @@ REQUIRED = {
     "com.nexora.notifications.infrastructure.NotificationGroupOrphanDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationUnreadBadgeDbTest": 2,
     "com.nexora.pages.domain.PageFollowerReceiptDbTest": 5,
+    "com.nexora.pages.domain.PageFollowerReconcileDbTest": 3,
     "com.nexora.pages.domain.PageOwnershipRoleDbTest": 5,
     "com.nexora.pages.domain.PageVerificationConcurrencyDbTest": 1,
     "com.nexora.posts.domain.BookmarkPreserveDbTest": 2,
