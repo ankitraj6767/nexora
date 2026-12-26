@@ -3009,6 +3009,8 @@
       "reasonPlaceholder": "The venue fell through.",
       "reasonHint": "Everyone who answered sees this. It cannot be changed afterwards.",
       "cancelError": "We could not cancel that event.",
+      "cancelUnconfirmed": "We couldn’t confirm whether this event was cancelled. Your reason is still here. Review the event before trying again.",
+      "reviewCancellation": "Review the event (opens in a new tab)",
       "cancelling": "Cancelling…",
       "confirmCancel": "Cancel the event",
       "keepIt": "Keep it",

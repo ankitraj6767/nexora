@@ -394,7 +394,9 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
 
         {/* ------------------------------------------------------------- host controls */}
 
-        {event.canManage ? <HostControls event={event} /> : null}
+        {event.canManage && viewerId ? (
+          <HostControls key={`${viewerId}:${event.id}`} event={event} viewerId={viewerId} />
+        ) : null}
 
         {event.canManage && event.state === 'SCHEDULED' ? (
           <section aria-labelledby="invite-heading" className="nx-card space-y-12 p-16">

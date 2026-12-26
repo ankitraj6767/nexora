@@ -1,9 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { EventView } from '@/lib/types';
 import { useT } from '@/i18n/client';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { cancelEvent } from '@/app/(app)/events/event-actions';
 
 /**
@@ -23,12 +24,32 @@ import { cancelEvent } from '@/app/(app)/events/event-actions';
  * Editing is its own page (`/e/[id]/edit`), inviting is the panel below this one, and co-hosts are managed from
  * the guest list — each where the information it needs is already on screen.
  */
-export function HostControls({ event }: { event: EventView }) {
+export function HostControls({ event, viewerId }: { event: EventView; viewerId: string }) {
   const t = useT();
   const [confirming, setConfirming] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const [isPending, setPending] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const lock = useRef(false);
+  const terminal = useRef(false);
+  const mounted = useRef(false);
+  const retired = useRef(false);
+  const initial = useRef(JSON.stringify([viewerId, event.id, event.hostId]));
+  const activeViewer = useReactionViewer();
+  if (
+    activeViewer !== viewerId ||
+    initial.current !== JSON.stringify([viewerId, event.id, event.hostId]) ||
+    event.canManage !== true
+  )
+    retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const [confirmed, setConfirmed] = useState<{ eventId: string; href: string } | null>(null);
   const recovered = useRef<typeof confirmed>(null);
 
@@ -36,7 +57,7 @@ export function HostControls({ event }: { event: EventView }) {
     // Normally the action's revalidated server view is committed with its result. If that view
     // remains scheduled, reload this exact document once and let the server render the whole event
     // (including the cancellation reason and closed RSVP controls) from its current state.
-    if (confirmed === null) return;
+    if (confirmed === null || retired.current || !mounted.current) return;
     if (
       recovered.current === confirmed ||
       event.id !== confirmed.eventId ||
@@ -46,23 +67,70 @@ export function HostControls({ event }: { event: EventView }) {
       return;
     }
     recovered.current = confirmed;
-    window.location.reload();
+    try {
+      window.location.reload();
+    } catch {
+      /* Exact cancellation remains represented. */
+    }
   }, [confirmed, event.id, event.state]);
 
-  // Do not offer the same destructive operation after a confirmed receipt, even while reconciling.
-  if (event.state !== 'SCHEDULED' || confirmed?.eventId === event.id) {
-    return null;
+  // If current viewer or event changed, do not carry the old private reason or receipt forward.
+  if (retired.current || event.state !== 'SCHEDULED') return null;
+  if (confirmed?.eventId === event.id)
+    return (
+      <section className="nx-card p-16 space-y-8" role="status">
+        <p>{t('events.cancelled')}</p>
+        <a href={`/e/${event.id}`} className="nx-btn-secondary">
+          {t('events.invite.reload')}
+        </a>
+      </section>
+    );
+  const frozen = isPending || unconfirmed;
+  function cancel() {
+    if (lock.current || terminal.current || frozen || reason.trim() === '' || retired.current)
+      return;
+    lock.current = true;
+    setPending(true);
+    setError(null);
+    const href = window.location.href;
+    void (async () => {
+      try {
+        const result = await cancelEvent(event.id, reason, viewerId, event.hostId);
+        if (!mounted.current || retired.current) return;
+        if (result.ok) {
+          terminal.current = true;
+          setConfirming(false);
+          setConfirmed({ eventId: event.id, href });
+        } else if (result.unconfirmed) {
+          terminal.current = true;
+          setUnconfirmed(true);
+          setError(t('events.host.cancelUnconfirmed'));
+        } else {
+          setError(result.error ?? t('events.host.cancelError'));
+        }
+      } catch {
+        if (mounted.current && !retired.current) {
+          terminal.current = true;
+          setUnconfirmed(true);
+          setError(t('events.host.cancelUnconfirmed'));
+        }
+      } finally {
+        lock.current = false;
+        if (mounted.current && !retired.current) setPending(false);
+      }
+    })();
   }
-
   return (
     <section aria-labelledby="host-heading" className="nx-card space-y-12 p-16">
       <div className="flex flex-wrap items-center justify-between gap-8">
         <h2 id="host-heading" className="text-base font-semibold text-text">
           {t('events.host.heading')}
         </h2>
-        <Link href={`/e/${event.id}/edit`} className="nx-btn-secondary">
-          {t('events.host.editDetails')}
-        </Link>
+        {!frozen ? (
+          <Link href={`/e/${event.id}/edit`} className="nx-btn-secondary">
+            {t('events.host.editDetails')}
+          </Link>
+        ) : null}
       </div>
 
       {!confirming ? (
@@ -89,6 +157,7 @@ export function HostControls({ event }: { event: EventView }) {
             value={reason}
             onChange={(input) => setReason(input.target.value)}
             rows={3}
+            readOnly={frozen}
             maxLength={500}
             required
             placeholder={t('events.host.reasonPlaceholder')}
@@ -102,27 +171,15 @@ export function HostControls({ event }: { event: EventView }) {
           <div className="flex flex-wrap items-center gap-8">
             <button
               type="button"
-              disabled={isPending || reason.trim() === ''}
-              onClick={() => {
-                setError(null);
-                const href = window.location.href;
-                startTransition(async () => {
-                  const result = await cancelEvent(event.id, reason);
-                  if (result.ok) {
-                    setConfirming(false);
-                    setConfirmed({ eventId: event.id, href });
-                  } else {
-                    setError(result.error ?? t('events.host.cancelError'));
-                  }
-                });
-              }}
+              disabled={frozen || reason.trim() === ''}
+              onClick={cancel}
               className="nx-btn-danger"
             >
               {isPending ? t('events.host.cancelling') : t('events.host.confirmCancel')}
             </button>
             <button
               type="button"
-              disabled={isPending}
+              disabled={frozen}
               onClick={() => {
                 setConfirming(false);
                 setReason('');
@@ -138,6 +195,16 @@ export function HostControls({ event }: { event: EventView }) {
             <p role="alert" className="text-xs text-danger">
               {error}
             </p>
+          ) : null}
+          {unconfirmed ? (
+            <a
+              href={`/e/${event.id}`}
+              target="_blank"
+              rel="noreferrer"
+              className="nx-focusable text-sm underline"
+            >
+              {t('events.host.reviewCancellation')}
+            </a>
           ) : null}
         </div>
       )}

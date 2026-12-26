@@ -183,19 +183,58 @@ export async function createEvent(
  *
  * The reason is required. A cancellation attendees cannot understand is one they will ask about individually.
  */
-export async function cancelEvent(eventId: string, reason: string): Promise<ActionResult> {
-  if (reason.trim() === '') {
+export async function cancelEvent(
+  eventId: string,
+  reason: string,
+  expectedViewerId: string,
+  expectedHostId: string,
+): Promise<ActionResult & { unconfirmed?: boolean }> {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const unavailable = { ok: false, unconfirmed: true };
+  if (typeof reason !== 'string' || reason.trim() === '' || Array.from(reason.trim()).length > 500)
     return { ok: false, error: 'Tell attendees why it is cancelled.' };
+  if (
+    ![eventId, expectedHostId, expectedViewerId].every(
+      (id) => typeof id === 'string' && uuid.test(id),
+    )
+  )
+    return unavailable;
+  const read = { expectedStatus: 200, rejectRedirect: true } as const;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', read);
+    if (me?.userId !== expectedViewerId) return unavailable;
+    const current = await api<EventView>(`/api/v1/events/${eventId}`, read);
+    if (
+      current?.id !== eventId ||
+      current.hostId !== expectedHostId ||
+      current.canManage !== true ||
+      current.state !== 'SCHEDULED'
+    )
+      return unavailable;
+  } catch {
+    return unavailable;
   }
   try {
-    await api<EventView>(`/api/v1/events/${eventId}/cancel`, {
+    const cancelled = await api<EventView>(`/api/v1/events/${eventId}/cancel`, {
       method: 'POST',
       body: { reason: reason.trim() },
+      ...read,
+      noRetry: true,
     });
-    refresh(eventId);
+    if (
+      cancelled?.id !== eventId ||
+      cancelled.hostId !== expectedHostId ||
+      cancelled.canManage !== true ||
+      cancelled.state !== 'CANCELLED' ||
+      cancelled.cancelReason !== reason.trim()
+    )
+      return unavailable;
+    // The caller has the exact committed receipt and reloads the current document once.
     return { ok: true };
   } catch (error) {
-    return failure(error, 'We could not cancel that event.');
+    if (error instanceof ApiError && [400, 422].includes(error.status))
+      return failure(error, 'We could not cancel that event.');
+    return unavailable;
   }
 }
 

@@ -4,8 +4,8 @@ import { compileFunction } from 'node:vm';
 import ts from 'typescript';
 import { test } from 'vitest';
 
-type Event = { id: string; state: 'SCHEDULED' | 'CANCELLED' };
-type Result = { ok: boolean; error?: string };
+type Event = { id: string; state: 'SCHEDULED' | 'CANCELLED'; hostId: string; canManage: boolean };
+type Result = { ok: boolean; error?: string; unconfirmed?: boolean };
 type Element = {
   type: unknown;
   props: {
@@ -16,8 +16,14 @@ type Element = {
     role?: string;
   };
 };
-const first = { id: 'synthetic-first', state: 'SCHEDULED' } satisfies Event;
-const newer = { id: 'synthetic-second', state: 'SCHEDULED' } satisfies Event;
+const viewer = 'synthetic-manager';
+const first = {
+  id: 'synthetic-first',
+  state: 'SCHEDULED',
+  hostId: 'synthetic-host',
+  canManage: true,
+} satisfies Event;
+const newer = { ...first, id: 'synthetic-second' } satisfies Event;
 
 const { outputText } = ts.transpileModule(
   readFileSync(new URL('./HostControls.tsx', import.meta.url), 'utf8'),
@@ -30,11 +36,13 @@ const { outputText } = ts.transpileModule(
 function fixture() {
   const slots: unknown[] = [];
   const effects: (() => void)[] = [];
-  const actionCalls: [string, string][] = [];
+  const actionCalls: [string, string, string, string][] = [];
   let slotIndex = 0;
   let reloads = 0;
   let mounted = true;
-  let completion: Promise<void> | undefined;
+  let activeViewer = viewer;
+  let cleanup: (() => void) | undefined;
+  let didMount = false;
   let settleResult: (result: Result) => void = () => assert.fail('no pending action');
   const loc = {
     href: 'https://nexora.example/e/synthetic-first',
@@ -62,27 +70,30 @@ function fixture() {
         if (!(slot in slots)) slots[slot] = { current: initial };
         return slots[slot];
       },
-      useEffect: (effect: () => void) => {
+      useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
+        if (deps.length === 0) {
+          if (!didMount) {
+            didMount = true;
+            const result = effect();
+            if (typeof result === 'function') cleanup = result;
+          }
+          return;
+        }
         effects.push(effect);
       },
-      useTransition: () => [
-        false,
-        (action: () => Promise<void>) => {
-          completion = action();
-        },
-      ],
     },
+    '@/app/_post/reactions': { useReactionViewer: () => activeViewer },
     '@/i18n/client': { useT: () => (key: string) => key },
     '@/app/(app)/events/event-actions': {
-      cancelEvent: (id: string, reason: string) => {
-        actionCalls.push([id, reason]);
+      cancelEvent: (id: string, reason: string, actor: string, host: string) => {
+        actionCalls.push([id, reason, actor, host]);
         return new Promise<Result>((resolve) => {
           settleResult = resolve;
         });
       },
     },
   };
-  type Component = (props: { event: Event }) => Element | null;
+  type Component = (props: { event: Event; viewerId: string }) => Element | null;
   const exports: { HostControls?: Component } = {};
   const runComponent = compileFunction(outputText, ['require', 'exports', 'window']) as (
     require: (key: string) => unknown,
@@ -103,7 +114,7 @@ function fixture() {
   function render(event: Event) {
     slotIndex = 0;
     effects.length = 0;
-    return HostControls?.({ event });
+    return HostControls?.({ event, viewerId: viewer });
   }
   function nodes(node: unknown): Element[] {
     if (Array.isArray(node)) return node.flatMap(nodes);
@@ -137,14 +148,26 @@ function fixture() {
   }
   async function resolveAction(result: Result) {
     settleResult(result);
-    await completion;
+    for (let i = 0; i < 8; i++) await Promise.resolve();
   }
 
   const unmount = () => {
     mounted = false;
+    cleanup?.();
     effects.length = 0;
   };
-  return { loc, actionCalls, begin, commit, resolveAction, unmount, count: () => reloads };
+  return {
+    loc,
+    actionCalls,
+    begin,
+    commit,
+    resolveAction,
+    unmount,
+    retire: () => {
+      activeViewer = 'other';
+    },
+    count: () => reloads,
+  };
 }
 
 test('reconciles the stale scheduled host view once, only after exact successful receipt', async () => {
@@ -157,13 +180,15 @@ test('reconciles the stale scheduled host view once, only after exact successful
   await f.resolveAction({ ok: true });
   const settled = f.commit(first);
   assert.equal(f.count(), 1);
-  assert.equal(settled, null);
-  assert.equal(f.commit({ ...first }), null);
+  assert.match(JSON.stringify(settled), /events.cancelled/);
+  assert.match(JSON.stringify(f.commit({ ...first })), /events.cancelled/);
   assert.equal(f.count(), 1);
-  assert.deepEqual(f.actionCalls, [[first.id, 'Synthetic cancellation reason']]);
+  assert.deepEqual(f.actionCalls, [
+    [first.id, 'Synthetic cancellation reason', viewer, first.hostId],
+  ]);
 });
 
-test('does not reload or retire the form for an unconfirmed failure', async () => {
+test('does not reload or retire the form for a definite refusal', async () => {
   const f = fixture();
   f.begin();
   await f.resolveAction({ ok: false, error: 'Synthetic refused cancellation' });
@@ -191,7 +216,7 @@ test('does not follow a successful old cancellation to a different URL or newer 
   const changedEvent = fixture();
   changedEvent.begin();
   await changedEvent.resolveAction({ ok: true });
-  assert.ok(changedEvent.commit(newer));
+  assert.equal(changedEvent.commit(newer), null);
   assert.equal(changedEvent.count(), 0);
 });
 
@@ -210,4 +235,27 @@ test('does not reload a changed fragment or schedule a recovery from a detached 
   assert.equal(detached.commit(first), null);
   assert.equal(detached.count(), 0);
   assert.equal(detached.actionCalls.length, 1);
+});
+
+test('uncertain cancellation keeps the reason, locks operation and offers exact event review without reload', async () => {
+  const f = fixture();
+  f.begin();
+  await f.resolveAction({ ok: false, unconfirmed: true });
+  const html = JSON.stringify(f.commit(first));
+  assert.match(html, /events.host.cancelUnconfirmed/);
+  assert.match(html, /Synthetic cancellation reason/);
+  assert.match(html, /events.host.reviewCancellation/);
+  assert.match(html, /"disabled":true/);
+  assert.equal(f.count(), 0);
+  assert.equal(f.actionCalls.length, 1);
+});
+test('late cancellation receipt cannot be shown or reload after viewer retirement', async () => {
+  const f = fixture();
+  f.begin();
+  f.retire();
+  assert.equal(f.commit(first), null);
+  await f.resolveAction({ ok: true });
+  assert.equal(f.commit(first), null);
+  assert.equal(f.count(), 0);
+  assert.equal(f.actionCalls.length, 1);
 });

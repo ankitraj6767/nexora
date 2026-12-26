@@ -393,6 +393,76 @@ test.describe('events', () => {
     });
   });
 
+  test('a committed lost event cancellation keeps the manager reason and locks replay until review', async ({
+    page,
+    context,
+  }) => {
+    test.slow();
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+        !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+      'Disposable synthetic event only',
+    );
+    const host = await createVerifiedAccount('evlostcancel');
+    const token = await tokenFor(host);
+    const { id } = await createEvent(host, {
+      title: `Synthetic cancellation ${Date.now()}`,
+      visibility: 'PUBLIC',
+      online: false,
+    });
+    await signIn(page, host);
+    await page.goto(`/e/${id}`);
+    const main = page.locator('main#main');
+    await main.getByRole('button', { name: 'Cancel this event', exact: true }).click();
+    const reason = main.getByLabel('Why is it cancelled?');
+    const message = 'Synthetic fixture venue cancelled';
+    await reason.fill(message);
+    const confirm = main.getByRole('button', { name: 'Cancel the event', exact: true });
+    let writes = 0;
+    await page.route(`**/e/${id}`, async (route) => {
+      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(message)) {
+        await route.continue();
+        return;
+      }
+      writes++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status()).toBe(200);
+      await route.abort('failed');
+    });
+    await confirm.click();
+    await expect(main.getByRole('alert')).toContainText(
+      'We couldn’t confirm whether this event was cancelled.',
+    );
+    await expect(reason).toHaveValue(message);
+    await expect(confirm).toBeDisabled();
+    expect(writes).toBe(1);
+    expect(new URL(page.url()).pathname).toBe(`/e/${id}`);
+    const current = await apiAs<{
+      id: string;
+      state: string;
+      cancelReason: string;
+      canManage: boolean;
+    }>(token, 'GET', `/api/v1/events/${id}`);
+    expect(current).toMatchObject({
+      id,
+      state: 'CANCELLED',
+      cancelReason: message,
+      canManage: true,
+    });
+    const reviewPromise = context.waitForEvent('page');
+    await main
+      .getByRole('link', { name: 'Review the event (opens in a new tab)', exact: true })
+      .click();
+    const review = await reviewPromise;
+    const reviewMain = review.locator('main#main');
+    await expect(reviewMain.getByText(message, { exact: true })).toBeVisible();
+    await expect(
+      reviewMain.getByRole('button', { name: 'Cancel this event', exact: true }),
+    ).toHaveCount(0);
+    await review.close();
+    expect(writes).toBe(1);
+  });
+
   test('a cancelled event stays readable and stops accepting answers', async ({ browser }) => {
     test.slow();
 
