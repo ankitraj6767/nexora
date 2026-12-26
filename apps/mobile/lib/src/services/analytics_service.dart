@@ -191,6 +191,16 @@ class AnalyticsService {
     return _scopeUsable && _mayCollect('video_started');
   }
 
+  /// Optional feed measurements must belong to the current authenticated
+  /// adult's exact consent revision, not a previous viewport or identity.
+  bool get mayCollectFeedTelemetry {
+    retireIfScopeChanged();
+    return _activeOwner && _scopeUsable &&
+        _mayCollect('post_impression') && _mayCollect('feed_impression');
+  }
+
+  int get feedTelemetryEpoch => _consentRevision;
+
   /// How many events have been lost to the queue caps or to retries running out — the "the drop is itself
   /// counted" of §5, so a gap in the data can be told apart from a quiet day.
   int get droppedCount => _dropped;

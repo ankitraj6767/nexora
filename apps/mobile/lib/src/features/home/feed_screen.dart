@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/post.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
@@ -23,7 +24,10 @@ import 'post_card.dart';
 /// chronological and never reordered**. Presenting all three as one "feed" would
 /// hide the only control a user has over what they see.
 class FeedScreen extends StatefulWidget {
-  const FeedScreen({super.key});
+  const FeedScreen({super.key, this.impressionNow});
+
+  @visibleForTesting
+  final Duration Function()? impressionNow;
 
   @override
   State<FeedScreen> createState() => _FeedScreenState();
@@ -41,7 +45,11 @@ class _FeedScreenState extends State<FeedScreen> {
         appBar: AppBar(
           title: Text(
             Brand.name,
-            style: TextStyle(fontWeight: FontWeight.w700, color: colors.accent, fontSize: 20),
+            style: TextStyle(
+              fontWeight: FontWeight.w700,
+              color: colors.accent,
+              fontSize: 20,
+            ),
           ),
           actions: [
             IconButton(
@@ -74,14 +82,30 @@ class _FeedScreenState extends State<FeedScreen> {
         body: Column(
           children: [
             const OutboxBanner(),
-            const Expanded(
+            Expanded(
               child: TabBarView(
                 children: [
-                  _FeedList(kind: _FeedKind.home, showTray: true),
-                  _FeedList(kind: _FeedKind.following),
-                  _FeedList(kind: _FeedKind.friends),
-                  _FeedList(kind: _FeedKind.communities),
-                  _FeedList(kind: _FeedKind.discover),
+                  _FeedList(
+                    kind: _FeedKind.home,
+                    showTray: true,
+                    impressionNow: widget.impressionNow,
+                  ),
+                  _FeedList(
+                    kind: _FeedKind.following,
+                    impressionNow: widget.impressionNow,
+                  ),
+                  _FeedList(
+                    kind: _FeedKind.friends,
+                    impressionNow: widget.impressionNow,
+                  ),
+                  _FeedList(
+                    kind: _FeedKind.communities,
+                    impressionNow: widget.impressionNow,
+                  ),
+                  _FeedList(
+                    kind: _FeedKind.discover,
+                    impressionNow: widget.impressionNow,
+                  ),
                 ],
               ),
             ),
@@ -187,7 +211,12 @@ class OutboxBanner extends StatelessWidget {
 }
 
 class _FeedList extends StatefulWidget {
-  const _FeedList({required this.kind, this.showTray = false});
+  const _FeedList({
+    required this.kind,
+    this.showTray = false,
+    this.impressionNow,
+  });
+  final Duration Function()? impressionNow;
 
   final _FeedKind kind;
   final bool showTray;
@@ -196,24 +225,49 @@ class _FeedList extends StatefulWidget {
   State<_FeedList> createState() => _FeedListState();
 }
 
-class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin {
-  final _listKey = GlobalKey<PagedListViewState<Post>>();
-
-  /// Post ids seen this session, so an impression is reported once rather than on every rebuild.
-  final Set<String> _reported = <String>{};
+class _FeedListState extends State<_FeedList>
+    with AutomaticKeepAliveClientMixin {
+  var _listKey = GlobalKey<PagedListViewState<Post>>();
+  late final Services _services;
+  String? _owner;
+  late int _epoch, _session;
+  int _generation = 0, _read = 0;
+  ValueNotifier<bool> _retired = ValueNotifier(false);
+  final List<ValueNotifier<bool>> _oldSignals = [];
+  StreamSubscription<void>? _credentials;
   Timer? _impressionTimer;
-
-  /// What analytics calls this feed, from the server's own `kind` and ranker version once a page has loaded.
-  String _feedKind = 'HOME';
-  int _rankerVersion = 0;
+  final Set<String> _pending = {};
+  int? _pendingConsent;
+  String? _feedKind;
+  int? _rankerVersion;
   FeedImpressionBatcher? _batcher;
+  TabController? _tab;
+  bool _foreground = true;
   late final AppLifecycleListener _lifecycle;
 
-  FeedImpressionBatcher get _impressions => _batcher ??= FeedImpressionBatcher(
-        analytics: NexoraScope.of(context).analytics,
-        feedKind: () => _feedKind,
-        rankerVersion: () => _rankerVersion,
-      );
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
+
+  bool _current(String? owner, int epoch, int session, int generation) =>
+      mounted &&
+      owner != null &&
+      owner == _owner &&
+      owner == _actor &&
+      epoch == _epoch &&
+      epoch == _services.api.credentialEpoch &&
+      session == _session &&
+      session == _services.api.sessionGeneration &&
+      generation == _generation;
+
+  bool get _activeTab =>
+      _foreground &&
+      _tab?.index == widget.kind.index &&
+      _tab?.indexIsChanging != true &&
+      (_tab?.offset.abs() ?? 1) < 0.01;
 
   @override
   bool get wantKeepAlive => true;
@@ -221,50 +275,180 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
   @override
   void initState() {
     super.initState();
-    // A backgrounded feed is not being read: visible cards stop accruing dwell and the batch goes out.
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _epoch = _services.api.credentialEpoch;
+    _session = _services.api.sessionGeneration;
+    _services.session.addListener(_scopeChanged);
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
     _lifecycle = AppLifecycleListener(
-      onHide: () => _batcher?.pause(),
-      onShow: () => _batcher?.resume(),
+      onHide: () {
+        _foreground = false;
+        _visibilityChanged();
+      },
+      onShow: () {
+        _foreground = true;
+        _visibilityChanged();
+      },
+      onPause: () {
+        _foreground = false;
+        _visibilityChanged();
+      },
+      onResume: () {
+        _foreground = true;
+        _visibilityChanged();
+      },
     );
   }
 
   @override
-  void dispose() {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = DefaultTabController.maybeOf(context);
+    if (next != _tab) {
+      _tab?.removeListener(_visibilityChanged);
+      _tab?.animation?.removeListener(_visibilityChanged);
+      _tab = next;
+      _tab?.addListener(_visibilityChanged);
+      _tab?.animation?.addListener(_visibilityChanged);
+      _visibilityChanged();
+    }
+  }
+
+  void _visibilityChanged() {
+    if (_activeTab) {
+      _batcher?.resume();
+    } else {
+      _batcher?.pause();
+    }
+  }
+
+  void _clearMeasurements() {
     _impressionTimer?.cancel();
+    _impressionTimer = null;
+    _pending.clear();
+    _pendingConsent = null;
+    _batcher?.retire();
+    _batcher = null;
+    _feedKind = null;
+    _rankerVersion = null;
+  }
+
+  void _scopeChanged() {
+    if (!mounted) return;
+    final owner = _actor,
+        epoch = _services.api.credentialEpoch,
+        session = _services.api.sessionGeneration;
+    if (owner == _owner && epoch == _epoch && session == _session) return;
+    _clearMeasurements();
+    _retired.value = true;
+    setState(() {
+      _oldSignals.add(_retired);
+      _retired = ValueNotifier(false);
+      _owner = owner;
+      _epoch = epoch;
+      _session = session;
+      _generation++;
+      _read++;
+      _listKey = GlobalKey<PagedListViewState<Post>>();
+    });
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    _credentials?.cancel();
+    _tab?.removeListener(_visibilityChanged);
+    _tab?.animation?.removeListener(_visibilityChanged);
     _lifecycle.dispose();
-    _batcher?.flush();
+    _clearMeasurements();
+    _retired.value = true;
+    _retired.dispose();
+    for (final signal in _oldSignals) {
+      signal.dispose();
+    }
     super.dispose();
   }
 
   Future<PageResult<Post>> _load(Object? cursor) async {
-    final services = NexoraScope.of(context);
+    final owner = _owner,
+        epoch = _epoch,
+        session = _session,
+        generation = _generation;
+    final read = ++_read;
+    if (!_current(owner, epoch, session, generation)) {
+      throw StateError('Feed scope unavailable');
+    }
     final before = cursor is DateTime ? cursor : null;
-    // A prior feed page is not authority to read a post's current audience,
-    // block state or membership. Let the existing offline/error UI offer Retry.
     final page = switch (widget.kind) {
-      _FeedKind.home => await services.feed.home(before: before),
-      _FeedKind.following => await services.feed.following(before: before),
-      _FeedKind.friends => await services.feed.friends(before: before),
-      _FeedKind.communities => await services.feed.communities(before: before),
-      _FeedKind.discover => await services.feed.discover(before: before),
+      _FeedKind.home => await _services.feed.home(before: before),
+      _FeedKind.following => await _services.feed.following(before: before),
+      _FeedKind.friends => await _services.feed.friends(before: before),
+      _FeedKind.communities => await _services.feed.communities(before: before),
+      _FeedKind.discover => await _services.feed.discover(before: before),
     };
-    _scheduleImpressions(page.items);
-    _feedKind = page.kind;
-    _rankerVersion = page.rankingVersion;
+    if (!_current(owner, epoch, session, generation) || read != _read) {
+      throw StateError('Feed scope retired');
+    }
+    if (before != null &&
+        (!page.metadataConfirmed || page.kind != _feedKind ||
+            page.rankingVersion != _rankerVersion)) {
+      // Do not relabel earlier rows with a later page's metadata. Resume
+      // measurements only after a new confirmed first-page cursor chain.
+      _clearMeasurements();
+    } else if (before == null && !page.metadataConfirmed) {
+      _clearMeasurements();
+    } else if (before == null && (_batcher == null ||
+        page.kind != _feedKind || page.rankingVersion != _rankerVersion)) {
+      _clearMeasurements();
+      _feedKind = page.kind;
+      _rankerVersion = page.rankingVersion;
+      _batcher = FeedImpressionBatcher(
+        analytics: _services.analytics,
+        now: widget.impressionNow,
+        feedKind: () => page.kind,
+        rankerVersion: () => page.rankingVersion,
+        isCurrent: () => _current(owner, epoch, session, generation),
+        onQualified: (id, consent) =>
+            _scheduleImpression(id, consent, owner, epoch, session, generation),
+      );
+      _visibilityChanged();
+    }
     return PageResult(page.items, nextCursor: page.nextCursor);
   }
 
-  /// Reports which posts were shown, feeding the repetition penalty.
-  ///
-  /// Debounced and batched: a scroll produces dozens of these and one request per post would be a burst
-  /// of traffic for telemetry. Fire-and-forget inside the service, so a failure is invisible.
-  void _scheduleImpressions(List<Post> posts) {
-    final fresh = posts.map((post) => post.id).where(_reported.add).toList(growable: false);
-    if (fresh.isEmpty) return;
+  /// Schedule only measured visible dwell, never merely fetched rows.
+  void _scheduleImpression(
+    String id,
+    int consent,
+    String? owner,
+    int epoch,
+    int session,
+    int generation,
+  ) {
+    bool permitted() =>
+        _current(owner, epoch, session, generation) &&
+        _services.analytics.mayCollectFeedTelemetry &&
+        _services.analytics.feedTelemetryEpoch == consent;
+    if (!permitted()) return;
+    if (_pendingConsent != consent) {
+      _pending.clear();
+      _pendingConsent = consent;
+    }
+    _pending.add(id);
     _impressionTimer?.cancel();
-    _impressionTimer = Timer(const Duration(seconds: 2), () {
-      if (!mounted) return;
-      NexoraScope.of(context).feed.recordImpressions(fresh);
+    _impressionTimer = Timer(const Duration(seconds: 2), () async {
+      if (_pendingConsent != consent) return;
+      final fresh = _pending.toList(growable: false);
+      _pending.clear();
+      if (!permitted()) return;
+      for (var start = 0; start < fresh.length; start += 200) {
+        if (!permitted()) return;
+        final end = start + 200 < fresh.length ? start + 200 : fresh.length;
+        await _services.feed.recordImpressions(fresh.sublist(start, end));
+      }
     });
   }
 
@@ -272,9 +456,20 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
   Widget build(BuildContext context) {
     super.build(context);
     final l10n = L10n.of(context);
+    final owner = _owner,
+        epoch = _epoch,
+        session = _session,
+        generation = _generation,
+        signal = _retired,
+        key = _listKey;
+    bool current() => _current(owner, epoch, session, generation);
+    if (!current()) return const SizedBox.shrink();
     return PagedListView<Post>(
-      key: _listKey,
-      loader: _load,
+      key: key,
+      loader: (cursor) {
+        if (!current()) throw StateError('Feed scope retired');
+        return _load(cursor);
+      },
       header: widget.showTray ? const StoryTray() : null,
       emptyTitle: l10n.emptyFeedTitle,
       emptyMessage: switch (widget.kind) {
@@ -295,19 +490,41 @@ class _FeedListState extends State<_FeedList> with AutomaticKeepAliveClientMixin
               child: Text(l10n.navDiscover),
             ),
       endLabel: l10n.feedCaughtUp,
-      itemBuilder: (context, post, index) => ViewportImpression(
-        batcher: _impressions,
-        postId: post.id,
-        position: index,
-        mediaVisible: post.media.isNotEmpty,
-        child: PostCard(
+      emptyContinuationLabel: l10n.ownListLoadMore,
+      itemBuilder: (context, post, index) {
+        if (!current()) return const SizedBox.shrink();
+        final card = PostCard(
+          key: ValueKey(post.id),
           post: post,
+          privateScopeCurrent: current,
+          privateScopeRetired: signal,
           onChanged: () {},
-          onRemoved: () => _listKey.currentState?.removeWhere((item) => item.id == post.id),
-          onEdited: (updated) =>
-              _listKey.currentState?.replaceWhere((item) => item.id == updated.id, updated),
-        ),
-      ),
+          onRemoved: () {
+            if (current()) {
+              key.currentState?.removeWhere((item) => item.id == post.id);
+            }
+          },
+          onEdited: (updated) {
+            if (current()) {
+              key.currentState?.replaceWhere(
+                (item) => item.id == updated.id,
+                updated,
+              );
+            }
+          },
+        );
+        final batcher = _batcher;
+        return batcher == null
+            ? card
+            : ViewportImpression(
+                key: ValueKey(post.id),
+                batcher: batcher,
+                postId: post.id,
+                position: index,
+                mediaVisible: post.media.isNotEmpty,
+                child: card,
+              );
+      },
     );
   }
 }

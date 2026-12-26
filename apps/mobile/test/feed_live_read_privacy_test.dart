@@ -107,7 +107,9 @@ void main() {
       );
       expect(retry, findsOneWidget);
       final before = h.backend.calls('GET', _home).length;
-      expect(before, status == 401 ? 2 : 1);
+      // The exact private feed read never refreshes or replays this failed read.
+      expect(before, 1);
+      expect(h.backend.calls('POST', '/api/v1/auth/refresh'), isEmpty);
       allowed = true;
       await tester.tap(retry);
       await tester.pumpAndSettle();
