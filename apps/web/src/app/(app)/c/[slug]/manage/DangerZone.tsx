@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CommunityView } from '@/lib/types';
 import { useT } from '@/i18n/client';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { useCommunityManageScope } from './CommunityManageScope';
 import { closeCommunity } from '../../../communities/community-actions';
 
 /**
@@ -22,15 +24,73 @@ import { closeCommunity } from '../../../communities/community-actions';
  * closing, so putting it inside a danger zone would frame the safe option as the dangerous one. It lives on the
  * members page, where the list of people who could receive it already is.
  */
-export function DangerZone({ community }: { community: CommunityView }) {
+export function DangerZone({
+  community,
+  viewerId,
+}: {
+  community: CommunityView;
+  viewerId: string;
+}) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const [isPending, setPending] = useState(false);
+  const context = useCommunityManageScope();
+  const activeViewer = useReactionViewer();
+  const initial = useRef(JSON.stringify([community.id, community.slug, viewerId]));
+  const lock = useRef(false),
+    mounted = useRef(false),
+    retired = useRef(false);
+  if (
+    activeViewer !== viewerId ||
+    community.ownerId !== viewerId ||
+    community.viewerRole !== 'OWNER' ||
+    initial.current !== JSON.stringify([community.id, community.slug, viewerId])
+  )
+    retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const matches = confirmation.trim() === community.slug;
-
+  if (retired.current || !context) return null;
+  function close() {
+    if (!context || !matches || retired.current || lock.current || !context.begin()) return;
+    lock.current = true;
+    setPending(true);
+    setError(null);
+    void (async () => {
+      try {
+        const result = await closeCommunity(
+          { communityId: community.id, slug: community.slug, viewerId },
+          confirmation,
+        );
+        if (!mounted.current || retired.current) return;
+        if (result.ok) {
+          context.retire(true);
+          try {
+            window.location.assign('/communities#mine-heading');
+          } catch {
+            /* Confirmed closure remains represented. */
+          }
+        } else if (result.unconfirmed) {
+          context.retire(false);
+        } else {
+          lock.current = false;
+          context.release();
+          setError(result.error ?? t('communityManage.danger.error'));
+        }
+      } catch {
+        if (mounted.current && !retired.current) context.retire(false);
+      } finally {
+        if (mounted.current && !retired.current) setPending(false);
+      }
+    })();
+  }
   return (
     <section aria-labelledby="danger-heading" className="nx-card border-danger p-16">
       <h2 id="danger-heading" className="text-base font-semibold text-text">
@@ -64,19 +124,13 @@ export function DangerZone({ community }: { community: CommunityView }) {
             value={confirmation}
             onChange={(event) => setConfirmation(event.target.value)}
             autoComplete="off"
+            disabled={isPending}
             className="nx-input"
           />
           <div className="flex flex-wrap items-center gap-8">
             <button
               type="button"
-              onClick={() => {
-                setError(null);
-                startTransition(async () => {
-                  // Redirects on success, so a returned result only ever means failure.
-                  const result = await closeCommunity(community.id);
-                  setError(result.error ?? t('communityManage.danger.error'));
-                });
-              }}
+              onClick={close}
               disabled={isPending || !matches}
               className="nx-btn-danger"
             >

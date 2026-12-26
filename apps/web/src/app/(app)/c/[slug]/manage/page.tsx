@@ -7,6 +7,7 @@ import { canAdminister } from '@/lib/communities';
 import { SettingsForm } from './SettingsForm';
 import { RulesEditor } from './RulesEditor';
 import { DangerZone } from './DangerZone';
+import { CommunityManageScope } from './CommunityManageScope';
 import { getT } from '@/i18n/server';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -64,31 +65,38 @@ export default async function ManagePage({ params }: { params: Promise<{ slug: s
   }
 
   return (
-    <section className="space-y-24">
-      <Header slug={community.slug} name={community.name} />
+    <CommunityManageScope
+      key={`${community.id}:${community.ownerId}`}
+      communityId={community.id}
+      slug={community.slug}
+      viewerId={community.ownerId}
+    >
+      <section className="space-y-24">
+        <Header slug={community.slug} name={community.name} />
 
-      <div className="nx-card p-16">
-        <p className="nx-label">{t('communityManage.address')}</p>
-        <p className="text-sm text-text">@{community.slug}</p>
-        <p className="mt-4 text-2xs text-text-subtle">
-          {/*
+        <div className="nx-card p-16">
+          <p className="nx-label">{t('communityManage.address')}</p>
+          <p className="text-sm text-text">@{community.slug}</p>
+          <p className="mt-4 text-2xs text-text-subtle">
+            {/*
             Not a disabled input. A greyed-out field reads as "not yet" and invites somebody to look for the way to
             enable it; a sentence explains that there is not one.
           */}
-          {t('communityManage.addressPermanent')}
-        </p>
-      </div>
+            {t('communityManage.addressPermanent')}
+          </p>
+        </div>
 
-      <SettingsForm
-        key={`${community.ownerId}:${community.id}`}
-        community={community}
-        viewerId={community.ownerId}
-      />
+        <SettingsForm
+          key={`${community.ownerId}:${community.id}`}
+          community={community}
+          viewerId={community.ownerId}
+        />
 
-      <RulesEditor communityId={community.id} slug={community.slug} rules={rules ?? []} />
+        <RulesEditor communityId={community.id} slug={community.slug} rules={rules ?? []} />
 
-      <DangerZone community={community} />
-    </section>
+        <DangerZone community={community} viewerId={community.ownerId} />
+      </section>
+    </CommunityManageScope>
   );
 }
 

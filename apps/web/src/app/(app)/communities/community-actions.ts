@@ -1,7 +1,6 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import { communityPostReceipt } from '@/lib/community-post-receipt';
 import {
@@ -253,15 +252,55 @@ export async function updateCommunity(
  * people already hold links to. Worth saying in the confirmation copy, because "delete" usually implies the name
  * becomes available again.
  */
-export async function closeCommunity(communityId: string): Promise<ActionResult> {
+export type CommunityCloseScope = { communityId: string; slug: string; viewerId: string };
+export async function closeCommunity(
+  scope: CommunityCloseScope,
+  confirmation: string,
+): Promise<ActionResult & { unconfirmed?: boolean }> {
+  const unknown = { ok: false, unconfirmed: true } as const;
+  if (
+    !scope ||
+    !communityUuid(scope.communityId) ||
+    !communityUuid(scope.viewerId) ||
+    typeof scope.slug !== 'string' ||
+    !/^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$/.test(scope.slug)
+  )
+    return unknown;
+  if (typeof confirmation !== 'string' || confirmation.trim() !== scope.slug)
+    return { ok: false, error: 'Type the exact community address to confirm.' };
+  if (await communityViewer(scope.viewerId)) return unknown;
   try {
-    await api<void>(`/api/v1/communities/${communityId}`, { method: 'DELETE' });
-  } catch (error) {
-    return failure(error, 'We could not close that community.');
+    const current = await api<CommunityView>(`/api/v1/communities/${scope.communityId}`, {
+      expectedStatus: 200,
+      rejectRedirect: true,
+    });
+    if (
+      current?.id !== scope.communityId ||
+      current.slug !== scope.slug ||
+      current.ownerId !== scope.viewerId ||
+      current.viewerRole !== 'OWNER' ||
+      current.viewerBanned !== false ||
+      current.canRead !== true
+    )
+      return unknown;
+  } catch {
+    return unknown;
   }
-
-  revalidatePath('/communities');
-  redirect('/communities');
+  try {
+    // Quarantine does not alter existing owner closure policy. The backend checks current owner in
+    // the native transaction; only the exact 204 confirms closure, never a guessed missing body.
+    await api<void>(`/api/v1/communities/${scope.communityId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof ApiError && [400, 422].includes(error.status))
+      return { ok: false, error: error.message };
+    return unknown;
+  }
 }
 
 /**

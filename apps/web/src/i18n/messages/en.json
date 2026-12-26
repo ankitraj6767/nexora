@@ -2824,6 +2824,9 @@
       "typeBefore": "Type",
       "typeAfter": "to confirm",
       "error": "We could not close that community.",
+      "closeUnconfirmed": "We couldn’t confirm whether the community was closed. Review your current communities before taking another action.",
+      "closedConfirmed": "The community is closed. Its address remains reserved.",
+      "reviewCommunities": "Review your communities",
       "closing": "Closing…",
       "confirm": "Close {name}"
     },

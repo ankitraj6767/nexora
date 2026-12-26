@@ -736,6 +736,95 @@ test.describe('communities', () => {
     });
   }
 
+  for (const lost of [false, true]) {
+    test(`owner closes only the typed community; ${lost ? 'lost receipt retires old private settings' : 'confirmed receipt returns to own communities'}`, async ({
+      page,
+    }) => {
+      test.slow();
+      test.skip(
+        Boolean(process.env.PLAYWRIGHT_BASE_URL) ||
+          !['localhost', '127.0.0.1', '[::1]'].includes(new URL(API_URL).hostname),
+        'Disposable synthetic closure only',
+      );
+      const owner = await createVerifiedAccount('cmcloseowner');
+      const token = await tokenFor(owner),
+        slug = uniqueSlug('close'),
+        name = `Synthetic close ${Date.now()}`;
+      const community = await createCommunity(owner, { slug, name, visibility: 'PRIVATE' });
+      await addRule(owner, community.id, 'Private synthetic rule');
+      await signIn(page, owner);
+      const path = `/c/${slug}/manage`;
+      await page.goto(path);
+      const main = page.locator('main#main');
+      await expect(main.getByRole('button', { name: 'Save settings', exact: true })).toBeVisible();
+      await main.getByRole('button', { name: 'Close community…', exact: true }).click();
+      const typed = main.locator('#close-confirm'),
+        confirm = main.getByRole('button', { name: `Close ${name}`, exact: true });
+      await typed.fill('wrong-address');
+      await expect(confirm).toBeDisabled();
+      await typed.fill(slug);
+      await expect(confirm).toBeEnabled();
+      let writes = 0;
+      await page.route(`**${path}`, async (route) => {
+        if (
+          route.request().method() !== 'POST' ||
+          !route.request().postData()?.includes(community.id)
+        ) {
+          await route.continue();
+          return;
+        }
+        writes++;
+        if (!lost) {
+          await route.continue();
+          return;
+        }
+        const receipt = await route.fetch({ maxRedirects: 0 });
+        expect(receipt.status()).toBe(200);
+        await route.abort('failed');
+      });
+      await confirm.click();
+      if (lost) {
+        await expect(main.getByRole('alert')).toHaveText(
+          'We couldn’t confirm whether the community was closed. Review your current communities before taking another action.',
+        );
+        await expect(main.getByRole('button', { name: 'Save settings', exact: true })).toHaveCount(
+          0,
+        );
+        await expect(main.getByRole('heading', { name: 'Rules', exact: true })).toHaveCount(0);
+        await expect(
+          main.getByRole('button', { name: 'Close community…', exact: true }),
+        ).toHaveCount(0);
+        await expect(confirm).toHaveCount(0);
+      } else {
+        await expect(page).toHaveURL(/\/communities#mine-heading$/);
+      }
+      expect(writes).toBe(1);
+      for (const endpoint of [
+        `/api/v1/communities/${community.id}`,
+        `/api/v1/communities/by-slug/${slug}`,
+      ]) {
+        const response = await fetch(`${API_URL}${endpoint}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-Nexora-Platform': 'web',
+            'X-Nexora-App-Version': '0.1.0',
+          },
+        });
+        expect(response.status).toBe(404);
+      }
+      if (lost)
+        await main.getByRole('link', { name: 'Review your communities', exact: true }).click();
+      await expect(page).toHaveURL(/\/communities#mine-heading$/);
+      const mine = main.locator('section[aria-labelledby="mine-heading"]');
+      await expect(mine).toBeVisible();
+      await expect(
+        mine.getByText('There are no communities in your current list.', { exact: true }),
+      ).toBeVisible();
+      await expect(mine.getByRole('link', { name, exact: true })).toHaveCount(0);
+      expect(writes).toBe(1);
+    });
+  }
+
   test('a member who is not a moderator is refused the moderation tools', async ({ browser }) => {
     test.slow();
 
