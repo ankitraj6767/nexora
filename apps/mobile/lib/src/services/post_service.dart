@@ -1,5 +1,6 @@
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
+import '../models/bookmark.dart';
 import '../models/cursor_page.dart';
 import '../models/post.dart';
 import '../models/post_insights.dart';
@@ -911,15 +912,46 @@ class PostService {
 
   // ---------------------------------------------------------------- bookmarks
 
-  /// PUT, so saving twice converges instead of erroring — which matters because this is an optimistic
-  /// control and a retry after a flaky connection is the normal case, not the exception.
-  Future<void> bookmark(String postId, {String? collection}) => _api.put(
-    '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
-    body: collection == null ? null : {'collection': collection},
-  );
+  /// Ordinary save explicitly preserves any existing collection. All server
+  /// replicas must support preserveExisting before this client rolls out.
+  Future<BookmarkWriteReceipt> bookmark(String postId,{String? collection}) async {
+    final preserve=collection==null;
+    final label=collection?.trim();
+    final expected=label==null || label.isEmpty?null:label;
+    var complete=false;
+    final raw=await _api.putExactSession('/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
+        body:preserve?{'preserveExisting':true}:{'collection':expected},
+        onHeaders:(headers)=>complete=_wholeScheduledJson(headers));
+    final receipt=complete?BookmarkWriteReceipt.parseExact(raw,expectedPost:postId,
+        expectedCollection:expected,preserveExisting:preserve):null;
+    if (receipt==null) throw _bookmarkUnconfirmed();
+    return receipt;
+  }
 
-  Future<void> removeBookmark(String postId) =>
-      _api.delete('/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark');
+  Future<void> removeBookmark(String postId) async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',requireEmptyBody:true,
+    )) {
+      throw _bookmarkUnconfirmed();
+    }
+  }
+
+  /// Read-only reconciliation of the current viewer's exact visible post.
+  Future<bool?> readBookmarkState(String postId) async {
+    var complete=false;
+    try {
+      final raw=await _api.readExactSession('/api/v1/posts/${Uri.encodeComponent(postId)}',
+          onHeaders:(headers)=>complete=_wholeScheduledJson(headers));
+      if (!complete || raw is! Map<String,dynamic> || raw['id']!=postId ||
+          raw['viewerBookmarked'] is! bool) {
+        return null;
+      }
+      return raw['viewerBookmarked'] as bool;
+    } catch (_) { return null; }
+  }
+
+  static ApiException _bookmarkUnconfirmed()=>ApiException(status:409,
+      code:'BOOKMARK_UNCONFIRMED',message:'The bookmark outcome could not be confirmed.');
 
   // ----------------------------------------------------------------- hashtags
 

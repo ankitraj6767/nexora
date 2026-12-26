@@ -250,10 +250,20 @@ class BookmarkService {
   ///
   /// There is no create or move route: a collection comes into existence by saving into it, and a move is
   /// a re-`PUT` with a different name. Null or blank files it under the default collection.
-  Future<void> saveTo(String postId, String? collection) => _api.put(
-        '/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
-        body: {'collection': collection},
-      );
+  Future<BookmarkWriteReceipt> saveTo(String postId, String? collection) async {
+    final label=collection?.trim();
+    final expected=label==null||label.isEmpty?null:label;
+    var complete=false;
+    final raw=await _api.putExactSession('/api/v1/posts/${Uri.encodeComponent(postId)}/bookmark',
+      body:{'collection':expected}, onHeaders:(headers)=>complete=_completeCollectionsJson(headers));
+    final receipt=complete?BookmarkWriteReceipt.parseExact(raw,expectedPost:postId,
+        expectedCollection:expected,preserveExisting:false):null;
+    if (receipt==null) {
+      throw ApiException(status:409,code:'BOOKMARK_UNCONFIRMED',
+        message:'The collection change could not be confirmed.');
+    }
+    return receipt;
+  }
 
   /// A positive native receipt says bookmarks moved, not how many now belong to the destination.
   Future<bool> renameCollection({

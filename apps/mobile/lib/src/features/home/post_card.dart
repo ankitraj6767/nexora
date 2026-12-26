@@ -136,6 +136,8 @@ class _PostCardState extends State<PostCard> {
   bool _feedActionBusy = false;
   final Set<String> _feedActionReview = {};
   bool _reactionBusy = false;
+  bool _bookmarkBusy = false;
+  bool _bookmarkReview = false;
   StreamSubscription<ReactionQueueReceipt>? _reactionReceipts;
 
   /// The server's answer to an edit, until the parent hands down a newer post.
@@ -212,6 +214,7 @@ class _PostCardState extends State<PostCard> {
       _edited = null;
       _ownerMutationUnconfirmed = false;
       _repostReview = false;
+      _bookmarkReview = false;
       _feedActionReview.clear();
     }
   }
@@ -469,45 +472,102 @@ class _PostCardState extends State<PostCard> {
     showReactionsSheet(context, targetType: 'POST', targetId: _post.id);
   }
 
-  Future<void> _toggleBookmark() async {
+  Future<void> _bookmarkButton() async {
+    if (!_privateCurrent) return;
+    final owner = _currentOwner(), epoch = _services.api.credentialEpoch;
+    if (_bookmarkReview && owner != null) {
+      context.push('/saved');
+      return;
+    }
+    await _toggleBookmark(_post, owner, epoch);
+  }
+
+  Future<void> _toggleBookmark(Post selected, String? owner, int epoch) async {
+    if (!_shareCurrent(selected, owner, epoch) ||
+        _bookmarkBusy ||
+        _bookmarkReview) {
+      return;
+    }
+    final services = _services;
     final l10n = L10n.of(context);
-    final wasSaved = _post.viewerBookmarked;
-    setState(() => _post.viewerBookmarked = !wasSaved);
-    widget.onChanged?.call();
+    final desired = !selected.viewerBookmarked;
+    setState(() => _bookmarkBusy = true);
     try {
-      if (wasSaved) {
-        await _services.posts.removeBookmark(_post.id);
+      if (desired) {
+        await services.posts.bookmark(selected.id);
       } else {
-        await _services.posts.bookmark(_post.id);
+        await services.posts.removeBookmark(selected.id);
       }
-      if (mounted) {
-        showMessage(context, wasSaved ? l10n.postUnsaved : l10n.postSaved);
-      }
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _post.viewerBookmarked = wasSaved);
+      if (!mounted || !_shareCurrent(selected, owner, epoch)) return;
+      setState(() => _post.viewerBookmarked = desired);
       widget.onChanged?.call();
-      showMessage(context, describeError(error), isError: true);
+      showMessage(context, desired ? l10n.postSaved : l10n.postUnsaved);
+    } catch (error) {
+      if (!mounted || !_shareCurrent(selected, owner, epoch)) return;
+      if (reactionDefiniteRefusal(error)) {
+        showMessage(context, describeError(error), isError: true);
+        return;
+      }
+      // Read-only reconciliation of the visible post's actual own state.
+      final confirmed = await services.posts.readBookmarkState(selected.id);
+      if (!mounted || !_shareCurrent(selected, owner, epoch)) return;
+      if (confirmed != null) {
+        setState(() => _post.viewerBookmarked = confirmed);
+        widget.onChanged?.call();
+      }
+      if (confirmed == desired) {
+        showMessage(context, desired ? l10n.postSaved : l10n.postUnsaved);
+      } else {
+        setState(() => _bookmarkReview = true);
+        showMessage(context, l10n.postBookmarkUnconfirmed, isError: true);
+      }
+    } finally {
+      if (mounted && _shareCurrent(selected, owner, epoch)) {
+        setState(() => _bookmarkBusy = false);
+      }
     }
   }
 
-  /// Files the post under a collection — saving it if it was not saved, moving it if it was. There is no
-  /// separate move route: re-saving with a different collection is the move.
-  Future<void> _saveToCollection() async {
+  /// A collection move is deliberate, including an explicit default selection.
+  /// A bookmark boolean alone cannot confirm the collection's identity.
+  Future<void> _saveToCollection(
+    Post selected,
+    String? owner,
+    int epoch,
+  ) async {
+    if (!_shareCurrent(selected, owner, epoch) ||
+        _bookmarkBusy ||
+        _bookmarkReview) {
+      return;
+    }
     final l10n = L10n.of(context);
-    final choice = await pickBookmarkCollection(context);
-    if (choice == null || !mounted) return;
+    final services = _services;
+    setState(() => _bookmarkBusy = true);
     try {
-      await _services.bookmarks.saveTo(_post.id, choice.name);
-      if (!mounted) return;
+      final choice = await pickBookmarkCollection(context);
+      if (choice == null || !_shareCurrent(selected, owner, epoch)) return;
+      final receipt = await services.bookmarks.saveTo(selected.id, choice.name);
+      if (!mounted || !_shareCurrent(selected, owner, epoch)) return;
       setState(() => _post.viewerBookmarked = true);
       widget.onChanged?.call();
       showMessage(
         context,
-        choice.name == null ? l10n.postSaved : l10n.savedMovedTo(choice.name!),
+        receipt.collection == null
+            ? l10n.postSaved
+            : l10n.savedMovedTo(receipt.collection!),
       );
     } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      if (!mounted || !_shareCurrent(selected, owner, epoch)) return;
+      if (reactionDefiniteRefusal(error)) {
+        showMessage(context, describeError(error), isError: true);
+      } else {
+        setState(() => _bookmarkReview = true);
+        showMessage(context, l10n.postBookmarkUnconfirmed, isError: true);
+      }
+    } finally {
+      if (mounted && _shareCurrent(selected, owner, epoch)) {
+        setState(() => _bookmarkBusy = false);
+      }
     }
   }
 
@@ -1067,12 +1127,18 @@ class _PostCardState extends State<PostCard> {
                         ? l10n.actionUnsaveItem
                         : l10n.actionSaveItem,
                   ),
-                  onTap: () => Navigator.of(context).pop('bookmark'),
+                  enabled: !_bookmarkBusy && !_bookmarkReview,
+                  onTap: _bookmarkBusy || _bookmarkReview
+                      ? null
+                      : () => Navigator.of(context).pop('bookmark'),
                 ),
                 ListTile(
                   leading: const Icon(Icons.collections_bookmark_outlined),
                   title: Text(l10n.savedSaveToCollection),
-                  onTap: () => Navigator.of(context).pop('collection'),
+                  enabled: !_bookmarkBusy && !_bookmarkReview,
+                  onTap: _bookmarkBusy || _bookmarkReview
+                      ? null
+                      : () => Navigator.of(context).pop('collection'),
                 ),
                 ListTile(
                   leading: const Icon(Icons.link),
@@ -1231,9 +1297,9 @@ class _PostCardState extends State<PostCard> {
 
     switch (action) {
       case 'bookmark':
-        await _toggleBookmark();
+        await _toggleBookmark(selected, owner, epoch);
       case 'collection':
-        await _saveToCollection();
+        await _saveToCollection(selected, owner, epoch);
       case 'copy':
         await _copyLink(selected, owner, epoch);
       case 'system':
@@ -1588,8 +1654,10 @@ class _PostCardState extends State<PostCard> {
           icon: _post.viewerBookmarked ? Icons.bookmark : Icons.bookmark_border,
           label: '',
           active: _post.viewerBookmarked,
-          onTap: _busy ? null : _toggleBookmark,
-          semanticLabel: _post.viewerBookmarked
+          onTap: _busy || _bookmarkBusy ? null : _bookmarkButton,
+          semanticLabel: _bookmarkReview
+              ? l10n.postBookmarkReviewSaved
+              : _post.viewerBookmarked
               ? l10n.actionUnsaveItem
               : l10n.actionSaveItem,
         ),

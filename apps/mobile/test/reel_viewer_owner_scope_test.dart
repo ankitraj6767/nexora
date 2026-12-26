@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -63,9 +64,10 @@ void main() {
         await reactionGate.future;
         return http.Response('', 204);
       })
-      ..on('PUT', bookmark, (_) async {
+      ..on('PUT', bookmark, (request) async {
+        expect(jsonDecode(request.body),{'preserveExisting':true});
         await bookmarkGate.future;
-        return http.Response('', 204);
+        return {'postId':'post','savedAt':'2026-12-26T00:00:00Z','created':true};
       });
     await h.boot();
     await pumpScreen(t, h, const ReelsScreen());
@@ -76,7 +78,8 @@ void main() {
     await t.pump();
     await t.tap(find.byIcon(Icons.bookmark_border));
     await t.pump();
-    await t.tap(find.byIcon(Icons.bookmark));
+    expect(find.byIcon(Icons.bookmark),findsNothing);
+    await t.tap(find.byIcon(Icons.bookmark_border));
     await t.pump();
     expect(h.backend.calls('PUT', reaction), hasLength(1));
     expect(h.backend.calls('DELETE', reaction), isEmpty);
@@ -85,6 +88,7 @@ void main() {
     reactionGate.complete();
     bookmarkGate.complete();
     await t.pumpAndSettle();
+    expect(find.byIcon(Icons.bookmark),findsOneWidget);
   });
   testWidgets(
     'old edit sheet retires after owner replacement without dispatch',

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:video_player/video_player.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/media.dart';
 import '../../models/short_video.dart';
@@ -303,6 +304,7 @@ class _ReelPageState extends State<_ReelPage> {
   bool _followBusy = false;
   bool _reactionBusy = false;
   bool _bookmarkBusy = false;
+  bool _bookmarkReview=false;
   late final Services _services;
   late final String? _owner;
   late final int _session;
@@ -592,25 +594,40 @@ class _ReelPageState extends State<_ReelPage> {
 
   Future<void> _toggleBookmark() async {
     if (!mounted || !_current || _bookmarkBusy) return;
-    final video = _video;
-    final services = NexoraScope.of(context);
-    final was = _video.viewerBookmarked;
-    setState(() {
-      _bookmarkBusy = true;
-      video.viewerBookmarked = !was;
-    });
+    if (_bookmarkReview) {
+      context.push('/saved');
+      return;
+    }
+    final video=_video;
+    final services=_services;
+    final epoch=services.api.credentialEpoch;
+    final desired=!video.viewerBookmarked;
+    bool current()=>_current && _video==video && services.api.credentialEpoch==epoch;
+    final l10n=L10n.of(context);
+    setState(()=>_bookmarkBusy=true);
     try {
-      if (was) {
-        await services.posts.removeBookmark(_video.postId);
+      if (desired) {
+        await services.posts.bookmark(video.postId);
       } else {
-        await services.posts.bookmark(_video.postId);
+        await services.posts.removeBookmark(video.postId);
       }
-    } catch (error) {
-      if (!mounted || !_current || _video != video) return;
-      setState(() => video.viewerBookmarked = was);
-      showMessage(context, describeError(error), isError: true);
+      if (current()) setState(()=>video.viewerBookmarked=desired);
+    } catch(error) {
+      if (!mounted || !current()) return;
+      if (error is ApiException && error.status>=400 && error.status<500 &&
+          !const [408,409,425,429].contains(error.status)) {
+        showMessage(context,describeError(error),isError:true);
+        return;
+      }
+      final state=await services.posts.readBookmarkState(video.postId);
+      if (!mounted || !current()) return;
+      if (state!=null) setState(()=>video.viewerBookmarked=state);
+      if (state!=desired) {
+        setState(()=>_bookmarkReview=true);
+        showMessage(context,l10n.postBookmarkUnconfirmed,isError:true);
+      }
     } finally {
-      if (_current) setState(() => _bookmarkBusy = false);
+      if (current()) setState(()=>_bookmarkBusy=false);
     }
   }
 
@@ -847,7 +864,7 @@ class _ReelPageState extends State<_ReelPage> {
                         icon: _video.viewerBookmarked
                             ? Icons.bookmark
                             : Icons.bookmark_border,
-                        label: '',
+                        label: _bookmarkReview ? l10n.postBookmarkReviewSaved : '',
                         active: _video.viewerBookmarked,
                         onTap: _toggleBookmark,
                       ),

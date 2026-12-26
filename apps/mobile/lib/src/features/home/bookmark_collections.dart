@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/bookmark.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
@@ -41,39 +44,84 @@ class _CollectionPickerState extends State<_CollectionPicker> {
   final _name = TextEditingController();
   List<BookmarkCollection>? _collections;
   Object? _error;
+  late final Services _services;
+  late final String? _owner;
+  late final int _epoch;
+  StreamSubscription<void>? _credentials;
+  bool _retired=false;
+  int _loadGeneration=0;
+
+  bool get _current => mounted && !_retired && _owner!=null &&
+      _services.api.hasSession && _services.session.isValidated &&
+      _services.session.status==AuthStatus.signedIn &&
+      _services.session.profileCacheOwner==_owner && _services.api.credentialEpoch==_epoch;
 
   @override
   void initState() {
     super.initState();
+    _services=NexoraScope.of(context);
+    _owner=_services.session.profileCacheOwner;
+    _epoch=_services.api.credentialEpoch;
+    _services.session.addListener(_retireIfChanged);
+    _credentials=_services.api.credentialEpochChanges.listen((_)=>_retireIfChanged());
     _load();
   }
 
   @override
   void dispose() {
+    _services.session.removeListener(_retireIfChanged);
+    _credentials?.cancel();
     _name.dispose();
     super.dispose();
   }
 
+  void _retireIfChanged() {
+    if (!mounted || _retired || _current) return;
+    _retired=true;
+    _loadGeneration++;
+    _name.clear();
+    setState(() {_collections=null;_error=null;});
+  }
+
   Future<void> _load() async {
-    setState(() => _error = null);
+    if (!_current) {
+      _retireIfChanged();
+      return;
+    }
+    final generation=++_loadGeneration;
+    setState(()=>_error=null);
     try {
-      final collections = await NexoraScope.of(context).bookmarks.collections();
-      if (mounted) setState(() => _collections = collections);
-    } catch (error) {
-      if (mounted) setState(() => _error = error);
+      final collections=await _services.bookmarks.checkCurrentCollections();
+      if (!_current || generation!=_loadGeneration) return;
+      if (collections==null) throw StateError('Collection read unconfirmed');
+      setState(()=>_collections=collections);
+    } catch(error) {
+      if (_current && generation==_loadGeneration) setState(()=>_error=error);
     }
   }
 
-  void _create() {
-    final name = _name.text.trim();
-    if (name.isEmpty) return;
+  void _choose(String? name) {
+    if (!_current) return;
     Navigator.of(context).pop(CollectionChoice(name));
+  }
+
+  void _create() {
+    final name=_name.text.trim();
+    if (!_current || name.isEmpty || name.length>kCollectionNameMaxChars) return;
+    _choose(name);
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
+    if (!_current) {
+      return SafeArea(child:Padding(padding:const EdgeInsets.all(Space.x16),
+        child:Column(mainAxisSize:MainAxisSize.min,children:[
+          Text(l10n.deleteAccountScreenSessionChanged),
+          TextButton(onPressed:()=>Navigator.of(context).pop(),child:Text(l10n.actionClose)),
+        ])));
+    }
     final collections = _collections;
     final named = collections?.where((c) => !c.isDefault && c.name != null).toList() ?? const [];
 
@@ -105,7 +153,7 @@ class _CollectionPickerState extends State<_CollectionPicker> {
                                 minTileHeight: 48,
                                 leading: const Icon(Icons.bookmark_border),
                                 title: Text(l10n.savedDefaultCollection),
-                                onTap: () => Navigator.of(context).pop(const CollectionChoice(null)),
+                                onTap: () => _choose(null),
                               ),
                               for (final collection in named)
                                 ListTile(
@@ -116,7 +164,7 @@ class _CollectionPickerState extends State<_CollectionPicker> {
                                     l10n.savedCollectionCount(collection.count),
                                     style: TextStyle(color: colors.textMuted, fontSize: 12),
                                   ),
-                                  onTap: () => Navigator.of(context).pop(CollectionChoice(collection.name)),
+                                  onTap: () => _choose(collection.name),
                                 ),
                             ],
                           ),
