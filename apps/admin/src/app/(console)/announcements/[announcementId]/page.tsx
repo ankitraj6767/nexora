@@ -63,7 +63,7 @@ export default async function AnnouncementPage({
           {withdrawn ? null : (
             <Panel
               title="Edit"
-              description="Every field is sent. Clearing the end time makes it run until withdrawn."
+              description="Review the current notice. Clearing the end time makes it run until withdrawn."
             >
               <AnnouncementForm existing={item} />
             </Panel>
@@ -104,7 +104,7 @@ export default async function AnnouncementPage({
           {withdrawn ? null : (
             <div className="nx-danger-zone space-y-12">
               <h2 className="text-base font-semibold text-text">Withdraw</h2>
-              <WithdrawAnnouncement id={item.id} title={item.title} />
+              <WithdrawAnnouncement item={item} />
             </div>
           )}
         </div>

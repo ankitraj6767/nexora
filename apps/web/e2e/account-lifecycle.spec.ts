@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
+import { tokenFor } from './helpers/graph';
+import { apiAs } from './helpers/api';
 
 /** Only the disposable loopback test backend: never exercise account lifecycle against a remote environment. */
 function local(url: string | undefined): boolean {
@@ -84,7 +86,19 @@ test('synthetic owner pauses, returns, schedules deletion and cancels before era
     .getByRole('link', { name: 'Check deletion status', exact: true })
     .filter({ visible: true });
   await expect(none.or(check).first()).toBeVisible();
-  if (await check.isVisible()) await check.click();
+  // The recovery link can disappear as the authoritative NONE receipt settles. Read the
+  // exact own status instead of racing a click on a transient link or repeating cancellation.
+  const token = await tokenFor(account);
+  await expect
+    .poll(
+      () =>
+        apiAs<{ state: string }>(token, 'GET', '/api/v1/users/me/deletion-status').catch(
+          () => null,
+        ),
+      { timeout: 15000 },
+    )
+    .toEqual({ state: 'NONE' });
+  await page.goto('/settings/account?deletionStatus=check');
   await expect(none).toBeVisible();
   await page.goto('/settings/account');
   await expect(

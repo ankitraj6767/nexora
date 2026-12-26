@@ -1,14 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { revalidatePath } from 'next/cache';
 import { ApiError, api } from '@/lib/api';
 import { createAnnouncement, type AnnouncementInput } from './actions';
 
-vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   api: vi.fn(),
 }));
 
+const actor = '00000000-0000-4000-8000-000000000002';
 const announcementId = '00000000-0000-4000-8000-000000000001';
 const input: AnnouncementInput = {
   title: 'Synthetic scheduled notice',
@@ -17,13 +16,14 @@ const input: AnnouncementInput = {
   platforms: ['admin'],
   countries: [],
   locales: [],
-  startsAt: '',
+  startsAt: '2027-01-01T12:00:00Z',
   endsAt: '',
   dismissible: true,
 };
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(api).mockResolvedValueOnce({ userId: actor });
 });
 
 describe('announcement creation receipts', () => {
@@ -33,7 +33,6 @@ describe('announcement creation receipts', () => {
     if (result.kind !== 'not_created') throw new Error('Expected a definite refusal');
     expect(typeof result.feedback.fieldErrors?.title).toBe('string');
     expect(api).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it('keeps the native field error for a definitely refused create', async () => {
@@ -54,8 +53,7 @@ describe('announcement creation receipts', () => {
       kind: 'not_created',
       feedback: { fieldErrors: { endsAt: 'The end is too early.' } },
     });
-    expect(api).toHaveBeenCalledTimes(1);
-    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(api).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -71,8 +69,7 @@ describe('announcement creation receipts', () => {
     expect(result.kind).toBe('not_created');
     if (result.kind !== 'not_created') throw new Error('Expected a definite refusal');
     expect(typeof result.feedback.error).toBe('string');
-    expect(api).toHaveBeenCalledTimes(1);
-    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(api).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -84,8 +81,7 @@ describe('announcement creation receipts', () => {
   ])('returns uncertain failures without repeating the request: %s', async (error) => {
     vi.mocked(api).mockRejectedValueOnce(error);
     expect(await createAnnouncement(input)).toEqual({ kind: 'unconfirmed' });
-    expect(api).toHaveBeenCalledTimes(1);
-    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(api).toHaveBeenCalledTimes(2);
   });
 
   it.each([undefined, { id: '//example.invalid', title: input.title, status: 'SCHEDULED' }])(
@@ -93,8 +89,7 @@ describe('announcement creation receipts', () => {
     async (receipt) => {
       vi.mocked(api).mockResolvedValueOnce(receipt);
       expect(await createAnnouncement(input)).toEqual({ kind: 'unconfirmed' });
-      expect(api).toHaveBeenCalledTimes(1);
-      expect(revalidatePath).not.toHaveBeenCalled();
+      expect(api).toHaveBeenCalledTimes(2);
     },
   );
 
@@ -102,6 +97,15 @@ describe('announcement creation receipts', () => {
     vi.mocked(api).mockResolvedValueOnce({
       id: announcementId,
       title: input.title,
+      body: input.body,
+      severity: input.severity,
+      target: { platforms: input.platforms, countries: input.countries, locales: input.locales },
+      startsAt: input.startsAt,
+      dismissible: true,
+      createdBy: actor,
+      updatedBy: actor,
+      createdAt: '2026-12-25T12:00:00Z',
+      updatedAt: '2026-12-25T12:00:00Z',
       status: 'SCHEDULED',
     });
     expect(await createAnnouncement(input)).toEqual({
@@ -115,8 +119,6 @@ describe('announcement creation receipts', () => {
       '/api/v1/admin/announcements',
       expect.objectContaining({ method: 'POST' }),
     );
-    expect(api).toHaveBeenCalledTimes(1);
-    expect(revalidatePath).toHaveBeenCalledOnce();
-    expect(revalidatePath).toHaveBeenCalledWith('/announcements');
+    expect(api).toHaveBeenCalledTimes(2);
   });
 });

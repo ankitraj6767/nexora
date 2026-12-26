@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { ApiError, api } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import {
@@ -10,7 +9,8 @@ import {
   REASON_MAX,
 } from '@/lib/limits';
 import { isUuid, isoInstant } from '@/lib/validate';
-import type { Announcement, AnnouncementSeverity } from '@/lib/types';
+import type { Announcement, AnnouncementSeverity, ProfileView } from '@/lib/types';
+import { SEVERITIES, announcementView, exactReceipt, sameAnnouncement, targetOf } from './receipt';
 
 /**
  * Announcement writes: create, edit and withdraw.
@@ -26,7 +26,6 @@ import type { Announcement, AnnouncementSeverity } from '@/lib/types';
  * form can show "The end has to be after the start." next to the end input rather than at the top.
  */
 
-const SEVERITIES: readonly AnnouncementSeverity[] = ['INFO', 'WARNING', 'CRITICAL'];
 const PLATFORMS = ['android', 'ios', 'web', 'admin'] as const;
 
 export interface AnnouncementInput {
@@ -39,11 +38,23 @@ export interface AnnouncementInput {
   /** ISO instant, or empty for "now" (create) / "unchanged" (edit). */
   startsAt: string;
   /** ISO instant, or empty for open-ended. */
-  endsAt: string;
+  endsAt?: string; // undefined on edit retains the stored instant
   dismissible: boolean;
 }
 
 function check(input: AnnouncementInput): ActionResult | null {
+  if (
+    !input ||
+    typeof input.title !== 'string' ||
+    typeof input.body !== 'string' ||
+    typeof input.startsAt !== 'string' ||
+    (input.endsAt !== undefined && typeof input.endsAt !== 'string') ||
+    typeof input.dismissible !== 'boolean' ||
+    ![input.platforms, input.countries, input.locales].every(
+      (values) => Array.isArray(values) && values.every((v) => typeof v === 'string'),
+    )
+  )
+    return { error: 'The announcement draft is invalid.' };
   const fieldErrors: Record<string, string> = {};
   if (input.title.trim().length === 0 || input.title.trim().length > ANNOUNCEMENT_TITLE_MAX) {
     fieldErrors.title = `A title is 1 to ${ANNOUNCEMENT_TITLE_MAX} characters.`;
@@ -112,26 +123,43 @@ export async function createAnnouncement(
   if (invalid) {
     return { kind: 'not_created', feedback: invalid };
   }
-  let announcement: Announcement;
+  let announcement: Announcement | null;
+  const request = bodyOf(input);
   try {
-    announcement = await api<Announcement>('/api/v1/admin/announcements', {
-      method: 'POST',
-      body: bodyOf(input),
-    });
+    const me = await api<ProfileView>('/api/v1/users/me', READ);
+    if (!isUuid(me?.userId))
+      return {
+        kind: 'not_created',
+        feedback: {
+          error: 'The current staff actor could not be confirmed. No announcement was sent.',
+        },
+      };
+    announcement = announcementView(
+      await api<unknown>(PATH, {
+        method: 'POST',
+        expectedStatus: 201,
+        body: request,
+      }),
+    );
+    if (
+      !announcement ||
+      !exactReceipt(
+        announcement,
+        {
+          ...request,
+          target: targetOf(input.platforms, input.countries, input.locales),
+          startsAt: request.startsAt ?? undefined,
+          endsAt: request.endsAt ?? undefined,
+        },
+        me.userId,
+      )
+    )
+      return { kind: 'unconfirmed' };
   } catch (error) {
     return definitelyRefusedCreation(error)
       ? { kind: 'not_created', feedback: describeFailure(error, 'admin:announcement:write') }
       : { kind: 'unconfirmed' };
   }
-  if (
-    !isUuid(announcement?.id) ||
-    typeof announcement.title !== 'string' ||
-    !announcement.title.trim() ||
-    !['SCHEDULED', 'ACTIVE', 'ENDED'].includes(announcement.status)
-  ) {
-    return { kind: 'unconfirmed' };
-  }
-  revalidatePath('/announcements');
   return {
     kind: 'created',
     announcementId: announcement.id,
@@ -154,57 +182,123 @@ export async function createAnnouncement(
  * is the one exception with a distinct meaning: an empty end sends `clearEndsAt: true`, which is the only
  * way the route removes one.
  */
-export async function updateAnnouncement(
-  announcementId: string,
-  input: AnnouncementInput,
-): Promise<ActionResult & { announcement?: Announcement }> {
-  if (!isUuid(announcementId)) {
-    return { error: 'That is not a valid id.' };
-  }
-  const invalid = check(input);
-  if (invalid) {
-    return invalid;
-  }
-  let announcement: Announcement;
+const PATH = '/api/v1/admin/announcements';
+const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
+export type AnnouncementActionResult = ActionResult & { announcement?: Announcement; check?: true };
+function unconfirmed(written: boolean): AnnouncementActionResult {
+  return {
+    check: true,
+    error: written
+      ? 'The announcement change could not be confirmed. Read the current announcement before another decision.'
+      : 'The current announcement or actor could not be confirmed. No change was attempted. Read the current announcement.',
+  };
+}
+function refusal(error: unknown, written: boolean): AnnouncementActionResult {
+  return definitelyRefusedCreation(error)
+    ? describeFailure(error, 'admin:announcement:write')
+    : unconfirmed(written);
+}
+export async function readAnnouncement(displayed: Announcement): Promise<AnnouncementActionResult> {
+  const target = announcementView(displayed);
+  if (!target) return { error: 'The announcement is invalid.' };
   try {
-    announcement = await api<Announcement>(
-      `/api/v1/admin/announcements/${encodeURIComponent(announcementId)}`,
-      {
-        method: 'PATCH',
-        body: { ...bodyOf(input), ...(input.endsAt ? {} : { clearEndsAt: true }) },
-      },
+    const announcement = announcementView(
+      await api<unknown>(`${PATH}/${encodeURIComponent(target.id)}`, READ),
     );
+    if (announcement?.id !== target.id) return unconfirmed(false);
+    return { announcement };
   } catch (error) {
-    return describeFailure(error, 'admin:announcement:write');
+    return refusal(error, false);
   }
-  revalidatePath('/announcements');
-  revalidatePath(`/announcements/${announcementId}`);
-  return { announcement, success: 'Saved. Viewers see the change on their next fetch.' };
+}
+export async function updateAnnouncement(
+  displayed: Announcement,
+  input: AnnouncementInput,
+): Promise<AnnouncementActionResult> {
+  const target = announcementView(displayed);
+  if (!target || target.status === 'WITHDRAWN')
+    return { error: 'That is not an editable announcement.' };
+  const invalid = check(input);
+  if (invalid) return invalid;
+  const path = `${PATH}/${encodeURIComponent(target.id)}`;
+  let actor: string;
+  try {
+    const me = await api<ProfileView>('/api/v1/users/me', READ);
+    if (!isUuid(me?.userId)) return unconfirmed(false);
+    actor = me.userId;
+    const fresh = announcementView(await api<unknown>(path, READ));
+    if (!fresh || !sameAnnouncement(fresh, target) || fresh.status === 'WITHDRAWN')
+      return unconfirmed(false);
+  } catch (error) {
+    return refusal(error, false);
+  }
+  const body = bodyOf(input);
+  try {
+    const announcement = announcementView(
+      await api<unknown>(path, {
+        method: 'PATCH',
+        expectedStatus: 200,
+        body: { ...body, ...(input.endsAt === '' ? { clearEndsAt: true } : {}) },
+      }),
+    );
+    if (
+      !announcement ||
+      !exactReceipt(
+        announcement,
+        {
+          ...body,
+          target: targetOf(input.platforms, input.countries, input.locales),
+          startsAt: body.startsAt ?? undefined,
+          endsAt: input.endsAt === undefined ? target.endsAt : (body.endsAt ?? undefined),
+        },
+        actor,
+        target,
+      ) ||
+      (input.endsAt === undefined && announcement.endsAt !== target.endsAt)
+    )
+      return unconfirmed(true);
+    return { announcement, success: 'Saved. Viewers see the change on their next fetch.' };
+  } catch (error) {
+    return refusal(error, true);
+  }
 }
 
-/** Withdraws (soft-deletes). Idempotent on the server; requires `X-Nexora-Justification`. */
 export async function withdrawAnnouncement(
-  announcementId: string,
+  displayed: Announcement,
   reason: string,
-): Promise<ActionResult> {
-  if (!isUuid(announcementId)) {
-    return { error: 'That is not a valid id.' };
-  }
+): Promise<AnnouncementActionResult> {
+  const target = announcementView(displayed);
+  if (!target || target.status === 'WITHDRAWN')
+    return { error: 'That is not a withdrawable announcement.' };
+  if (typeof reason !== 'string') return { error: 'Write a valid justification.' };
   const trimmed = reason.trim();
-  if (trimmed.length < JUSTIFICATION_MIN || trimmed.length > REASON_MAX) {
+  if (trimmed.length < JUSTIFICATION_MIN || trimmed.length > REASON_MAX)
     return {
       error: `Write ${JUSTIFICATION_MIN} to ${REASON_MAX} characters saying why. It is recorded on the audit row.`,
     };
+  const path = `${PATH}/${encodeURIComponent(target.id)}`;
+  try {
+    const current = announcementView(await api<unknown>(path, READ));
+    // Withdrawal explicitly names the notice; edits since render require review before another decision.
+    if (!current || !sameAnnouncement(current, target) || current.status === 'WITHDRAWN')
+      return unconfirmed(false);
+  } catch (error) {
+    return refusal(error, false);
   }
   try {
-    await api<void>(`/api/v1/admin/announcements/${encodeURIComponent(announcementId)}`, {
-      method: 'DELETE',
-      justification: trimmed,
-    });
+    await api<void>(path, { method: 'DELETE', expectedStatus: 204, justification: trimmed });
   } catch (error) {
-    return describeFailure(error, 'admin:announcement:write');
+    return refusal(error, true);
   }
-  revalidatePath('/announcements');
-  revalidatePath(`/announcements/${announcementId}`);
-  return { success: 'Withdrawn. It stops showing on every client’s next fetch.' };
+  try {
+    const receipt = announcementView(await api<unknown>(path, READ));
+    if (receipt?.id !== target.id || receipt.status !== 'WITHDRAWN' || !receipt.withdrawnAt)
+      return unconfirmed(true);
+    return {
+      announcement: receipt,
+      success: 'Withdrawn. It stops showing on every client’s next fetch.',
+    };
+  } catch {
+    return unconfirmed(true);
+  }
 }

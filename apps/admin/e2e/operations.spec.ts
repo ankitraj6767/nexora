@@ -119,8 +119,17 @@ test.describe('announcements', () => {
     await expect(page.getByText('The end has to be after the start.').first()).toBeVisible();
 
     await page.getByLabel('Ends', { exact: true }).fill('');
+    const editedBody = 'Edited scheduled console fixture before withdrawal.';
+    await page.getByLabel('Body', { exact: true }).fill(editedBody);
     await confirm(page, 'Save changes', 'Save');
     await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+    // Confirm the separate read refreshed the actual viewer preview before the next staff action.
+    await expect(
+      page
+        .locator('section')
+        .filter({ has: page.getByRole('heading', { name: 'As viewers see it', exact: true }) })
+        .getByText(editedBody, { exact: true }),
+    ).toBeVisible();
 
     // Withdraw: disabled until the reason is long enough, then confirmed.
     await page

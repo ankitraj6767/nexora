@@ -1,12 +1,19 @@
 'use client';
 
 import { useId, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import type { ActionResult } from '@/lib/action-result';
 import { ANNOUNCEMENT_BODY_MAX, ANNOUNCEMENT_TITLE_MAX } from '@/lib/limits';
 import type { Announcement, AnnouncementSeverity } from '@/lib/types';
 import { isUuid } from '@/lib/validate';
 import { ConfirmButton, Feedback } from '../Confirm';
-import { createAnnouncement, updateAnnouncement, type AnnouncementInput } from './actions';
+import {
+  createAnnouncement,
+  readAnnouncement,
+  updateAnnouncement,
+  type AnnouncementInput,
+  type AnnouncementActionResult,
+} from './actions';
 
 const PLATFORMS = [
   { value: 'web', label: 'Web' },
@@ -44,7 +51,7 @@ function toInstant(local: string): string {
     return '';
   }
   const date = new Date(local);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  return Number.isNaN(date.getTime()) ? local : date.toISOString();
 }
 
 function splitList(value: string): string[] {
@@ -70,6 +77,8 @@ function splitList(value: string): string[] {
  */
 export function AnnouncementForm({ existing }: { existing?: Announcement }) {
   const id = useId();
+  const router = useRouter();
+  const [current, setCurrent] = useState(existing);
   const [title, setTitle] = useState(existing?.title ?? '');
   const [body, setBody] = useState(existing?.body ?? '');
   const [severity, setSeverity] = useState<AnnouncementSeverity>(existing?.severity ?? 'INFO');
@@ -78,9 +87,47 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
   const [locales, setLocales] = useState((existing?.target.locales ?? []).join(', '));
   const [startsAt, setStartsAt] = useState(toLocalInput(existing?.startsAt));
   const [endsAt, setEndsAt] = useState(toLocalInput(existing?.endsAt));
+  const [startEdited, setStartEdited] = useState(false);
+  const [endEdited, setEndEdited] = useState(false);
   const [dismissible, setDismissible] = useState(existing?.dismissible ?? true);
   const [result, setResult] = useState<ActionResult | null>(null);
   const createInFlightOrSettled = useRef(false);
+  const editInFlight = useRef(false);
+  const editLocked = useRef(false);
+  const [editBlocked, setEditBlocked] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [reviewedCurrent, setReviewedCurrent] = useState(false);
+  const readCurrent = async () => {
+    if (!current || editInFlight.current) return;
+    editInFlight.current = true;
+    setEditBusy(true);
+    try {
+      const response = await readAnnouncement(current);
+      if (!response.announcement) {
+        setResult({ error: response.error ?? 'The current announcement could not be read.' });
+        return;
+      }
+      const fresh = response.announcement;
+      setCurrent(fresh);
+      setReviewedCurrent(true);
+      if (!startEdited) setStartsAt(toLocalInput(fresh.startsAt));
+      if (!endEdited) setEndsAt(toLocalInput(fresh.endsAt));
+      if (fresh.status === 'WITHDRAWN') {
+        setResult({ error: 'This announcement is withdrawn and cannot be edited.' });
+        return;
+      }
+      setResult({
+        success: 'Current announcement read. Review the retained draft before deciding.',
+      });
+      editLocked.current = false;
+      setEditBlocked(false);
+    } catch {
+      setResult({ error: 'The current announcement could not be read. Try the read again.' });
+    } finally {
+      editInFlight.current = false;
+      setEditBusy(false);
+    }
+  };
   const [createReceipt, setCreateReceipt] = useState<{ href: string | null } | null>(null);
 
   const critical = severity === 'CRITICAL';
@@ -94,8 +141,8 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
     platforms,
     countries: splitList(countries),
     locales: splitList(locales),
-    startsAt: toInstant(startsAt),
-    endsAt: toInstant(endsAt),
+    startsAt: existing && !startEdited ? '' : toInstant(startsAt),
+    endsAt: existing && !endEdited ? undefined : toInstant(endsAt),
     dismissible: critical ? false : dismissible,
   });
 
@@ -116,6 +163,39 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
   return (
     <div className="space-y-16 p-16">
       <Feedback result={result} />
+      {editBlocked ? (
+        <button
+          className="nx-btn-secondary"
+          type="button"
+          disabled={editBusy}
+          onClick={() => void readCurrent()}
+        >
+          Read current announcement
+        </button>
+      ) : null}
+      {reviewedCurrent && current ? (
+        <section
+          className="rounded-md border border-border p-12 text-xs text-text-muted"
+          aria-label="Current stored announcement"
+        >
+          <p>
+            Current: {current.title} · {current.severity} · {current.status}
+          </p>
+          <p className="whitespace-pre-wrap">{current.body}</p>
+          <p>
+            {reach(current.target.platforms, 'every platform')} ·{' '}
+            {reach(current.target.countries, 'every country')} ·{' '}
+            {reach(current.target.locales, 'every language')}
+          </p>
+          <p>
+            Starts {new Date(current.startsAt).toLocaleString()} ·{' '}
+            {current.endsAt
+              ? `ends ${new Date(current.endsAt).toLocaleString()}`
+              : 'until withdrawn'}{' '}
+            · {current.dismissible ? 'dismissible' : 'not dismissible'}
+          </p>
+        </section>
+      ) : null}
       {createReceipt ? (
         <a
           className="text-sm underline"
@@ -262,7 +342,10 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
             type="datetime-local"
             className="nx-input"
             value={startsAt}
-            onChange={(event) => setStartsAt(event.target.value)}
+            onChange={(event) => {
+              setStartsAt(event.target.value);
+              setStartEdited(true);
+            }}
             aria-invalid={Boolean(fieldError('startsAt'))}
             aria-describedby={describe('startsAt', `${id}-starts-hint`)}
           />
@@ -280,7 +363,10 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
             type="datetime-local"
             className="nx-input"
             value={endsAt}
-            onChange={(event) => setEndsAt(event.target.value)}
+            onChange={(event) => {
+              setEndsAt(event.target.value);
+              setEndEdited(true);
+            }}
             aria-invalid={Boolean(fieldError('endsAt'))}
             aria-describedby={describe('endsAt', `${id}-ends-hint`)}
           />
@@ -317,11 +403,43 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
         title={existing ? `Save “${title.trim()}”?` : `Publish “${title.trim()}”?`}
         confirmLabel={existing ? 'Save' : startsAt ? 'Schedule' : 'Publish now'}
         pendingLabel="Saving…"
-        disabled={!ready || createReceipt !== null}
+        disabled={
+          !ready ||
+          createReceipt !== null ||
+          editBlocked ||
+          editBusy ||
+          current?.status === 'WITHDRAWN'
+        }
         onConfirm={async () => {
           if (existing) {
+            if (!current || editInFlight.current || editLocked.current) return;
+            editInFlight.current = true;
+            setEditBusy(true);
             setResult(null);
-            setResult(await updateAnnouncement(existing.id, input()));
+            let outcome: AnnouncementActionResult;
+            try {
+              outcome = await updateAnnouncement(current, input());
+            } catch {
+              outcome = {
+                check: true,
+                error:
+                  'The announcement change could not be confirmed. Read the current announcement before another decision.',
+              };
+            } finally {
+              editInFlight.current = false;
+              setEditBusy(false);
+            }
+            setResult(outcome);
+            if (outcome.check) {
+              editLocked.current = true;
+              setEditBlocked(true);
+            }
+            if (outcome.announcement && outcome.success) {
+              setCurrent(outcome.announcement);
+              setStartEdited(false);
+              setEndEdited(false);
+              router.refresh();
+            }
             return;
           }
           if (createInFlightOrSettled.current) {
@@ -367,8 +485,18 @@ export function AnnouncementForm({ existing }: { existing?: Announcement }) {
           <strong>{reach(splitList(locales), 'every language')}</strong>.
         </p>
         <p>
-          {startsAt ? `From ${new Date(startsAt).toLocaleString()}` : 'From now'}
-          {endsAt ? ` until ${new Date(endsAt).toLocaleString()}.` : ', until withdrawn.'}{' '}
+          {existing && (!startEdited || !startsAt)
+            ? `From existing start ${new Date(current?.startsAt ?? existing.startsAt).toLocaleString()}`
+            : startsAt
+              ? `From ${new Date(startsAt).toLocaleString()}`
+              : 'From now'}
+          {existing && !endEdited
+            ? current?.endsAt
+              ? ` until existing end ${new Date(current.endsAt).toLocaleString()}.`
+              : ', until withdrawn.'
+            : endsAt
+              ? ` until ${new Date(endsAt).toLocaleString()}.`
+              : ', until withdrawn.'}{' '}
           {critical || !dismissible ? 'Viewers cannot dismiss it.' : 'Viewers can dismiss it.'}
         </p>
         <p className="whitespace-pre-wrap rounded-md bg-surface-sunken p-8 text-xs">
