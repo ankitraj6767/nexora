@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import { useT } from '@/i18n/client';
 import { AuthForm } from '../AuthForm';
 import { requestPhonePasswordReset, resetPasswordByPhone } from '../actions';
@@ -14,22 +14,61 @@ import { requestPhonePasswordReset, resetPasswordByPhone } from '../actions';
  */
 export function PhoneReset() {
   const t = useT();
+  const unconfirmed =
+    'We could not confirm the reset request. Check your messages before requesting a fresh reset.';
   const [open, setOpen] = useState(false);
   const [phone, setPhone] = useState('');
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const [review, setReview] = useState(false);
+  const lock = useRef(false),
+    retired = useRef(false),
+    mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const send = (event?: React.FormEvent) => {
     event?.preventDefault();
+    if (lock.current || retired.current) return;
+    lock.current = true;
     setError(null);
-    startTransition(async () => {
-      const result = await requestPhonePasswordReset(sentTo ?? phone);
-      if (!result.ok || !result.phone) {
-        setError(result.error ?? t('auth.phoneReset.sendError'));
-        return;
+    const requested = sentTo ?? phone;
+    const path = window.location.pathname;
+    const current = () => mounted.current && window.location.pathname === path;
+    const retire = (message: string) => {
+      retired.current = true;
+      if (current()) {
+        setReview(true);
+        setError(message);
       }
-      setSentTo(result.phone);
+    };
+    startTransition(async () => {
+      try {
+        const result = await requestPhonePasswordReset(requested);
+        if (!current()) return;
+        if (result.code === 'RECOVERY_REVIEW') {
+          retire(result.error ?? unconfirmed);
+          return;
+        }
+        if (!result.ok) {
+          setError(result.error ?? t('auth.phoneReset.sendError'));
+          return;
+        }
+        if (!result.phone || result.phone !== requested.replace(/[\s\-().]/g, '')) {
+          retire(unconfirmed);
+          return;
+        }
+        setSentTo(result.phone);
+      } catch {
+        retire(unconfirmed);
+      } finally {
+        lock.current = false;
+      }
     });
   };
 
@@ -55,7 +94,16 @@ export function PhoneReset() {
         </div>
       ) : null}
 
-      {sentTo === null ? (
+      {review ? (
+        <div className="flex flex-col gap-8">
+          <a className="nx-btn-primary w-full" href="/login">
+            {t('auth.backToSignIn')}
+          </a>
+          <a className="nx-btn-secondary w-full" href="/forgot-password">
+            {t('auth.resetPassword.requestNew')}
+          </a>
+        </div>
+      ) : sentTo === null ? (
         <form onSubmit={send} className="space-y-16" noValidate>
           <div>
             <label className="nx-label" htmlFor="reset-phone">

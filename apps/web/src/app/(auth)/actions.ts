@@ -501,6 +501,51 @@ export async function finishPasskeySignIn(response: string): Promise<FormState> 
 
 // ------------------------------------------------------------------ recovery
 
+const RECOVERY_REVIEW = 'RECOVERY_REVIEW';
+const resetReview: FormState = {
+  code: RECOVERY_REVIEW,
+  error:
+    'We could not confirm the password change. Try signing in with the new password, or request a fresh reset. Do not reuse this link or code.',
+};
+const resetRequestReview: FormState = {
+  code: RECOVERY_REVIEW,
+  error:
+    'We could not confirm the reset request. Check your messages before requesting a fresh reset.',
+};
+
+/** Only a native, explicit refusal permits correction and resubmission in this form. */
+function knownRecoveryRefusal(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408 &&
+    error.status !== 425 &&
+    error.code !== 'UNKNOWN'
+  );
+}
+
+async function finishConfirmedReset(): Promise<FormState> {
+  // The password change already committed. A local cookie failure cannot undo it or justify
+  // replaying a one-use credential. Keep the existing fresh-login transition on success.
+  try {
+    if (!(await clearSession())) {
+      return {
+        code: RECOVERY_REVIEW,
+        notice:
+          'Your password was changed, but this browser could not finish signing out. Open sign-in again.',
+      };
+    }
+  } catch {
+    return {
+      code: RECOVERY_REVIEW,
+      notice:
+        'Your password was changed, but this browser could not finish signing out. Open sign-in again.',
+    };
+  }
+  redirect('/login?reset=1');
+}
+
 /**
  * Starts a password reset.
  *
@@ -509,26 +554,31 @@ export async function finishPasskeySignIn(response: string): Promise<FormState> 
  * anti-enumeration control from the client side.
  */
 export async function requestPasswordReset(
-  _previous: FormState,
+  previous: FormState,
   data: FormData,
 ): Promise<FormState> {
+  if (previous.code === RECOVERY_REVIEW) return previous;
   const email = field(data, 'email');
   if (!email?.includes('@')) {
     return { error: 'Enter the email address on your account.' };
   }
   try {
-    await api<void>('/api/v1/auth/password/forgot', {
+    const receipt = await api<void>('/api/v1/auth/password/forgot', {
       method: 'POST',
       anonymous: true,
       body: { email },
+      expectedStatus: 202,
+      rejectRedirect: true,
+      noRetry: true,
     });
+    if (receipt !== undefined) return resetRequestReview;
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownRecoveryRefusal(error)) {
       // Rate limiting is the one refusal worth passing through: it tells the user to wait rather than
       // retry, and it is the same for every address, so it reveals nothing.
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return resetRequestReview;
   }
   return {
     notice:
@@ -537,7 +587,8 @@ export async function requestPasswordReset(
 }
 
 /** Sets a new password with the emailed token. Ends every session on the server. */
-export async function resetPassword(_previous: FormState, data: FormData): Promise<FormState> {
+export async function resetPassword(previous: FormState, data: FormData): Promise<FormState> {
+  if (previous.code === RECOVERY_REVIEW) return previous;
   const token = field(data, 'token');
   const password = data.get('password');
   const confirm = data.get('confirm');
@@ -562,18 +613,19 @@ export async function resetPassword(_previous: FormState, data: FormData): Promi
       method: 'POST',
       anonymous: true,
       body: { token, newPassword: password },
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownRecoveryRefusal(error)) {
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return resetReview;
   }
 
-  // Any session this browser held was ended by the reset. Clearing locally means the next screen is an
-  // honest sign-in rather than a page that fails on its first call.
-  await clearSession();
-  redirect('/login?reset=1');
+  // The reset ended the target account’s sessions. Clear this browser’s local session before sign-in.
+  return finishConfirmedReset();
 }
 
 /** Sends a fresh verification code. Uniform response, like registration. */
@@ -810,25 +862,30 @@ export async function requestPhonePasswordReset(phone: string): Promise<{
   }
   const locale = preferredLocale((await headers()).get('accept-language'));
   try {
-    await api<void>('/api/v1/auth/password/forgot/phone', {
+    const receipt = await api<void>('/api/v1/auth/password/forgot/phone', {
       method: 'POST',
       anonymous: true,
       body: { phone: number, ...(locale ? { locale } : {}) },
+      expectedStatus: 202,
+      rejectRedirect: true,
+      noRetry: true,
     });
+    if (receipt !== undefined) return { ok: false, ...resetRequestReview };
     return { ok: true, phone: number };
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownRecoveryRefusal(error)) {
       return { ok: false, error: error.fieldMessage('phone') ?? error.message, code: error.code };
     }
-    return { ok: false, error: UNREACHABLE };
+    return { ok: false, ...resetRequestReview };
   }
 }
 
 /** Sets a new password with the texted code — `POST /auth/password/reset/phone` (204). Ends every session. */
 export async function resetPasswordByPhone(
-  _previous: FormState,
+  previous: FormState,
   data: FormData,
 ): Promise<FormState> {
+  if (previous.code === RECOVERY_REVIEW) return previous;
   const phone = phoneNumber(field(data, 'phone'));
   const code = field(data, 'code')?.replace(/\s/g, '');
   const password = data.get('password');
@@ -852,14 +909,16 @@ export async function resetPasswordByPhone(
       method: 'POST',
       anonymous: true,
       body: { phone, code, newPassword: password },
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
     });
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (knownRecoveryRefusal(error)) {
       return { error: error.message, code: error.code };
     }
-    return { error: UNREACHABLE };
+    return resetReview;
   }
 
-  await clearSession();
-  redirect('/login?reset=1');
+  return finishConfirmedReset();
 }

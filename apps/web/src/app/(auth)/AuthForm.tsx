@@ -3,6 +3,7 @@
 import { useActionState } from 'react';
 import { useFormStatus } from 'react-dom';
 import type { FormState } from './actions';
+import { useT } from '@/i18n/client';
 
 /**
  * The submit button, split out because `useFormStatus` only reports the status of the form it is
@@ -58,6 +59,8 @@ export function AuthForm({
   variant = 'primary',
 }: AuthFormProps) {
   const [state, formAction] = useActionState(action, {});
+  const t = useT();
+  const review = state.code === 'RECOVERY_REVIEW';
 
   return (
     <form action={formAction} className="space-y-16" noValidate>
@@ -80,9 +83,21 @@ export function AuthForm({
         </div>
       ) : null}
 
-      {children}
-
-      <SubmitButton label={submitLabel} pendingLabel={pendingLabel} variant={variant} />
+      {review ? (
+        <div className="flex flex-col gap-8">
+          <a href="/login" className="nx-btn-primary w-full">
+            {t('auth.backToSignIn')}
+          </a>
+          <a href="/forgot-password" className="nx-btn-secondary w-full">
+            {t('auth.resetPassword.requestNew')}
+          </a>
+        </div>
+      ) : (
+        <>
+          {children}
+          <SubmitButton label={submitLabel} pendingLabel={pendingLabel} variant={variant} />
+        </>
+      )}
     </form>
   );
 }

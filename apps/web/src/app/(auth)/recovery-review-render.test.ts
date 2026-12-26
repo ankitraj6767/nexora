@@ -1,0 +1,66 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { createElement } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { expect, it } from 'vitest';
+import type { FormState } from './actions';
+function render(state: FormState) {
+  const exports: Record<string, unknown> = {};
+  const deps: Record<string, unknown> = {
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
+    react: { useActionState: () => [state, () => undefined, false] },
+    'react-dom': { useFormStatus: () => ({ pending: false }) },
+    '@/i18n/client': { useT: () => (key: string) => key },
+  };
+  const code = ts.transpileModule(
+    readFileSync(new URL('./AuthForm.tsx', import.meta.url), 'utf8'),
+    {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+    },
+  ).outputText;
+  const load = compileFunction(code, ['exports', 'require']) as (
+    target: typeof exports,
+    find: (name: string) => unknown,
+  ) => void;
+  load(exports, (name) => {
+    if (!(name in deps)) throw Error('Unknown dependency ' + name);
+    return deps[name];
+  });
+  const component = exports.AuthForm as typeof import('./AuthForm').AuthForm;
+  return renderToStaticMarkup(
+    component({
+      action: () => Promise.resolve({}),
+      submitLabel: 'Confirm recovery',
+      pendingLabel: 'Saving',
+      children: [
+        createElement('input', {
+          key: 'token',
+          type: 'hidden',
+          name: 'token',
+          value: 'synthetic-fixture',
+        }),
+        createElement('input', { key: 'password', type: 'password', name: 'password' }),
+      ],
+    }),
+  );
+}
+it('keeps ordinary auth correction and submission available on explicit refusal', () => {
+  const html = render({ code: 'VALIDATION_FAILED', error: 'Correct the form' });
+  expect(html).toContain('Correct the form');
+  expect(html).toContain('name="token"');
+  expect(html).toContain('name="password"');
+  expect(html).toContain('Confirm recovery');
+});
+it.each([{ error: 'Could not confirm' }, { notice: 'Password was changed' }])(
+  'retires credentials after recovery uncertainty or confirmed native change with local failure',
+  (result) => {
+    const html = render({ code: 'RECOVERY_REVIEW', ...result });
+    expect(html).toContain('href="/login"');
+    expect(html).toContain('href="/forgot-password"');
+    expect(html).not.toContain('name="token"');
+    expect(html).not.toContain('name="password"');
+    expect(html).not.toContain('Confirm recovery');
+  },
+);
