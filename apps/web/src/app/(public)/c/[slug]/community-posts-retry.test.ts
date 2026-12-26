@@ -9,15 +9,18 @@ import en from '@/i18n/messages/en.json';
 import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
 import * as communityRules from '@/lib/communities';
+import { memberQuarantineNotice } from '@/lib/community-quarantine-notice';
+import { communityReportOwner } from '@/lib/community-report-scope';
+import { announcementSelection } from '@/lib/community-announcement-receipt';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import { ApiError } from '@/lib/api';
 import { readViewerMetadata } from '@/lib/viewer-metadata';
 import type { CommunityView } from '@/lib/types';
 
 type Page = typeof import('./page').default;
-const id = 'fixture-community';
+const id = '11111111-1111-4111-8111-111111111111';
 const slug = 'fixture-club';
-const author = 'fixture-member';
+const author = '22222222-2222-4222-8222-222222222222';
 const before = '2026-11-01T01:00:00.000Z';
 const current = '/api/v1/communities/by-slug/' + slug;
 const root = '/api/v1/communities/' + id;
@@ -28,7 +31,7 @@ const base = {
   slug,
   name: 'Synthetic Club',
   visibility: 'PUBLIC',
-  ownerId: 'fixture-owner',
+  ownerId: '33333333-3333-4333-8333-333333333333',
   memberCount: 2,
   postCount: 0,
   approvalRequired: false,
@@ -41,13 +44,15 @@ const base = {
   createdAt: publishedAt,
 } satisfies CommunityView;
 const note = {
-  id: 'fixture-published',
+  id: '44444444-4444-4444-8444-444444444444',
+  communityId: id,
+  pendingApproval: false,
   audience: 'PUBLIC',
   body: 'Synthetic timeline post',
   createdAt: publishedAt,
   state: 'PUBLISHED',
 };
-const pin = { ...note, id: 'fixture-pin', body: 'Synthetic existing pin' };
+const pin = { ...note, id: '55555555-5555-4555-8555-555555555555', body: 'Synthetic existing pin' };
 
 const { outputText } = ts.transpileModule(
   readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'),
@@ -123,6 +128,9 @@ function fixture({
   });
   const t = createTranslator(locale, locale === 'en' ? en : hi);
   const inert = () => null;
+  const passThrough = ({ children }: { children: ReactNode }) =>
+    createElement(Fragment, null, children);
+  const reportReasons = vi.fn(() => Promise.resolve([{ reason: 'SPAM', isCatchAll: false }]));
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -137,8 +145,8 @@ function fixture({
       getViewer: () =>
         Promise.resolve(
           isMember || unreadable
-            ? { kind: 'signed-in', me: { userId: author } }
-            : { kind: 'guest' },
+            ? { kind: 'signed-in', me: { userId: author, isSelf: true } }
+            : { kind: 'anonymous' },
         ),
     },
     '@/lib/viewer-metadata': { readViewerMetadata },
@@ -146,6 +154,13 @@ function fixture({
     '@/i18n/server': { getT: () => Promise.resolve(t) },
     '@/app/JsonLd': { JsonLd: inert },
     '@/lib/communities': communityRules,
+    '@/lib/community-quarantine-notice': { memberQuarantineNotice },
+    './CommunityQuarantineNotice': { CommunityQuarantineNotice: inert },
+    '@/lib/community-report-scope': { communityReportOwner },
+    '@/app/(app)/ReportDialog': { ReportDialog: inert },
+    '@/app/(app)/report-actions': { reportReasons },
+    '@/lib/community-announcement-receipt': { announcementSelection },
+    './AnnouncementScope': { CommunityAnnouncementScope: passThrough },
     '@/app/(app)/Avatar': { Avatar: inert },
     '@/app/(app)/PostCard': {
       PostCard: ({ post }: { post: typeof note }) => createElement('p', {}, post.body),
@@ -165,7 +180,7 @@ function fixture({
   };
   const page = {} as { default: Page };
   load(page, (scope) => {
-    if (!(scope in deps)) throw new Error('Unexpected synthetic community dependency');
+    if (!(scope in deps)) throw new Error('Unexpected synthetic community dependency ' + scope);
     return deps[scope];
   });
   return {
@@ -173,6 +188,7 @@ function fixture({
     api,
     requestedPosts,
     notFound,
+    reportReasons,
     async render() {
       const result = await page.default({
         params: Promise.resolve({ slug }),
@@ -214,6 +230,7 @@ it('keeps authorized pinned content during a newest public timeline failure', as
   expect(composerKey).toBeNull();
   expect(f.api.mock.calls).toContainEqual([f.requestedPosts, { anonymous: true }]);
   expect(f.api.mock.calls.filter(([path]) => path.includes('/members'))).toHaveLength(0);
+  expect(f.reportReasons).not.toHaveBeenCalled();
 });
 
 it('does not turn an empty or restricted feed into a retryable failure', async () => {
@@ -233,6 +250,7 @@ it('does not turn an empty or restricted feed into a retryable failure', async (
 it('keeps exact denied communities absent without probing their timeline', async () => {
   const f = fixture({ denied: true, cursor: before });
   await expect(f.render()).rejects.toThrow('Synthetic not found');
+  expect(f.reportReasons).not.toHaveBeenCalled();
   expect(f.notFound).toHaveBeenCalledOnce();
   expect(f.api.mock.calls).toEqual([[current, { anonymous: true }]]);
 });

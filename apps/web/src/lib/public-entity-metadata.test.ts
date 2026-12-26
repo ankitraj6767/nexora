@@ -113,6 +113,13 @@ const renderOnly = new Set([
   './MembershipButton',
   './CommunityInvitePicker',
   './CommunityComposer',
+  '@/lib/community-quarantine-notice',
+  './CommunityQuarantineNotice',
+  '@/lib/community-report-scope',
+  '@/app/(app)/ReportDialog',
+  '@/app/(app)/report-actions',
+  '@/lib/community-announcement-receipt',
+  './AnnouncementScope',
   './AnnouncementComposer',
   './AnnouncementActions',
   '@/app/(app)/events/EventCard',
@@ -128,6 +135,8 @@ const renderOnly = new Set([
   './discussion-config',
   '@/app/(app)/pages/FollowPageButton',
   '@/lib/page-contact',
+  '@/lib/page-timeline',
+  './PageTimelineRetry',
 ]);
 type MetadataRoute = {
   generateMetadata: (input: { params: Promise<Record<string, string>> }) => Promise<Metadata>;
