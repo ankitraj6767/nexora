@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { humanise, severityPill, shortId, timestamp } from '@/lib/format';
 import type { ContentSnapshot, MediaView } from '@/lib/types';
 import { currentGifOriginal } from './gif-original';
+import { currentNonGifRenditions, galleryItem } from './media-renditions';
 
 /** The body-like fields, shown first and with their line breaks kept. */
 const PROSE_FIELDS = new Set(['body', 'textBody', 'altText']);
@@ -70,20 +71,6 @@ export function FieldList({
   );
 }
 
-/** The image rendition to show, largest-but-sane first. Signed URLs; they expire. */
-const IMAGE_PREFERENCE = ['LARGE', 'MEDIUM', 'SMALL', 'ORIGINAL', 'THUMB'];
-
-function imageUrl(item: MediaView): string | undefined {
-  const variants = item.kind === 'VIDEO' ? ['POSTER'] : IMAGE_PREFERENCE;
-  for (const variant of variants) {
-    const found = item.renditions?.find((rendition) => rendition.variant === variant);
-    if (found) {
-      return found.url;
-    }
-  }
-  return undefined;
-}
-
 /** The animated original is not fetched while blurred. Reveal is still the existing audited snapshot choice. */
 export function GifMedia({
   item,
@@ -120,6 +107,81 @@ export function GifMedia({
   );
 }
 
+/** Current native image/poster and HLS only. The existing deliberate unblur policy is unchanged. */
+export function NonGifMedia({
+  item,
+  revealed,
+  description,
+}: {
+  item: MediaView;
+  revealed: boolean;
+  description: string;
+}) {
+  const [failedImage, setFailedImage] = useState<string | null>(null);
+  const [expiredStream, setExpiredStream] = useState<string | null>(null);
+  const { image, stream } = currentNonGifRenditions(item);
+  if (item.kind !== 'IMAGE' && item.kind !== 'VIDEO')
+    return (
+      <p className="text-text-muted">
+        Preview is not supported for this media type in the console.
+      </p>
+    );
+  if (item.status !== 'READY')
+    return (
+      <p className="text-text-muted">
+        {humanise(item.kind)} {shortId(item.id)} is {humanise(item.status).toLowerCase()}
+        {item.failureCode ? ` (${item.failureCode})` : ''}; there is nothing to display.
+      </p>
+    );
+  return (
+    <div className="space-y-4">
+      {image && failedImage !== image.url ? (
+        <div className="overflow-hidden rounded-sm bg-surface-sunken">
+          {/* eslint-disable-next-line @next/next/no-img-element, jsx-a11y/no-noninteractive-element-interactions -- native signed image; passive error event is not an interaction */}
+          <img
+            src={image.url}
+            alt={description}
+            className={`max-h-80 w-full object-contain ${revealed ? '' : 'blur-xl'}`}
+            referrerPolicy="no-referrer"
+            onError={() => setFailedImage(image.url)}
+          />
+          {item.kind === 'VIDEO' ? (
+            <p className="text-text-muted">Poster frame only; not video playback.</p>
+          ) : null}
+        </div>
+      ) : (
+        <p role="alert" className="text-text-muted">
+          The current {item.kind === 'VIDEO' ? 'poster' : 'image'} preview is unavailable. Read the
+          content again for a fresh preview.
+        </p>
+      )}
+      {item.kind === 'VIDEO' && revealed ? (
+        stream && expiredStream !== stream.url ? (
+          <a
+            href={stream.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="nx-focusable rounded-sm text-accent-text underline"
+            onClick={(event) => {
+              const latest = currentNonGifRenditions(item).stream;
+              if (latest?.url !== stream.url) {
+                event.preventDefault();
+                setExpiredStream(stream.url);
+              }
+            }}
+          >
+            Open the video stream (plays where the browser supports HLS)
+          </a>
+        ) : (
+          <p role="alert" className="text-text-muted">
+            The current video stream is unavailable. Read the content again for a fresh link.
+          </p>
+        )
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * The target's media, blurred until the reviewer chooses to look.
  *
@@ -149,12 +211,18 @@ export function MediaGallery({ media }: { media: MediaView[] }) {
         </p>
       </div>
       <ul className="grid gap-12 sm:grid-cols-2">
-        {media.map((item, index) => {
-          const url = item.kind === 'GIF' ? undefined : imageUrl(item);
-          const stream =
-            item.kind === 'VIDEO'
-              ? item.renditions?.find((rendition) => rendition.variant === 'HLS')
-              : undefined;
+        {media.map((raw, index) => {
+          const item = galleryItem(raw);
+          if (!item)
+            return (
+              <li
+                key={index}
+                role="alert"
+                className="rounded-md border border-border p-8 text-xs text-text-muted"
+              >
+                This media entry could not be confirmed.
+              </li>
+            );
           const description = item.altText?.length
             ? item.altText
             : `${humanise(item.kind)} ${index + 1}; the author gave no description`;
@@ -162,21 +230,8 @@ export function MediaGallery({ media }: { media: MediaView[] }) {
             <li key={item.id} className="space-y-4 rounded-md border border-border p-8 text-xs">
               {item.kind === 'GIF' ? (
                 <GifMedia item={item} revealed={revealed} description={description} />
-              ) : item.status !== 'READY' || !url ? (
-                <p className="text-text-muted">
-                  {humanise(item.kind)} {shortId(item.id)} is {humanise(item.status).toLowerCase()}
-                  {item.failureCode ? ` (${item.failureCode})` : ''}; there is nothing to display.
-                </p>
               ) : (
-                <div className="overflow-hidden rounded-sm bg-surface-sunken">
-                  {/* eslint-disable-next-line @next/next/no-img-element -- short-lived signed URLs; the optimiser would cache them past their expiry */}
-                  <img
-                    src={url}
-                    alt={description}
-                    className={`max-h-80 w-full object-contain ${revealed ? '' : 'blur-xl'}`}
-                    referrerPolicy="no-referrer"
-                  />
-                </div>
+                <NonGifMedia item={item} revealed={revealed} description={description} />
               )}
               <p className="text-text-muted">
                 {humanise(item.kind)}
@@ -186,16 +241,6 @@ export function MediaGallery({ media }: { media: MediaView[] }) {
               <p className="whitespace-pre-wrap break-words text-text">
                 {item.altText ? `Alt text: ${item.altText}` : 'No alt text.'}
               </p>
-              {item.kind === 'VIDEO' && stream && revealed ? (
-                <a
-                  href={stream.url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="nx-focusable rounded-sm text-accent-text underline"
-                >
-                  Open the video stream (plays where the browser supports HLS)
-                </a>
-              ) : null}
             </li>
           );
         })}
@@ -220,7 +265,7 @@ export function SnapshotView({
   const content = snapshot.content;
   const companion = content && isRecord(content.companionPost) ? content.companionPost : undefined;
   const context = snapshot.context;
-  const media = snapshot.media ?? [];
+  const media = Array.isArray(snapshot.media) ? snapshot.media : null;
   const id = (suffix: string) => `${headingPrefix}-${suffix}`;
 
   return (
@@ -316,15 +361,22 @@ export function SnapshotView({
         <h3 id={id('media')} className="mb-8 text-sm font-semibold text-text">
           Media
         </h3>
-        {snapshot.mediaWithheld ? (
+        {snapshot.mediaWithheld === true ? (
           <p className="text-text-muted">
             This target has media, and rendering it needs <code>media:asset:read:case</code>, which
             your roles don&rsquo;t include.
           </p>
+        ) : snapshot.mediaWithheld !== false || media === null ? (
+          <p role="alert" className="text-text-muted">
+            The current media permission or list could not be confirmed. Read the content again.
+          </p>
         ) : media.length === 0 ? (
           <p className="text-text-muted">No media on this target, or none still live.</p>
         ) : (
-          <MediaGallery media={media} />
+          <MediaGallery
+            key={`${snapshot.targetType}:${snapshot.targetId}:${snapshot.readAt}`}
+            media={media}
+          />
         )}
       </section>
 

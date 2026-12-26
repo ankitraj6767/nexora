@@ -3,9 +3,10 @@ import { compileFunction } from 'node:vm';
 import { Children, isValidElement, type ReactNode, type ReactElement } from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ts from 'typescript';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import * as formats from '@/lib/format';
 import * as receipt from './gif-original';
+import * as renditions from './media-renditions';
 import type { ContentSnapshot, MediaView } from '@/lib/types';
 
 type Props = {
@@ -14,7 +15,8 @@ type Props = {
   referrerPolicy?: string;
   role?: string;
   revealed?: boolean;
-  onClick?: () => void;
+  onClick?: (event?: { preventDefault: () => void }) => void;
+  href?: string;
   onError?: () => void;
   className?: string;
 };
@@ -61,6 +63,7 @@ function fixture() {
     'next/link': { default: 'fixture-link' },
     '@/lib/format': formats,
     './gif-original': receipt,
+    './media-renditions': renditions,
     react: {
       useState: (value: unknown) => {
         const i = at++;
@@ -92,6 +95,10 @@ function fixture() {
     gif: (revealed: boolean, media = item) => {
       at = 0;
       return elements(out.GifMedia({ item: media, revealed, description: 'Synthetic GIF' }));
+    },
+    nonGif: (revealed: boolean, media: MediaView) => {
+      at = 0;
+      return elements(out.NonGifMedia({ item: media, revealed, description: 'Synthetic media' }));
     },
     gallery: () => {
       at = 0;
@@ -155,4 +162,105 @@ it('native media-withheld snapshot never mounts gallery despite a supplied media
     openCases: [],
   };
   expect(view.snapshot(snapshot).some((n) => n.type === view.out.MediaGallery)).toBe(false);
+});
+
+const image: MediaView = {
+  ...item,
+  kind: 'IMAGE',
+  contentType: 'image/jpeg',
+  renditions: [
+    {
+      ...original,
+      variant: 'LARGE',
+      contentType: 'image/jpeg',
+      url: 'https://media.example.test/image.jpg?sig=fixture',
+    },
+  ],
+};
+const video: MediaView = {
+  ...image,
+  kind: 'VIDEO',
+  contentType: 'video/mp4',
+  renditions: [
+    { ...image.renditions[0]!, variant: 'POSTER' },
+    {
+      ...original,
+      variant: 'HLS',
+      contentType: 'application/vnd.apple.mpegurl',
+      url: 'https://media.example.test/master.m3u8?sig=fixture',
+    },
+  ],
+};
+it('existing image blur/reveal is preserved and native load failure is explicit', () => {
+  const view = fixture();
+  const blurred = view.nonGif(false, image).find((n) => n.type === 'img');
+  expect(blurred?.props.className).toContain('blur-xl');
+  expect(blurred?.props.referrerPolicy).toBe('no-referrer');
+  const revealed = view.nonGif(true, image).find((n) => n.type === 'img');
+  expect(revealed?.props.className).not.toContain('blur-xl');
+  revealed?.props.onError?.();
+  expect(view.nonGif(true, image).some((n) => n.type === 'img')).toBe(false);
+  expect(view.nonGif(true, image).some((n) => n.props.role === 'alert')).toBe(true);
+});
+it('video native stream only after reveal, a link expiring before click is refused with read-only recovery', () => {
+  const view = fixture();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2098-12-31T23:59:00Z'));
+  try {
+    expect(view.nonGif(false, video).some((n) => n.type === 'a')).toBe(false);
+    const link = view.nonGif(true, video).find((n) => n.type === 'a');
+    expect(link?.props.href).toBe(video.renditions[1]?.url);
+    clock.mockReturnValue(Date.parse('2099-01-01T00:01:00Z'));
+    const prevented = vi.fn();
+    link?.props.onClick?.({ preventDefault: prevented });
+    expect(prevented).toHaveBeenCalledTimes(1);
+    expect(view.nonGif(true, video).some((n) => n.type === 'a')).toBe(false);
+    expect(view.nonGif(true, video).some((n) => n.props.role === 'alert')).toBe(true);
+  } finally {
+    clock.mockRestore();
+  }
+});
+it('malformed media or newly withheld permission cannot mount previous links/images', () => {
+  const view = fixture();
+  const snapshot: ContentSnapshot = {
+    targetType: 'POST',
+    targetId: item.id,
+    readAt: '2026-12-26T12:00:00Z',
+    content: {},
+    media: [image, video],
+    mediaWithheld: false,
+    labels: [],
+    openCases: [],
+  };
+  expect(view.snapshot(snapshot).some((n) => n.type === view.out.MediaGallery)).toBe(true);
+  const previous = view.snapshot(snapshot).find((n) => n.type === view.out.MediaGallery)?.key;
+  const next = view
+    .snapshot({ ...snapshot, readAt: '2026-12-26T12:01:00Z' })
+    .find((n) => n.type === view.out.MediaGallery)?.key;
+  expect(previous).toBeTruthy();
+  expect(next).not.toBe(previous);
+
+  expect(
+    view
+      .snapshot({ ...snapshot, mediaWithheld: true })
+      .some((n) => n.type === view.out.MediaGallery),
+  ).toBe(false);
+  expect(
+    view
+      .snapshot({ ...snapshot, mediaWithheld: undefined })
+      .some((n) => n.type === view.out.MediaGallery),
+  ).toBe(false);
+  expect(
+    view.snapshot({ ...snapshot, media: undefined }).some((n) => n.type === view.out.MediaGallery),
+  ).toBe(false);
+  expect(view.nonGif(true, { ...image, kind: 'DOCUMENT' }).some((n) => n.type === 'img')).toBe(
+    false,
+  );
+  expect(
+    view
+      .nonGif(true, {
+        ...video,
+        renditions: [{ ...video.renditions[1]!, contentType: 'text/html' }],
+      })
+      .some((n) => n.type === 'a'),
+  ).toBe(false);
 });
