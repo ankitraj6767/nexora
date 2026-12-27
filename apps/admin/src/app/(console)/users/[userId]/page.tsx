@@ -4,8 +4,8 @@ import { notFound } from 'next/navigation';
 import { apiOrForbidden } from '@/lib/api';
 import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
 import { param } from '@/lib/read';
-import type { AuditEntry, RoleDescription } from '@/lib/types';
-import { Panel, NoAccess, Empty, ErrorState, ReadFailure } from '../../Panel';
+import type { RoleDescription } from '@/lib/types';
+import { Panel, Empty, ErrorState, ReadFailure } from '../../Panel';
 import { StaffAccessControls } from '../../staff/StaffAccessControls';
 import { activeStaffRoles } from '../../staff/standing';
 import { AccountStateForm } from './AccountStateForm';
@@ -15,6 +15,7 @@ import { RolesPanel } from './RolesPanel';
 import { SessionsPanel } from './SessionsPanel';
 import { readAccountDetail, readAccountSelf } from './account-detail-read';
 import { readAccountReports } from '../../reports/report-read';
+import { readAccountAudit } from './account-audit-read';
 
 export const metadata: Metadata = { title: 'Account' };
 
@@ -75,9 +76,7 @@ export default async function AccountPage({
 
   // Independently permissioned, so a 403 degrades each panel and not the page.
   const [history, matrix, me, reports] = await Promise.all([
-    apiOrForbidden<AuditEntry[]>(
-      `/api/v1/admin/audit?targetUserId=${encodeURIComponent(userId)}&limit=20`,
-    ),
+    readAccountAudit(detail.account.userId),
     apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
     readAccountSelf(),
     showReports ? readAccountReports(detail.account.userId, reportsCursor) : Promise.resolve(null),
@@ -87,9 +86,14 @@ export default async function AccountPage({
   const staffRoles = activeStaffRoles(detail.roles);
   // The newest staff disable/enable in the (already loaded) audit rows, when the reviewer can read them.
   // A hint beside the control, not its condition: there is no read of the disablement itself.
-  const lastStaffChange = history?.find(
-    (entry) => entry.action === 'admin.staff.disabled' || entry.action === 'admin.staff.enabled',
-  );
+  const lastStaffChange =
+    history.status === 'ok'
+      ? history.data.find(
+          (entry) =>
+            entry.outcome === 'ALLOWED' &&
+            (entry.action === 'admin.staff.disabled' || entry.action === 'admin.staff.enabled'),
+        )
+      : undefined;
 
   return (
     <AccountSessionRead
@@ -145,9 +149,9 @@ export default async function AccountPage({
 
           <Panel
             title="What has been done to this account"
-            description="Audit rows naming this account as the subject."
+            description="Recent audit rows naming this account as the subject. An allowed, denied or failed outcome is shown as recorded."
             action={
-              history !== null ? (
+              history.status === 'ok' ? (
                 <div className="flex flex-wrap gap-8">
                   <Link
                     href={`/audit?targetUserId=${encodeURIComponent(account.userId)}&action=moderation.decision.created`}
@@ -165,20 +169,27 @@ export default async function AccountPage({
               ) : null
             }
           >
-            {history === null ? (
-              <NoAccess permission="audit:log:search" />
-            ) : history.length === 0 ? (
+            {history.status !== 'ok' ? (
+              <ReadFailure result={history} permission="audit:log:search" />
+            ) : history.data.length === 0 ? (
               <Empty hint="Only administrative and enforcement actions are recorded here, not the account's own activity.">
                 Nothing recorded.
               </Empty>
             ) : (
               <ul className="divide-y divide-border">
-                {history.map((entry) => (
+                {history.data.map((entry) => (
                   <li key={entry.id} className="px-16 py-12 text-sm">
                     <div className="flex flex-wrap items-center gap-8">
                       <code className="rounded-sm bg-surface-sunken px-4 py-2 text-xs">
                         {entry.action}
                       </code>
+                      <span
+                        className={
+                          entry.outcome === 'ALLOWED' ? 'nx-pill-neutral' : 'nx-pill-danger'
+                        }
+                      >
+                        {humanise(entry.outcome)}
+                      </span>
                       <span className="text-text-muted">
                         by <span title={entry.actorId}>{shortId(entry.actorId)}</span>
                       </span>
