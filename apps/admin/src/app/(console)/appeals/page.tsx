@@ -1,11 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
-import { deadlineLabel, exactCount, humanise, shortId, timestamp } from '@/lib/format';
-import type { QueuedAppeal } from '@/lib/types';
-import { Panel, NoAccess, Empty } from '../Panel';
+import { exactCount, humanise, shortId, timestamp } from '@/lib/format';
+import { Panel, ReadFailure, Empty } from '../Panel';
 import { AppealReview } from './AppealReview';
 import { appealReviewContext } from './review-context';
+import { readAppealQueue, APPEAL_QUEUE_LIMIT } from './appeal-queue-read';
 
 export const metadata: Metadata = { title: 'Appeals' };
 
@@ -15,7 +14,7 @@ export const metadata: Metadata = { title: 'Appeals' };
  * decision form. Case links retain all of their separate evidence and private-message permissions.
  */
 export default async function AppealsPage() {
-  const appeals = await apiOrForbidden<QueuedAppeal[]>('/api/v1/moderation/appeals?limit=50');
+  const appeals = await readAppealQueue();
 
   return (
     <>
@@ -23,18 +22,17 @@ export default async function AppealsPage() {
 
       <Panel
         title="Waiting"
-        description="Longest-waiting first. Not ordered by the severity of the original decision."
+        description={`Earliest deadline first. Up to ${APPEAL_QUEUE_LIMIT} waiting appeals, not ordered by severity.`}
       >
-        {appeals === null ? (
-          <NoAccess permission="appeals:appeal:read:any" />
-        ) : appeals.length === 0 ? (
+        {appeals.status !== 'ok' ? (
+          <ReadFailure result={appeals} permission="appeals:appeal:read:any" />
+        ) : appeals.data.length === 0 ? (
           <Empty hint="An appeal only exists once somebody contests a decision about their own account.">
             No appeals are waiting.
           </Empty>
         ) : (
           <ul className="divide-y divide-border">
-            {appeals.map((appeal) => {
-              const deadline = deadlineLabel(appeal.slaDeadline);
+            {appeals.data.map((appeal) => {
               const original = appealReviewContext(appeal);
               const canAssign = appeal.canAssign === true;
               return (
@@ -47,8 +45,10 @@ export default async function AppealsPage() {
                       against decision <span className="nx-num">{shortId(appeal.decisionId)}</span>
                     </span>
                     <span className="nx-pill-neutral">{humanise(appeal.status)}</span>
-                    <span className={deadline.overdue ? 'nx-pill-danger' : 'nx-pill-neutral'}>
-                      {deadline.label}
+                    <span className={appeal.overdue ? 'nx-pill-danger' : 'nx-pill-neutral'}>
+                      {appeal.overdue
+                        ? `Overdue · ${timestamp(appeal.slaDeadline)}`
+                        : `Due ${timestamp(appeal.slaDeadline)}`}
                     </span>
                     <time className="ml-auto text-xs text-text-subtle" dateTime={appeal.createdAt}>
                       filed {timestamp(appeal.createdAt)}
@@ -93,6 +93,7 @@ export default async function AppealsPage() {
                       </dl>
                       <Link
                         href={`/cases/${encodeURIComponent(original.caseId)}`}
+                        prefetch={false}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="nx-btn-secondary mt-12"
