@@ -1,6 +1,13 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useReactionViewer } from '@/app/_post/reactions';
+import {
+  confirmedPageSettingsValues,
+  requestedPageSettingsPatch,
+  type PageSettingsValues,
+  type PageSettingField,
+} from '@/lib/page-settings-receipt';
 import Link from 'next/link';
 import { useT } from '@/i18n/client';
 import type { PageView } from '@/lib/types';
@@ -13,23 +20,10 @@ import {
   PAGE_URL_MAX,
   ctaNeedsUrl,
   isPageCtaType,
-  isValidContactEmail,
-  isValidContactPhone,
-  isValidCtaUrl,
-  isValidWebsiteUrl,
 } from '@/lib/page-contact';
 import { updatePageSettings, type EditPageState } from '../page-manage-actions';
 
-type Field =
-  | 'name'
-  | 'category'
-  | 'description'
-  | 'contactPhone'
-  | 'contactEmail'
-  | 'contactAddress'
-  | 'websiteUrl'
-  | 'ctaType'
-  | 'ctaUrl';
+type Field = PageSettingField;
 
 /** Lengths from `PageEntity` / `PageController.UpdatePageRequest`. */
 const NAME_MAX = 120;
@@ -48,68 +42,120 @@ const DESCRIPTION_MAX = 2000;
  * contact detail) run before submit so the common mistakes are reported beside the field. The server re-checks
  * everything, and its field errors are mapped back onto the same inputs.
  */
-export function EditPageForm({ page }: { page: PageView }) {
-  const t = useT();
-  const [state, action, pending] = useActionState<EditPageState, FormData>(
-    updatePageSettings.bind(null, page.id),
-    {},
-  );
-  const [values, setValues] = useState<Record<Field, string>>({
-    name: page.name,
-    category: page.category,
-    description: page.description ?? '',
-    contactPhone: page.contactPhone ?? '',
-    contactEmail: page.contactEmail ?? '',
-    contactAddress: page.contactAddress ?? '',
-    websiteUrl: page.websiteUrl ?? '',
-    ctaType: isPageCtaType(page.ctaType) ? page.ctaType : '',
-    ctaUrl: page.ctaUrl ?? '',
-  });
-  const [clientErrors, setClientErrors] = useState<Partial<Record<Field, string>>>({});
-  const [dirty, setDirty] = useState(false);
-
+export function EditPageForm({
+  page,
+  viewerId,
+  initialValues,
+}: {
+  page: PageView;
+  viewerId: string;
+  initialValues: PageSettingsValues;
+}) {
+  const t = useT(),
+    active = useReactionViewer();
+  const initial = useRef({ pageId: page.id, viewerId }),
+    retired = useRef(false),
+    mounted = useRef(false),
+    lock = useRef(false);
+  if (
+    active !== viewerId ||
+    initial.current.pageId !== page.id ||
+    initial.current.viewerId !== viewerId
+  )
+    retired.current = true;
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    setReady(true);
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [state, setState] = useState<EditPageState>({});
+  const [baseline, setBaseline] = useState<PageSettingsValues>(initialValues);
+  const [values, setValues] = useState<PageSettingsValues>(initialValues);
+  const [dirty, setDirty] = useState(false),
+    [pending, setPending] = useState(false),
+    [unconfirmed, setUnconfirmed] = useState(false),
+    [scopeChanged, setScopeChanged] = useState(false);
+  const frozen = !ready || pending || unconfirmed || scopeChanged || retired.current;
   const ctaType = isPageCtaType(values.ctaType) ? values.ctaType : null;
   const showUrl = ctaType !== null && ctaNeedsUrl(ctaType);
-
+  if (retired.current) return null;
+  if (scopeChanged)
+    return (
+      <div role="alert" className="nx-card space-y-8 p-16">
+        <p>{t('pages.edit.scopeChanged')}</p>
+        <a
+          href={`/pages/${page.id}/edit`}
+          target="_blank"
+          rel="noreferrer"
+          className="nx-focusable underline"
+        >
+          {t('pages.edit.reviewSettings')}
+        </a>
+      </div>
+    );
   function set(name: Field, value: string) {
+    if (frozen || lock.current) return;
     setValues((current) => ({ ...current, [name]: value }));
-    setClientErrors((current) => ({ ...current, [name]: undefined }));
+    setState({});
     setDirty(true);
   }
-
-  function validate(): Partial<Record<Field, string>> {
-    const errors: Partial<Record<Field, string>> = {};
-    const v = Object.fromEntries(
-      Object.entries(values).map(([key, value]) => [key, value.trim()]),
-    ) as Record<Field, string>;
-    if (!v.name) errors.name = t('pages.edit.errors.nameRequired');
-    if (!v.category) errors.category = t('pages.edit.errors.categoryRequired');
-    if (v.contactPhone && !isValidContactPhone(v.contactPhone)) {
-      errors.contactPhone = t('pages.edit.errors.invalidPhone');
-    }
-    if (v.contactEmail && !isValidContactEmail(v.contactEmail)) {
-      errors.contactEmail = t('pages.edit.errors.invalidEmail');
-    }
-    if (v.contactAddress.length > PAGE_ADDRESS_MAX) {
-      errors.contactAddress = t('pages.edit.errors.addressTooLong');
-    }
-    if (v.websiteUrl && !isValidWebsiteUrl(v.websiteUrl)) {
-      errors.websiteUrl = t('pages.edit.errors.invalidWebsite');
-    }
-    if (ctaType && ctaNeedsUrl(ctaType)) {
-      if (!v.ctaUrl) errors.ctaUrl = t('pages.edit.errors.ctaUrlRequired');
-      else if (!isValidCtaUrl(v.ctaUrl)) errors.ctaUrl = t('pages.edit.errors.invalidCtaUrl');
-    } else if (ctaType === 'CALL' && !v.contactPhone) {
-      errors.ctaType = t('pages.edit.errors.needsPhone');
-    } else if (ctaType === 'EMAIL' && !v.contactEmail) {
-      errors.ctaType = t('pages.edit.errors.needsEmail');
-    }
-    return errors;
+  function submit() {
+    if (frozen || lock.current || !dirty) return;
+    lock.current = true;
+    setPending(true);
+    setState({});
+    const captured = { ...values },
+      expected = { ...baseline };
+    void (async () => {
+      try {
+        const result = await updatePageSettings(page.id, viewerId, page.slug, expected, captured);
+        if (!mounted.current || retired.current) return;
+        const patch = requestedPageSettingsPatch(expected, captured);
+        if (
+          result.saved &&
+          patch &&
+          Object.keys(patch).length > 0 &&
+          confirmedPageSettingsValues(result.values, patch)
+        ) {
+          setBaseline(result.values);
+          setValues(result.values);
+          setDirty(false);
+          setState(result);
+          lock.current = false;
+        } else if (
+          result.code === 'PAGE_EDIT_NO_CHANGES' &&
+          patch &&
+          Object.keys(patch).length === 0 &&
+          confirmedPageSettingsValues(result.values, {})
+        ) {
+          setBaseline(result.values);
+          setValues(result.values);
+          setDirty(false);
+          setState(result);
+          lock.current = false;
+        } else if (result.code === 'PAGE_EDIT_SCOPE_CHANGED') setScopeChanged(true);
+        else if (
+          result.saved ||
+          result.code === 'PAGE_EDIT_NO_CHANGES' ||
+          result.code === 'PAGE_EDIT_UNCONFIRMED' ||
+          result.code === 'PAGE_EDIT_CONFLICT'
+        )
+          setUnconfirmed(true);
+        else {
+          setState(result);
+          lock.current = false;
+        }
+      } catch {
+        if (mounted.current && !retired.current) setUnconfirmed(true);
+      } finally {
+        if (mounted.current && !retired.current) setPending(false);
+      }
+    })();
   }
-
-  // A client error is fresher than a server one for the same field; the server's stands until the field changes.
-  const errorFor = (name: Field): string | undefined =>
-    clientErrors[name] ?? (dirty ? undefined : state.fieldErrors?.[name]);
+  const errorFor = (name: Field): string | undefined => state.fieldErrors?.[name];
 
   function input(
     name: Field,
@@ -170,18 +216,11 @@ export function EditPageForm({ page }: { page: PageView }) {
 
   return (
     <form
-      action={action}
       noValidate
       className="space-y-16"
       onSubmit={(event) => {
-        const errors = validate();
-        if (Object.keys(errors).length > 0) {
-          event.preventDefault();
-          setClientErrors(errors);
-          return;
-        }
-        setClientErrors({});
-        setDirty(false);
+        event.preventDefault();
+        submit();
       }}
     >
       {state.error ? (
@@ -189,16 +228,32 @@ export function EditPageForm({ page }: { page: PageView }) {
           {state.error}
         </p>
       ) : null}
+      {unconfirmed ? (
+        <div role="alert" className="nx-card space-y-8 p-12">
+          <p className="text-sm text-danger">{t('pages.edit.saveUnconfirmed')}</p>
+          <a
+            href={`/pages/${page.id}/edit`}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable text-sm underline"
+          >
+            {t('pages.edit.reviewSettings')}
+          </a>
+        </div>
+      ) : null}
+      {state.code === 'PAGE_EDIT_NO_CHANGES' && !dirty ? (
+        <p role="status">{t('pages.edit.noChanges')}</p>
+      ) : null}
       {state.saved && !dirty ? (
         <p aria-live="polite" className="rounded-md bg-accent-subtle px-12 py-8 text-sm text-text">
           {t('pages.edit.saved')}{' '}
-          <Link href={`/pages/${page.id}`} className="nx-focusable rounded-sm underline">
+          <a href={`/pages/${page.id}`} className="nx-focusable rounded-sm underline">
             {t('pages.edit.viewPage')}
-          </Link>
+          </a>
         </p>
       ) : null}
 
-      <fieldset className="nx-card space-y-16 p-16">
+      <fieldset disabled={frozen} className="nx-card space-y-16 p-16">
         <legend className="sr-only">{t('pages.edit.basicsHeading')}</legend>
         {input('name', t('pages.form.name'), { maxLength: NAME_MAX, required: true })}
         {input('category', t('pages.form.category'), { maxLength: CATEGORY_MAX, required: true })}
@@ -226,7 +281,7 @@ export function EditPageForm({ page }: { page: PageView }) {
         </div>
       </fieldset>
 
-      <fieldset className="nx-card space-y-16 p-16">
+      <fieldset disabled={frozen} className="nx-card space-y-16 p-16">
         <legend className="px-4 text-base font-semibold text-text">
           {t('pages.edit.contactHeading')}
         </legend>
@@ -257,7 +312,7 @@ export function EditPageForm({ page }: { page: PageView }) {
         })}
       </fieldset>
 
-      <fieldset className="nx-card space-y-16 p-16">
+      <fieldset disabled={frozen} className="nx-card space-y-16 p-16">
         <legend className="px-4 text-base font-semibold text-text">
           {t('pages.edit.ctaHeading')}
         </legend>
@@ -311,7 +366,7 @@ export function EditPageForm({ page }: { page: PageView }) {
         <Link href={`/pages/${page.id}`} className="nx-btn-ghost px-12">
           {t('common.cancel')}
         </Link>
-        <button type="submit" className="nx-btn-primary" disabled={pending}>
+        <button type="submit" className="nx-btn-primary" disabled={frozen || !dirty}>
           {pending ? t('common.saving') : t('pages.edit.save')}
         </button>
       </div>

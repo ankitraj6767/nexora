@@ -6,14 +6,14 @@ import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
 import type { PageMemberView, PageReconcileReceipt, PageRole, PageView } from '@/lib/types';
 import {
-  PAGE_ADDRESS_MAX,
-  ctaNeedsUrl,
-  isPageCtaType,
-  isValidContactEmail,
-  isValidContactPhone,
-  isValidCtaUrl,
-  isValidWebsiteUrl,
-} from '@/lib/page-contact';
+  PAGE_SETTINGS_FIELDS,
+  pageSettingsValues,
+  planPageSettings,
+  exactPageSettingsReceipt,
+  type PageSettingField,
+  type PageSettingsValues,
+} from '@/lib/page-settings-receipt';
+import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
 import type { ActionResult } from '../../actions';
 
 /**
@@ -26,24 +26,13 @@ import type { ActionResult } from '../../actions';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The editable fields, named as the server names them so a server field error lands on the right input. */
-const FIELDS = [
-  'name',
-  'category',
-  'description',
-  'contactPhone',
-  'contactEmail',
-  'contactAddress',
-  'websiteUrl',
-  'ctaType',
-  'ctaUrl',
-] as const;
-type Field = (typeof FIELDS)[number];
-
+type Field = PageSettingField;
 export interface EditPageState {
   error?: string;
   fieldErrors?: Partial<Record<Field, string>>;
   saved?: boolean;
+  code?: string;
+  values?: PageSettingsValues;
 }
 
 /** Server field codes with a localised sentence. Anything else shows the server's own message. */
@@ -61,101 +50,68 @@ const FIELD_CODE_MESSAGES: Record<string, MessageKey> = {
   'ctaType:NEEDS_CONTACT_EMAIL': 'pages.edit.errors.needsEmail',
 };
 
-/** Reads a text field safely: a non-string entry (e.g. a file part) is treated as empty, not coerced. */
-function field(formData: FormData, name: Field): string {
-  const value = formData.get(name);
-  return typeof value === 'string' ? value.trim() : '';
-}
-
+const EDIT_SCOPE = { code: 'PAGE_EDIT_SCOPE_CHANGED' } as const;
+const EDIT_UNKNOWN = { code: 'PAGE_EDIT_UNCONFIRMED' } as const;
 export async function updatePageSettings(
   pageId: string,
-  _previous: EditPageState,
-  formData: FormData,
+  viewerId: string,
+  slug: string,
+  baseline: PageSettingsValues,
+  draft: PageSettingsValues,
 ): Promise<EditPageState> {
   const t = await getT();
-  if (!UUID.test(pageId)) {
-    return { error: t('pages.edit.errors.generic') };
-  }
-  const values = Object.fromEntries(FIELDS.map((name) => [name, field(formData, name)])) as Record<
-    Field,
-    string
-  >;
-
-  // The same checks the server makes, so the common mistakes are reported without a round trip.
-  const fieldErrors: Partial<Record<Field, string>> = {};
-  if (!values.name) fieldErrors.name = t('pages.edit.errors.nameRequired');
-  if (!values.category) fieldErrors.category = t('pages.edit.errors.categoryRequired');
-  if (values.contactPhone && !isValidContactPhone(values.contactPhone)) {
-    fieldErrors.contactPhone = t('pages.edit.errors.invalidPhone');
-  }
-  if (values.contactEmail && !isValidContactEmail(values.contactEmail)) {
-    fieldErrors.contactEmail = t('pages.edit.errors.invalidEmail');
-  }
-  if (values.contactAddress.length > PAGE_ADDRESS_MAX) {
-    fieldErrors.contactAddress = t('pages.edit.errors.addressTooLong');
-  }
-  if (values.websiteUrl && !isValidWebsiteUrl(values.websiteUrl)) {
-    fieldErrors.websiteUrl = t('pages.edit.errors.invalidWebsite');
-  }
-  const ctaType = values.ctaType;
-  if (ctaType && !isPageCtaType(ctaType)) {
-    fieldErrors.ctaType = t('pages.edit.errors.unsupportedCta');
-  } else if (isPageCtaType(ctaType)) {
-    if (ctaNeedsUrl(ctaType)) {
-      if (!values.ctaUrl) fieldErrors.ctaUrl = t('pages.edit.errors.ctaUrlRequired');
-      else if (!isValidCtaUrl(values.ctaUrl)) {
-        fieldErrors.ctaUrl = t('pages.edit.errors.invalidCtaUrl');
-      }
-    } else if (ctaType === 'CALL' && !values.contactPhone) {
-      fieldErrors.ctaType = t('pages.edit.errors.needsPhone');
-    } else if (ctaType === 'EMAIL' && !values.contactEmail) {
-      fieldErrors.ctaType = t('pages.edit.errors.needsEmail');
-    }
-  }
-  if (Object.keys(fieldErrors).length > 0) {
-    return { fieldErrors };
-  }
-
-  /*
-   * Every field is sent. On this endpoint a null leaves a field unchanged and an empty string clears it, so an
-   * emptied input really does clear the stored value. Contact details are applied before the call to action
-   * in the same request, so adding a phone and a Call button together works.
-   */
+  if (!UUID.test(pageId) || !(await verifyCurrentPostOwner(pageId, viewerId))) return EDIT_SCOPE;
+  let current: PageView;
   try {
-    await api<PageView>(`/api/v1/pages/${pageId}`, {
-      method: 'PATCH',
-      body: {
-        name: values.name,
-        category: values.category,
-        description: values.description,
-        contactPhone: values.contactPhone,
-        contactEmail: values.contactEmail,
-        contactAddress: values.contactAddress,
-        websiteUrl: values.websiteUrl,
-        ctaType,
-        ...(isPageCtaType(ctaType) && ctaNeedsUrl(ctaType) ? { ctaUrl: values.ctaUrl } : {}),
-      },
+    current = await api<PageView>(`/api/v1/pages/${pageId}`, {
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
     });
+  } catch {
+    return EDIT_SCOPE;
+  }
+  const values = pageSettingsValues(current, pageId);
+  if (!values || current.slug !== slug) return EDIT_SCOPE;
+  const planned = planPageSettings(values, baseline, draft);
+  if (planned.kind === 'conflict') return { code: 'PAGE_EDIT_CONFLICT' };
+  if (planned.kind === 'unchanged') return { code: 'PAGE_EDIT_NO_CHANGES', values: planned.values };
+  if (planned.kind === 'invalid')
+    return {
+      fieldErrors: Object.fromEntries(
+        Object.entries(planned.fields).map(([key, message]) => [key, t(message)]),
+      ),
+    };
+  try {
+    const receipt = await api<PageView>(`/api/v1/pages/${pageId}`, {
+      method: 'PATCH',
+      body: planned.body,
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    const confirmed = exactPageSettingsReceipt(receipt, pageId, slug, planned.body);
+    return confirmed ? { saved: true, values: confirmed } : EDIT_UNKNOWN;
   } catch (error) {
     if (error instanceof ApiError) {
-      const mapped: Partial<Record<Field, string>> = {};
-      for (const name of FIELDS) {
-        const code = error.fieldCode(name);
-        const message = error.fieldMessage(name);
-        if (code || message) {
-          const key = code ? FIELD_CODE_MESSAGES[`${name}:${code}`] : undefined;
-          mapped[name] = key ? t(key) : (message ?? error.message);
+      if ([401, 403, 404].includes(error.status)) return EDIT_SCOPE;
+      if ([400, 422, 429].includes(error.status)) {
+        const mapped: Partial<Record<Field, string>> = {};
+        for (const name of PAGE_SETTINGS_FIELDS) {
+          const code = error.fieldCode(name),
+            message = error.fieldMessage(name);
+          if (code || message) {
+            const key = code ? FIELD_CODE_MESSAGES[`${name}:${code}`] : undefined;
+            mapped[name] = key ? t(key) : (message ?? error.message);
+          }
         }
+        return Object.keys(mapped).length
+          ? { fieldErrors: mapped }
+          : { error: error.message || t('pages.edit.errors.generic') };
       }
-      return Object.keys(mapped).length > 0
-        ? { fieldErrors: mapped }
-        : { error: error.message || t('pages.edit.errors.generic') };
     }
-    return { error: t('pages.edit.errors.generic') };
+    return EDIT_UNKNOWN;
   }
-  revalidatePath(`/pages/${pageId}`);
-  revalidatePath(`/pages/${pageId}/edit`);
-  return { saved: true };
 }
 
 // ------------------------------------------------------------------ roles

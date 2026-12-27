@@ -3301,6 +3301,10 @@
       "refusedRole": "Only people with a role on this page can see this."
     },
     "edit": {
+      "scopeChanged": "Your current admin access to this page could not be confirmed. Review the page settings.",
+      "reviewSettings": "Review current page settings (opens in a new tab)",
+      "saveUnconfirmed": "We couldn’t confirm this page settings change or the settings changed elsewhere. Your draft is still here. Review the current settings before trying again.",
+      "noChanges": "No new changes were saved.",
       "title": "Edit page",
       "lead": "Changes show on the public page as soon as you save.",
       "basicsHeading": "About the page",
