@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, useTransition } from 'react';
 import { useReactionViewer } from '@/app/_post/reactions';
 import { appendOwnStoryArchive } from '@/lib/story-archive-receipt';
 import { readOwnStoryArchive, readOwnHighlights, readOwnHighlight } from './story-archive-reads';
+import { createOwnHighlight } from './highlight-create-action';
 import { useLocale } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
@@ -13,7 +14,6 @@ import { Dialog } from '../../../_ui/Dialog';
 import { StoryThumb } from '../../../_stories/StoryThumb';
 import {
   addStoryToHighlight,
-  createHighlight,
   deleteHighlight,
   removeStoryFromHighlight,
   reorderHighlights,
@@ -80,9 +80,14 @@ export function ArchiveManager({
       alive.current = false;
     };
   }, []);
-  const canAct = () => alive.current && !retired.current;
+  const createLock = useRef(false);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [createReview, setCreateReview] = useState(false);
+  const [createEpoch, setCreateEpoch] = useState(0);
+  const ownerCurrent = () => alive.current && !retired.current;
+  const canAct = () => ownerCurrent() && !createLock.current;
   const retire = () => {
-    if (!canAct()) return;
+    if (!ownerCurrent()) return;
     retired.current = true;
     setArchiveDenied(t('stories.archive.loadError'));
   };
@@ -194,20 +199,53 @@ export function ArchiveManager({
   };
 
   const createFromSelection = (title: string, audience: Audience) => {
-    if (!canAct()) return;
+    if (
+      !canAct() ||
+      saving ||
+      selected.length < 1 ||
+      selected.length > 100 ||
+      !selected.every((id) =>
+        stories.some((story) => story.id === id && story.authorId === ownerId),
+      )
+    )
+      return;
+    const storyIds = [...selected];
+    createLock.current = true;
+    setCreateBusy(true);
     setStatus(null);
-    startSaving(async () => {
-      const result = await createHighlight({ title, audience, storyIds: selected });
-      if (!canAct()) return;
-      if (!result.ok || !result.highlight) {
-        setStatus(result.error ?? t('stories.highlights.saveFailed'));
-        return;
+    void (async () => {
+      try {
+        const result = await createOwnHighlight({ owner: ownerId, title, audience, storyIds });
+        if (!ownerCurrent()) return;
+        if (result.kind === 'retired') {
+          retire();
+          return;
+        }
+        if (result.kind === 'confirmed') {
+          // The independent current list can be unavailable even after a confirmed creation.
+          setHighlights(result.items);
+          setHighlightsError(result.items === null ? t('stories.highlights.loadError') : null);
+          setSelected([]);
+          setDialogOpen(false);
+          setCreateEpoch((epoch) => epoch + 1);
+          setStatus(t('stories.highlights.created'));
+          createLock.current = false;
+        } else if (result.kind === 'rejected') {
+          setStatus(t('stories.highlights.saveFailed'));
+          createLock.current = false;
+        } else {
+          setCreateReview(true);
+          setStatus(t('stories.highlights.createUnconfirmed'));
+        }
+      } catch {
+        if (ownerCurrent()) {
+          setCreateReview(true);
+          setStatus(t('stories.highlights.createUnconfirmed'));
+        }
+      } finally {
+        if (ownerCurrent()) setCreateBusy(false);
       }
-      replaceHighlight(result.highlight);
-      setSelected([]);
-      setDialogOpen(false);
-      setStatus(t('stories.highlights.created'));
-    });
+    })();
   };
 
   if (archiveDenied || retired.current) {
@@ -222,7 +260,10 @@ export function ArchiveManager({
   }
 
   return (
-    <fieldset disabled={!mounted} className="min-w-0 space-y-24 border-0 p-0">
+    <fieldset
+      disabled={!mounted || createBusy || createReview}
+      className="min-w-0 space-y-24 border-0 p-0"
+    >
       <p aria-live="polite" className="sr-only">
         {status ?? ''}
       </p>
@@ -271,8 +312,23 @@ export function ArchiveManager({
           )}
         </div>
 
-        {status ? (
-          <p className="rounded-md bg-surface-hover px-12 py-8 text-sm text-text">{status}</p>
+        {status && !dialogOpen ? (
+          <div
+            role={createReview ? 'alert' : 'status'}
+            className="space-y-4 rounded-md bg-surface-hover px-12 py-8 text-sm text-text"
+          >
+            <p>{status}</p>
+            {createReview ? (
+              <a
+                href={CURRENT_ARCHIVE}
+                target="_blank"
+                rel="noreferrer"
+                className="nx-focusable underline"
+              >
+                {t('stories.highlights.reviewArchive')}
+              </a>
+            ) : null}
+          </div>
         ) : null}
 
         {stories.length === 0 && !cursor ? (
@@ -350,11 +406,16 @@ export function ArchiveManager({
       </section>
 
       <AddToHighlightDialog
+        key={createEpoch}
         open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
+        onClose={() => {
+          if (!createBusy) setDialogOpen(false);
+        }}
         highlights={highlights ?? []}
         count={selected.length}
-        busy={saving}
+        busy={saving || createBusy}
+        reviewRequired={createReview}
+        status={status}
         onAdd={addSelectionTo}
         onCreate={createFromSelection}
       />
@@ -363,6 +424,8 @@ export function ArchiveManager({
 }
 
 function AddToHighlightDialog({
+  reviewRequired,
+  status,
   open,
   onClose,
   highlights,
@@ -371,6 +434,8 @@ function AddToHighlightDialog({
   onAdd,
   onCreate,
 }: {
+  reviewRequired: boolean;
+  status: string | null;
   open: boolean;
   onClose: () => void;
   highlights: StoryHighlightView[];
@@ -393,13 +458,28 @@ function AddToHighlightDialog({
       description={t('stories.archive.selected', { count })}
     >
       <div className="space-y-16">
+        {status ? (
+          <div role="alert" className="space-y-4 text-sm text-text">
+            <p>{status}</p>
+            {reviewRequired ? (
+              <a
+                href={CURRENT_ARCHIVE}
+                target="_blank"
+                rel="noreferrer"
+                className="nx-focusable underline"
+              >
+                {t('stories.highlights.reviewArchive')}
+              </a>
+            ) : null}
+          </div>
+        ) : null}
         {highlights.length > 0 ? (
           <ul className="space-y-4" aria-label={t('stories.highlights.existing')}>
             {highlights.map((highlight) => (
               <li key={highlight.id}>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || reviewRequired}
                   onClick={() => onAdd(highlight.id)}
                   className="nx-focusable flex w-full items-center gap-8 rounded-md p-8 text-start hover:bg-surface-hover"
                 >
@@ -425,7 +505,7 @@ function AddToHighlightDialog({
           className="space-y-12 border-t border-border pt-12"
           onSubmit={(event) => {
             event.preventDefault();
-            if (title.trim()) onCreate(title.trim(), audience);
+            if (!busy && !reviewRequired && title.trim()) onCreate(title.trim(), audience);
           }}
         >
           <h3 className="text-sm font-semibold text-text">{t('stories.highlights.newTitle')}</h3>
@@ -437,6 +517,7 @@ function AddToHighlightDialog({
               id={titleId}
               className="nx-input"
               value={title}
+              disabled={busy || reviewRequired}
               maxLength={TITLE_MAX}
               onChange={(event) => setTitle(event.target.value)}
             />
@@ -449,6 +530,7 @@ function AddToHighlightDialog({
               id={audienceId}
               className="nx-input"
               value={audience}
+              disabled={busy || reviewRequired}
               onChange={(event) => setAudience(event.target.value as Audience)}
             >
               {AUDIENCES.map((option) => (
@@ -462,7 +544,7 @@ function AddToHighlightDialog({
             <button
               type="submit"
               className="nx-btn-primary"
-              disabled={busy || title.trim().length === 0}
+              disabled={busy || reviewRequired || title.trim().length === 0}
             >
               {busy ? t('common.loading') : t('stories.highlights.create')}
             </button>

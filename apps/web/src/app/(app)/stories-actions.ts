@@ -533,28 +533,6 @@ function revalidateHighlights() {
   revalidatePath('/u/[handle]', 'page');
 }
 
-/** Creates a highlight from one or more of the caller's own stories. */
-export async function createHighlight(input: {
-  title: string;
-  audience: Audience;
-  storyIds: string[];
-}): Promise<Result<{ highlight: StoryHighlightView }>> {
-  const title = input.title.trim();
-  if (!title || input.storyIds.length === 0 || !input.storyIds.every((id) => UUID.test(id))) {
-    return { ok: false, error: (await getT())('stories.highlights.titleRequired') };
-  }
-  try {
-    const highlight = await api<StoryHighlightView>('/api/v1/stories/highlights', {
-      method: 'POST',
-      body: { title, audience: input.audience, storyIds: input.storyIds },
-    });
-    revalidateHighlights();
-    return { ok: true, highlight };
-  } catch (error) {
-    return failure(error, 'stories.highlights.saveFailed');
-  }
-}
-
 /** Renames a highlight, changes its audience, or picks its cover. Absent fields are unchanged. */
 export async function updateHighlight(
   highlightId: string,

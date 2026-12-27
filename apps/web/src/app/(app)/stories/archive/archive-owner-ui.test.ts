@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { appendOwnStoryArchive } from '@/lib/story-archive-receipt';
-import type { StoryView, StoryHighlightView } from '@/lib/types';
+import type { Audience, StoryView, StoryHighlightView } from '@/lib/types';
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
 const story: StoryView = {
@@ -40,6 +40,13 @@ type Props = {
   onRetry?: () => void;
   highlights?: StoryHighlightView[] | null;
   disabled?: boolean;
+  'aria-label'?: string;
+  onCreate?: (title: string, audience: Audience) => void;
+  onClose?: () => void;
+  reviewRequired?: boolean;
+  count?: number;
+  busy?: boolean;
+  status?: string | null;
 };
 const source = ts.transpileModule(
   readFileSync(new URL('./ArchiveManager.tsx', import.meta.url), 'utf8'),
@@ -83,6 +90,7 @@ function fixture(
   const read = vi.fn<(owner: string, cursor?: string) => Promise<ArchiveReceipt>>();
   const list = vi.fn<typeof import('./story-archive-reads').readOwnHighlights>();
   const writes = vi.fn();
+  const create = vi.fn<typeof import('./highlight-create-action').createOwnHighlight>();
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -135,9 +143,9 @@ function fixture(
       readOwnHighlights: list,
       readOwnHighlight: vi.fn(),
     },
+    './highlight-create-action': { createOwnHighlight: create },
     '../../stories-actions': {
       addStoryToHighlight: writes,
-      createHighlight: writes,
       deleteHighlight: writes,
       removeStoryFromHighlight: writes,
       reorderHighlights: writes,
@@ -168,6 +176,13 @@ function fixture(
     read,
     list,
     writes,
+    create,
+    select: () =>
+      find(
+        render(),
+        (e) => e.props['aria-label'] === 'stories.archive.storyLabel',
+      )?.props.onClick?.(),
+    dialog: () => find(render(), (e) => typeof e.props.onCreate === 'function')?.props,
     hydrate: () => effect?.(),
     viewer: (id: string) => {
       viewer = id;
@@ -238,4 +253,48 @@ it('server current owner unavailable retires old private rows, no stale replay',
   expect(f.html()).toContain('stories.archive.loadError');
   old?.();
   expect(f.read).toHaveBeenCalledTimes(1);
+});
+
+it('one current selected create, immutable unknown draft lock and no stale duplicate callback', async () => {
+  const f = fixture();
+  const pending =
+    deferred<Awaited<ReturnType<typeof import('./highlight-create-action').createOwnHighlight>>>();
+  f.create.mockReturnValueOnce(pending.promise);
+  f.html();
+  f.hydrate();
+  f.select();
+  const old = f.dialog();
+  old?.onCreate?.('Fixture title', 'FRIENDS');
+  old?.onCreate?.('Changed stale title', 'PUBLIC');
+  expect(f.create).toHaveBeenCalledExactlyOnceWith({
+    owner,
+    title: 'Fixture title',
+    audience: 'FRIENDS',
+    storyIds: [story.id],
+  });
+  expect(f.dialog()?.busy).toBe(true);
+  pending.resolve({ kind: 'unconfirmed' });
+  await settle();
+  expect(f.dialog()?.busy).toBe(false);
+  expect(f.dialog()?.reviewRequired).toBe(true);
+  expect(f.dialog()?.count).toBe(1);
+  expect(f.dialog()?.status).toBe('stories.highlights.createUnconfirmed');
+  expect(f.html()).toContain('stories.highlights.reviewArchive');
+  old?.onCreate?.('Fixture title', 'FRIENDS');
+  expect(f.create).toHaveBeenCalledTimes(1);
+  expect(f.writes).not.toHaveBeenCalled();
+});
+it('confirmed exact detail with unavailable independent list does not fabricate whole highlights list', async () => {
+  const f = fixture([story], null);
+  f.create.mockResolvedValueOnce({ kind: 'confirmed', highlight, items: null });
+  f.html();
+  f.hydrate();
+  f.select();
+  f.dialog()?.onCreate?.('Fixture title', 'FRIENDS');
+  await settle();
+  expect(f.dialog()?.count).toBe(0);
+  expect(f.dialog()?.reviewRequired).toBe(false);
+  expect(f.html()).toContain('stories.highlights.created');
+  expect(f.html()).toContain('stories.highlights.loadError');
+  expect(f.html()).not.toContain('/stories/highlights/' + highlight.id);
 });

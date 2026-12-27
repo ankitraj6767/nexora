@@ -1340,6 +1340,8 @@
       "addToHighlight": "Add to highlight"
     },
     "highlights": {
+      "createUnconfirmed": "We couldn’t confirm that the highlight was created. Review your archive before trying again.",
+      "reviewArchive": "Review highlights (opens in a new tab)",
       "title": "Highlights",
       "loadError": "We could not load highlights.",
       "new": "New",
