@@ -134,13 +134,14 @@ public class PresenceService {
     }
 
     /**
-     * Presence for a set of accounts, filtered per account by their own settings.
+     * Presence for a set of accounts, filtered per account by their own settings. Online visibility is
+     * reciprocal when the viewer disables it entirely; last-active sharing is a separate subject setting.
      *
      * <p>Every requested id appears in the result. An account whose settings do not admit the viewer maps to
      * {@link Presence#hidden()} rather than being absent, so a client cannot infer "this person has presence
      * hidden" from a missing key — which would itself be a disclosure about their settings.
      */
-    @Transactional(readOnly = true)
+    @Transactional
     public Map<UUID, Presence> presenceOf(NexoraPrincipal actor, List<UUID> userIds) {
         if (userIds.isEmpty()) {
             return Map.of();
@@ -148,41 +149,61 @@ public class PresenceService {
         Set<UUID> unique = new LinkedHashSet<>(userIds);
         unique.remove(actor.userId());
 
-        Map<UUID, PrivacySettings> settings = privacy.settingsOf(unique);
-        Map<UUID, PresenceStore.Presence> raw = store.presenceOf(unique);
+        Set<UUID> settingsIds = new LinkedHashSet<>(unique);
+        settingsIds.add(actor.userId());
+        Map<UUID, PrivacySettings> settings = privacy.settingsOf(settingsIds);
+        PrivacySettings viewerSettings = settings.get(actor.userId());
+        Map<UUID, Visibility> visibility = new HashMap<>();
+        for (UUID targetId : unique) {
+            visibility.put(targetId, visibility(actor, targetId, viewerSettings, settings.get(targetId)));
+        }
 
+        // Read activity only for accounts whose current settings allow at least one field.
+        List<UUID> visibleIds = visibility.entrySet().stream()
+                .filter(entry -> entry.getValue().online() || entry.getValue().lastActive())
+                .map(Map.Entry::getKey).toList();
+        Map<UUID, PresenceStore.Presence> raw = visibleIds.isEmpty() ? Map.of() : store.presenceOf(visibleIds);
         Map<UUID, Presence> result = new HashMap<>();
         for (UUID targetId : unique) {
-            PrivacySettings targetSettings = settings.get(targetId);
-            if (targetSettings == null) {
-                // Fail closed: an account we could not resolve is hidden, not visible.
-                result.put(targetId, Presence.hidden());
-                continue;
-            }
-
-            Relationship relationship = privacy.relationshipFor(actor, targetId);
-            if (relationship.targetRestrictsViewer()) {
-                // A restricted account does not see the restrictor's online status or last-active time. hidden() is
-                // exactly what an account with presence switched off looks like, so the restriction itself is not
-                // disclosed. This is also what the realtime presence-channel guard reads, so the subscription is
-                // refused the same way.
-                result.put(targetId, Presence.hidden());
-                continue;
-            }
-            boolean maySeeOnline = targetSettings.level(PrivacySetting.SHOW_ONLINE_STATUS)
-                    .satisfiedBy(relationship);
-            boolean maySeeLastActive = targetSettings.level(PrivacySetting.SHOW_LAST_ACTIVE)
-                    .satisfiedBy(relationship);
-
-            PresenceStore.Presence actual =
-                    raw.getOrDefault(targetId, PresenceStore.Presence.unknown());
-
+            Visibility allowed = visibility.get(targetId);
+            PresenceStore.Presence actual = raw.getOrDefault(targetId, PresenceStore.Presence.unknown());
             result.put(targetId, new Presence(
-                    maySeeOnline && actual.online(),
-                    maySeeLastActive ? actual.lastSeen() : null,
-                    maySeeOnline));
+                    allowed.online() && actual.online(),
+                    allowed.lastActive() ? actual.lastSeen() : null,
+                    allowed.online()));
         }
         return result;
+    }
+
+    /**
+     * Current online authorization shared by HTTP and realtime. It intentionally reads no activity key:
+     * a subscription or delivery decision is about permission, not the current online/offline state.
+     * Primary transaction so a previously granted subscription cannot rely on a stale replica.
+     */
+    @Transactional
+    public boolean canSeeOnline(NexoraPrincipal actor, UUID targetId) {
+        if (actor == null || actor.isAnonymous() || targetId == null) return false;
+        if (actor.userId().equals(targetId)) return true;
+        Map<UUID, PrivacySettings> settings = privacy.settingsOf(Set.of(actor.userId(), targetId));
+        return visibility(actor, targetId, settings.get(actor.userId()), settings.get(targetId)).online();
+    }
+
+    private Visibility visibility(NexoraPrincipal actor, UUID targetId,
+                                  PrivacySettings viewerSettings, PrivacySettings targetSettings) {
+        if (targetSettings == null) return Visibility.HIDDEN;
+        Relationship relationship = privacy.relationshipFor(actor, targetId);
+        if (relationship == null || relationship.blocked() || relationship.targetRestrictsViewer()) {
+            return Visibility.HIDDEN;
+        }
+        boolean online = viewerSettings != null
+                && viewerSettings.level(PrivacySetting.SHOW_ONLINE_STATUS) != PrivacyLevel.NO_ONE
+                && targetSettings.level(PrivacySetting.SHOW_ONLINE_STATUS).satisfiedBy(relationship);
+        boolean lastActive = targetSettings.level(PrivacySetting.SHOW_LAST_ACTIVE).satisfiedBy(relationship);
+        return new Visibility(online, lastActive);
+    }
+
+    private record Visibility(boolean online, boolean lastActive) {
+        private static final Visibility HIDDEN = new Visibility(false, false);
     }
 
     /**

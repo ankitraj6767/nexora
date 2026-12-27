@@ -2,12 +2,22 @@ package com.nexora.realtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.messaging.domain.MessageService;
+import com.nexora.messaging.domain.PresenceService;
+import com.nexora.messaging.domain.ConversationMembership;
+import com.nexora.messaging.infrastructure.ParticipantRepository;
+import com.nexora.messaging.infrastructure.PresenceStore;
+import com.nexora.privacy.api.PrivacyDecisionService;
+import com.nexora.privacy.api.PrivacyLevel;
+import com.nexora.privacy.api.PrivacySetting;
+import com.nexora.privacy.api.PrivacySettings;
+import com.nexora.socialgraph.api.Relationship;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.realtime.RealtimeChannel;
 import com.nexora.platform.realtime.RealtimeNotice;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.socialgraph.api.SocialGraph;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -19,6 +29,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,15 +55,41 @@ class RealtimeRestrictionDeliveryTest {
 
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final SocialGraph socialGraph = Mockito.mock(SocialGraph.class);
+    private final PrivacyDecisionService privacy = Mockito.mock(PrivacyDecisionService.class);
+    private final PresenceStore activity = Mockito.mock(PresenceStore.class);
+    private final PresenceService online = new PresenceService(activity, Mockito.mock(ParticipantRepository.class),
+            Mockito.mock(ConversationMembership.class), privacy);
+    private final Map<UUID,PrivacyLevel> onlineSettings = new HashMap<>();
+
     private final ConnectionRegistry registry = new ConnectionRegistry(new SimpleMeterRegistry());
     private final RealtimeSubscriber subscriber = new RealtimeSubscriber(registry, new Frames(json),
             Mockito.mock(MessageService.class), Mockito.mock(com.nexora.notifications.api.NotificationRealtimeRead.class),
-            json, new RealtimeRestrictionFilter(socialGraph),
+            json, new RealtimeRestrictionFilter(socialGraph, online),
             new SimpleMeterRegistry());
 
     private final UUID owner = Uuid7.generate();       // reads, or whose presence it is; restricts `restricted`
     private final UUID restricted = Uuid7.generate();
     private final UUID bystander = Uuid7.generate();
+
+    @BeforeEach
+    void currentPrivacy() {
+        when(privacy.settingsOf(Mockito.<Collection<UUID>>any())).thenAnswer(call -> {
+            Collection<UUID> ids=call.getArgument(0);
+            Map<UUID,PrivacySettings> result=new HashMap<>();
+            for(UUID id:ids) {
+                Map<PrivacySetting,Object> values=new EnumMap<>(PrivacySetting.class);
+                values.putAll(PrivacySettings.defaults(id,false).values());
+                values.put(PrivacySetting.SHOW_ONLINE_STATUS,onlineSettings.getOrDefault(id,PrivacyLevel.FRIENDS));
+                result.put(id,new PrivacySettings(id,values,Set.of(PrivacySetting.SHOW_ONLINE_STATUS.key()),false));
+            }
+            return result;
+        });
+        when(privacy.relationshipFor(any(),any())).thenAnswer(call -> {
+            NexoraPrincipal viewer=call.getArgument(0); UUID subject=call.getArgument(1);
+            return new Relationship(viewer.userId(),subject,false,socialGraph.blockedEitherWay(viewer.userId(),subject),
+                    true,true,true,false,false,socialGraph.restricts(subject,viewer.userId()),-1);
+        });
+    }
 
     /** A connected, authenticated socket subscribed to {@code channel}, recording the frames it is sent. */
     private final class Socket {
@@ -139,6 +178,40 @@ class RealtimeRestrictionDeliveryTest {
         assertThat(phone.frames).isEmpty();
         assertThat(laptop.frames).isEmpty();
         verify(socialGraph, times(1)).restricts(owner, restricted);
+    }
+
+    @Test
+    void existingSubscriptionsRecheckBothAccountsCurrentOnlineSettingsWithoutActivityLookup() throws Exception {
+        String channel=RealtimeChannel.presence(owner).name();
+        Socket viewer=new Socket(restricted,channel);
+        Socket secondDevice=new Socket(restricted,channel);
+        Socket otherViewer=new Socket(bystander,channel);
+        Socket own=new Socket(owner,channel);
+
+        publish(presence(owner,true));
+        assertThat(viewer.frames).hasSize(1); assertThat(secondDevice.frames).hasSize(1);
+        assertThat(otherViewer.frames).hasSize(1); assertThat(own.frames).hasSize(1);
+
+        onlineSettings.put(restricted,PrivacyLevel.NO_ONE);
+        publish(presence(owner,false));
+        assertThat(viewer.frames).hasSize(1); assertThat(secondDevice.frames).hasSize(1);
+        assertThat(otherViewer.frames).hasSize(2); assertThat(own.frames).hasSize(2);
+
+        onlineSettings.put(owner,PrivacyLevel.NO_ONE);
+        onlineSettings.put(restricted,PrivacyLevel.FRIENDS);
+        publish(presence(owner,true));
+        assertThat(viewer.frames).hasSize(1); assertThat(otherViewer.frames).hasSize(2);
+        assertThat(own.frames).hasSize(3);
+
+        onlineSettings.put(owner,PrivacyLevel.FRIENDS);
+        when(socialGraph.blockedEitherWay(restricted,owner)).thenReturn(true);
+        publish(presence(owner,false));
+        assertThat(viewer.frames).hasSize(1); assertThat(otherViewer.frames).hasSize(3);
+        when(socialGraph.blockedEitherWay(restricted,owner)).thenReturn(false);
+        publish(presence(owner,true));
+        assertThat(viewer.frames).hasSize(2); assertThat(secondDevice.frames).hasSize(2);
+        assertThat(otherViewer.frames).hasSize(4); assertThat(own.frames).hasSize(5);
+        Mockito.verifyNoInteractions(activity);
     }
 
     @Test

@@ -30,7 +30,7 @@ class RealtimeNotificationDeliveryTest {
     private final NotificationRealtimeRead notifications = mock(NotificationRealtimeRead.class);
     private final ConnectionRegistry registry = new ConnectionRegistry(new SimpleMeterRegistry());
     private final RealtimeSubscriber subscriber = new RealtimeSubscriber(registry, new Frames(json),
-            mock(MessageService.class), notifications, json, new RealtimeRestrictionFilter(mock(SocialGraph.class)),
+            mock(MessageService.class), notifications, json, new RealtimeRestrictionFilter(mock(SocialGraph.class), mock(com.nexora.messaging.domain.PresenceService.class)),
             new SimpleMeterRegistry());
     private final UUID owner = UUID.randomUUID(), id = UUID.randomUUID(), actor = UUID.randomUUID();
     private final String channel = RealtimeChannel.user(owner).name();

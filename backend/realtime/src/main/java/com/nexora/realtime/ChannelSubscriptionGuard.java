@@ -9,8 +9,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
-import java.util.Map;
 
 /**
  * Decides whether a session may subscribe to a channel.
@@ -98,26 +96,11 @@ public class ChannelSubscriptionGuard {
         return actor.userId().equals(channel.id());
     }
 
-    /**
-     * Presence, gated by the subject's own settings.
-     *
-     * <p>{@code PresenceService.presenceOf} returns a {@code visible} flag saying whether the subject shares
-     * presence with this viewer at all, and that flag is the authorisation. A viewer who may not see somebody's
-     * presence must not be able to subscribe: the channel would deliver every transition, which reveals the
-     * pattern even if each individual frame were filtered.
-     *
-     * <p>Subscribing to one's own presence is permitted and needs no check — {@code presenceOf} removes the
-     * caller from its own query, so it would otherwise refuse.
-     */
+    /** Presence subscriptions use the current reciprocal authorization without reading an activity key. */
     private boolean permitsPresence(NexoraPrincipal actor, RealtimeChannel channel) {
-        if (actor.userId().equals(channel.id())) {
-            return true;
-        }
+        if (actor.userId().equals(channel.id())) return true;
         try {
-            Map<java.util.UUID, PresenceService.Presence> answer =
-                    presence.presenceOf(actor, List.of(channel.id()));
-            PresenceService.Presence subject = answer.get(channel.id());
-            return subject != null && subject.visible();
+            return presence.canSeeOnline(actor, channel.id());
         } catch (RuntimeException e) {
             log.warn("Presence subscription check failed for {}: {}", channel, e.toString());
             return false;

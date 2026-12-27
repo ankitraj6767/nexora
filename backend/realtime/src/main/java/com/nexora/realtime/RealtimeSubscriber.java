@@ -223,11 +223,11 @@ public class RealtimeSubscriber implements MessageListener {
         }
 
         /*
-         * The second filter: a read receipt or a presence transition is withheld from a viewer the signal's owner
-         * restricts, matching what the HTTP read paths return. Checked here, per delivery, because the
-         * subscription may predate the restriction — see RealtimeRestrictionFilter.
+         * The second filter: a receipt respects the existing restriction rule; presence rechecks the current
+         * reciprocal online authorization, including block/restrict and current privacy, once per viewer.
+         * A subscription may predate that decision — see RealtimeRestrictionFilter.
          */
-        if (restrictions.withholds(notice, actor.userId(), restrictionVerdicts)) {
+        if (restrictions.withholds(notice, actor, restrictionVerdicts)) {
             suppressed.increment();
             return;
         }

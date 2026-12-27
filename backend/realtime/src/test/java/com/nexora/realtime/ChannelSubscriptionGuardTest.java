@@ -68,6 +68,25 @@ class ChannelSubscriptionGuardTest {
         assertThat(guard.permits(null, communityChannel())).isFalse();
     }
 
+    @Test
+    void currentPresenceDecisionPermitsOnlyAuthorizedOtherAccount() {
+        var viewer=principal(member);
+        var channel=RealtimeChannel.presence(stranger);
+        when(presence.canSeeOnline(viewer,stranger)).thenReturn(true,false);
+        assertThat(guard.permits(viewer,channel)).isTrue();
+        assertThat(guard.permits(viewer,channel)).isFalse();
+        Mockito.verify(presence,Mockito.times(2)).canSeeOnline(viewer,stranger);
+    }
+
+    @Test
+    void presenceDependencyFailureFailsClosedAndOwnEchoStillAllowed() {
+        var viewer=principal(member);
+        when(presence.canSeeOnline(viewer,stranger)).thenThrow(new IllegalStateException("unavailable"));
+        assertThat(guard.permits(viewer,RealtimeChannel.presence(stranger))).isFalse();
+        assertThat(guard.permits(viewer,RealtimeChannel.presence(member))).isTrue();
+        Mockito.verify(presence,Mockito.never()).canSeeOnline(viewer,member);
+    }
+
     private RealtimeChannel communityChannel() {
         return new RealtimeChannel(RealtimeChannel.Kind.COMMUNITY, communityId);
     }

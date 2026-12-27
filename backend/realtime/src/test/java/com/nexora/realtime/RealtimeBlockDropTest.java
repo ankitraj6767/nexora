@@ -2,6 +2,7 @@ package com.nexora.realtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.messaging.domain.MessageService;
+import com.nexora.messaging.domain.PresenceService;
 import com.nexora.messaging.infrastructure.BlockRealtimeFanout;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.realtime.RealtimeChannel;
@@ -9,6 +10,7 @@ import com.nexora.platform.realtime.RealtimeNotice;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.socialgraph.api.SocialGraph;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -40,15 +42,21 @@ class RealtimeBlockDropTest {
 
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final SocialGraph socialGraph = Mockito.mock(SocialGraph.class);
+    private final PresenceService online = Mockito.mock(PresenceService.class);
     private final ConnectionRegistry registry = new ConnectionRegistry(new SimpleMeterRegistry());
     private final RealtimeSubscriber subscriber = new RealtimeSubscriber(registry, new Frames(json),
             Mockito.mock(MessageService.class), Mockito.mock(com.nexora.notifications.api.NotificationRealtimeRead.class),
-            json, new RealtimeRestrictionFilter(socialGraph),
+            json, new RealtimeRestrictionFilter(socialGraph, online),
             new SimpleMeterRegistry());
 
     private final UUID blocker = Uuid7.generate();
     private final UUID blocked = Uuid7.generate();
     private final UUID bystander = Uuid7.generate();
+
+    @BeforeEach
+    void currentlyPermittedPresence() {
+        when(online.canSeeOnline(any(),any())).thenReturn(true);
+    }
 
     private final class Socket {
         final List<String> frames = new ArrayList<>();
