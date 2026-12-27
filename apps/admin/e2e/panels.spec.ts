@@ -123,7 +123,14 @@ test.describe('moderation panels', () => {
     await expect(page.getByRole('heading', { name: 'Escalations & decisions' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Awaiting a second approver' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Escalated cases' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Recent enforcement' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Recent decision activity' })).toBeVisible();
+    await expect(
+      page.locator('main').getByText(/A recorded decision is not proof of current enforcement/),
+    ).toBeVisible();
+    const activity = page.locator('main section').filter({
+      has: page.getByRole('heading', { name: 'Recent decision activity', exact: true }),
+    });
+    await expect(activity.getByRole('alert')).toHaveCount(0);
     await expect(page.getByText(NO_ACCESS)).toHaveCount(0);
 
     await page.getByRole('button', { name: /sign out/i }).click();
