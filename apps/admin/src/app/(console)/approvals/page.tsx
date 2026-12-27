@@ -1,16 +1,15 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { api } from '@/lib/api';
 import { deadlineLabel, humanise, shortId, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { Approval, ApprovalStatus, Page, ProfileView } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
+import { param } from '@/lib/read';
+import type { ApprovalStatus } from '@/lib/types';
+import { Empty, Panel, ReadFailure } from '../Panel';
 import { ApprovalControls } from './ApprovalControls';
 import { RequestForms } from './RequestForms';
+import { readAccountSelf } from '../users/[userId]/account-detail-read';
+import { APPROVAL_STATUSES, readApprovalList } from './approval-list-read';
 
 export const metadata: Metadata = { title: 'Approvals' };
-
-const STATUSES: ApprovalStatus[] = ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED'];
 
 function statusPill(status: ApprovalStatus): string {
   switch (status) {
@@ -54,11 +53,11 @@ export default async function ApprovalsPage({
   const cursor = param(raw.cursor);
 
   const [list, me] = await Promise.all([
-    read<Page<Approval>>(
-      `/api/v1/admin/approvals${queryOf({ status, targetUserId, cursor, limit: '50' })}`,
-    ),
-    api<ProfileView>('/api/v1/users/me'),
+    readApprovalList({ status, targetUserId }, cursor),
+    readAccountSelf(),
   ]);
+  const actor = me.status === 'ok' ? me.data : null;
+  const filters = { status: statusParam ?? 'PENDING', targetUserId };
 
   return (
     <>
@@ -79,7 +78,12 @@ export default async function ApprovalsPage({
                 className="nx-input"
                 defaultValue={statusParam ?? 'PENDING'}
               >
-                {STATUSES.map((value) => (
+                {status && !(APPROVAL_STATUSES as readonly string[]).includes(status) ? (
+                  <option value={status} disabled>
+                    Invalid status
+                  </option>
+                ) : null}
+                {APPROVAL_STATUSES.map((value) => (
                   <option key={value} value={value}>
                     {humanise(value)}
                   </option>
@@ -112,7 +116,9 @@ export default async function ApprovalsPage({
           />
         ) : list.data.items.length === 0 ? (
           <Empty hint="Requests are made below, or arrive when a direct grant or ban answers APPROVAL_REQUIRED.">
-            {status ? `No ${status.toLowerCase()} requests.` : 'No requests.'}
+            {status
+              ? `No ${status.toLowerCase()} requests on this page.`
+              : 'No requests on this page.'}
           </Empty>
         ) : (
           <>
@@ -134,6 +140,7 @@ export default async function ApprovalsPage({
                         for{' '}
                         <Link
                           href={`/users/${approval.targetUserId}`}
+                          prefetch={false}
                           className="nx-focusable rounded-sm text-accent-text underline"
                           title={approval.targetUserId}
                         >
@@ -141,9 +148,7 @@ export default async function ApprovalsPage({
                         </Link>
                         , asked by{' '}
                         <span title={approval.requesterId}>
-                          {approval.requesterId === me.userId
-                            ? 'you'
-                            : shortId(approval.requesterId)}
+                          {approval.requesterId === actor ? 'you' : shortId(approval.requesterId)}
                         </span>
                       </span>
                       <time
@@ -188,13 +193,13 @@ export default async function ApprovalsPage({
                     {approval.decisionNote ? (
                       <p className="text-xs text-text-muted">Note: {approval.decisionNote}</p>
                     ) : null}
-                    {approval.status === 'PENDING' ? (
+                    {approval.status === 'PENDING' && actor ? (
                       <details>
                         <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
-                          {approval.requesterId === me.userId ? 'Withdraw' : 'Decide'}
+                          {approval.requesterId === actor ? 'Withdraw' : 'Decide'}
                         </summary>
                         <div className="mt-8 rounded-md border border-border p-12">
-                          <ApprovalControls approval={approval} actor={me.userId ?? ''} />
+                          <ApprovalControls approval={approval} actor={actor} />
                         </div>
                       </details>
                     ) : null}
@@ -202,21 +207,73 @@ export default async function ApprovalsPage({
                 );
               })}
             </ul>
-            <CursorPager
-              path="/approvals"
-              params={{ status: statusParam, targetUserId, cursor }}
-              nextCursor={list.data.nextCursor}
-            />
           </>
         )}
+        {list.status !== 'forbidden' ? (
+          <ApprovalPager
+            filters={filters}
+            cursor={cursor}
+            next={list.status === 'ok' ? list.data.nextCursor : null}
+          />
+        ) : null}
+        {!actor ? (
+          <p role="status" className="px-16 py-8 text-sm text-text-muted">
+            Current reviewer identity is not confirmed. Approval controls are unavailable.
+          </p>
+        ) : null}
       </Panel>
 
       <Panel
         title="Make a request"
         description="Needs admin:role:grant for a grant or admin:user:state:write for a ban, and a fresh second factor."
       >
-        <RequestForms targetUserId={targetUserId} actor={me.userId ?? ''} />
+        {actor ? (
+          <RequestForms targetUserId={targetUserId} actor={actor} />
+        ) : (
+          <p className="px-16 py-8 text-sm text-text-muted">
+            Refresh to confirm your current account before making a request.
+          </p>
+        )}
       </Panel>
     </>
+  );
+}
+
+function ApprovalPager({
+  filters,
+  cursor,
+  next,
+}: {
+  filters: Record<string, string | undefined>;
+  cursor?: string;
+  next: string | null;
+}) {
+  if (!cursor && !next) return null;
+  const fields = Object.entries(filters)
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
+  return (
+    <nav
+      aria-label="Approval pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {cursor ? (
+        <form action="/approvals" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {next ? (
+        <form action="/approvals" method="get" className="ml-auto">
+          {fields}
+          <input type="hidden" name="cursor" value={next} />
+          <button type="submit" className="nx-btn-secondary">
+            Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }
