@@ -36,11 +36,32 @@ final class FirstScreenSmoke: XCTestCase {
       let unreachable = foreground && app.staticTexts[
         "You’re still signed in. We just couldn’t check your session — usually that means no connection."
       ].exists
+      // Exact known labels only; these booleans describe candidates, not a causal
+      // attribution. The app's unlabeled indeterminate spinner may not be exposed
+      // as an XCUI progress indicator, and brand text alone is not a splash proof.
+      func hasKnownLabel(_ labels: [String]) -> Bool {
+        foreground && app.descendants(matching: .any).matching(NSPredicate(
+          format: "label IN %@", argumentArray: [labels]
+        )).firstMatch.exists
+      }
+      let storageTitle = hasKnownLabel([
+        "Secure storage unavailable", "सुरक्षित स्टोरेज उपलब्ध नहीं है", "التخزين الآمن غير متاح"
+      ])
+      let updateTitle = hasKnownLabel([
+        "Update Nexora", "Nexora अपडेट करें", "تحديث Nexora", "حدِّث Nexora"
+      ])
+      let brandLabel = hasKnownLabel(["Nexora"])
+      let localizedWelcome = hasKnownLabel([
+        "खाता बनाएँ", "मेरे पास पहले से खाता है", "लोग, समुदाय और बातचीत।",
+        "إنشاء حساب", "لدي حساب بالفعل", "أشخاص ومجتمعات ومحادثات."
+      ])
       func bit(_ value: Bool) -> Int { value ? 1 : 0 }
       createWitness += " NEXORA_IOS_DIAGNOSTIC:foreground=\(bit(foreground))" +
         " create-label=\(bit(createLabel)) signin-button=\(bit(signInButton))" +
         " welcome-tagline=\(bit(welcomeTagline)) progress=\(bit(progress))" +
-        " unreachable=\(bit(unreachable))"
+        " unreachable=\(bit(unreachable)) storage-title=\(bit(storageTitle))" +
+        " update-title=\(bit(updateTitle)) brand-label=\(bit(brandLabel))" +
+        " localized-welcome=\(bit(localizedWelcome))"
     }
     XCTAssertTrue(createExists, createWitness)
     XCTAssertTrue(create.isHittable, "NEXORA_IOS_WITNESS:welcome-create-hittable")

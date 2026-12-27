@@ -296,7 +296,8 @@ class SmokeGuard(unittest.TestCase):
                 "expectedFailures": 0, "totalTestCount": 1}
         marker = "NEXORA_IOS_WITNESS:welcome-create-exists NEXORA_IOS_DIAGNOSTIC:"
         flags = ("foreground=1 create-label=0 signin-button=0 welcome-tagline=0 "
-                 "progress=1 unreachable=0")
+                 "progress=1 unreachable=0 storage-title=1 update-title=0 "
+                 "brand-label=1 localized-welcome=0")
         def diagnostic(message):
             return subprocess.run(
                 ["python3", str(HERE / "verify.py"), "diagnostic-summary"],
@@ -314,6 +315,11 @@ class SmokeGuard(unittest.TestCase):
             marker + flags + " private synthetic detail",
             "private synthetic detail " + marker + flags,
             marker + flags.replace("progress=1", "progress=2"),
+            marker + flags.replace("storage-title=1", "storage-title=private synthetic detail"),
+            marker + flags.replace("update-title=0", "update-title=2"),
+            marker + flags.replace(" brand-label=1", ""),
+            marker + flags.replace(" localized-welcome=0", ""),
+            marker + flags.replace(" storage-title=1 update-title=0 brand-label=1 localized-welcome=0", ""),
             marker.replace("welcome-create-exists", "signin-password-exists") + flags,
             marker + flags.replace("create-label=0", "create-label=private synthetic detail"),
         ):
