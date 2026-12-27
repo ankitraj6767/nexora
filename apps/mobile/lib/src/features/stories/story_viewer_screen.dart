@@ -9,6 +9,8 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/media.dart';
 import '../../models/story.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
+import '../../services/story_service.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
@@ -16,6 +18,7 @@ import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
 import '../../widgets/step_up.dart';
 import '../../widgets/video_view.dart';
+import '../moderation/report_sheet.dart';
 import 'story_interactions.dart';
 import 'story_thumbnail.dart';
 
@@ -33,11 +36,19 @@ import 'story_thumbnail.dart';
 /// opened from a "Replied to your story" message). A terminal exact-story response is shown as
 /// "unavailable", without implying that the viewer previously had access.
 class StoryViewerScreen extends StatefulWidget {
-  const StoryViewerScreen({super.key, required String this.userId}) : highlightId = null, storyId = null;
+  const StoryViewerScreen({super.key, required String this.userId})
+    : highlightId = null,
+      storyId = null;
 
-  const StoryViewerScreen.highlight({super.key, required String this.highlightId}) : userId = null, storyId = null;
+  const StoryViewerScreen.highlight({
+    super.key,
+    required String this.highlightId,
+  }) : userId = null,
+       storyId = null;
 
-  const StoryViewerScreen.single({super.key, required String this.storyId}) : userId = null, highlightId = null;
+  const StoryViewerScreen.single({super.key, required String this.storyId})
+    : userId = null,
+      highlightId = null;
 
   final String? userId;
   final String? highlightId;
@@ -47,7 +58,8 @@ class StoryViewerScreen extends StatefulWidget {
   State<StoryViewerScreen> createState() => _StoryViewerScreenState();
 }
 
-class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTickerProviderStateMixin {
+class _StoryViewerScreenState extends State<StoryViewerScreen>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _progress;
 
   List<Story> _stories = const [];
@@ -58,20 +70,36 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   late final Services _services;
   late final String? _scopeOwner;
   late final int _scopeSession;
+  late final int _scopeCredential;
+  ValueNotifier<bool>? _reportRetired;
+  Timer? _reportExpiry;
+  bool _reportBusy = false;
   StreamSubscription<void>? _scopeEpoch;
   bool _retired = false;
   int _loadGeneration = 0;
 
-  bool get _ownsScope => mounted && !_retired && _scopeOwner != null &&
+  bool get _ownsScope =>
+      mounted &&
+      !_retired &&
+      _scopeOwner != null &&
+      _services.api.hasSession &&
+      _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn &&
       _scopeOwner == _services.session.profileCacheOwner &&
-      _scopeSession == _services.api.sessionGeneration;
+      _scopeOwner == _services.session.me?.userId &&
+      _scopeSession == _services.api.sessionGeneration &&
+      _scopeCredential == _services.api.credentialEpoch;
 
-  bool _ownsStory(Story story) => _ownsScope && _index >= 0 &&
-      _index < _stories.length && identical(_stories[_index], story);
+  bool _ownsStory(Story story) =>
+      _ownsScope &&
+      _index >= 0 &&
+      _index < _stories.length &&
+      identical(_stories[_index], story);
 
   void _retireIfScopeChanged() {
     if (_ownsScope || _retired || !mounted) return;
     _retired = true;
+    _retireReport();
     _loadGeneration++;
     _progress.stop();
     setState(() {
@@ -85,7 +113,6 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
     });
   }
 
-
   /// The highlight's title, shown above the author's name while playing a highlight.
   String? _highlightTitle;
 
@@ -96,25 +123,57 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
   void initState() {
     super.initState();
     // An unavailable link may close without ever starting playback.
-    _progress = AnimationController(vsync: this)..addStatusListener(_onProgressStatus);
+    _progress = AnimationController(vsync: this)
+      ..addStatusListener(_onProgressStatus);
     _services = NexoraScope.of(context);
     _scopeOwner = _services.session.profileCacheOwner;
     _scopeSession = _services.api.sessionGeneration;
+    _scopeCredential = _services.api.credentialEpoch;
     _services.session.addListener(_retireIfScopeChanged);
-    _scopeEpoch = _services.api.credentialEpochChanges.listen((_) => _retireIfScopeChanged());
+    _scopeEpoch = _services.api.credentialEpochChanges.listen(
+      (_) => _retireIfScopeChanged(),
+    );
     _load();
+  }
+
+  @override
+  void didUpdateWidget(StoryViewerScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId ||
+        oldWidget.storyId != widget.storyId ||
+        oldWidget.highlightId != widget.highlightId) {
+      _retireReport();
+      _loadGeneration++;
+      _progress.stop();
+      _stories = const [];
+      _viewed.clear();
+      _index = 0;
+      _highlightTitle = null;
+      if (_ownsScope) _load();
+    }
+  }
+
+  void _retireReport() {
+    _reportExpiry?.cancel();
+    _reportExpiry = null;
+    final signal = _reportRetired;
+    _reportRetired = null;
+    _reportBusy = false;
+    if (signal != null && !signal.value) signal.value = true;
   }
 
   @override
   void dispose() {
     _services.session.removeListener(_retireIfScopeChanged);
     _scopeEpoch?.cancel();
+    _retireReport();
     _progress.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     if (!_ownsScope) return;
+    _retireReport();
     final generation = ++_loadGeneration;
     _progress.stop();
     bool current() => _ownsScope && generation == _loadGeneration;
@@ -130,18 +189,24 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
       if (widget.highlightId != null) {
         final detail = await service.highlight(widget.highlightId!);
         if (!current()) return;
-        if (detail.highlight.id != widget.highlightId) throw const FormatException('Invalid highlight receipt.');
+        if (detail.highlight.id != widget.highlightId) {
+          throw const FormatException('Invalid highlight receipt.');
+        }
         title = detail.highlight.title;
         stories = detail.stories;
       } else if (widget.storyId != null) {
         final story = await service.byId(widget.storyId!);
         if (!current()) return;
-        if (story.id != widget.storyId) throw const FormatException('Invalid story receipt.');
+        if (story.id != widget.storyId) {
+          throw const FormatException('Invalid story receipt.');
+        }
         stories = [story];
       } else {
         stories = await service.byAuthor(widget.userId!);
         if (!current()) return;
-        if (stories.any((s) => s.authorId != widget.userId)) throw const FormatException('Invalid author receipt.');
+        if (stories.any((s) => s.authorId != widget.userId)) {
+          throw const FormatException('Invalid author receipt.');
+        }
       }
       if (!current()) return;
       setState(() {
@@ -153,16 +218,21 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
         // curated sequence and always starts at its beginning.
         _index = widget.userId == null || stories.isEmpty
             ? 0
-            : stories.indexWhere((story) => !story.viewerHasViewed).clamp(0, stories.length - 1);
+            : stories
+                  .indexWhere((story) => !story.viewerHasViewed)
+                  .clamp(0, stories.length - 1);
         if (_index < 0) _index = 0;
       });
       if (_stories.isNotEmpty) _startCurrent();
     } catch (error) {
       if (!current()) return;
       setState(() {
-        final unavailable = error is ApiException &&
+        final unavailable =
+            error is ApiException &&
             ((widget.userId == null && error.status == 404) ||
-                (widget.storyId != null && error.status == 410 && error.code == 'STORY_EXPIRED'));
+                (widget.storyId != null &&
+                    error.status == 410 &&
+                    error.code == 'STORY_EXPIRED'));
         if (unavailable) {
           // Use the same neutral screen as 404. Expiry is not proof of prior visibility.
           _unavailable = true;
@@ -194,17 +264,28 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
       services.stories.markViewed(story.id);
       services.analytics.record(
         'story_viewed',
-        properties: {'storyId': story.id, 'authorId': story.authorId, 'position': _index},
+        properties: {
+          'storyId': story.id,
+          'authorId': story.authorId,
+          'position': _index,
+        },
       );
     }
   }
 
   void _onProgressStatus(AnimationStatus status) {
-    if (_ownsScope && _index >= 0 && _index < _stories.length && status == AnimationStatus.completed) {
+    if (_ownsScope &&
+        _index >= 0 &&
+        _index < _stories.length &&
+        status == AnimationStatus.completed) {
       final story = _stories[_index];
       _services.analytics.record(
         'story_completed',
-        properties: {'storyId': story.id, 'watchedMs': story.displayDuration.inMilliseconds, 'segmentIndex': _index},
+        properties: {
+          'storyId': story.id,
+          'watchedMs': story.displayDuration.inMilliseconds,
+          'segmentIndex': _index,
+        },
       );
       _advance();
     }
@@ -212,6 +293,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
 
   void _advance() {
     if (!_ownsScope || _stories.isEmpty) return;
+    _retireReport();
     if (_index + 1 >= _stories.length) {
       if (context.canPop()) {
         context.pop();
@@ -226,6 +308,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
 
   void _back() {
     if (!_ownsScope || _stories.isEmpty) return;
+    _retireReport();
     if (_index == 0) {
       _progress.forward(from: 0);
       return;
@@ -234,9 +317,80 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
     _startCurrent();
   }
 
+  Future<void> _reportStory(Story story) async {
+    final owner = _scopeOwner;
+    if (!_ownsStory(story) || owner == null || _reportBusy) return;
+    if (!StoryService.reportableStoryIdentity(story, owner)) {
+      showMessage(
+        context,
+        L10n.of(context).storyUnavailableBody,
+        isError: true,
+      );
+      return;
+    }
+    final signal = ValueNotifier<bool>(false),
+        generation = _loadGeneration,
+        l = L10n.of(context);
+    _reportRetired = signal;
+    bool current() =>
+        _ownsStory(story) &&
+        generation == _loadGeneration &&
+        identical(_reportRetired, signal) &&
+        !signal.value &&
+        StoryService.reportableStoryIdentity(story, owner);
+    _progress.stop();
+    setState(() => _reportBusy = true);
+    _reportExpiry = Timer(story.expiresAt!.difference(DateTime.now()), () {
+      if (mounted && identical(_reportRetired, signal) && !signal.value) {
+        signal.value = true;
+        setState(() {});
+      }
+    });
+    try {
+      final visible = await _services.stories.verifyStoryReportIdentity(
+        story,
+        owner,
+      );
+      if (!mounted || !current()) return;
+      if (!visible) {
+        showMessage(context, l.storyUnavailableBody, isError: true);
+        return;
+      }
+      await showReportSheet(
+        context,
+        targetType: 'STORY',
+        targetId: story.id,
+        sourceSurface: 'STORIES',
+        targetScopeCurrent: current,
+        targetScopeRetired: signal,
+        targetPreflight: () async {
+          if (!current()) return false;
+          final visible = await _services.stories.verifyStoryReportIdentity(
+            story,
+            owner,
+          );
+          return current() && visible;
+        },
+      );
+    } finally {
+      if (identical(_reportRetired, signal)) {
+        _reportExpiry?.cancel();
+        _reportExpiry = null;
+        _reportRetired = null;
+        if (mounted) {
+          setState(() => _reportBusy = false);
+          if (_ownsStory(story)) _progress.forward();
+        }
+      }
+      signal.dispose();
+    }
+  }
+
   Future<void> _showViewers(Story story) async {
     final scope = SensitiveActionScope(_services);
-    if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) return;
+    if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) {
+      return;
+    }
     _progress.stop();
     try {
       final viewers = await _services.stories.viewers(story.id);
@@ -246,41 +400,59 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
         context: context,
         builder: (context) => ScopedSensitiveContent(
           scope: scope,
-          retired: SafeArea(child: Padding(
-            padding: const EdgeInsets.all(Space.x32), child: Text(l10n.storyUnavailableBody),
-          )),
+          retired: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(Space.x32),
+              child: Text(l10n.storyUnavailableBody),
+            ),
+          ),
           child: SafeArea(
-          child: viewers.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.all(Space.x32),
-                  child: Text(l10n.storiesNoViewers, textAlign: TextAlign.center),
-                )
-              : ListView(
-                  shrinkWrap: true,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.all(Space.x16),
-                      child: Text(
-                        l10n.storyViewerViewCount(viewers.length),
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
+            child: viewers.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.all(Space.x32),
+                    child: Text(
+                      l10n.storiesNoViewers,
+                      textAlign: TextAlign.center,
                     ),
-                    for (final viewer in viewers)
-                      ListTile(
-                        leading: Avatar(label: viewer.title, seed: viewer.userId, size: 36),
-                        title: Text(viewer.title, style: const TextStyle(fontSize: 14)),
-                        subtitle: Text(
-                          relativeTime(viewer.viewedAt),
-                          style: TextStyle(color: context.colors.textMuted, fontSize: 12),
+                  )
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(Space.x16),
+                        child: Text(
+                          l10n.storyViewerViewCount(viewers.length),
+                          style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ),
-                  ],
-                ),
+                      for (final viewer in viewers)
+                        ListTile(
+                          leading: Avatar(
+                            label: viewer.title,
+                            seed: viewer.userId,
+                            size: 36,
+                          ),
+                          title: Text(
+                            viewer.title,
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                          subtitle: Text(
+                            relativeTime(viewer.viewedAt),
+                            style: TextStyle(
+                              color: context.colors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
           ),
         ),
       );
     } catch (error) {
-      if (mounted && _ownsStory(story) && scope.current) showMessage(context, describeError(error), isError: true);
+      if (mounted && _ownsStory(story) && scope.current) {
+        showMessage(context, describeError(error), isError: true);
+      }
     } finally {
       if (mounted && _ownsStory(story)) _progress.forward();
     }
@@ -288,28 +460,47 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
 
   Future<void> _delete(Story story) async {
     final scope = SensitiveActionScope(_services);
-    if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) return;
+    if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) {
+      return;
+    }
     _progress.stop();
     final l10n = L10n.of(context);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => ScopedSensitiveContent(
-        scope: scope,
-        retired: AlertDialog(
-          content: Text(l10n.storyUnavailableBody),
-          actions: [TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.actionCancel))],
-        ),
-        child: AlertDialog(
-          title: Text(l10n.storyViewerDeleteTitle),
-          content: Text(l10n.storyViewerDeleteBody),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(context).pop(false), child: Text(l10n.actionCancel)),
-            TextButton(onPressed: () { if (scope.current) Navigator.of(context).pop(true); },
-                style: TextButton.styleFrom(foregroundColor: context.colors.danger), child: Text(l10n.actionDelete)),
-          ],
-        ),
-      ),
-    ) ?? false;
+    final ok =
+        await showDialog<bool>(
+          context: context,
+          builder: (context) => ScopedSensitiveContent(
+            scope: scope,
+            retired: AlertDialog(
+              content: Text(l10n.storyUnavailableBody),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(l10n.actionCancel),
+                ),
+              ],
+            ),
+            child: AlertDialog(
+              title: Text(l10n.storyViewerDeleteTitle),
+              content: Text(l10n.storyViewerDeleteBody),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(l10n.actionCancel),
+                ),
+                TextButton(
+                  onPressed: () {
+                    if (scope.current) Navigator.of(context).pop(true);
+                  },
+                  style: TextButton.styleFrom(
+                    foregroundColor: context.colors.danger,
+                  ),
+                  child: Text(l10n.actionDelete),
+                ),
+              ],
+            ),
+          ),
+        ) ??
+        false;
     if (!ok) {
       if (mounted && _ownsStory(story)) _progress.forward();
       return;
@@ -327,7 +518,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
         _progress.forward();
         return;
       }
-      setState(() => _stories = _stories.where((s) => s.id != story.id).toList());
+      setState(
+        () => _stories = _stories.where((s) => s.id != story.id).toList(),
+      );
       if (_stories.isEmpty) {
         if (context.canPop()) {
           context.pop();
@@ -340,7 +533,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
       _startCurrent();
     } catch (error) {
       if (mounted && _ownsStory(story)) {
-        if (scope.current) showMessage(context, describeError(error), isError: true);
+        if (scope.current) {
+          showMessage(context, describeError(error), isError: true);
+        }
         _progress.forward();
       }
     }
@@ -352,18 +547,30 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
     if (!_ownsScope) {
       return Scaffold(
         backgroundColor: Colors.black,
-        appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
-        body: EmptyStateView(title: l10n.storyUnavailableTitle, message: l10n.storyUnavailableBody,
-            icon: Icons.auto_stories_outlined),
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+        ),
+        body: EmptyStateView(
+          title: l10n.storyUnavailableTitle,
+          message: l10n.storyUnavailableBody,
+          icon: Icons.auto_stories_outlined,
+        ),
       );
     }
     if (_loading) {
-      return const Scaffold(backgroundColor: Colors.black, body: LoadingState());
+      return const Scaffold(
+        backgroundColor: Colors.black,
+        body: LoadingState(),
+      );
     }
     if (_error != null) {
       return Scaffold(
         backgroundColor: Colors.black,
-        appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+        ),
         body: ErrorStateView(error: _error!, onRetry: _load),
       );
     }
@@ -375,8 +582,15 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
           : (l10n.storyViewerEmptyTitle, l10n.storyViewerEmptyBody);
       return Scaffold(
         backgroundColor: Colors.black,
-        appBar: AppBar(backgroundColor: Colors.black, foregroundColor: Colors.white),
-        body: EmptyStateView(title: title, message: body, icon: Icons.auto_stories_outlined),
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+        ),
+        body: EmptyStateView(
+          title: title,
+          message: body,
+          icon: Icons.auto_stories_outlined,
+        ),
       );
     }
 
@@ -403,17 +617,30 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                 _advance();
               }
             },
-            onLongPressStart: (_) { if (_ownsStory(story)) _progress.stop(); },
-            onLongPressEnd: (_) { if (_ownsStory(story)) _progress.forward(); },
+            onLongPressStart: (_) {
+              if (_ownsStory(story)) _progress.stop();
+            },
+            onLongPressEnd: (_) {
+              if (_ownsStory(story)) _progress.forward();
+            },
             child: _content(story),
           ),
-          StoryStickerLayer(key: ValueKey('stickers-${story.id}'), story: story,
-              isCurrent: () => _ownsStory(story), onChanged: () { if (_ownsStory(story)) setState(() {}); }),
+          StoryStickerLayer(
+            key: ValueKey('stickers-${story.id}'),
+            story: story,
+            isCurrent: () => _ownsStory(story),
+            onChanged: () {
+              if (_ownsStory(story)) setState(() {});
+            },
+          ),
           SafeArea(
             child: Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: Space.x8, vertical: Space.x8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Space.x8,
+                    vertical: Space.x8,
+                  ),
                   child: Row(
                     children: [
                       for (var i = 0; i < _stories.length; i++)
@@ -421,7 +648,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                           child: Container(
                             height: 2.5,
                             margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                            decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(999)),
+                            decoration: BoxDecoration(
+                              color: Colors.white24,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
                             child: i < _index
                                 ? Container(
                                     decoration: BoxDecoration(
@@ -432,16 +662,19 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                                 : i == _index
                                 ? AnimatedBuilder(
                                     animation: _progress,
-                                    builder: (context, _) => FractionallySizedBox(
-                                      alignment: AlignmentDirectional.centerStart,
-                                      widthFactor: _progress.value,
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: Colors.white,
-                                          borderRadius: BorderRadius.circular(999),
+                                    builder: (context, _) =>
+                                        FractionallySizedBox(
+                                          alignment:
+                                              AlignmentDirectional.centerStart,
+                                          widthFactor: _progress.value,
+                                          child: Container(
+                                            decoration: BoxDecoration(
+                                              color: Colors.white,
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                    ),
                                   )
                                 : null,
                           ),
@@ -453,21 +686,38 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                   padding: const EdgeInsets.symmetric(horizontal: Space.x12),
                   child: Row(
                     children: [
-                      Avatar(label: story.authorTitle, seed: story.authorId, size: 32),
+                      Avatar(
+                        label: story.authorTitle,
+                        seed: story.authorId,
+                        size: 32,
+                      ),
                       const SizedBox(width: Space.x8),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             if (_highlightTitle != null)
-                              Text(_highlightTitle!, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                              Text(
+                                _highlightTitle!,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 11,
+                                ),
+                              ),
                             Text(
                               story.authorTitle,
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                              ),
                             ),
                             Text(
                               relativeTime(story.createdAt),
-                              style: const TextStyle(color: Colors.white70, fontSize: 11),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 11,
+                              ),
                             ),
                           ],
                         ),
@@ -475,15 +725,37 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                       if (isOwn) ...[
                         IconButton(
                           onPressed: () => _showViewers(story),
-                          icon: const Icon(Icons.visibility_outlined, color: Colors.white),
+                          icon: const Icon(
+                            Icons.visibility_outlined,
+                            color: Colors.white,
+                          ),
                           tooltip: l10n.storiesViewers,
                         ),
                         IconButton(
                           onPressed: () => _delete(story),
-                          icon: const Icon(Icons.delete_outline, color: Colors.white),
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            color: Colors.white,
+                          ),
                           tooltip: l10n.actionDelete,
                         ),
                       ],
+                      if (!isOwn &&
+                          StoryService.reportableStoryIdentity(
+                            story,
+                            _scopeOwner,
+                          ))
+                        IconButton(
+                          key: ValueKey('story-report-${story.id}'),
+                          onPressed: _reportBusy
+                              ? null
+                              : () => _reportStory(story),
+                          icon: const Icon(
+                            Icons.flag_outlined,
+                            color: Colors.white,
+                          ),
+                          tooltip: l10n.actionReport,
+                        ),
                       IconButton(
                         onPressed: () {
                           if (context.canPop()) {
@@ -562,7 +834,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
         child: Text(
           story.textBody ?? '',
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.white, fontSize: 24, height: 1.35, fontWeight: FontWeight.w600),
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 24,
+            height: 1.35,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       );
     }
@@ -578,12 +855,18 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
         analyticsItemId: story.id,
         onStarted: () {
           // A data-saver frame's clock starts with the tap; for an autoplaying one it is already running.
-          if (_ownsStory(story) && !_progress.isAnimating && _progress.value == 0) _progress.forward(from: 0);
+          if (_ownsStory(story) &&
+              !_progress.isAnimating &&
+              _progress.value == 0) {
+            _progress.forward(from: 0);
+          }
         },
       );
     }
     final saveData = NexoraScope.of(context).dataSaver.active;
-    final url = media?.renditionFor(targetWidth: MediaAsset.imageWidth(saveData: saveData))?.url;
+    final url = media
+        ?.renditionFor(targetWidth: MediaAsset.imageWidth(saveData: saveData))
+        ?.url;
     if (url == null) {
       return Container(
         color: Colors.black,
@@ -600,19 +883,30 @@ class _StoryViewerScreenState extends State<StoryViewerScreen> with SingleTicker
                   ),
                 ],
               )
-            : const Icon(Icons.broken_image_outlined, color: Colors.white38, size: 36),
+            : const Icon(
+                Icons.broken_image_outlined,
+                color: Colors.white38,
+                size: 36,
+              ),
       );
     }
 
     return CachedNetworkImage(
       imageUrl: url,
       fit: BoxFit.contain,
-      placeholder: (context, _) => const Center(child: CircularProgressIndicator(color: Colors.white24)),
-      errorWidget: (context, _, _) =>
-          const Center(child: Icon(Icons.broken_image_outlined, color: Colors.white38, size: 36)),
+      placeholder: (context, _) =>
+          const Center(child: CircularProgressIndicator(color: Colors.white24)),
+      errorWidget: (context, _, _) => const Center(
+        child: Icon(
+          Icons.broken_image_outlined,
+          color: Colors.white38,
+          size: 36,
+        ),
+      ),
     );
   }
 
   /// Palette tokens from mobile and `#RRGGBB` from the web — see [storyBackground].
-  static Color _backgroundFor(BuildContext context, String? token) => storyBackground(context, token);
+  static Color _backgroundFor(BuildContext context, String? token) =>
+      storyBackground(context, token);
 }
