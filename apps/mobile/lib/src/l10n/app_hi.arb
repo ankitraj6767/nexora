@@ -497,7 +497,7 @@
   "communityCreateRestrictedBody": "कोई भी इसे ढूंढ सकता है और देख सकता है कि यह किस बारे में है। पोस्ट पढ़ना और इसमें कौन है यह देखना सिर्फ़ मेंबर के लिए है।",
   "communityCreatePrivateBody": "छिपी हुई। जो मेंबर नहीं हैं, उन्हें इसके पते से भी पता नहीं चलता कि यह मौजूद है।",
   "communityCreateReviewJoinsBody": "लोग जुड़ने का अनुरोध करते हैं और कोई मॉडरेटर मंज़ूरी देता है।",
-  "communityCreateReviewJoinsForced": "सीमित और प्राइवेट कम्युनिटी के लिए हमेशा चालू रहता है।",
+  "communityCreateReviewJoinsForced": "निजी समुदायों के लिए हमेशा चालू।",
   "communityCreateReviewPostsBody": "लेखक अपनी रोकी गई पोस्ट लेबल के साथ देख सकते हैं।",
   "communityCreateOwnerNote": "आप इसके ओनर होंगे। विज़िबिलिटी और ये सेटिंग्स बाद में बदली जा सकती हैं, लेकिन पता नहीं।",
   "communityModerationTabWithCount": "{label} ({count})",
@@ -2353,5 +2353,13 @@
   "communityLogPostPinned": "पोस्ट पिन की गई",
   "communityLogPostUnpinned": "पोस्ट अनपिन की गई",
   "communityLogPostRemoved": "पोस्ट हटाई गई",
-  "communityModerationBanAmbiguous": "इस रिकॉर्ड को किसी अन्य दिखाई दे रहे प्रतिबंध से अलग नहीं पहचाना जा सकता।"
+  "communityModerationBanAmbiguous": "इस रिकॉर्ड को किसी अन्य दिखाई दे रहे प्रतिबंध से अलग नहीं पहचाना जा सकता।",
+  "communityCreateDraftInvalid": "सबमिट करने से पहले समुदाय का विवरण जाँचें।",
+  "communityCreateDraftUnavailable": "सुरक्षित ड्राफ्ट की जाँच नहीं हो सकी। इसके उपलब्ध होने तक समुदाय बनाने का अनुरोध नहीं भेजा जाएगा।",
+  "communityCreateReviewRequired": "समुदाय बनने की पुष्टि नहीं हो सकी। आपका ड्राफ्ट समीक्षा के लिए सहेजा गया है। इसे अपने आप फिर से नहीं भेजा जाएगा।",
+  "communityCreateReviewServer": "मौजूदा समुदाय की समीक्षा करें",
+  "communityCreateDiscardReview": "प्रयास रिकॉर्ड हटाएँ",
+  "communityCreateDiscardReviewBody": "केवल इस सहेजे गए समीक्षा रिकॉर्ड को हटाएँ। इससे बनाया गया कोई समुदाय पूर्ववत नहीं होगा। इसके बाद आप खुद ड्राफ्ट संशोधित कर सकते हैं।",
+  "communityCreateCurrentFound": "मौजूदा स्वामित्व वाला समुदाय मिला। पिछले प्रयास को सफल माने बिना उसकी समीक्षा करें।",
+  "communityCreateCurrentUnknown": "मौजूदा स्वामित्व वाले समुदाय की पुष्टि नहीं हो सकी। इससे यह साबित नहीं होता कि निर्माण विफल हुआ। समीक्षा के लिए ड्राफ्ट रखें।"
 }

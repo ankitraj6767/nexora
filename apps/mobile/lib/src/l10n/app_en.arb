@@ -816,7 +816,7 @@
   "communityCreateRestrictedBody": "Anyone can find it and see what it is about. Only members can read posts and see who is in it.",
   "communityCreatePrivateBody": "Hidden. People who are not members cannot tell it exists, even from its address.",
   "communityCreateReviewJoinsBody": "People ask to join and a moderator approves.",
-  "communityCreateReviewJoinsForced": "Always on for restricted and private communities.",
+  "communityCreateReviewJoinsForced": "Always on for private communities.",
   "communityCreateReviewPostsBody": "Authors still see their own held posts, labelled.",
   "communityCreateOwnerNote": "You will be the owner. Visibility and these settings can be changed later, but the address cannot.",
   "communityModerationTabWithCount": "{label} ({count})",
@@ -4442,5 +4442,13 @@
   "communityLogPostPinned": "Post pinned",
   "communityLogPostUnpinned": "Post unpinned",
   "communityLogPostRemoved": "Post removed",
-  "communityModerationBanAmbiguous": "This record cannot be distinguished from another visible ban."
+  "communityModerationBanAmbiguous": "This record cannot be distinguished from another visible ban.",
+  "communityCreateDraftInvalid": "Check the community details before submitting.",
+  "communityCreateDraftUnavailable": "The secure draft could not be checked. No community creation will be sent until it is available.",
+  "communityCreateReviewRequired": "The creation outcome could not be confirmed. Your draft is saved for review. It will not be sent again automatically.",
+  "communityCreateReviewServer": "Review current community",
+  "communityCreateDiscardReview": "Discard attempt record",
+  "communityCreateDiscardReviewBody": "Discard only this saved review record. This does not undo any community creation. You can revise the draft yourself afterward.",
+  "communityCreateCurrentFound": "Current owned community found. Review it without assuming the earlier attempt succeeded.",
+  "communityCreateCurrentUnknown": "The current owned community could not be confirmed. This does not prove the creation failed. Keep the draft for review."
 }

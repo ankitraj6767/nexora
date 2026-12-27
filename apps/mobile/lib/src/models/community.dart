@@ -80,7 +80,7 @@ class Community {
   bool get canAdminister => viewerRole == 'OWNER' || viewerRole == 'ADMIN';
 
   /// Whether joining will produce a pending request rather than immediate membership.
-  bool get joinNeedsApproval => approvalRequired || visibility != 'PUBLIC';
+  bool get joinNeedsApproval => approvalRequired || visibility == 'PRIVATE';
 
   factory Community.fromJson(Map<String, dynamic> json) {
     // Only an explicitly readable, active, nonbanned member may see the optional public notice.

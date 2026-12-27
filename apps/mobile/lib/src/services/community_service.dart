@@ -269,6 +269,114 @@ class CommunityService {
     return Community.fromJson(json as Map<String, dynamic>);
   }
 
+  static bool validCommunityCreateDraft(Map<String, Object?> payload) {
+    final name = payload['name'],
+        slug = payload['slug'],
+        description = payload['description'];
+    final visibility = payload['visibility'];
+    return payload.keys.every(
+          (k) => const {
+            'name',
+            'slug',
+            'description',
+            'visibility',
+            'approvalRequired',
+            'postApprovalRequired',
+            'memberInviteEnabled',
+          }.contains(k),
+        ) &&
+        name is String &&
+        name.isNotEmpty &&
+        name == name.trim() &&
+        name.length <= 120 &&
+        slug is String &&
+        RegExp(r'^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$').hasMatch(slug) &&
+        (description == null ||
+            (description is String &&
+                description.isNotEmpty &&
+                description == description.trim() &&
+                description.length <= 2000)) &&
+        const {'PUBLIC', 'RESTRICTED', 'PRIVATE'}.contains(visibility) &&
+        const [
+          'approvalRequired',
+          'postApprovalRequired',
+          'memberInviteEnabled',
+        ].every((k) => payload[k] is bool) &&
+        (visibility != 'PRIVATE' || payload['approvalRequired'] == true);
+  }
+
+  Future<Community> createExact(
+    String owner,
+    Map<String, Object?> payload,
+  ) async {
+    if (owner.isEmpty || !validCommunityCreateDraft(payload)) {
+      throw const FormatException('Invalid community creation draft');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/communities',
+      expectedStatus: 201,
+      body: payload,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_ruleUuid.hasMatch(raw['id'] as String)) {
+      throw const FormatException('Unconfirmed community creation receipt');
+    }
+    final row = _communityReceipt(raw, raw['id'] as String);
+    if (row.ownerId != owner ||
+        !row.isOwner ||
+        row.viewerBanned ||
+        !row.canRead ||
+        row.viewerRequestPending ||
+        row.quarantined ||
+        row.memberCount != 1 ||
+        row.postCount != 0 ||
+        row.name != payload['name'] ||
+        row.slug != payload['slug'] ||
+        row.description != payload['description'] ||
+        row.visibility != payload['visibility'] ||
+        row.approvalRequired != payload['approvalRequired'] ||
+        row.postApprovalRequired != payload['postApprovalRequired'] ||
+        row.memberInviteEnabled != payload['memberInviteEnabled'] ||
+        row.category != null) {
+      throw const FormatException('Unconfirmed community creation receipt');
+    }
+    return row;
+  }
+
+  /// Read only an already known, attempted slug under this current owner.
+  /// Missing/lost visibility cannot prove a prior create did not commit.
+  Future<Community> reviewCreatedSlug(String owner, String slug) async {
+    if (owner.isEmpty ||
+        !RegExp(r'^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$').hasMatch(slug)) {
+      throw const FormatException('Invalid community review');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/by-slug/${Uri.encodeComponent(slug)}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_ruleUuid.hasMatch(raw['id'] as String)) {
+      throw const FormatException('Unconfirmed community review');
+    }
+    final row = _communityReceipt(raw, raw['id'] as String);
+    if (row.slug != slug ||
+        row.ownerId != owner ||
+        !row.isOwner ||
+        row.viewerBanned ||
+        !row.canRead) {
+      throw const FormatException('Unconfirmed current owned community');
+    }
+    return row;
+  }
+
   Future<Community> create({
     required String name,
     required String slug,

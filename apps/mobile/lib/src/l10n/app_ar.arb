@@ -496,7 +496,7 @@
   "communityCreateRestrictedBody": "يمكن لأي شخص العثور عليه ومعرفة موضوعه. لا يقرأ المنشورات ويرى الأعضاء إلا أعضاؤه.",
   "communityCreatePrivateBody": "مخفي. لا يمكن لغير الأعضاء معرفة أنه موجود، حتى من عنوانه.",
   "communityCreateReviewJoinsBody": "يطلب الأشخاص الانضمام ويوافق عليهم مشرف.",
-  "communityCreateReviewJoinsForced": "مفعَّل دائمًا في المجتمعات المقيَّدة والخاصة.",
+  "communityCreateReviewJoinsForced": "مفعّل دائمًا للمجتمعات الخاصة.",
   "communityCreateReviewPostsBody": "يظل الكتّاب يرون منشوراتهم المحجوزة مع علامة توضح ذلك.",
   "communityCreateOwnerNote": "ستكون أنت المالك. يمكن تغيير مستوى الظهور وهذه الإعدادات لاحقًا، أما العنوان فلا.",
   "communityModerationTabWithCount": "{label} ({count})",
@@ -2352,5 +2352,13 @@
   "communityLogPostPinned": "تم تثبيت منشور",
   "communityLogPostUnpinned": "تم إلغاء تثبيت منشور",
   "communityLogPostRemoved": "تمت إزالة منشور",
-  "communityModerationBanAmbiguous": "لا يمكن تمييز هذا السجل عن حظر آخر ظاهر."
+  "communityModerationBanAmbiguous": "لا يمكن تمييز هذا السجل عن حظر آخر ظاهر.",
+  "communityCreateDraftInvalid": "تحقق من تفاصيل المجتمع قبل الإرسال.",
+  "communityCreateDraftUnavailable": "تعذر التحقق من المسودة الآمنة. لن يُرسل طلب إنشاء مجتمع حتى تتوفر.",
+  "communityCreateReviewRequired": "تعذر تأكيد نتيجة الإنشاء. تم حفظ مسودتك للمراجعة ولن تُرسل مرة أخرى تلقائيًا.",
+  "communityCreateReviewServer": "راجع المجتمع الحالي",
+  "communityCreateDiscardReview": "تجاهل سجل المحاولة",
+  "communityCreateDiscardReviewBody": "تجاهل سجل المراجعة المحفوظ فقط. لن يؤدي ذلك إلى التراجع عن إنشاء أي مجتمع. يمكنك تعديل المسودة بنفسك بعد ذلك.",
+  "communityCreateCurrentFound": "تم العثور على مجتمع تملكه حاليًا. راجعه دون افتراض نجاح المحاولة السابقة.",
+  "communityCreateCurrentUnknown": "تعذر تأكيد المجتمع الذي تملكه حاليًا. لا يثبت ذلك فشل الإنشاء. احتفظ بالمسودة للمراجعة."
 }
