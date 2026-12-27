@@ -30,6 +30,24 @@ public interface ShortVideoRepository extends JpaRepository<ShortVideoEntity, UU
     @Query("SELECT v FROM ShortVideoEntity v WHERE v.postId = :postId AND v.deletedAt IS NULL")
     Optional<ShortVideoEntity> findByPost(@Param("postId") UUID postId);
 
+    /** Lock the exact current live companion association; two results mean an ambiguous legacy pair. */
+    @Query(value = """
+            SELECT id FROM shortvideo_item
+             WHERE author_id = :authorId AND post_id = :postId AND deleted_at IS NULL
+             ORDER BY id LIMIT 2 FOR NO KEY UPDATE
+            """, nativeQuery = true)
+    List<UUID> lockCompanionMirror(@Param("postId") UUID postId, @Param("authorId") UUID authorId);
+
+    /** Change only the candidate mirror; never overwrite watch counters or deletion state. */
+    @Modifying
+    @Query(value = """
+            UPDATE shortvideo_item SET audience = :audience
+             WHERE id = :id AND post_id = :postId AND author_id = :authorId AND deleted_at IS NULL
+               AND audience <> :audience
+            """, nativeQuery = true)
+    int refreshCompanionMirror(@Param("id") UUID id, @Param("postId") UUID postId,
+                               @Param("authorId") UUID authorId, @Param("audience") String audience);
+
     @Query("SELECT v FROM ShortVideoEntity v WHERE v.id IN :ids AND v.deletedAt IS NULL")
     List<ShortVideoEntity> findAllLive(@Param("ids") Collection<UUID> ids);
 

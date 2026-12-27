@@ -126,6 +126,7 @@ REQUIRED = {
     "com.nexora.security.domain.SecurityTriageConcurrencyDbTest": 3,
     "com.nexora.security.domain.TrustOverrideConcurrencyDbTest": 5,
     "com.nexora.shortvideo.domain.ShortVideoCreatorConsistencyDbTest": 7,
+    "com.nexora.shortvideo.domain.ShortVideoDiscoveryAudienceDbTest": 6,
     "com.nexora.socialgraph.domain.MutedKeywordWriteDbTest": 2,
     "com.nexora.socialgraph.domain.OutgoingFollowReceiptDbTest": 1,
     "com.nexora.socialgraph.domain.OutgoingFriendRequestReceiptDbTest": 1,

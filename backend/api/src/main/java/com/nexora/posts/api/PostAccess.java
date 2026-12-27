@@ -27,6 +27,12 @@ public interface PostAccess {
     Optional<PostFacts> resolveForActor(NexoraPrincipal actor, UUID postId);
 
     /**
+     * Current effective audience for the exact authored short-video companion, for refreshing its internal
+     * candidate mirror. This is not a viewer authorization; a rendered reel still passes the post gate.
+     */
+    Optional<String> currentShortVideoAudience(UUID postId, UUID authorId);
+
+    /**
      * Applies a delta to the post's comment counter.
      *
      * <p>Called by {@code comments} inside its own transaction. A targeted increment, so two concurrent

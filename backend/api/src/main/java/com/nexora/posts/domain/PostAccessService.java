@@ -65,6 +65,12 @@ public class PostAccessService implements PostAccess {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public Optional<String> currentShortVideoAudience(UUID postId, UUID authorId) {
+        return posts.currentShortVideoAudience(postId, authorId);
+    }
+
+    @Override
     @Transactional
     public void adjustCommentCount(UUID postId, int delta) {
         posts.adjustCommentCount(postId, delta);

@@ -30,6 +30,15 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
     @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.deletedAt IS NULL")
     Optional<PostEntity> findLive(@Param("id") UUID id);
 
+    /** Narrow scalar read of the canonical companion; no post content crosses the module boundary. */
+    @Query("""
+            SELECT p.audience FROM PostEntity p
+             WHERE p.id = :postId AND p.authorId = :authorId
+               AND p.kind = 'SHORT_VIDEO' AND p.state = 'PUBLISHED' AND p.deletedAt IS NULL
+               AND p.authorPageId IS NULL AND p.communityId IS NULL AND p.eventId IS NULL
+            """)
+    Optional<String> currentShortVideoAudience(@Param("postId") UUID postId, @Param("authorId") UUID authorId);
+
     /** Serializes a community moderator's held-post decision with every competing decision on that row.
      * Scope the lock by community, and exclude deleted rows, so a moderator cannot lock another queue's post.
      * The following entity read is made only after the lock, with the committed state visible in this transaction.

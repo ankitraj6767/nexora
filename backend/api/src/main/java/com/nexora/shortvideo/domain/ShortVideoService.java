@@ -255,7 +255,11 @@ public class ShortVideoService implements ShortVideoAccess {
             return Page.empty();
         }
 
-        List<ShortVideoView> rendered = projector.projectAll(viewer, candidates);
+        List<ShortVideoView> rendered = projector.projectAll(viewer, candidates).stream()
+                // The stored PUBLIC index is only a candidate hint. Even an authorized owner should not
+                // see a now-nonpublic reel on the public-only immersive feed while the mirror catches up.
+                .filter(video -> video.audience() == Audience.PUBLIC)
+                .toList();
         boolean more = candidates.size() >= FEED_CANDIDATE_CEILING || rendered.size() > size;
         List<ShortVideoView> page = rendered.size() > size ? rendered.subList(0, size) : rendered;
 

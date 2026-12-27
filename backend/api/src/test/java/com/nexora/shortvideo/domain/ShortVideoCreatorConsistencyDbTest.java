@@ -122,7 +122,7 @@ class ShortVideoCreatorConsistencyDbTest {
   final ShortVideoRepository raw,items;final ShortVideoService service;final Map<UUID,UUID> mediaByPost=new ConcurrentHashMap<>();
   volatile Audience ceiling=null;volatile boolean omitMedia;
   Fixture(){
-   var ds=ThrowawayPostgres.dataSource();jdbc=new JdbcTemplate(ds);var cfg=new Configuration().addAnnotatedClass(ShortVideoEntity.class).addAnnotatedClass(PostEntity.class);
+   var ds=ThrowawayPostgres.dataSource();jdbc=new JdbcTemplate(ds);var cfg=new Configuration().addAnnotatedClass(ShortVideoEntity.class).addAnnotatedClass(PostEntity.class).addAnnotatedClass(com.nexora.posts.domain.PostEntityRef.class);
    cfg.getProperties().put("hibernate.connection.datasource",ds);cfg.setProperty("hibernate.hbm2ddl.auto","validate");emf=cfg.buildSessionFactory();var manager=new JpaTransactionManager(emf);manager.setJpaDialect(new HibernateJpaDialect());manager.setDataSource(ds);manager.afterPropertiesSet();tx=new TransactionTemplate(manager);
    em=SharedEntityManagerCreator.createSharedEntityManager(emf);var factory=new JpaRepositoryFactory(em);raw=factory.getRepository(ShortVideoRepository.class);items=mock(ShortVideoRepository.class,delegatesTo(raw));
    // The established companion PostComposition boundary is represented by a synthetic owned row and
