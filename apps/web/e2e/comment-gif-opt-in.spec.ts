@@ -201,10 +201,14 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   markStage('RELOAD');
   await page.reload();
   markStage('STATIC_PREVIEW');
+  // The action label changes between Play and Pause. Anchor the same unique native row
+  // to its immutable rendered author and GIF image, not to the changing action label.
   const row = main
     .getByRole('article')
-    .filter({ has: page.getByRole('button', { name: 'Play GIF', exact: true }) });
+    .filter({ has: page.getByRole('img', { name: 'Animated GIF', exact: true }) })
+    .filter({ has: page.getByText(`@${writer.handle}`, { exact: true }) });
   await expect(row).toHaveCount(1);
+  await expect(row.getByRole('button', { name: 'Play GIF', exact: true })).toHaveCount(1);
   const image = row.getByRole('img', { name: 'Animated GIF', exact: true });
   await expect(image).toBeVisible();
   await expect
@@ -215,6 +219,8 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   markStage('PLAY');
   await row.getByRole('button', { name: 'Play GIF', exact: true }).click();
   markStage('ORIGINAL_SRC');
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole('button', { name: 'Pause GIF', exact: true })).toHaveCount(1);
   await expect
     .poll(
       async () => new URL((await image.getAttribute('src')) ?? 'https://fixture.invalid').pathname,
@@ -227,6 +233,8 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   markStage('PAUSE');
   await row.getByRole('button', { name: 'Pause GIF', exact: true }).click();
   markStage('PAUSED_SRC');
+  await expect(row).toHaveCount(1);
+  await expect(row.getByRole('button', { name: 'Play GIF', exact: true })).toHaveCount(1);
   await expect
     .poll(
       async () => new URL((await image.getAttribute('src')) ?? 'https://fixture.invalid').pathname,
