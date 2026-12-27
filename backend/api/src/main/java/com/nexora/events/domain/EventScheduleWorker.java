@@ -16,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 
@@ -119,14 +120,26 @@ public class EventScheduleWorker {
      */
     public void fireDueReminders() {
         Instant now = clock.instant();
-        List<EventReminderEntity> due = reminders.findDue(now, REMINDER_BATCH);
+        List<EventReminderRepository.DueCandidate> due = reminders.findDue(now, REMINDER_BATCH);
         if (due.isEmpty()) {
             return;
         }
 
         int fired = 0;
         int discarded = 0;
-        for (EventReminderEntity reminder : due) {
+        // Select the oldest bounded window, then acquire event locks in one consistent order.
+        // Scalar candidates avoid keeping a stale managed reminder while a manager/RSVP transaction commits.
+        for (EventReminderRepository.DueCandidate candidate : due.stream()
+                .sorted(Comparator.comparing(EventReminderRepository.DueCandidate::getEventId)).toList()) {
+            if (events.lockScheduleEvent(candidate.getEventId()).isEmpty()) {
+                continue;
+            }
+            Optional<EventReminderEntity> current = reminders.findCurrentDue(
+                    candidate.getId(), candidate.getEventId(), now);
+            if (current.isEmpty()) {
+                continue;
+            }
+            EventReminderEntity reminder = current.get();
             Optional<EventEntity> event = events.findAnyById(reminder.getEventId());
             if (event.isEmpty() || event.get().isCancelled()) {
                 reminders.delete(reminder);
@@ -139,7 +152,6 @@ public class EventScheduleWorker {
             reminder.markSent(now);
             fired++;
         }
-        reminders.saveAll(due.stream().filter(EventReminderEntity::isSent).toList());
 
         log.info("Event reminders: {} fired, {} discarded for cancelled or missing events",
                 fired, discarded);

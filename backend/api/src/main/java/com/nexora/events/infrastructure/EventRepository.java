@@ -39,6 +39,10 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
     List<UUID> lockCohostMutation(@Param("id") UUID id, @Param("actorId") UUID actorId,
                                   @Param("allowSelf") boolean allowSelf);
 
+    /** The scheduler shares the event-first lock order of management and RSVP writes. */
+    @Query(value = "SELECT id FROM events_event WHERE id = :id FOR NO KEY UPDATE", nativeQuery = true)
+    List<UUID> lockScheduleEvent(@Param("id") UUID id);
+
     @Query("SELECT e FROM EventEntity e WHERE e.id IN :ids")
     List<EventEntity> findAllByIdIn(@Param("ids") Collection<UUID> ids);
 
