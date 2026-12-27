@@ -143,3 +143,31 @@ it('no-op exact current caption does not write', async () => {
   expect(result.snapshot && samePublishedSnapshot(result.snapshot, base)).toBe(true);
   expect(api).toHaveBeenCalledTimes(3);
 });
+
+it('native published caption receipt compares exact durable microsecond rounding without losing selection', async () => {
+  preflight();
+  const t = new Date().toISOString().slice(0, 19);
+  const written = { ...edited, editedAt: t + '.552001786Z' };
+  const durable = { ...edited, editedAt: t + '.552002Z' };
+  vi.mocked(api).mockResolvedValueOnce(written).mockResolvedValueOnce(durable);
+  const result = await editPublishedCaption(base, 'Synthetic edited');
+  expect(result.snapshot?.editedAt).toBe(durable.editedAt);
+  expect(result.snapshot?.body).toBe(durable.body);
+  expect(api).toHaveBeenCalledTimes(5);
+});
+it('wrong neighboring edit instant remains unknown; strict stale preflight is unchanged', async () => {
+  preflight();
+  const t = new Date().toISOString().slice(0, 19);
+  const written = { ...edited, editedAt: t + '.552001786Z' };
+  vi.mocked(api)
+    .mockResolvedValueOnce(written)
+    .mockResolvedValueOnce({ ...edited, editedAt: t + '.552001Z' });
+  expect((await editPublishedCaption(base, 'Synthetic edited')).check).toBe(true);
+  expect(api).toHaveBeenCalledTimes(5);
+  vi.resetAllMocks();
+  const stale = publishedCaption(written, postId, authorId, limits);
+  if (!stale) throw Error('synthetic target');
+  preflight({ ...edited, editedAt: t + '.552002Z' });
+  expect((await editPublishedCaption(stale, 'Another caption')).check).toBe(true);
+  expect(api).toHaveBeenCalledTimes(3);
+});

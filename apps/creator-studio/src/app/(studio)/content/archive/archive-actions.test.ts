@@ -140,3 +140,28 @@ it('exact actor-owned signed cursor read, valid empty continuation and malformed
   expect(await readOwnArchive(['opaque.current'])).toEqual({ status: 'invalid' });
   expect(api).toHaveBeenCalledTimes(2);
 });
+
+it('actual native archive timestamp is projected before PostgreSQL microsecond rounding', async () => {
+  preflight();
+  const written = { ...native, archivedAt: '2026-12-27T22:56:38.327415048Z' };
+  const durable = { ...native, archivedAt: '2026-12-27T22:56:38.327415Z' };
+  vi.mocked(api).mockResolvedValueOnce(written).mockResolvedValueOnce(durable);
+  expect((await changeArchive(before, 'archive')).snapshot).toEqual(
+    archiveSnapshot(durable, owner, id),
+  );
+  expect(api).toHaveBeenCalledTimes(4);
+});
+it('wrong adjacent archive timestamp remains unknown; preflight does not round stale snapshots', async () => {
+  preflight();
+  const written = { ...native, archivedAt: '2026-12-27T22:56:38.327415048Z' };
+  const different = { ...native, archivedAt: '2026-12-27T22:56:38.327416Z' };
+  vi.mocked(api).mockResolvedValueOnce(written).mockResolvedValueOnce(different);
+  expect((await changeArchive(before, 'archive')).check).toBe(true);
+  expect(api).toHaveBeenCalledTimes(4);
+  vi.resetAllMocks();
+  const target = archiveSnapshot(written, owner, id);
+  if (!target) throw Error('synthetic target');
+  preflight({ ...native, archivedAt: '2026-12-27T22:56:38.327415Z' });
+  expect((await changeArchive(target, 'restore')).refresh).toBe(true);
+  expect(api).toHaveBeenCalledTimes(2);
+});

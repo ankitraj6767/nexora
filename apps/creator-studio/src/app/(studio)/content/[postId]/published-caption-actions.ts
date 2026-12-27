@@ -1,11 +1,13 @@
 'use server';
 import { api, ApiError } from '@/lib/api';
 import { isUuid } from '../post-receipt';
+import { samePersistedTransitionTime } from '../persisted-transition-time';
 import { CAPTION_READ, currentCaption } from './published-caption-read';
 import {
   exactPublishedEdit,
   normalizedCaption,
   publishedCaption,
+  samePublishedContext,
   samePublishedSnapshot,
   type PublishedCaption,
 } from './published-caption-receipt';
@@ -84,7 +86,12 @@ export async function editPublishedCaption(
       base.authorId,
       latest.limits,
     );
-    return readback && samePublishedSnapshot(receipt, readback) ? { snapshot: readback } : UNKNOWN;
+    return readback &&
+      samePublishedContext(receipt, readback) &&
+      receipt.body === readback.body &&
+      samePersistedTransitionTime(receipt.editedAt, readback.editedAt)
+      ? { snapshot: readback }
+      : UNKNOWN;
   } catch {
     return UNKNOWN;
   }

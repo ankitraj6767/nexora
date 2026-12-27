@@ -1,6 +1,7 @@
 'use server';
 import { api, ApiError } from '@/lib/api';
 import { isUuid, ownAuthorId } from '../post-receipt';
+import { samePersistedTransitionTime } from '../persisted-transition-time';
 import {
   archiveSnapshot,
   expectedArchiveState,
@@ -89,7 +90,11 @@ export async function changeArchive(target: ArchiveSnapshot, verb: ArchiveVerb):
     return unknown;
   try {
     const readback = archiveSnapshot(await api<unknown>(path, READ), prior.authorId, prior.postId);
-    return readback && sameArchiveSnapshot(receipt, readback) ? { snapshot: readback } : unknown;
+    return readback &&
+      sameArchiveContext(receipt, readback) &&
+      samePersistedTransitionTime(receipt.archivedAt, readback.archivedAt)
+      ? { snapshot: readback }
+      : unknown;
   } catch {
     return unknown;
   }
