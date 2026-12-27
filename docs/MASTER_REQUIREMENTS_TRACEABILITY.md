@@ -402,6 +402,29 @@ This is an exact-revision development observation, not a launch approval or free
   durations do not establish AWS snapshot/PITR recovery, production RPO/RTO, media recovery,
   audit replay or application readiness.
 
+## Interim GIF positive backend fixture — 28 December 2026, 01:14 IST
+
+- The isolated positive GIF API/storage fixture passed **39/39** checks with exit 0. It used the
+  checksum-verified [CI 692](https://github.com/ankitraj6767/nexora/actions/runs/52158232226)
+  executable artifact (source `01bfb09bd1a384b1dbc098701bb613f0b2a3ffbd`, artifact 17994818732,
+  JAR SHA-256 `f97ad83fa39bb411b4a7caaff0622c77c3f2c9b60b160f02614f626d40c4fedf`).
+  Comment, media, platform storage and migration source were unchanged at `52c358f`.
+  Fresh PostgreSQL 16.16 applied 89 migrations; Redis 8 and a checksum-verified S3Proxy 4.4.0
+  transient S3-compatible stand-in were private loopback services. Only this ephemeral process
+  opted in; repository and shared deployment defaults remain off.
+- Actual issued presigned PUT, exact length/type pins, browser-origin preflight and private bucket
+  access were verified against the stand-in. Altered type/length and unsigned rendition requests
+  were denied. The worker processed the original generated 32×32 two-frame GIF, the owner received
+  a native GIF-only comment 201, foreign and repeated attachment were refused, and the fresh
+  thread contained exactly the one comment. Actual signed original/thumbnail GETs returned bytes;
+  both decoded original pixel frames and 160/240 ms timing matched the generated input, while the
+  thumbnail was one static frame.
+- The repository-pinned MinIO binary could not start in this local sandbox; pinned Chromium was
+  unavailable. Therefore the positive browser fixture, manual play/pause and real MinIO/AWS
+  storage/provider/installed-device acceptance are not established by these results. All fixture
+  services stopped and private synthetic runtime data/logs were removed. No actual provider,
+  real upload, shared capability activation or deployment occurred.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |

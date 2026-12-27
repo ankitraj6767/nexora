@@ -494,6 +494,17 @@ The dated follow-ups below record V1085 and V1086 separately.
   opt-in fixture requires explicit loopback media configuration; its discovery is
   not a passed hosted execution. No real media/provider, installed Android/iOS runtime
   or compatibility qualification is asserted. The product capability remains disabled.
+- **Positive isolated backend evidence, 28 December 2026 (IST).** The verified CI 692 API JAR
+  (source `01bfb09bd1a384b1dbc098701bb613f0b2a3ffbd`) with fresh PostgreSQL 16.16 / 89 migrations,
+  Redis 8 and a private local S3Proxy 4.4.0 stand-in passed 39/39 checks. Actual signed upload
+  rejected altered lengths/types; an exact original synthetic GIF was processed READY, owner
+  GIF-only creation returned 201, foreign/duplicate attachment were refused, and fresh thread
+  read returned exactly that comment. Actual signed rendition GETs decoded the two original
+  pixel frames and 160/240 ms durations exactly, plus a one-frame thumbnail; unsigned requests
+  were denied by the stand-in. The opt-in was local and ephemeral only, and fixture data/logs
+  were removed. The browser positive test could not run locally (repository MinIO sandbox
+  startup denied; pinned Chromium unavailable). These results are not browser/manual
+  animation playback, installed-device, real storage or provider qualification.
 - **Keep `NEXORA_GIF_COMMENTS_ENABLED=false`.** The switch is independent of
   optional provider search and defaults off; explicit opt-in also requires verified
   real V1095 column/index at startup. Apply migrations in order, assess ordinary
