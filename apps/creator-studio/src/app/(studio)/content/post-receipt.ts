@@ -1,4 +1,5 @@
 import type { Audience } from '@/lib/types';
+import { matchingPlaceReceipt } from './place-draft';
 import type { PostPrivacy } from './post-privacy';
 import { exactPollReceipt, type PollDraft } from './poll-draft';
 
@@ -27,6 +28,7 @@ export type ExpectedPost = {
   mediaIds?: readonly string[];
   poll?: PollDraft;
   privacy?: PostPrivacy;
+  placeName?: string;
 } & ({ authorId: string; authorPageId?: never } | { authorPageId: string; authorId?: never });
 
 /**
@@ -77,6 +79,8 @@ export function checkedPostReceipt(
       post.allowReshare !== expected.privacy.allowReshare)
   )
     return null;
+
+  if (!matchingPlaceReceipt(post.location, expected.placeName)) return null;
 
   if (expected.authorPageId) {
     const page = record(post.authorPage);

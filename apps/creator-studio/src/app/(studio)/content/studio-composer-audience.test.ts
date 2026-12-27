@@ -8,6 +8,7 @@ import { ApiError, api } from '@/lib/api';
 import { createPost, type ComposerState } from './actions';
 import * as scheduleCopy from './schedule-copy';
 import * as storageHelpers from './draft-storage';
+import * as placeHelpers from './place-draft';
 import * as privacyHelpers from './post-privacy';
 import * as pollHelpers from './poll-draft';
 import type { OwnedMediaChoice } from './owned-media';
@@ -141,6 +142,7 @@ function fixture(owner?: string, storage?: Storage) {
     './schedule-copy': scheduleCopy,
     './poll-draft': pollHelpers,
     './post-privacy': privacyHelpers,
+    './place-draft': placeHelpers,
     './draft-storage': { ...storageHelpers, tabDraftStorage: () => storage ?? null },
     './useComposerSuggestions': {
       useComposerSuggestions: () => ({
@@ -209,6 +211,13 @@ function fixture(owner?: string, storage?: Storage) {
     };
     return {
       beginSubmit,
+      place: nodes.find(({ props }) => props.name === 'postLocationName')?.props.value,
+      enterPlace: (value: string) =>
+        nodes
+          .find(({ props }) => props.id === 'studio-place-label')
+          ?.props.onChange?.({ target: { value } }),
+      removePlace: () =>
+        nodes.find(({ props }) => props.children === 'Remove place name')?.props.onClick?.(),
       privacy: nodes.find(({ props }) => props.name === 'postPrivacy')?.props.value,
       reply: (value: string) =>
         nodes
@@ -736,4 +745,23 @@ it('preserves explicit personal reply and reshare draft on identity switch witho
   });
   reloaded.render().author('');
   expect(reloaded.render().selectedAudience).toBe('PRIVATE');
+});
+
+it('typed place label is optional, owner-persisted and invalid over-limit blocks rather than truncates', () => {
+  const storage = tabStorage();
+  const f = fixture(ACCOUNT_ID, storage);
+  f.render().enter('Synthetic post');
+  f.render().choose('PRIVATE');
+  f.render().enterPlace('Synthetic place');
+  expect(f.render().place).toBe('Synthetic place');
+  expect(f.render().submitDisabled).toBe(false);
+  const restored = fixture(ACCOUNT_ID, storage);
+  expect(restored.render().place).toBe('Synthetic place');
+  expect(restored.render().selectedAudience).toBe('PRIVATE');
+  restored.render().enterPlace('x'.repeat(161));
+  expect(restored.render().place).toBe('x'.repeat(161));
+  expect(restored.render().submitDisabled).toBe(true);
+  restored.render().removePlace();
+  expect(restored.render().place).toBeUndefined();
+  expect(restored.render().submitDisabled).toBe(false);
 });

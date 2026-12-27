@@ -1,5 +1,6 @@
 import { isUuid } from './post-receipt';
 import type { OwnedMediaChoice } from './owned-media';
+import { checkedPlaceDraft } from './place-draft';
 import { checkedPrivacy, type PostPrivacy } from './post-privacy';
 import { checkedPollDraft, type PollDraft } from './poll-draft';
 import { localToInstant, toLocalInput } from './schedule-copy';
@@ -23,6 +24,7 @@ export type StudioDraft = {
   media: MediaRef[];
   poll?: PollDraft;
   privacy?: PostPrivacy;
+  placeName?: string;
   reviewRequired: boolean;
 };
 const KEY_PREFIX = 'nx_studio_draft:v1:';
@@ -81,6 +83,8 @@ export function checkedDraft(raw: unknown): StudioDraft | null {
   const poll = v.poll === undefined ? undefined : checkedPollDraft(v.poll);
   const privacy = v.privacy === undefined ? undefined : checkedPrivacy(v.privacy);
   if (privacy === null) return null;
+  const placeName = v.placeName === undefined ? undefined : checkedPlaceDraft(v.placeName);
+  if (placeName === null) return null;
   if (poll === null || (poll && (v.scheduling || media.length > 0))) return null;
   return {
     body: v.body,
@@ -92,6 +96,7 @@ export function checkedDraft(raw: unknown): StudioDraft | null {
     media,
     ...(poll ? { poll } : {}),
     ...(privacy ? { privacy } : {}),
+    ...(placeName ? { placeName } : {}),
     reviewRequired: v.reviewRequired,
   };
 }
@@ -105,6 +110,7 @@ export function createDraft(
   reviewRequired: boolean,
   poll?: PollDraft | null,
   privacy?: PostPrivacy | null,
+  placeName?: string,
 ): StudioDraft | null {
   return checkedDraft({
     body,
@@ -116,6 +122,7 @@ export function createDraft(
     media,
     ...(poll ? { poll } : {}),
     ...(privacy ? { privacy } : {}),
+    ...(placeName ? { placeName } : {}),
     reviewRequired,
   });
 }
@@ -167,6 +174,7 @@ export function saveDraft(
       value.media.length === 0 &&
       !value.poll &&
       !value.privacy &&
+      !value.placeName &&
       !value.reviewRequired
     )
       storage.removeItem(key);

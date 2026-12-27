@@ -5,6 +5,7 @@ import { useActionState, useCallback, useEffect, useRef, useState } from 'react'
 import { createPost, type ComposerState } from './actions';
 import { OwnedMediaPicker } from './OwnedMediaPicker';
 import { useComposerSuggestions } from './useComposerSuggestions';
+import { finalizedPlaceName } from './place-draft';
 import {
   checkedPrivacy,
   DEFAULT_PRIVACY,
@@ -95,6 +96,8 @@ export function Composer({
   const [selectedMedia, setSelectedMedia] = useState<OwnedMediaChoice[]>([]);
   const [poll, setPoll] = useState<PollDraft | null>(null);
   const [privacy, setPrivacy] = useState<PostPrivacy | null>(null);
+  const [placeName, setPlaceName] = useState('');
+  const validPlace = finalizedPlaceName(placeName) !== null;
   const selectedPrivacy = privacy ?? DEFAULT_PRIVACY;
   const [pickerEpoch, setPickerEpoch] = useState('draft');
   const storageKey = draftStorageKey(draftOwner);
@@ -159,6 +162,7 @@ export function Composer({
     over ||
     !pollAvailable ||
     !privacyAvailable ||
+    !validPlace ||
     (body.trim().length === 0 && selectedMedia.length === 0 && !poll) ||
     selectedMedia.length > mediaMax ||
     (schedule && !scheduleInstant) ||
@@ -173,6 +177,7 @@ export function Composer({
       setBody(d.body);
       setPoll(d.poll ?? null);
       setPrivacy(d.privacy ?? null);
+      setPlaceName(d.placeName ?? '');
       setAudience(d.audience);
       setAuthorPageId(d.authorPageId);
       setScheduling(d.scheduling);
@@ -211,6 +216,7 @@ export function Composer({
         false,
         poll,
         privacy,
+        placeName,
       );
       if (
         !attempted ||
@@ -222,6 +228,7 @@ export function Composer({
         setBody('');
         setPoll(null);
         setPrivacy(null);
+        setPlaceName('');
         setSelectedMedia([]);
         setPickerEpoch(state.createdId);
         setAudience('PUBLIC');
@@ -242,6 +249,7 @@ export function Composer({
     selectedMedia,
     poll,
     privacy,
+    placeName,
     storageKey,
     storageDisabled,
   ]);
@@ -249,7 +257,7 @@ export function Composer({
   useEffect(() => {
     if (!storageKey || restoredKey !== storageKey || invalidDraft || storageDisabled) return;
     if (clearing.current) {
-      if (body !== '' || selectedMedia.length > 0 || poll || privacy) return;
+      if (body !== '' || selectedMedia.length > 0 || poll || privacy || placeName) return;
       clearing.current = false;
     }
     const draft = createDraft(
@@ -262,6 +270,7 @@ export function Composer({
       reviewRequired || submitGate.current,
       poll,
       privacy,
+      placeName,
     );
     const retained =
       draft && timeNeedsReview ? { ...draft, scheduledFor: savedInstant.current } : draft;
@@ -281,6 +290,7 @@ export function Composer({
     selectedMedia,
     poll,
     privacy,
+    placeName,
     reviewRequired,
   ]);
 
@@ -291,6 +301,7 @@ export function Composer({
     setBody('');
     setPoll(null);
     setPrivacy(null);
+    setPlaceName('');
     setAudience('PUBLIC');
     setAuthorPageId('');
     setScheduling(false);
@@ -324,6 +335,7 @@ export function Composer({
           true,
           poll,
           privacy,
+          placeName,
         );
         submitted.current = draft;
         if (storageKey && !storageDisabled && !saveDraft(tabDraftStorage(), storageKey, draft))
@@ -352,6 +364,7 @@ export function Composer({
         selectedMedia.length > 0 ||
         poll ||
         privacy ||
+        placeName ||
         restoredReview) ? (
         <button
           type="button"
@@ -430,6 +443,7 @@ export function Composer({
           </label>
         </div>
       ) : null}
+      {placeName ? <input type="hidden" name="postLocationName" value={placeName} /> : null}
       {privacy ? <input type="hidden" name="postPrivacy" value={JSON.stringify(privacy)} /> : null}
       {poll ? <input type="hidden" name="pollDraft" value={JSON.stringify(poll)} /> : null}
       {selectedMedia.map((choice) => (
@@ -744,6 +758,41 @@ export function Composer({
             </select>
           </div>
         )}
+        <div className="basis-full space-y-4">
+          <label htmlFor="studio-place-label" className="nx-label">
+            Place name (optional)
+          </label>
+          <input
+            id="studio-place-label"
+            className="nx-input"
+            value={placeName}
+            maxLength={320}
+            disabled={editingBlocked}
+            onChange={(event) => setPlaceName(event.target.value)}
+            aria-describedby="studio-place-note"
+            aria-invalid={!validPlace}
+            autoComplete="off"
+          />
+          <p id="studio-place-note" className="text-xs text-text-muted">
+            Only the place name you type is attached. It is visible to anyone who can view the post.
+            Avoid precise private addresses; no GPS or location lookup is used.
+          </p>
+          {!validPlace ? (
+            <p className="text-xs text-danger">
+              Use a place name of up to 160 characters without control characters.
+            </p>
+          ) : null}
+          {placeName ? (
+            <button
+              type="button"
+              className="nx-btn-ghost text-xs"
+              disabled={editingBlocked}
+              onClick={() => setPlaceName('')}
+            >
+              Remove place name
+            </button>
+          ) : null}
+        </div>
         <fieldset
           className="basis-full space-y-8 rounded-md border border-border p-12"
           disabled={editingBlocked}

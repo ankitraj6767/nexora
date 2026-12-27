@@ -4,6 +4,7 @@ import { api, ApiError } from '@/lib/api';
 import { formString } from '@/lib/form';
 import type { Audience } from '@/lib/types';
 import { checkedPostReceipt, isUuid, ownAuthorId, type ExpectedPost } from './post-receipt';
+import { placeFormValue } from './place-draft';
 import { pageReplyScopeAllowed, privacyFormValue } from './post-privacy';
 import { pollFormValue, pollOptionsLimit } from './poll-draft';
 import { SCHEDULE_FORBIDDEN } from './schedule-copy';
@@ -134,6 +135,10 @@ export async function createPost(
     return { error: 'Choose a valid audience before posting. No new post was attempted.' };
   }
   const audience: Audience = identity === 'page' ? 'PUBLIC' : (audienceRaw as Audience);
+  const requestedPlace = placeFormValue(formData);
+  if (requestedPlace.status === 'invalid')
+    return { error: 'Place names can be up to 160 characters. No post was attempted.' };
+  const placeName = requestedPlace.status === 'ready' ? requestedPlace.name : undefined;
   const requestedPrivacy = privacyFormValue(formData);
   if (requestedPrivacy.status === 'invalid')
     return { error: 'Choose valid reply and sharing settings. No post was attempted.' };
@@ -207,6 +212,7 @@ export async function createPost(
       mediaIds,
       ...(poll ? { poll } : {}),
       ...(privacy ? { privacy } : {}),
+      ...(placeName ? { placeName } : {}),
     };
   } else {
     // Use the authenticated profile rather than a client-controlled account identifier to check
@@ -225,6 +231,7 @@ export async function createPost(
         ...(scheduledFor ? { scheduledFor } : {}),
         ...(poll ? { poll } : {}),
         ...(privacy ? { privacy } : {}),
+        ...(placeName ? { placeName } : {}),
       };
     } catch (error) {
       return {
@@ -240,7 +247,7 @@ export async function createPost(
   try {
     created = await api<unknown>('/api/v1/posts', {
       method: 'POST',
-      ...(poll || privacy ? { expectedStatus: 201 } : {}),
+      ...(poll || privacy || placeName ? { expectedStatus: 201 } : {}),
       body:
         identity === 'page'
           ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,
@@ -252,6 +259,7 @@ export async function createPost(
               ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
               ...(poll ? { poll } : {}),
               ...(privacy ?? {}),
+              ...(placeName ? { location: { name: placeName } } : {}),
             }
           : {
               ...(body ? { body } : {}),
@@ -259,6 +267,7 @@ export async function createPost(
               ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
               ...(poll ? { poll } : {}),
               ...(privacy ?? {}),
+              ...(placeName ? { location: { name: placeName } } : {}),
               ...(scheduledFor ? { scheduledFor } : {}),
             },
     });
