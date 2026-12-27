@@ -570,6 +570,109 @@ class CommunityService {
 
   // ------------------------------------------------------------------ members
 
+  Future<CursorPage<CommunityMember>> membersExact(
+    String communityId, {
+    String? cursor,
+    int limit = 30,
+  }) async {
+    if (communityId.isEmpty ||
+        limit < 1 ||
+        limit > 50 ||
+        (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid community roster window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/members?limit=$limit${cursor == null ? '' : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        raw['totalCount'] is! int ||
+        (raw['totalCount'] as int) < 0) {
+      throw const FormatException('Unconfirmed community roster');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid roster continuation');
+    }
+    final rows = <CommunityMember>[], seen = <String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['userId'] is! String ||
+          !_ruleUuid.hasMatch(row['userId'] as String) ||
+          !seen.add(row['userId'] as String) ||
+          !const {'OWNER', 'MODERATOR', 'MEMBER'}.contains(row['role']) ||
+          (row['handle'] != null && row['handle'] is! String) ||
+          (row['displayName'] != null && row['displayName'] is! String) ||
+          row['joinedAt'] is! String ||
+          DateTime.tryParse(row['joinedAt'] as String)?.isUtc != true) {
+        throw const FormatException('Unconfirmed community member');
+      }
+      rows.add(
+        CommunityMember(
+          userId: row['userId'] as String,
+          handle: (row['handle'] as String?)?.trim().isNotEmpty == true
+              ? row['handle'] as String
+              : null,
+          displayName:
+              (row['displayName'] as String?)?.trim().isNotEmpty == true
+              ? row['displayName'] as String
+              : null,
+          role: row['role'] as String,
+          joinedAt: DateTime.parse(row['joinedAt'] as String),
+        ),
+      );
+    }
+    return CursorPage(
+      items: List.unmodifiable(rows),
+      nextCursor: next as String?,
+    );
+  }
+
+  Future<void> setMemberRoleExact(
+    String communityId,
+    String userId,
+    String role,
+  ) async {
+    if (communityId.isEmpty ||
+        !_ruleUuid.hasMatch(userId) ||
+        !const {'MEMBER', 'MODERATOR'}.contains(role) ||
+        !await _api.putExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(userId)}/role',
+          body: {'role': role},
+        )) {
+      throw const FormatException('Unconfirmed community role change');
+    }
+  }
+
+  Future<void> removeMemberExact(String communityId, String userId) async {
+    if (communityId.isEmpty ||
+        !_ruleUuid.hasMatch(userId) ||
+        !await _api.deleteExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/members/${Uri.encodeComponent(userId)}',
+          requireEmptyBody: true,
+        )) {
+      throw const FormatException('Unconfirmed community member removal');
+    }
+  }
+
+  Future<void> banMemberExact(String communityId, String userId) async {
+    if (communityId.isEmpty ||
+        !_ruleUuid.hasMatch(userId) ||
+        !await _api.postExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans',
+          body: {'userId': userId},
+        )) {
+      throw const FormatException('Unconfirmed community ban');
+    }
+  }
+
   Future<CursorPage<CommunityMember>> members(
     String communityId, {
     String? cursor,
@@ -612,7 +715,7 @@ class CommunityService {
     body: {
       'userId': userId,
       'reason': ?reason,
-      if (until != null) 'until': until.toUtc().toIso8601String(),
+      if (until != null) 'expiresAt': until.toUtc().toIso8601String(),
     },
   );
 

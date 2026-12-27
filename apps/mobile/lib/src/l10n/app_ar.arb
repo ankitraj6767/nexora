@@ -481,8 +481,8 @@
   "communityMembersRemoveBody": "يمكنهم طلب الانضمام مجددًا.",
   "communityMembersBanTitle": "حظر {name}؟",
   "communityMembersBanBody": "تتم إزالتهم من المجتمع فورًا ولا يمكنهم الانضمام مجددًا.",
-  "communityMembersEmptyTitle": "لا أعضاء",
-  "communityMembersEmptyBody": "لم ينضم أحد بعد.",
+  "communityMembersEmptyTitle": "لا يوجد أعضاء متاحون",
+  "communityMembersEmptyBody": "لم تُرجع أي إدخالات أعضاء لهذا العرض.",
   "communityMembersRoleOwner": "المالك",
   "communityMembersRoleAdmin": "مدير",
   "communityMembersRoleModerator": "مشرف",
@@ -2360,5 +2360,8 @@
   "communityCreateDiscardReview": "تجاهل سجل المحاولة",
   "communityCreateDiscardReviewBody": "تجاهل سجل المراجعة المحفوظ فقط. لن يؤدي ذلك إلى التراجع عن إنشاء أي مجتمع. يمكنك تعديل المسودة بنفسك بعد ذلك.",
   "communityCreateCurrentFound": "تم العثور على مجتمع تملكه حاليًا. راجعه دون افتراض نجاح المحاولة السابقة.",
-  "communityCreateCurrentUnknown": "تعذر تأكيد المجتمع الذي تملكه حاليًا. لا يثبت ذلك فشل الإنشاء. احتفظ بالمسودة للمراجعة."
+  "communityCreateCurrentUnknown": "تعذر تأكيد المجتمع الذي تملكه حاليًا. لا يثبت ذلك فشل الإنشاء. احتفظ بالمسودة للمراجعة.",
+  "communityMembersLoadMore": "تحميل المزيد من الأعضاء",
+  "communityMembersNeutral": "عضو",
+  "communityMembersRoleChangeConfirm": "هل تريد تغيير دور {name}؟"
 }

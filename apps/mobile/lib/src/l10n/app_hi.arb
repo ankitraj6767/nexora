@@ -482,8 +482,8 @@
   "communityMembersRemoveBody": "वे दोबारा जुड़ने का अनुरोध कर सकते हैं।",
   "communityMembersBanTitle": "{name} को बैन करें?",
   "communityMembersBanBody": "उन्हें तुरंत कम्युनिटी से हटा दिया जाएगा और वे दोबारा नहीं जुड़ पाएंगे।",
-  "communityMembersEmptyTitle": "कोई मेंबर नहीं",
-  "communityMembersEmptyBody": "अभी तक कोई नहीं जुड़ा है।",
+  "communityMembersEmptyTitle": "उपलब्ध सदस्य नहीं हैं",
+  "communityMembersEmptyBody": "इस दृश्य में कोई सदस्य प्रविष्टि नहीं मिली।",
   "communityMembersRoleOwner": "ओनर",
   "communityMembersRoleAdmin": "एडमिन",
   "communityMembersRoleModerator": "मॉड",
@@ -2361,5 +2361,8 @@
   "communityCreateDiscardReview": "प्रयास रिकॉर्ड हटाएँ",
   "communityCreateDiscardReviewBody": "केवल इस सहेजे गए समीक्षा रिकॉर्ड को हटाएँ। इससे बनाया गया कोई समुदाय पूर्ववत नहीं होगा। इसके बाद आप खुद ड्राफ्ट संशोधित कर सकते हैं।",
   "communityCreateCurrentFound": "मौजूदा स्वामित्व वाला समुदाय मिला। पिछले प्रयास को सफल माने बिना उसकी समीक्षा करें।",
-  "communityCreateCurrentUnknown": "मौजूदा स्वामित्व वाले समुदाय की पुष्टि नहीं हो सकी। इससे यह साबित नहीं होता कि निर्माण विफल हुआ। समीक्षा के लिए ड्राफ्ट रखें।"
+  "communityCreateCurrentUnknown": "मौजूदा स्वामित्व वाले समुदाय की पुष्टि नहीं हो सकी। इससे यह साबित नहीं होता कि निर्माण विफल हुआ। समीक्षा के लिए ड्राफ्ट रखें।",
+  "communityMembersLoadMore": "और सदस्य लोड करें",
+  "communityMembersNeutral": "सदस्य",
+  "communityMembersRoleChangeConfirm": "{name} की भूमिका बदलें?"
 }

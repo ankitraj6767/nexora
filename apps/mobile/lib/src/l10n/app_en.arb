@@ -801,8 +801,8 @@
     }
   },
   "communityMembersBanBody": "They are removed from the community immediately and cannot rejoin.",
-  "communityMembersEmptyTitle": "No members",
-  "communityMembersEmptyBody": "Nobody has joined yet.",
+  "communityMembersEmptyTitle": "No available members",
+  "communityMembersEmptyBody": "No member entries were returned for this view.",
   "communityMembersRoleOwner": "Owner",
   "communityMembersRoleAdmin": "Admin",
   "communityMembersRoleModerator": "Mod",
@@ -4450,5 +4450,9 @@
   "communityCreateDiscardReview": "Discard attempt record",
   "communityCreateDiscardReviewBody": "Discard only this saved review record. This does not undo any community creation. You can revise the draft yourself afterward.",
   "communityCreateCurrentFound": "Current owned community found. Review it without assuming the earlier attempt succeeded.",
-  "communityCreateCurrentUnknown": "The current owned community could not be confirmed. This does not prove the creation failed. Keep the draft for review."
+  "communityCreateCurrentUnknown": "The current owned community could not be confirmed. This does not prove the creation failed. Keep the draft for review.",
+  "communityMembersLoadMore": "Load more members",
+  "communityMembersNeutral": "Member",
+  "communityMembersRoleChangeConfirm": "Change the role of {name}?",
+  "@communityMembersRoleChangeConfirm": {"placeholders": {"name": {"type": "String"}}}
 }

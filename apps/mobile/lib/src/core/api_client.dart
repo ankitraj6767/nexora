@@ -260,6 +260,25 @@ class NexoraApiClient {
     return hasSession && epoch == _credentialEpoch ? result : null;
   }
 
+  /// One authenticated HTTP 204 PUT, no redirect or credential replay.
+  Future<bool> putExactSessionNoContent(
+    String path, {
+    required Object body,
+  }) async {
+    final epoch = _credentialEpoch;
+    if (!hasSession) return false;
+    await _send(
+      'PUT',
+      path,
+      body: body,
+      expectedStatus: 204,
+      retrying: true,
+      exactSession: true,
+      requireEmptySuccess: true,
+    );
+    return hasSession && epoch == _credentialEpoch;
+  }
+
   /// One authenticated HTTP 200 DELETE returning a current-session JSON view.
   Future<dynamic> deleteExactSessionJson(
     String path, {

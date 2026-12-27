@@ -212,7 +212,6 @@ class CommunityQuarantineNotice {
 /// A member of a community.
 class CommunityMember {
   const CommunityMember({
-    required this.memberId,
     required this.userId,
     this.handle,
     this.displayName,
@@ -221,7 +220,6 @@ class CommunityMember {
     this.joinedAt,
   });
 
-  final String memberId;
   final String userId;
   final String? handle;
   final String? displayName;
@@ -235,7 +233,6 @@ class CommunityMember {
 
   factory CommunityMember.fromJson(Map<String, dynamic> json) =>
       CommunityMember(
-        memberId: (json['memberId'] ?? json['id'] ?? '') as String,
         userId: json['userId'] as String? ?? '',
         handle: json['handle'] as String?,
         displayName: json['displayName'] as String?,
