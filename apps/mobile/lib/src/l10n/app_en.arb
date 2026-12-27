@@ -4523,5 +4523,8 @@
   "eventCreatePrivateBody": "Only the host, co-hosts and invited people can view it, subject to current privacy rules. Add invitations after saving.",
   "eventPrivateWidenTitle": "Widen this private event’s visibility?",
   "eventPrivateWidenBody": "The selected audience may see this event beyond its existing invitation list, including its title, description, time and venue. Continue only if you intended to widen visibility.",
-  "eventPrivateWidenConfirm": "Confirm visibility change"
+  "eventPrivateWidenConfirm": "Confirm visibility change",
+  "onboardingPeopleReview": "Review",
+  "onboardingPeopleNoConfirmedFollow": "No follow confirmed",
+  "onboardingPeopleEmpty": "No people are available to suggest right now. You can search for people you know instead."
 }

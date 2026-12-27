@@ -11,11 +11,9 @@ import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/account_preferences.dart';
 import '../../models/app_config.dart';
-import '../../models/search.dart';
 import '../../models/profile.dart';
 import '../../models/media.dart';
 import '../../models/settings.dart';
-import '../../models/user_summary.dart';
 import '../../services/media_service.dart';
 import '../../services/onboarding_service.dart';
 import '../../services/services.dart';
@@ -33,6 +31,7 @@ import '../settings/content_languages_editor.dart';
 import '../settings/notification_settings_screen.dart';
 import 'onboarding_flow.dart';
 import 'onboarding_communities_step.dart';
+import 'onboarding_people_step.dart';
 
 /// Onboarding.
 ///
@@ -354,9 +353,24 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         skip: notNow,
       ),
       OnboardingStep.languages => _LanguagesStep(onNext: _next, skip: notNow),
-      OnboardingStep.people => _PeopleStep(
+      OnboardingStep.people => OnboardingPeopleStep(
+        active: _progress.current == OnboardingStep.people && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.people,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.people, value),
         onNext: _next,
-        onFollowed: () => _progress.connectionsMade += 1,
+        onFollowed: () {
+          if (_owns &&
+              !_finished &&
+              !_syncing &&
+              _progress.current == OnboardingStep.people) {
+            _progress.connectionsMade += 1;
+          }
+        },
       ),
       OnboardingStep.communities => OnboardingCommunitiesStep(
         active: _progress.current == OnboardingStep.communities,
@@ -1171,206 +1185,6 @@ class _HandleStep extends StatelessWidget {
           _NotNow(onPressed: onSkip),
         ],
       ),
-    );
-  }
-}
-
-class _PeopleStep extends StatefulWidget {
-  const _PeopleStep({required this.onNext, required this.onFollowed});
-
-  final VoidCallback onNext;
-
-  /// A follow went through, for `onboarding_completed.connectionsMade`.
-  final VoidCallback onFollowed;
-
-  @override
-  State<_PeopleStep> createState() => _PeopleStepState();
-}
-
-class _PeopleStepState extends State<_PeopleStep> {
-  List<Recommendation> _people = const [];
-  Map<String, UserSummary> _profiles = const {};
-  final _followOutcomes = <String, FollowOutcome>{};
-  final _followBusy = <String>{};
-  late final String? _peopleOwner;
-  late final int _peopleSession;
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    final services = NexoraScope.of(context);
-    _peopleOwner = services.session.profileCacheOwner;
-    _peopleSession = services.api.sessionGeneration;
-    _load();
-  }
-
-  Future<void> _load() async {
-    final services = NexoraScope.of(context);
-    bool current() =>
-        mounted &&
-        _peopleOwner != null &&
-        _peopleOwner == services.session.profileCacheOwner &&
-        _peopleSession == services.api.sessionGeneration;
-    if (!current()) return;
-    final people = await services.discovery
-        .people(limit: 12)
-        .catchError((_) => <Recommendation>[]);
-    if (!current()) return;
-    final profiles = people.isEmpty
-        ? <String, UserSummary>{}
-        : await services.profiles.summaries(people.map((r) => r.candidateId));
-
-    if (!current()) return;
-    setState(() {
-      _people = people;
-      _profiles = profiles;
-      _loading = false;
-    });
-  }
-
-  Future<void> _follow(Recommendation recommendation) async {
-    final services = NexoraScope.of(context);
-    final id = recommendation.candidateId;
-    bool current() =>
-        mounted &&
-        _peopleOwner != null &&
-        _peopleOwner == services.session.profileCacheOwner &&
-        _peopleSession == services.api.sessionGeneration;
-    if (!current() ||
-        !_people.contains(recommendation) ||
-        _followBusy.contains(id) ||
-        _followOutcomes.containsKey(id)) {
-      return;
-    }
-    setState(() => _followBusy.add(id));
-    try {
-      final outcome = await services.social.follow(id);
-      if (!current()) return;
-      setState(() => _followOutcomes[id] = outcome);
-      if (outcome == FollowOutcome.following) {
-        widget.onFollowed();
-        services.analytics.record(
-          'follow_created',
-          properties: {'targetUserId': id, 'source': 'onboarding'},
-        );
-      }
-      // A failed ranking signal cannot undo an already confirmed follow.
-      await services.discovery
-          .acceptRecommendation(domain: recommendation.domain, candidateId: id)
-          .catchError((_) {});
-    } catch (error) {
-      if (mounted && current()) {
-        showMessage(context, describeError(error), isError: true);
-      }
-    } finally {
-      if (current()) setState(() => _followBusy.remove(id));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    final hasSuggestions = _people.isNotEmpty;
-
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsetsDirectional.fromSTEB(
-            Space.x24,
-            Space.x16,
-            Space.x24,
-            0,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                l10n.onboardingPeopleTitle,
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: Space.x8),
-              Text(
-                l10n.onboardingPeopleBody,
-                style: TextStyle(color: colors.textMuted, height: 1.45),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: _loading
-              ? const LoadingState()
-              : !hasSuggestions
-              ? EmptyStateView(
-                  title: l10n.onboardingNothingToSuggest,
-                  message: l10n.onboardingNothingToSuggestBody(Brand.name),
-                  icon: Icons.person_search_outlined,
-                )
-              : ListView(
-                  padding: const EdgeInsets.symmetric(vertical: Space.x16),
-                  children: [
-                    for (final recommendation in _people)
-                      if (_profiles[recommendation.candidateId] != null)
-                        ListTile(
-                          leading: Avatar(
-                            label: _profiles[recommendation.candidateId]!.title,
-                            seed: recommendation.candidateId,
-                          ),
-                          title: Text(
-                            _profiles[recommendation.candidateId]!.title,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          subtitle: Text(
-                            recommendation.reason ?? l10n.discoverSuggested,
-                            style: TextStyle(
-                              color: colors.textMuted,
-                              fontSize: 12,
-                            ),
-                          ),
-                          trailing:
-                              _followOutcomes[recommendation.candidateId] ==
-                                  FollowOutcome.following
-                              ? Icon(Icons.check, color: colors.success)
-                              : _followOutcomes[recommendation.candidateId] ==
-                                    FollowOutcome.pending
-                              ? Text(l10n.actionRequested)
-                              : OutlinedButton(
-                                  onPressed:
-                                      _followBusy.contains(
-                                        recommendation.candidateId,
-                                      )
-                                      ? null
-                                      : () => _follow(recommendation),
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(0, 32),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: Space.x12,
-                                    ),
-                                    textStyle: const TextStyle(fontSize: 13),
-                                  ),
-                                  child: Text(l10n.actionFollow),
-                                ),
-                        ),
-                  ],
-                ),
-        ),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(Space.x24),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: widget.onNext,
-                child: Text(l10n.actionNext),
-              ),
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

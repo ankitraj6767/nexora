@@ -114,6 +114,38 @@ class SocialService {
     };
   }
 
+  /// The current viewer's own outgoing follow standing for an authorized
+  /// selected target. A missing/malformed boolean is not a negative answer.
+  Future<FollowOutcome?> ownFollowStandingExact(String targetId) async {
+    final session = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        _api.hasSession &&
+        session == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() || !_ownListId.hasMatch(targetId)) {
+      throw const FormatException('Follow standing unavailable');
+    }
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/graph/relationship/${Uri.encodeComponent(targetId)}',
+      fresh: true,
+      onHeaders: (h) => whole = _wholeFollowRequestJson(h),
+    );
+    if (!current() ||
+        !whole ||
+        raw is! Map<String, dynamic> ||
+        raw['following'] is! bool ||
+        raw['followPending'] is! bool ||
+        (raw['following'] == true && raw['followPending'] == true)) {
+      throw const FormatException('Unconfirmed follow standing');
+    }
+    return raw['following'] == true
+        ? FollowOutcome.following
+        : raw['followPending'] == true
+        ? FollowOutcome.pending
+        : null;
+  }
+
   Future<Relationship> relationship(String targetId) async {
     final json = await _api.get(
       '/api/v1/graph/relationship/${Uri.encodeComponent(targetId)}',
@@ -1389,6 +1421,64 @@ class ProfileService {
       }
     }
     return result;
+  }
+
+  /// Exact current-owner hydration of a bounded authorized people suggestion
+  /// window. An omitted UUID stays omitted, never a guessed identity.
+  Future<Map<String, UserSummary>> recommendationSummariesExact(
+    String owner,
+    Set<String> users,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() ||
+        users.length > 12 ||
+        users.contains(owner) ||
+        !users.every(SocialService._ownListId.hasMatch)) {
+      throw const FormatException('People suggestions unavailable');
+    }
+    if (users.isEmpty) return const {};
+    final uri = Uri(
+      path: '/api/v1/users/summaries',
+      queryParameters: {'ids': users.toList(growable: false)},
+    );
+    var whole = false;
+    final raw = await _api.readExactSession(
+      uri.toString(),
+      fresh: true,
+      onHeaders: (h) => whole = _wholeOwnProfile(h),
+    );
+    if (!current() || !whole || raw is! List || raw.length > users.length) {
+      throw const FormatException('Unconfirmed people suggestions');
+    }
+    final result = <String, UserSummary>{};
+    for (final row in raw) {
+      if (row is! Map<String, dynamic>) {
+        throw const FormatException('Invalid people suggestion');
+      }
+      final id = row['userId'],
+          handle = row['handle'],
+          name = row['displayName'],
+          avatar = row['avatarMediaId'];
+      if (id is! String ||
+          !users.contains(id) ||
+          result.containsKey(id) ||
+          handle is! String ||
+          !SocialService._ownListHandle.hasMatch(handle) ||
+          (name != null && name is! String) ||
+          row['verified'] is! bool ||
+          (avatar != null &&
+              (avatar is! String || !_profileImageId.hasMatch(avatar)))) {
+        throw const FormatException('Invalid people suggestion');
+      }
+      result[id] = UserSummary.fromJson(row);
+    }
+    return Map.unmodifiable(result);
   }
 
   /// One bounded, privacy-filtered hydrate of a verified follow inbox window.
