@@ -43,12 +43,11 @@ public interface PageRoleRepository extends JpaRepository<PageRoleEntity, PageRo
             """)
     List<OwnPageEdge> findOwnPageFirst(@Param("userId") UUID userId, Limit limit);
 
-    @Query("""
-            SELECT r.pageId AS pageId, r.createdAt AS createdAt FROM PageRoleEntity r
-             WHERE r.userId = :userId
-               AND (r.createdAt < :before OR (r.createdAt = :before AND r.pageId < :beforePageId))
-             ORDER BY r.createdAt DESC, r.pageId DESC
-            """)
+    @Query(value = """
+            SELECT page_id AS "pageId", created_at AS "createdAt" FROM pages_role
+             WHERE user_id = :userId AND (created_at, page_id) < (:before, :beforePageId)
+             ORDER BY created_at DESC, page_id DESC
+            """, nativeQuery = true)
     List<OwnPageEdge> findOwnPageAfter(@Param("userId") UUID userId, @Param("before") Instant before,
                                        @Param("beforePageId") UUID beforePageId, Limit limit);
 

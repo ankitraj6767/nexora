@@ -63,12 +63,11 @@ public interface PageFollowerRepository
             """)
     List<OwnPageEdge> findOwnPageFirst(@Param("userId") UUID userId, Limit limit);
 
-    @Query("""
-            SELECT f.pageId AS pageId, f.createdAt AS createdAt FROM PageFollowerEntity f
-             WHERE f.userId = :userId
-               AND (f.createdAt < :before OR (f.createdAt = :before AND f.pageId < :beforePageId))
-             ORDER BY f.createdAt DESC, f.pageId DESC
-            """)
+    @Query(value = """
+            SELECT page_id AS "pageId", created_at AS "createdAt" FROM pages_follower
+             WHERE user_id = :userId AND (created_at, page_id) < (:before, :beforePageId)
+             ORDER BY created_at DESC, page_id DESC
+            """, nativeQuery = true)
     List<OwnPageEdge> findOwnPageAfter(@Param("userId") UUID userId, @Param("before") Instant before,
                                        @Param("beforePageId") UUID beforePageId, Limit limit);
 
