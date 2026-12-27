@@ -116,7 +116,7 @@ REQUIRED = {
     "com.nexora.reactions.domain.CommentReactionVisibilityDbTest": 2,
     "com.nexora.recommendations.domain.RecommendationFeedbackDbTest": 5,
     "com.nexora.recommendations.domain.RecommendationPendingFollowDbTest": 2,
-    "com.nexora.security.domain.AuditArchiveDbTest": 10,
+    "com.nexora.security.domain.AuditArchiveDbTest": 12,
     "com.nexora.security.domain.LinkReputationConcurrencyDbTest": 3,
     "com.nexora.security.domain.SecurityTriageConcurrencyDbTest": 3,
     "com.nexora.security.domain.TrustOverrideConcurrencyDbTest": 5,

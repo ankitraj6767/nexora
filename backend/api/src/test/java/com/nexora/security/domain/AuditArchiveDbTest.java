@@ -2,6 +2,8 @@ package com.nexora.security.domain;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.admin.api.AdminAuditTrail;
+import com.nexora.platform.error.ErrorCode;
+import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.platform.security.audit.AuditRecorder;
@@ -21,6 +23,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -111,6 +115,65 @@ class AuditArchiveDbTest {
 
     private AdminAuditTrail.SealCheck sealCheck(AdminAuditTrail.ChainVerification result) {
         return result.seals().stream().filter(c -> c.shardKey() == shard).findFirst().orElseThrow();
+    }
+
+    @Test
+    @DisplayName("exact audit tuple continuation keeps same-time rows under all selected filters")
+    void exactAuditSearchThroughTimestampTies() {
+        AuditWriter writer = writer(false);
+        UUID subject = UUID.randomUUID();
+        String action = "test.audit.selected";
+        for (int i = 0; i < 5; i++) {
+            writer.record(AuditRecorder.Entry.write(actor, action, "USER", UUID.randomUUID(),
+                    subject, "selected " + i, Map.of(), Map.of()));
+        }
+        writer.record(AuditRecorder.Entry.write(actor, action, "USER", UUID.randomUUID(),
+                UUID.randomUUID(), "other subject", Map.of(), Map.of()));
+        writer.record(AuditRecorder.Entry.write(actor, "test.audit.other-action", "USER", UUID.randomUUID(),
+                subject, "other action", Map.of(), Map.of()));
+        NexoraPrincipal another = new NexoraPrincipal(Uuid7.generate(), Uuid7.generate(), Set.of(), Set.of(),
+                NexoraPrincipal.AccountState.ACTIVE, NexoraPrincipal.TrustLevel.T0,
+                NexoraPrincipal.AgeBand.ADULT_18_PLUS, Set.of("pwd"), null, null, "en", "IN");
+        writer.record(AuditRecorder.Entry.write(another, action, "USER", UUID.randomUUID(),
+                subject, "other actor", Map.of(), Map.of()));
+
+        Instant at = clock.instant();
+        List<AdminAuditTrail.AuditEntry> selected = writer.search(actor.userId(), subject, action,
+                at, null, 20);
+        assertThat(selected).hasSize(5).allSatisfy(row -> {
+            assertThat(row.occurredAt()).isEqualTo(at);
+            assertThat(row.actorId()).isEqualTo(actor.userId());
+            assertThat(row.targetUserId()).isEqualTo(subject);
+            assertThat(row.action()).isEqualTo(action);
+        });
+        List<AdminAuditTrail.AuditEntry> first = writer.search(actor.userId(), subject, action, at, null, 2);
+        assertThat(first).containsExactlyElementsOf(selected.subList(0, 2));
+        var boundary = first.getLast();
+        // The old timestamp-only request is intentionally unchanged: it excludes the entire boundary time.
+        assertThat(writer.search(actor.userId(), subject, action, at, boundary.occurredAt(), 2)).isEmpty();
+
+        List<AdminAuditTrail.AuditEntry> second = writer.search(actor.userId(), subject, action, at,
+                boundary.occurredAt(), boundary.id(), 2);
+        assertThat(second).containsExactlyElementsOf(selected.subList(2, 4));
+        var next = second.getLast();
+        List<AdminAuditTrail.AuditEntry> third = writer.search(actor.userId(), subject, action, at,
+                next.occurredAt(), next.id(), 2);
+        assertThat(third).containsExactlyElementsOf(selected.subList(4, 5));
+        List<AdminAuditTrail.AuditEntry> combined = new ArrayList<>(first);
+        combined.addAll(second);
+        combined.addAll(third);
+        assertThat(combined).containsExactlyElementsOf(selected);
+        var end = third.getLast();
+        assertThat(writer.search(actor.userId(), subject, action, at,
+                end.occurredAt(), end.id(), 2)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("audit id boundary without its timestamp is a validation refusal, never a broad read")
+    void auditSearchRejectsUnpairedBoundary() {
+        assertThatThrownBy(() -> writer(false).search(actor.userId(), null, null, null, null,
+                UUID.randomUUID(), 20)).isInstanceOfSatisfying(NexoraException.class,
+                        error -> assertThat(error.code()).isEqualTo(ErrorCode.VALIDATION_FAILED));
     }
 
     @Test

@@ -3,30 +3,15 @@ import { quarantineProvenance } from '@/lib/decision-provenance';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { humanise, shortId, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
+import { param } from '@/lib/read';
 import { isUuid, isoDate } from '@/lib/validate';
-import type { AuditEntry, DecisionView } from '@/lib/types';
+import type { DecisionView } from '@/lib/types';
 import { Empty, ErrorState, Panel, ReadFailure } from '../Panel';
 import { readAccountSelf } from '../users/[userId]/account-detail-read';
 import { HISTORY_ACTIONS, readDecisionHistory } from './decision-history-read';
+import { MODERATION_AUDIT_ACTIONS, readModerationAudit } from './moderation-audit-read';
 
 export const metadata: Metadata = { title: 'Moderation history' };
-
-/**
- * The moderation actions the audit trail records beyond decisions themselves, and the case each belongs to.
- *
- * `moderation.decision.created` rows carry the case as their target; the others are named after the route
- * that wrote them (the interceptor's `.accessed` fallback) and carry whatever target that route had.
- */
-const AUDIT_ACTIONS = [
-  { value: 'moderation.decision.created', label: 'Decisions' },
-  { value: 'moderation.decision.confirmed', label: 'Second-approver confirmations' },
-  { value: 'moderation.appeal.decided', label: 'Appeal outcomes' },
-  { value: 'moderation.case.escalate.accessed', label: 'Escalations' },
-  { value: 'appeals.appeal.assign.accessed', label: 'Appeal assignments' },
-] as const;
-
-const AUDIT_PAGE_SIZE = 50;
 
 /** A `YYYY-MM-DD` as the start of that UTC day, or undefined when it is not one. */
 function startOfDay(value: string | undefined): string | undefined {
@@ -87,9 +72,10 @@ export default async function ModerationHistoryPage({
   const cursor = param(raw.cursor);
 
   // ---- audit trail filters
-  const auditAction = param(raw.auditAction) ?? AUDIT_ACTIONS[0].value;
+  const auditAction = param(raw.auditAction) ?? MODERATION_AUDIT_ACTIONS[0].value;
   const auditActorId = param(raw.auditActorId);
   const before = param(raw.before);
+  const beforeId = param(raw.beforeId);
 
   const errors: string[] = [];
   if (action && !(HISTORY_ACTIONS as readonly string[]).includes(action)) {
@@ -129,20 +115,18 @@ export default async function ModerationHistoryPage({
 
   const [decisions, entries] = await Promise.all([
     errors.length > 0 ? null : readDecisionHistory(selectedFilters, cursor),
-    read<AuditEntry[]>(
-      `/api/v1/admin/audit${queryOf({
-        action: auditAction,
-        targetUserId,
-        actorId: auditActorId,
-        before,
-        limit: String(AUDIT_PAGE_SIZE),
-      })}`,
-    ),
+    readModerationAudit({
+      action: auditAction,
+      targetUserId,
+      actorId: auditActorId,
+      before,
+      beforeId,
+    }),
   ]);
 
-  // Whether the caller holds audit:log:search is exactly whether the audit read was answered — which is
-  // what decides how an absent `decidedBy` is explained.
-  const canSeeDeciders = entries.status === 'ok';
+  // Distinguish a native refusal from an unavailable or malformed audit response.
+  const auditVisibility =
+    entries.status === 'ok' ? 'confirmed' : entries.status === 'forbidden' ? 'denied' : 'unknown';
 
   const decisionParams = {
     action,
@@ -153,9 +137,6 @@ export default async function ModerationHistoryPage({
     until: untilDate,
   };
   const auditParams = { auditAction, targetUserId, auditActorId };
-
-  const lastEntry = entries.status === 'ok' ? entries.data.at(-1) : undefined;
-  const hasMoreEntries = entries.status === 'ok' && entries.data.length === AUDIT_PAGE_SIZE;
 
   return (
     <>
@@ -195,7 +176,7 @@ export default async function ModerationHistoryPage({
         description="Newest first, from the decision list. Filters compose with AND; dates are UTC days."
       >
         <form method="GET" className="flex flex-wrap items-end gap-8 border-b border-border p-16">
-          {Object.entries(auditParams).map(([name, value]) =>
+          {Object.entries({ ...auditParams, before, beforeId }).map(([name, value]) =>
             value ? <input key={name} type="hidden" name={name} value={value} /> : null,
           )}
           <div>
@@ -292,7 +273,7 @@ export default async function ModerationHistoryPage({
             />
             {cursor && decisions.status !== 'forbidden' ? (
               <DecisionPager
-                params={{ ...decisionParams, ...auditParams, before }}
+                params={{ ...decisionParams, ...auditParams, before, beforeId }}
                 cursor={cursor}
                 nextCursor={null}
               />
@@ -380,7 +361,7 @@ export default async function ModerationHistoryPage({
                             )}
                           </td>
                           <td>
-                            <DecidedBy decision={decision} canSeeDeciders={canSeeDeciders} />
+                            <DecidedBy decision={decision} auditVisibility={auditVisibility} />
                           </td>
                           <td className="text-xs">
                             {decision.appeal ? (
@@ -402,7 +383,7 @@ export default async function ModerationHistoryPage({
               </div>
             )}
             <DecisionPager
-              params={{ ...decisionParams, ...auditParams, before }}
+              params={{ ...decisionParams, ...auditParams, before, beforeId }}
               cursor={cursor}
               nextCursor={decisions.data.nextCursor}
             />
@@ -433,7 +414,12 @@ export default async function ModerationHistoryPage({
               className="nx-input"
               defaultValue={auditAction}
             >
-              {AUDIT_ACTIONS.map((option) => (
+              {!MODERATION_AUDIT_ACTIONS.some((option) => option.value === auditAction) ? (
+                <option value={auditAction} disabled>
+                  Invalid audit action
+                </option>
+              ) : null}
+              {MODERATION_AUDIT_ACTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
                 </option>
@@ -468,110 +454,113 @@ export default async function ModerationHistoryPage({
             Filter
           </button>
         </form>
+        {before && !beforeId ? (
+          <p className="px-16 py-8 text-xs text-text-muted">
+            This older URL uses a timestamp-only boundary and excludes ties at that time. Return to
+            newest for exact row continuation.
+          </p>
+        ) : null}
         {entries.status !== 'ok' ? (
-          <ReadFailure result={entries} permission="audit:log:search" />
-        ) : entries.data.length === 0 ? (
-          <Empty hint="The audit trail records moderation actions as they are taken.">
-            Nothing recorded for this filter.
-          </Empty>
+          <>
+            <ReadFailure result={entries} permission="audit:log:search" />
+            {entries.status !== 'forbidden' && (before || beforeId) ? (
+              <AuditPager
+                params={{ ...decisionParams, ...auditParams, cursor }}
+                onLaterPage
+                nextBoundary={null}
+              />
+            ) : null}
+          </>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="nx-table">
-                <caption className="sr-only">Moderation actions in the audit trail</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">When</th>
-                    <th scope="col">Reviewer</th>
-                    <th scope="col">Subject</th>
-                    <th scope="col">Case / target</th>
-                    <th scope="col">Rule or note</th>
-                    <th scope="col">Result</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {entries.data.map((entry) => (
-                    <tr key={entry.id}>
-                      <td className="text-xs">{timestamp(entry.occurredAt)}</td>
-                      <td title={entry.actorId}>
-                        {shortId(entry.actorId)}
-                        {entry.actorRoles.length > 0 ? (
-                          <span className="block text-xs text-text-subtle">
-                            {entry.actorRoles.join(', ')}
-                          </span>
-                        ) : null}
-                      </td>
-                      <td>
-                        {entry.targetUserId ? (
-                          <Link
-                            href={`/users/${entry.targetUserId}`}
-                            className={link}
-                            title={entry.targetUserId}
-                          >
-                            {shortId(entry.targetUserId)}
-                          </Link>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>
-                        {entry.targetType === 'MODERATION_CASE' && entry.targetId ? (
-                          <Link
-                            href={`/cases/${entry.targetId}`}
-                            className={link}
-                            title={entry.targetId}
-                          >
-                            case {shortId(entry.targetId)}
-                          </Link>
-                        ) : entry.targetId ? (
-                          <span title={entry.targetId}>
-                            {entry.targetType ?? 'target'} {shortId(entry.targetId)}
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td className="whitespace-pre-wrap text-xs">{entry.justification ?? '—'}</td>
-                      <td className="text-xs">
-                        {Object.keys(entry.afterState).length > 0 ? (
-                          <code>{JSON.stringify(entry.afterState)}</code>
-                        ) : (
-                          entry.outcome.toLowerCase()
-                        )}
-                      </td>
+            {entries.data.items.length === 0 ? (
+              <Empty hint="The audit trail records moderation actions as they are taken.">
+                Nothing recorded on this page for this filter.
+              </Empty>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="nx-table">
+                  <caption className="sr-only">Moderation actions in the audit trail</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">When</th>
+                      <th scope="col">Reviewer</th>
+                      <th scope="col">Subject</th>
+                      <th scope="col">Case / target</th>
+                      <th scope="col">Rule or note</th>
+                      <th scope="col">Result</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <nav
-              aria-label="Audit trail pagination"
-              className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
-            >
-              {before ? (
-                <Link
-                  href={`/moderation-history${queryOf({ ...decisionParams, ...auditParams, cursor })}`}
-                  className="nx-btn-ghost"
-                >
-                  Back to the newest
-                </Link>
-              ) : null}
-              {hasMoreEntries && lastEntry ? (
-                <Link
-                  href={`/moderation-history${queryOf({
-                    ...decisionParams,
-                    ...auditParams,
-                    cursor,
-                    before: lastEntry.occurredAt,
-                  })}`}
-                  className="nx-btn-secondary ml-auto"
-                >
-                  Older
-                </Link>
-              ) : (
-                <span className="ml-auto text-xs text-text-subtle">End of the list.</span>
-              )}
-            </nav>
+                  </thead>
+                  <tbody>
+                    {entries.data.items.map((entry) => (
+                      <tr key={entry.id}>
+                        <td className="text-xs">{timestamp(entry.occurredAt)}</td>
+                        <td title={entry.actorId}>
+                          {shortId(entry.actorId)}
+                          {entry.actorRoles.length > 0 ? (
+                            <span className="block text-xs text-text-subtle">
+                              {entry.actorRoles.join(', ')}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td>
+                          {entry.targetUserId ? (
+                            <Link
+                              href={`/users/${entry.targetUserId}`}
+                              prefetch={false}
+                              className={link}
+                              title={entry.targetUserId}
+                            >
+                              {shortId(entry.targetUserId)}
+                            </Link>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          {entry.targetType === 'MODERATION_CASE' && entry.targetId ? (
+                            <Link
+                              href={`/cases/${entry.targetId}`}
+                              prefetch={false}
+                              className={link}
+                              title={entry.targetId}
+                            >
+                              case {shortId(entry.targetId)}
+                            </Link>
+                          ) : entry.targetId ? (
+                            <span title={entry.targetId}>
+                              {entry.targetType ?? 'target'} {shortId(entry.targetId)}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="whitespace-pre-wrap text-xs">
+                          {entry.justification ?? '—'}
+                        </td>
+                        <td className="text-xs">
+                          <span
+                            className={
+                              entry.outcome === 'ALLOWED' ? 'nx-pill-neutral' : 'nx-pill-danger'
+                            }
+                          >
+                            {humanise(entry.outcome)}
+                          </span>
+                          {Object.keys(entry.afterState).length > 0 ? (
+                            <code className="block mt-4">{JSON.stringify(entry.afterState)}</code>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <AuditPager
+              params={{ ...decisionParams, ...auditParams, cursor }}
+              onLaterPage={Boolean(before ?? beforeId)}
+              nextBoundary={entries.data.nextBoundary}
+            />
           </>
         )}
       </Panel>
@@ -588,10 +577,10 @@ export default async function ModerationHistoryPage({
  */
 function DecidedBy({
   decision,
-  canSeeDeciders,
+  auditVisibility,
 }: {
   decision: DecisionView;
-  canSeeDeciders: boolean;
+  auditVisibility: 'confirmed' | 'denied' | 'unknown';
 }) {
   if (decision.decidedByYou) {
     return <span className="font-medium">You</span>;
@@ -612,7 +601,11 @@ function DecidedBy({
     <span className="text-xs text-text-muted">
       Withheld
       <span className="block text-text-subtle">
-        {canSeeDeciders ? 'not included by the server' : 'another reviewer; needs audit:log:search'}
+        {auditVisibility === 'confirmed'
+          ? 'not included by the server'
+          : auditVisibility === 'denied'
+            ? 'another reviewer; needs audit:log:search'
+            : 'reviewer identity not included; audit access not confirmed'}
       </span>
     </span>
   );
@@ -657,6 +650,53 @@ function DecisionPager({
           <input type="hidden" name="cursor" value={nextCursor} />
           <button type="submit" className="nx-btn-secondary">
             Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
+  );
+}
+
+/** Audit trail reads are audited; preserve current decision filters and exact tuple without speculative GET. */
+function AuditPager({
+  params,
+  onLaterPage,
+  nextBoundary,
+}: {
+  params: Record<string, string | undefined>;
+  onLaterPage: boolean;
+  nextBoundary: { before: string; beforeId: string } | null;
+}) {
+  if (!onLaterPage && !nextBoundary) return null;
+  const fields = (
+    <>
+      {Object.entries(params).map(([key, value]) =>
+        key === 'subjectUserId' || value ? (
+          <input key={key} type="hidden" name={key} value={value ?? ''} />
+        ) : null,
+      )}
+    </>
+  );
+  return (
+    <nav
+      aria-label="Audit trail pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {onLaterPage ? (
+        <form action="/moderation-history" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the newest
+          </button>
+        </form>
+      ) : null}
+      {nextBoundary ? (
+        <form action="/moderation-history" method="get" className="ml-auto">
+          {fields}
+          <input type="hidden" name="before" value={nextBoundary.before} />
+          <input type="hidden" name="beforeId" value={nextBoundary.beforeId} />
+          <button type="submit" className="nx-btn-secondary">
+            Older
           </button>
         </form>
       ) : null}

@@ -70,8 +70,9 @@ public interface AdminAuditTrail {
     /**
      * Searches the trail, newest first.
      *
-     * <p>Every filter is optional and they compose with AND. {@code before} is the keyset cursor and is
-     * the {@code occurredAt} of the last row of the previous page.
+     * <p>Every filter is optional and they compose with AND. The legacy {@code before} boundary is
+     * exclusive to that timestamp. For an exact continuation through timestamp ties, pair it with
+     * {@code beforeId} using the overload below.
      *
      * @param actorId    who performed the action
      * @param targetUserId which account the action was about
@@ -79,6 +80,10 @@ public interface AdminAuditTrail {
      */
     List<AuditEntry> search(UUID actorId, UUID targetUserId, String action, Instant from,
                             Instant before, int limit);
+
+    /** Exact newest-first tuple continuation; {@code beforeId} is only valid with {@code before}. */
+    List<AuditEntry> search(UUID actorId, UUID targetUserId, String action, Instant from,
+                            Instant before, UUID beforeId, int limit);
 
     /**
      * Verifies the hash chain.

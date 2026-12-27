@@ -11,6 +11,11 @@ import { param, queryOf } from '@/lib/read';
 import { quarantineProvenance } from '@/lib/decision-provenance';
 import { checkedDecisionHistory, HISTORY_ACTIONS } from './decision-history-read';
 import type { readDecisionHistory as ReadDecisionHistory } from './decision-history-read';
+import {
+  checkedModerationAudit,
+  MODERATION_AUDIT_ACTIONS,
+  type readModerationAudit as ReadModerationAudit,
+} from './moderation-audit-read';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
   compilerOptions: {
@@ -45,7 +50,7 @@ type Self =
   | { status: 'ok'; data: string }
   | { status: 'error'; message: string }
   | { status: 'forbidden' };
-function setup(raw: unknown, self: Self = { status: 'ok', data: reviewer }) {
+function setup(raw: unknown, self: Self = { status: 'ok', data: reviewer }, audit?: unknown) {
   const readAccountSelf = vi.fn().mockResolvedValue(self);
   const readDecisionHistory = vi.fn(
     (filters: Parameters<typeof ReadDecisionHistory>[0], cursor?: string) => {
@@ -55,7 +60,13 @@ function setup(raw: unknown, self: Self = { status: 'ok', data: reviewer }) {
       );
     },
   );
-  const read = vi.fn().mockResolvedValue({ status: 'forbidden' });
+  const read = vi.fn((filters: Parameters<typeof ReadModerationAudit>[0]) => {
+    if (audit === undefined) return Promise.resolve({ status: 'forbidden' });
+    const data = checkedModerationAudit(audit, filters);
+    return Promise.resolve(
+      data ? { status: 'ok', data } : { status: 'error', message: 'Unconfirmed audit page' },
+    );
+  });
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -80,6 +91,7 @@ function setup(raw: unknown, self: Self = { status: 'ok', data: reviewer }) {
     '@/lib/read': { param, queryOf, read },
     '../users/[userId]/account-detail-read': { readAccountSelf },
     './decision-history-read': { HISTORY_ACTIONS, readDecisionHistory },
+    './moderation-audit-read': { MODERATION_AUDIT_ACTIONS, readModerationAudit: read },
     '../Panel': {
       Panel: ({
         title,
@@ -173,4 +185,58 @@ it('empty selected continuation uses explicit GET and retains cleared decision s
   expect(html).toContain('name="targetUserId" value="' + subject + '"');
   expect(html).toContain('name="cursor" value="next_123"');
   expect(html).not.toContain('href="/moderation-history?');
+});
+it('audit continuation preserves independent decision cursor/cleared subject and exact native row boundary', async () => {
+  const at = '2026-12-27T11:00:00Z';
+  const id = (n: number) => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
+  const audit = Array.from({ length: 51 }, (_, i) => ({
+    id: id(99 - i),
+    occurredAt: at,
+    actorId: reviewer,
+    actorRoles: ['MODERATOR'],
+    actorType: 'STAFF',
+    action: 'moderation.decision.created',
+    outcome: 'DENIED',
+    targetUserId: subject,
+    targetType: 'MODERATION_CASE',
+    targetId: id(200 + i),
+    afterState: { rule: 'synthetic' },
+  }));
+  const fixture = setup({ items: [legacy], nextCursor: null, totalCount: null }, undefined, audit);
+  const html = await fixture.render({
+    subjectUserId: '',
+    targetUserId: subject,
+    auditActorId: reviewer,
+    cursor: 'decision_cursor',
+    before: at,
+    beforeId: id(100),
+  });
+  expect(fixture.read).toHaveBeenCalledWith({
+    action: 'moderation.decision.created',
+    targetUserId: subject,
+    actorId: reviewer,
+    before: at,
+    beforeId: id(100),
+  });
+  expect(html).toContain('aria-label="Audit trail pagination"');
+  expect(html).toContain('name="beforeId" value="' + id(50) + '"');
+  expect(html).toContain('name="cursor" value="decision_cursor"');
+  expect(html).toContain('name="subjectUserId" value=""');
+  expect(html).toContain('Denied');
+  expect(html).toContain('synthetic');
+  expect(html).not.toContain('/cases/' + id(250));
+  expect(html).not.toContain('href="/moderation-history?');
+  expect(html).toContain('Back to the newest');
+});
+it('older timestamp-only boundary is explicit and unknown audit read does not claim permission denial', async () => {
+  const fixture = setup({ items: [legacy], nextCursor: null, totalCount: null }, undefined, []);
+  const html = await fixture.render({ before: '2026-12-27T12:00:00Z' });
+  expect(html).toContain('timestamp-only boundary');
+  expect(html).toContain('Back to the newest');
+  const bad = setup({ items: [legacy], nextCursor: null, totalCount: null }, undefined, {
+    bad: true,
+  });
+  const unknown = await bad.render();
+  expect(unknown).toContain('Unconfirmed audit page');
+  expect(unknown).toContain('Withheld');
 });

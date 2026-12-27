@@ -11411,6 +11411,7 @@ export interface operations {
                 readonly action?: string;
                 readonly from?: string;
                 readonly before?: string;
+                readonly beforeId?: string;
                 readonly limit?: number;
             };
             readonly header?: never;

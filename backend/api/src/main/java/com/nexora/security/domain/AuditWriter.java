@@ -520,6 +520,18 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
     public java.util.List<AuditEntry> search(UUID actorId, UUID targetUserId, String action,
                                              java.time.Instant from, java.time.Instant before,
                                              int limit) {
+        return search(actorId, targetUserId, action, from, before, null, limit);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.List<AuditEntry> search(UUID actorId, UUID targetUserId, String action,
+                                             java.time.Instant from, java.time.Instant before,
+                                             UUID beforeId, int limit) {
+        if (beforeId != null && before == null) {
+            throw NexoraException.validation("beforeId", "REQUIRES_BEFORE",
+                    "The beforeId boundary requires before.");
+        }
         StringBuilder sql = new StringBuilder("""
                 SELECT id, occurred_at, actor_id, actor_roles, actor_type, action, outcome,
                        target_type, target_id, target_user_id, justification, request_id,
@@ -546,8 +558,18 @@ public class AuditWriter implements DecisionService.ModerationAuditPort,
             args.add(Timestamp.from(from));
         }
         if (before != null) {
-            sql.append(" AND occurred_at < ?");
-            args.add(Timestamp.from(before));
+            if (beforeId == null) {
+                // Preserve the legacy exclusive timestamp-only boundary.
+                sql.append(" AND occurred_at < ?");
+                args.add(Timestamp.from(before));
+            } else {
+                // The explicit partition-key bound assists partition pruning; the tuple keeps the
+                // ordering exact even when several audit rows have the same database timestamp.
+                sql.append(" AND occurred_at <= ? AND (occurred_at, id) < (?, ?)");
+                args.add(Timestamp.from(before));
+                args.add(Timestamp.from(before));
+                args.add(beforeId);
+            }
         }
 
         // occurred_at is the partition key, so DESC on it lets the planner walk partitions newest-first and

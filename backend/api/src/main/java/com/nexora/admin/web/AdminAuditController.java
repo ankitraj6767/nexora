@@ -57,7 +57,8 @@ public class AdminAuditController {
      * whole table, and the point of gating this is that reading the trail is a bounded, attributable action
      * rather than a bulk export.
      *
-     * @param before keyset cursor: the {@code occurredAt} of the last row of the previous page
+     * @param before exclusive timestamp boundary for legacy clients, or the last row's time for an exact tuple
+     * @param beforeId optional last row's id, paired with {@code before} to continue through timestamp ties
      */
     @GetMapping("/audit")
     @RequiresPermission(value = Permission.AUDIT_LOG_SEARCH, audited = true)
@@ -67,8 +68,9 @@ public class AdminAuditController {
             @RequestParam(name = "action", required = false) String action,
             @RequestParam(name = "from", required = false) Instant from,
             @RequestParam(name = "before", required = false) Instant before,
+            @RequestParam(name = "beforeId", required = false) UUID beforeId,
             @RequestParam(name = "limit", defaultValue = "50") int limit) {
-        return audit.search(actorId, targetUserId, action, from, before, limit);
+        return audit.search(actorId, targetUserId, action, from, before, beforeId, limit);
     }
 
     /**
