@@ -262,3 +262,25 @@ describe('creator media post write and exact receipt', () => {
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
+
+it('sends the deliberately reordered attachment sequence and confirms only the same ordered receipt', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ mediaPerPostMax: 10 })
+    .mockResolvedValueOnce(olderPage)
+    .mockResolvedValueOnce(firstPage)
+    .mockResolvedValueOnce(profile)
+    .mockResolvedValueOnce({ ...receipt, media: [{ id: VIDEO }, { id: IMAGE }] });
+  expect(
+    await createPost(
+      {},
+      form([
+        { id: VIDEO, cursor: 'older-page' },
+        { id: IMAGE, cursor: '' },
+      ]),
+    ),
+  ).toEqual({ createdId: POST });
+  expect(api).toHaveBeenNthCalledWith(5, '/api/v1/posts', {
+    method: 'POST',
+    body: { audience: 'PRIVATE', mediaAssetIds: [VIDEO, IMAGE] },
+  });
+});

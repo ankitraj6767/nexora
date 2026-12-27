@@ -64,6 +64,7 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 function fixture(max = 2) {
   let at = 0;
   let selected: OwnedMediaChoice[] = [];
+  let disabled = false;
   const hooks: unknown[] = [];
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -102,6 +103,7 @@ function fixture(max = 2) {
       compiled.OwnedMediaPicker({
         selected,
         max,
+        disabled,
         onChange: (value) => {
           selected = value;
         },
@@ -110,6 +112,7 @@ function fixture(max = 2) {
     const checkboxes = nodes.filter(({ props }) => props.type === 'checkbox');
     return {
       selected,
+      nodes,
       checkboxes,
       click: (label: string) => {
         const action = nodes.find(
@@ -123,7 +126,12 @@ function fixture(max = 2) {
       error: nodes.find(({ props }) => props.role === 'alert')?.props.children,
     };
   }
-  return { render };
+  return {
+    render,
+    block() {
+      disabled = true;
+    },
+  };
 }
 
 beforeEach(() => vi.resetAllMocks());
@@ -167,4 +175,35 @@ it('keeps the chosen asset when refreshing a media page fails', async () => {
   await settle();
   expect(picker.render().error).toContain('Your selections are still here');
   expect(picker.render().selected).toEqual([image]);
+});
+
+it('explicitly reorders attachments without reads, uploads or removals and rejects stale controls', async () => {
+  const picker = fixture(3);
+  loadPage.mockResolvedValueOnce({ page: { choices: [image, video, gif], nextCursor: null } });
+  picker.render().click('Choose media from library');
+  await settle();
+  picker.render().choose(0);
+  picker.render().choose(1);
+  picker.render().choose(2);
+  const before = picker.render();
+  expect(
+    before.nodes.find((n) => n.props['aria-label'] === 'Move attachment 1 earlier')?.props.disabled,
+  ).toBe(true);
+  expect(
+    before.nodes.find((n) => n.props['aria-label'] === 'Move attachment 3 later')?.props.disabled,
+  ).toBe(true);
+  before.click('Move attachment 1 earlier');
+  expect(picker.render().selected).toEqual([image, video, gif]);
+  before.click('Move attachment 3 earlier');
+  expect(picker.render().selected).toEqual([image, gif, video]);
+  before.click('Move attachment 2 earlier');
+  expect(picker.render().selected).toEqual([image, gif, video]);
+  picker.render().click('Move attachment 1 later');
+  expect(picker.render().selected).toEqual([gif, image, video]);
+  const current = picker.render();
+  picker.block();
+  picker.render();
+  current.click('Move attachment 1 later');
+  expect(picker.render().selected).toEqual([gif, image, video]);
+  expect(loadPage).toHaveBeenCalledExactlyOnceWith(null);
 });

@@ -32,6 +32,26 @@ export function OwnedMediaPicker({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const loadingGate = useRef(false);
+  const selectionScope = useRef({ selected, disabled });
+  selectionScope.current = { selected, disabled };
+  function commitSelection(next: OwnedMediaChoice[]) {
+    if (disabled || selectionScope.current.disabled || selectionScope.current.selected !== selected)
+      return;
+    selectionScope.current = { selected: next, disabled };
+    onChange(next);
+  }
+  function move(assetId: string, offset: -1 | 1) {
+    const index = selected.findIndex((item) => item.assetId === assetId);
+    const destination = index + offset;
+    if (index < 0 || destination < 0 || destination >= selected.length) return;
+    const next = [...selected];
+    const item = next[index],
+      adjacent = next[destination];
+    if (!item || !adjacent) return;
+    next[index] = adjacent;
+    next[destination] = item;
+    commitSelection(next);
+  }
 
   async function load(cursor: string | null, replace: boolean) {
     if (loadingGate.current) return;
@@ -64,9 +84,9 @@ export function OwnedMediaPicker({
   function toggle(choice: OwnedMediaChoice) {
     if (disabled) return;
     if (selected.some((item) => item.assetId === choice.assetId)) {
-      onChange(selected.filter((item) => item.assetId !== choice.assetId));
+      commitSelection(selected.filter((item) => item.assetId !== choice.assetId));
     } else if (selected.length < max) {
-      onChange([...selected, choice]);
+      commitSelection([...selected, choice]);
     }
   }
 
@@ -77,12 +97,32 @@ export function OwnedMediaPicker({
       </legend>
       {selected.length > 0 ? (
         <ul className="flex flex-wrap gap-8" aria-label="Selected media">
-          {selected.map((choice) => (
+          {selected.map((choice, index) => (
             <li
               key={choice.assetId}
               className="flex max-w-full items-center gap-8 rounded-md border border-border p-8"
             >
-              <span className="max-w-40 truncate text-xs text-text">{label(choice)}</span>
+              <span className="max-w-40 truncate text-xs text-text">
+                {index + 1}. {label(choice)}
+              </span>
+              <button
+                type="button"
+                className="nx-btn-ghost text-xs"
+                disabled={disabled || index === 0}
+                aria-label={`Move attachment ${index + 1} earlier`}
+                onClick={() => move(choice.assetId, -1)}
+              >
+                Move earlier
+              </button>
+              <button
+                type="button"
+                className="nx-btn-ghost text-xs"
+                disabled={disabled || index === selected.length - 1}
+                aria-label={`Move attachment ${index + 1} later`}
+                onClick={() => move(choice.assetId, 1)}
+              >
+                Move later
+              </button>
               <button
                 type="button"
                 className="nx-btn-ghost text-xs"

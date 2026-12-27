@@ -69,3 +69,21 @@ it('write revalidates and whitelists before serialization, including pending mar
   expect(saveDraft(store, 'synthetic', checkedDraft(extra))).toBe(true);
   expect(store.setItem).toHaveBeenCalledWith('synthetic', JSON.stringify(d));
 });
+
+it('preserves deliberate attachment order in the minimal owner draft, without rendition or cursor', () => {
+  const media = [
+    { assetId: asset, kind: 'IMAGE' as const, sourceCursor: 'synthetic-cursor' },
+    { assetId: owner, kind: 'VIDEO' as const, sourceCursor: null },
+  ];
+  const draft = createDraft('Synthetic', 'PRIVATE', '', false, '', [media[1]!, media[0]!], false);
+  expect(draft?.media).toEqual([
+    { assetId: owner, kind: 'VIDEO' },
+    { assetId: asset, kind: 'IMAGE' },
+  ]);
+  const storage = {
+    getItem: vi.fn().mockReturnValue(JSON.stringify(draft)),
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  };
+  expect(readDraft(storage, 'synthetic')).toEqual({ status: 'ready', draft });
+});
