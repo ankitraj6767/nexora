@@ -93,6 +93,28 @@ class StoryViewerContinuationDbTest {
    assertThat(second.nextCursor()).isNull();
   }
  }
+ @Test void ordinaryWatchTimesWithinOneMillisecondContinueWithoutSkipping(){
+  try(var f=new Fixture()){
+   var ids=f.seed(4,i->true,false);
+   for(int i=0;i<ids.size();i++)f.at(ids.get(i),NOW.minusSeconds(1).plusNanos((9-i*2)*100_000L));
+   String cursor=null;
+   for(UUID expected:ids){
+    var page=f.page(1,cursor);
+    assertThat(page.items()).extracting(StoryViewerView::userId).containsExactly(expected);
+    cursor=page.nextCursor();
+   }
+   assertThat(cursor).isNull();
+  }
+ }
+ @Test void exactMicrosecondTiesContinueInExistingUuidOrder(){
+  try(var f=new Fixture()){
+   var ids=f.seed(3,i->true,false);for(UUID id:ids)f.at(id,NOW.minusSeconds(1).plusNanos(123_000));
+   var first=f.page(1,null);assertThat(first.items()).extracting(StoryViewerView::userId).containsExactly(ids.get(2));
+   var second=f.page(1,first.nextCursor());assertThat(second.items()).extracting(StoryViewerView::userId).containsExactly(ids.get(1));
+   var third=f.page(1,second.nextCursor());assertThat(third.items()).extracting(StoryViewerView::userId).containsExactly(ids.get(0));
+   assertThat(third.nextCursor()).isNull();
+  }
+ }
  static final class Fixture implements AutoCloseable {
   final UUID owner=UUID.randomUUID(),story=UUID.randomUUID();final NexoraPrincipal actor=new NexoraPrincipal(owner,UUID.randomUUID(),Set.of(),Set.of(),NexoraPrincipal.AccountState.ACTIVE,NexoraPrincipal.TrustLevel.T1,NexoraPrincipal.AgeBand.ADULT_18_PLUS,Set.of(),null,null,"en","IN");
   final JdbcTemplate jdbc;final EntityManagerFactory emf;final TransactionTemplate tx;final StoryService service;
@@ -120,6 +142,7 @@ class StoryViewerContinuationDbTest {
    }
    jdbc.batchUpdate("INSERT INTO stories_view(story_id,viewer_id,completed,viewed_at) VALUES (?,?,?,?)",rows);return ids;
   }
+  void at(UUID id,Instant time){jdbc.update("UPDATE stories_view SET viewed_at=? WHERE story_id=? AND viewer_id=?",time.atOffset(ZoneOffset.UTC),story,id);}
   Page<StoryViewerView> page(int limit,String cursor){return tx.execute(t->service.viewers(actor,story,limit,cursor));}
   public void close(){emf.close();jdbc.update("DELETE FROM stories_story WHERE id=? AND author_id=?",story,owner);}
  }

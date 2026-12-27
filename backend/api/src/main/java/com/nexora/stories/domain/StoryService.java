@@ -550,13 +550,13 @@ public class StoryService implements StoryAccess {
 
         PageRequest request = PageRequest.of(limit, cursor, limits());
         int size = Math.min(request.limit(), VIEWERS_PAGE_MAX);
-        String filterHash = SignedCursor.filterHash(ENDPOINT_VIEWERS, "v2", storyId);
+        String filterHash = SignedCursor.filterHash(ENDPOINT_VIEWERS, "v3", storyId);
 
         Instant before = null;
         UUID beforeViewerId = null;
         Optional<Cursor> decoded = cursors.decode(cursor, actor.userId(), ENDPOINT_VIEWERS, filterHash);
         if (decoded.isPresent()) {
-            before = decoded.get().sortKeyAsInstant();
+            before = com.nexora.platform.pagination.CursorKeys.instant(decoded.get().sortKey());
             beforeViewerId = decoded.get().lastId();
         }
 
@@ -602,7 +602,7 @@ public class StoryService implements StoryAccess {
     private Page<StoryViewerView> visibleViewerPage(List<StoryViewerView> visible, NexoraPrincipal actor,
                                                     String filterHash) {
         StoryViewerView last = visible.getLast();
-        return Page.of(List.copyOf(visible), cursors.encode(Cursor.ofInstant(last.viewedAt(), last.userId(),
+        return Page.of(List.copyOf(visible), cursors.encode(new Cursor(last.viewedAt().toString(), last.userId(),
                 actor.userId(), ENDPOINT_VIEWERS, filterHash, clock.instant())));
     }
 
