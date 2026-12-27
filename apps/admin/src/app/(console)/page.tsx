@@ -517,7 +517,7 @@ export default async function OverviewPage() {
 
       <Panel
         title="Product health"
-        description="Ratios from 0 to 1, daily (UTC). Zero also means the denominator was zero that day."
+        description="Ratios of recorded events, daily (UTC). Recorded counts can differ, so a ratio can exceed 1. A zero can also mean the denominator was zero that day."
       >
         <div className="grid gap-24 p-16 lg:grid-cols-2">
           {health.map((metric) => (

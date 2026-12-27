@@ -176,3 +176,10 @@ it.each([
     expect(html).not.toContain('No open cases available to you.');
   },
 );
+
+it('does not promise bounded probabilities or infer an observed denominator from the native ratio', async () => {
+  const { html } = await render(noMetric);
+  expect(html).toContain('Recorded counts can differ, so a ratio can exceed 1.');
+  expect(html).toContain('A zero can also mean the denominator was zero that day.');
+  expect(html).not.toContain('Ratios from 0 to 1');
+});
