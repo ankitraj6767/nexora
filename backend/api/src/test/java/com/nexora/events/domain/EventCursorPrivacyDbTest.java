@@ -10,6 +10,7 @@ import com.nexora.events.infrastructure.EventCohostRepository;
 import com.nexora.events.infrastructure.EventInviteRepository;
 import com.nexora.events.infrastructure.EventReminderRepository;
 import com.nexora.events.infrastructure.EventRepository;
+import com.nexora.events.infrastructure.EventMutationStore;
 import com.nexora.identity.api.AccountDirectory;
 import com.nexora.media.api.MediaAccess;
 import com.nexora.platform.error.ErrorCode;
@@ -296,7 +297,7 @@ class EventCursorPrivacyDbTest {
         EventProjector projector = new EventProjector(cohosts, attendees, invites, profiles);
         return new EventService(events, attendees, invites, cohosts, mock(EventReminderRepository.class),
                 gate, projector, communities, privacy, mock(MediaAccess.class), mock(RateLimiter.class),
-                mock(DomainEventPublisher.class), signer(), PropertiesFixture.defaults(), CLOCK);
+                mock(DomainEventPublisher.class), signer(), PropertiesFixture.defaults(), CLOCK, new EventMutationStore(emf));
     }
 
     private static SignedCursor signer() {

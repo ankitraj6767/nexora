@@ -247,7 +247,7 @@ class EventManagerWriteDbTest {
             signer = new SignedCursor(PropertiesFixture.defaults(), clock);
             service = new EventService(events, attendees, invites, cohosts, factory.getRepository(EventReminderRepository.class),
                     gate, projector, communities, privacy, mock(MediaAccess.class), mock(RateLimiter.class),
-                    new DomainEventPublisher(factory.getRepository(OutboxEventRepository.class),new PlatformConfiguration().nexoraObjectMapper(),clock), signer, PropertiesFixture.defaults(), clock);
+                    new DomainEventPublisher(factory.getRepository(OutboxEventRepository.class),new PlatformConfiguration().nexoraObjectMapper(),clock), signer, PropertiesFixture.defaults(), clock, new EventMutationStore(emf));
             event=event(viewer.userId(),NOW.plusSeconds(3600),EventVisibility.PUBLIC);
         }
 

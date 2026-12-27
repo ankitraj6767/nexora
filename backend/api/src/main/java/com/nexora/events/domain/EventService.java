@@ -11,6 +11,7 @@ import com.nexora.events.api.RsvpStatus;
 import com.nexora.events.infrastructure.EventAttendeeRepository;
 import com.nexora.events.infrastructure.EventCohostRepository;
 import com.nexora.events.infrastructure.EventInviteRepository;
+import com.nexora.events.infrastructure.EventMutationStore;
 import com.nexora.events.infrastructure.EventReminderRepository;
 import com.nexora.events.infrastructure.EventRepository;
 import com.nexora.media.api.MediaAccess;
@@ -112,6 +113,7 @@ public class EventService implements EventAccess {
     private final SignedCursor cursors;
     private final NexoraProperties.Limits limits;
     private final java.time.Clock clock;
+    private final EventMutationStore currentMutation;
 
     public EventService(EventRepository events,
                         EventAttendeeRepository attendees,
@@ -127,7 +129,8 @@ public class EventService implements EventAccess {
                         DomainEventPublisher domainEvents,
                         SignedCursor cursors,
                         NexoraProperties properties,
-                        java.time.Clock clock) {
+                        java.time.Clock clock,
+                        EventMutationStore currentMutation) {
         this.events = events;
         this.attendees = attendees;
         this.invites = invites;
@@ -143,6 +146,7 @@ public class EventService implements EventAccess {
         this.cursors = cursors;
         this.limits = properties.limits();
         this.clock = clock;
+        this.currentMutation = currentMutation;
     }
 
     // ------------------------------------------------------------------ create
@@ -749,6 +753,10 @@ public class EventService implements EventAccess {
     public EventView rsvp(NexoraPrincipal actor, UUID eventId, RsvpStatus status) {
         EventEntity event = events.findAnyById(eventId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
+        gate.enforce(actor, event);
+        if (!currentMutation.lockAndRefresh(event)) {
+            throw NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND);
+        }
         gate.enforce(actor, event);
 
         if (!event.getState().acceptsAttendance()) {

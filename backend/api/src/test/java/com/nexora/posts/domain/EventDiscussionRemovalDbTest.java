@@ -240,7 +240,7 @@ class EventDiscussionRemovalDbTest {
             eventService=new EventService(eventRows,attendees,invites,cohosts,mock(EventReminderRepository.class),
                     gate,new EventProjector(cohosts,attendees,invites,mock(ProfileSummaries.class)),communities,privacy,
                     mock(MediaAccess.class),mock(RateLimiter.class),mock(DomainEventPublisher.class),
-                    new SignedCursor(props,clock),props,clock);
+                    new SignedCursor(props,clock),props,clock,new EventMutationStore(emf));
             service = new PostService(posts,entities,mock(CustomAudienceMemberRepository.class),mock(PostMediaRepository.class),
                     extractor,mock(PrivacyDecisionService.class),new VisibilityEvaluator(),visibility,
                     accounts,mock(ViewerReactions.class),media,mock(RestrictionCheck.class),

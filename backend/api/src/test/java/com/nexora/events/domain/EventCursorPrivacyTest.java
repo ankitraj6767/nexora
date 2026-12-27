@@ -8,6 +8,7 @@ import com.nexora.events.infrastructure.EventCohostRepository;
 import com.nexora.events.infrastructure.EventInviteRepository;
 import com.nexora.events.infrastructure.EventReminderRepository;
 import com.nexora.events.infrastructure.EventRepository;
+import com.nexora.events.infrastructure.EventMutationStore;
 import com.nexora.media.api.MediaAccess;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.pagination.Page;
@@ -61,7 +62,7 @@ class EventCursorPrivacyTest {
                 mock(EventReminderRepository.class), gate, projector, mock(CommunityAccess.class),
                 mock(PrivacyDecisionService.class), mock(MediaAccess.class), mock(RateLimiter.class),
                 mock(DomainEventPublisher.class), new SignedCursor(PropertiesFixture.defaults(), clock),
-                PropertiesFixture.defaults(), clock);
+                PropertiesFixture.defaults(), clock, mock(EventMutationStore.class));
 
         Page<EventView> result = service.discover(viewer, 1, null);
         assertThat(result.items()).isEmpty();
