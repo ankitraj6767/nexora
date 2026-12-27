@@ -2,6 +2,7 @@ package com.nexora.messaging.domain;
 
 import com.nexora.messaging.api.MessagingEvents;
 import com.nexora.messaging.infrastructure.MessageRepository;
+import com.nexora.messaging.infrastructure.HiddenMessageStore;
 import com.nexora.messaging.infrastructure.ParticipantRepository;
 import com.nexora.messaging.infrastructure.ReceiptStore;
 import com.nexora.platform.error.ErrorCode;
@@ -38,6 +39,7 @@ public class ReceiptService {
     private static final Logger log = LoggerFactory.getLogger(ReceiptService.class);
 
     private final ReceiptStore receipts;
+    private final HiddenMessageStore hidden;
     private final ParticipantRepository participants;
     private final MessageRepository messages;
     private final ConversationMembership membership;
@@ -56,8 +58,9 @@ public class ReceiptService {
                           PrivacyDecisionService privacy,
                           Clock clock,
                           com.nexora.socialgraph.api.SocialGraph socialGraph,
-                          DomainEventPublisher events) {
-        this(receipts, participants, messages, membership, privacy, clock, socialGraph, events, null);
+                          DomainEventPublisher events,
+                          HiddenMessageStore hidden) {
+        this(receipts, participants, messages, membership, privacy, clock, socialGraph, events, hidden, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -69,11 +72,13 @@ public class ReceiptService {
                           Clock clock,
                           com.nexora.socialgraph.api.SocialGraph socialGraph,
                           DomainEventPublisher events,
+                          HiddenMessageStore hidden,
                           com.nexora.platform.cache.CachePort cache) {
         this.cache = cache;
         this.socialGraph = socialGraph;
         this.events = events;
         this.receipts = receipts;
+        this.hidden = hidden;
         this.participants = participants;
         this.messages = messages;
         this.membership = membership;
@@ -94,11 +99,10 @@ public class ReceiptService {
      */
     @Transactional
     public int markRead(NexoraPrincipal actor, UUID conversationId, UUID throughMessageId) {
-        ConversationMembership.Resolved resolved = membership.requireWithConversation(actor, conversationId);
+        ConversationMembership.Resolved resolved = membership.requireWithConversationForUpdate(actor, conversationId);
         ParticipantEntity self = resolved.participant();
 
-        MessageEntity through = messages.findInConversation(conversationId, throughMessageId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND));
+        MessageEntity through = visibleMessage(actor, conversationId, throughMessageId, self);
 
         Instant readAt = clock.instant();
 
@@ -135,7 +139,7 @@ public class ReceiptService {
 
         // Bounded by the message's timestamp rather than by `now`, so a client reporting an older message does not
         // mark everything newer as read too.
-        int written = receipts.markReadThrough(conversationId, actor.userId(), through.getCreatedAt());
+        int written = receipts.markReadThrough(conversationId, actor.userId(), self.getJoinedAt(), through.getCreatedAt());
 
         // Only when something was actually shared: both early returns above publish nothing, because the event is
         // a durable record of the disclosure they withhold. A re-read of an already-read page writes nothing and
@@ -148,6 +152,20 @@ public class ReceiptService {
         return written;
     }
 
+    /** Same retained membership floor and exact self-hidden predicate as current message history. */
+    private MessageEntity visibleMessage(NexoraPrincipal actor, UUID conversationId, UUID messageId,
+                                         ParticipantEntity self) {
+        MessageEntity message = messages.findInConversation(conversationId, messageId)
+                .filter(candidate -> self.getJoinedAt() != null && candidate.getCreatedAt() != null
+                        && !candidate.getCreatedAt().isBefore(self.getJoinedAt()))
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND));
+        var key = new HiddenMessageStore.MessageKey(conversationId, messageId);
+        if (!hidden.hiddenAmong(actor.userId(), java.util.List.of(key)).isEmpty()) {
+            throw NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND);
+        }
+        return message;
+    }
+
     /**
      * Records that a message reached the caller's device.
      *
@@ -158,9 +176,8 @@ public class ReceiptService {
      */
     @Transactional
     public void markDelivered(NexoraPrincipal actor, UUID conversationId, UUID messageId) {
-        membership.require(actor, conversationId);
-        messages.findInConversation(conversationId, messageId)
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.MESSAGE_NOT_FOUND));
+        ParticipantEntity self = membership.requireWithConversationForUpdate(actor, conversationId).participant();
+        visibleMessage(actor, conversationId, messageId, self);
         Instant now = clock.instant();
         int recorded = receipts.record(conversationId, messageId, actor.userId(), ReceiptStore.delivered(), now);
         // First delivery only. Every device acks every message, so publishing per ack would turn each message into

@@ -134,7 +134,7 @@ class ConversationUnreadCountCacheTest {
     void markReadEvicts() {
         cached(me, 3);
         ParticipantEntity self = ParticipantEntity.member(group.getId(), me, NOW.minusSeconds(3600));
-        when(membership.requireWithConversation(any(), eq(group.getId())))
+        when(membership.requireWithConversationForUpdate(any(), eq(group.getId())))
                 .thenReturn(new ConversationMembership.Resolved(group, self));
         MessageEntity through = Mockito.mock(MessageEntity.class);
         UUID messageId = Uuid7.generate();
@@ -146,7 +146,7 @@ class ConversationUnreadCountCacheTest {
         when(privacy.settingsOf(me)).thenReturn(settings);
 
         new ReceiptService(Mockito.mock(ReceiptStore.class), participants, messages, membership, privacy, CLOCK,
-                Mockito.mock(SocialGraph.class), Mockito.mock(DomainEventPublisher.class), store)
+                Mockito.mock(SocialGraph.class), Mockito.mock(DomainEventPublisher.class), Mockito.mock(HiddenMessageStore.class), store)
                 .markRead(principal(me), group.getId(), messageId);
 
         assertThat(isCached(me)).isFalse();

@@ -82,22 +82,25 @@ public class ReceiptStore {
      *
      * @return how many receipts were newly written or upgraded
      */
-    public int markReadThrough(UUID conversationId, UUID userId, Instant through) {
+    public int markReadThrough(UUID conversationId, UUID userId, Instant joinedAt, Instant through) {
         return jdbc.update("""
                 INSERT INTO messaging_receipt (message_id, conversation_id, user_id, state, at)
                 SELECT m.id, m.conversation_id, ?::uuid, 'READ', ?::timestamptz
                   FROM messaging_message m
                  WHERE m.conversation_id = ?::uuid
+                   AND m.created_at >= ?::timestamptz
                    AND m.created_at <= ?::timestamptz
                    AND m.sender_id <> ?::uuid
                    AND m.deleted_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM messaging_message_hidden h
+                     WHERE h.conversation_id=m.conversation_id AND h.message_id=m.id AND h.user_id=?::uuid)
                 ON CONFLICT (message_id, user_id) DO UPDATE
                    SET state = 'READ',
                        at    = EXCLUDED.at
                  WHERE messaging_receipt.state = 'DELIVERED'
                 """,
-                userId.toString(), utc(through), conversationId.toString(), utc(through),
-                userId.toString());
+                userId.toString(), utc(through), conversationId.toString(), utc(joinedAt), utc(through),
+                userId.toString(), userId.toString());
     }
 
     /**
@@ -105,6 +108,9 @@ public class ReceiptStore {
      *
      * <p>One query for a page. Returns only {@code READ} receipts — a delivery receipt is not something the
      * product surfaces per message, and including them would make the caller filter what the index can.
+     * Retained membership intervals are joined-time inclusive, left-time exclusive. Older intervals overwritten
+     * on rejoin cannot be reconstructed, so an unprovable historical receipt is not projected (the row remains).
+     * A reader's current hidden state is deliberately not used here: hiding after a valid read is private.
      *
      * @return message id to the set of users who have read it. Messages nobody has read are absent, not empty
      */
@@ -119,10 +125,14 @@ public class ReceiptStore {
 
         Map<UUID, Set<UUID>> byMessage = new HashMap<>();
         jdbc.query("""
-                SELECT message_id, user_id FROM messaging_receipt
-                 WHERE conversation_id = ?::uuid
-                   AND state = 'READ'
-                   AND message_id IN (%s)
+                SELECT r.message_id, r.user_id FROM messaging_receipt r
+                  JOIN messaging_message m ON m.conversation_id=r.conversation_id AND m.id=r.message_id
+                  JOIN messaging_participant p ON p.conversation_id=r.conversation_id AND p.user_id=r.user_id
+                 WHERE r.conversation_id = ?::uuid
+                   AND r.state = 'READ'
+                   AND r.message_id IN (%s)
+                   AND m.created_at >= p.joined_at AND r.at >= p.joined_at AND r.at >= m.created_at
+                   AND (p.left_at IS NULL OR (m.created_at < p.left_at AND r.at < p.left_at))
                 """.formatted(placeholders),
                 rs -> {
                     UUID messageId = UUID.fromString(rs.getString("message_id"));

@@ -185,7 +185,7 @@ class MessagingRestrictAndLimitTest {
             MessageEntity message = Mockito.mock(MessageEntity.class);
             when(message.getId()).thenReturn(Uuid7.generate());
             when(message.getCreatedAt()).thenReturn(NOW);
-            when(membership.requireWithConversation(any(), eq(conversation.getId())))
+            when(membership.requireWithConversationForUpdate(any(), eq(conversation.getId())))
                     .thenReturn(new ConversationMembership.Resolved(conversation, self));
             when(messages.findInConversation(eq(conversation.getId()), any())).thenReturn(Optional.of(message));
             when(participants.findActiveMembers(conversation.getId())).thenReturn(List.of(self, other));
@@ -196,9 +196,9 @@ class MessagingRestrictAndLimitTest {
 
             DomainEventPublisher events = Mockito.mock(DomainEventPublisher.class);
             ReceiptService service = new ReceiptService(receipts, participants, messages, membership, privacy,
-                    Clock.fixed(NOW, ZoneOffset.UTC), socialGraph, events);
+                    Clock.fixed(NOW, ZoneOffset.UTC), socialGraph, events, Mockito.mock(com.nexora.messaging.infrastructure.HiddenMessageStore.class));
             assertThat(service.markRead(principal(restrictor), conversation.getId(), message.getId())).isZero();
-            verify(receipts, never()).markReadThrough(any(), any(), any());
+            verify(receipts, never()).markReadThrough(any(), any(), any(), any());
             // Nor a MessageRead: the outbox row would be a durable record of the receipt that was withheld.
             verify(events, never()).publish(any());
         }

@@ -101,15 +101,15 @@ class MessagingOutboxEventsTest {
         private final ReceiptStore receipts = Mockito.mock(ReceiptStore.class);
         private final SocialGraph socialGraph = Mockito.mock(SocialGraph.class);
         private final ReceiptService service = new ReceiptService(receipts, participants, messages, membership,
-                privacy, CLOCK, socialGraph, events);
+                privacy, CLOCK, socialGraph, events, Mockito.mock(HiddenMessageStore.class));
         private final ConversationEntity group = ConversationEntity.group(Uuid7.generate(), "g", sender, NOW);
 
         private void receiptsSetting(boolean on) {
             PrivacySettings settings = Mockito.mock(PrivacySettings.class);
             when(settings.flag(PrivacySetting.READ_RECEIPTS)).thenReturn(on);
             when(privacy.settingsOf(reader)).thenReturn(settings);
-            when(membership.requireWithConversation(any(), eq(group.getId()))).thenReturn(
-                    new ConversationMembership.Resolved(group, ParticipantEntity.member(group.getId(), reader, NOW)));
+            when(membership.requireWithConversationForUpdate(any(), eq(group.getId()))).thenReturn(
+                    new ConversationMembership.Resolved(group, ParticipantEntity.member(group.getId(), reader, NOW.minusSeconds(60))));
         }
 
         @Test
@@ -117,7 +117,7 @@ class MessagingOutboxEventsTest {
         void readPublishes() {
             receiptsSetting(true);
             MessageEntity through = message(group.getId());
-            when(receipts.markReadThrough(group.getId(), reader, through.getCreatedAt())).thenReturn(4);
+            when(receipts.markReadThrough(group.getId(), reader, NOW.minusSeconds(60), through.getCreatedAt())).thenReturn(4);
 
             assertThat(service.markRead(principal(reader), group.getId(), through.getId())).isEqualTo(4);
 
@@ -146,7 +146,7 @@ class MessagingOutboxEventsTest {
         void rereadPublishesNothing() {
             receiptsSetting(true);
             MessageEntity through = message(group.getId());
-            when(receipts.markReadThrough(any(), any(), any())).thenReturn(0);
+            when(receipts.markReadThrough(any(), any(), any(), any())).thenReturn(0);
 
             service.markRead(principal(reader), group.getId(), through.getId());
             verify(events, never()).publish(any());
@@ -155,6 +155,7 @@ class MessagingOutboxEventsTest {
         @Test
         @DisplayName("the first delivery ack publishes MessageDelivered; a repeated ack does not")
         void deliveredOnce() {
+            receiptsSetting(true);
             UUID messageId = message(group.getId()).getId();
             UUID groupId = group.getId();
             when(receipts.record(eq(groupId), eq(messageId), eq(reader), anyString(), any()))

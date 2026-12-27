@@ -71,6 +71,7 @@ REQUIRED = {
     "com.nexora.messaging.domain.MessageHistoryPageDbTest": 1,
     "com.nexora.messaging.domain.MessageRequestDecisionDbTest": 1,
     "com.nexora.messaging.domain.ReceiptBlockPrivacyDbTest": 10,
+    "com.nexora.messaging.domain.ReceiptMembershipPrivacyDbTest": 9,
     "com.nexora.messaging.infrastructure.MessagingAccountExportDbTest": 1,
     "com.nexora.meta.KeyedMessageReplayCapabilityDbTest": 2,
     "com.nexora.moderation.infrastructure.AppealLifecycleDbTest": 2,

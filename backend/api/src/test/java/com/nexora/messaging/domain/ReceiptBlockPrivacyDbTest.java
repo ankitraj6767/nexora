@@ -130,7 +130,7 @@ class ReceiptBlockPrivacyDbTest {
    when(privacy.settingsOf(anyCollection())).thenAnswer(c->{Collection<UUID> ids=c.getArgument(0);Map<UUID,PrivacySettings> result=new HashMap<>();for(UUID id:ids)result.put(id,settings(id));return result;});
    var membership=new ConversationMembership(conversations,participants);
    projector=new ConversationProjector(conversations,participants,messages,mock(MessageRequestRepository.class),receipts,mock(AccountDirectory.class),mock(MediaAccess.class),mock(ViewerReactions.class),privacy,mock(MessageAttachmentStore.class),graph,hidden);
-   service=new ReceiptService(receipts,participants,messages,membership,privacy,Clock.fixed(JOIN.plusSeconds(10),ZoneOffset.UTC),graph,mock(DomainEventPublisher.class));
+   service=new ReceiptService(receipts,participants,messages,membership,privacy,Clock.fixed(JOIN.plusSeconds(10),ZoneOffset.UTC),graph,mock(DomainEventPublisher.class),hidden);
    tx.executeWithoutResult(s->{
     em.persist(direct?ConversationEntity.direct(conversation,author,reader,author,JOIN.minusSeconds(5)):ConversationEntity.group(conversation,"Synthetic fixture",author,JOIN.minusSeconds(5)));em.flush();
     em.persist(ParticipantEntity.member(conversation,author,JOIN.minusSeconds(5)));
