@@ -169,3 +169,43 @@ procedures, then repeat the check. Do not auto-repair or choose a winner from ti
 The migration deliberately stops without ledger modification when such duplicates exist; a runtime
 check can still catch newly created duplicates after the operator's preflight. Recheck exact hosted CI,
 migration/rollback plans and deployed service version at handoff before running any real migration.
+
+## 8. Interim cross-client evidence checkpoint — 28 December 2026, 00:20 IST
+
+This supplements the historical baselines above. Do not transfer earlier job results to current main.
+
+- Observed main [7bdde84](https://github.com/ankitraj6767/nexora/commit/7bdde84db978e4f415115d1e0cabce512c292f9f):
+  [CI 682](https://github.com/ankitraj6767/nexora/actions/runs/52155013949) pending,
+  [direct API contract 428](https://github.com/ankitraj6767/nexora/actions/runs/52155014034) succeeded,
+  [Deploy 541](https://github.com/ankitraj6767/nexora/actions/runs/52155013979) skipped.
+  No deployment, real provider invocation or release capability activation was performed.
+- The previous completed [CI 674 at 0a9a64f](https://github.com/ankitraj6767/nexora/actions/runs/52149165675)
+  remained red overall. Exact successful jobs included full Java reactor/static and environment/route
+  hygiene, PostgreSQL contract 100 classes / 288 executed tests without skips, live backend 29
+  suites / 2,555 assertions, Creator Studio 21 browser tests, staff browser 64 actual passes / one
+  known empty-fixture skip, Flutter 1,296 passes / one known skip and six host checks, APK 33.38 MiB,
+  and six container checks. These belong to that revision only.
+  Both public-browser jobs stopped before runtime on route/contract preflight, with the actual fix
+  later integrated in [db3d880](https://github.com/ankitraj6767/nexora/commit/db3d880b500e2447ed64984044afdb5c487d8bf9);
+  [CI 679](https://github.com/ankitraj6767/nexora/actions/runs/52153829830) was active at the preceding
+  observation. The iOS exact unsigned artifact, fingerprint, test host build and simulator boot
+  passed in CI 674, but exact-app installation hit its 45-second bound; there was no installed
+  first-screen proof.
+- Text-comment aggregate correctness: code-only post/direct-parent transition and account-erasure
+  fixes are in main [9bb7f79](https://github.com/ankitraj6767/nexora/commit/9bb7f799e4c7c8e7e4816e336ba8e8ac714ea2fe).
+  Actual local full 49/49, no skips/failures, with fresh PostgreSQL 16.16 through 89 migrations at
+  V1096, including ten real parent/post-counter concurrency/lifecycle tests. No historical repair,
+  real account erasure or schema change for the counter fix.
+- GIF comments: sanitized animation, exact own READY attachment and visibility-gated rendition
+  backend are integrated. Web [f8b1cec](https://github.com/ankitraj6767/nexora/commit/f8b1cecf15801f4a68466d0a0af6288349e4eb86)
+  adds capability-gated composer/read/manual playback, targeted 46/46 synthetic tests with strict
+  TypeScript/lint; native [7bdde84](https://github.com/ankitraj6767/nexora/commit/7bdde84db978e4f415115d1e0cabce512c292f9f)
+  adds the owner/session-bound composer on the already integrated read/receipt flow, exact recovered
+  87/87 adjacent tests, analyzer and localization checks. The explicit synthetic browser opt-in
+  fixture exists but has not been executed successfully in a hosted positive configuration.
+  Keep `NEXORA_GIF_COMMENTS_ENABLED=false`; verified installed-client parity, positive disposable
+  media/storage playback, moderation/export/erasure and configured staging provider evidence remain
+  separate gates.
+- No current exact integrated all-green/freeze claim. Installed Android/iOS runtime, synthetic
+  SMTP/push and video/provider fixtures, broader cross-client acceptance, signed stores, protected
+  staging deployment/restore, measured load/capacity and legal/operator approval remain open as applicable.

@@ -467,7 +467,7 @@ The dated follow-ups below record V1085 and V1086 separately.
   the retained legacy index as a shortcut. Verify every API replica and the new
   client route before the manual release. No live migration or deployment occurred.
 
-### V1095 GIF comments — backend support only, write capability held off
+### V1095 GIF comments — backend and guarded clients, write capability held off
 
 - **27 December 2026 (IST).** Additive `V1095__comment_gif_attachment.sql`
   (exact blob `8b73de706b604f929189c964510b01fea8d0ff08`) adds a nullable immutable
@@ -484,6 +484,16 @@ The dated follow-ups below record V1085 and V1086 separately.
   metadata stripped. Static thumbnails remain available. Previously flattened
   GIF assets have no valid animated original and are not accepted for GIF comments;
   their missing historic frames cannot be reconstructed.
+- **Client implementation, 28 December 2026 (IST).** Web
+  [f8b1cec](https://github.com/ankitraj6767/nexora/commit/f8b1cecf15801f4a68466d0a0af6288349e4eb86)
+  has the gated own-GIF composer, exact receipts and authorized static/manual animation
+  (46 focused tests, strict TypeScript/lint). Native
+  [7bdde84](https://github.com/ankitraj6767/nexora/commit/7bdde84db978e4f415115d1e0cabce512c292f9f)
+  integrates current owner/session-bound composer, safe read and exact write receipts
+  (87 adjacent tests, analyzer and localization). The browser positive synthetic
+  opt-in fixture requires explicit loopback media configuration; its discovery is
+  not a passed hosted execution. No real media/provider, installed Android/iOS runtime
+  or compatibility qualification is asserted. The product capability remains disabled.
 - **Keep `NEXORA_GIF_COMMENTS_ENABLED=false`.** The switch is independent of
   optional provider search and defaults off; explicit opt-in also requires verified
   real V1095 column/index at startup. Apply migrations in order, assess ordinary
