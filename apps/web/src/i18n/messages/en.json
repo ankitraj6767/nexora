@@ -3268,7 +3268,7 @@
     "website": "Website",
     "contact": "Contact",
     "onBrandSince": "On {brand} since",
-    "studioNote": "Posting, insights and settings for this page live in Creator Studio.",
+    "studioNote": "If your role allows you to post as this page, use Creator Studio. Your available page management tools are above.",
     "noPostsYet": "{name} has not posted yet.",
     "ctaOpensNewTab": "{label} (opens in a new tab)",
     "cta": {
