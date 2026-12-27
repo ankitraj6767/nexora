@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/bookmark.dart';
 import '../../models/post.dart';
@@ -359,6 +360,11 @@ class _SavedScreenState extends State<SavedScreen> {
         key: _listKey,
         header: _collectionBar(context),
         emptyContinuationLabel: l10n.ownListLoadMore,
+        restartPageOnError: (error) =>
+            error is ApiException &&
+            error.status == 400 &&
+            error.code == 'INVALID_CURSOR',
+        restartPageLabel: l10n.savedReloadPosts,
         loader: (cursor) async {
           if (!current() || (cursor != null && cursor is! String)) {
             throw StateError('Saved list scope retired');

@@ -48,6 +48,8 @@ class PagedListView<T> extends StatefulWidget {
     this.physics,
     this.onLoaded,
     this.emptyContinuationLabel,
+    this.restartPageOnError,
+    this.restartPageLabel,
   });
 
   /// Loads one page. Receives the cursor from the previous page, or null for the first.
@@ -75,6 +77,12 @@ class PagedListView<T> extends StatefulWidget {
   /// Opt-in explicit continuation for privacy-filtered empty/short pages.
   final String? emptyContinuationLabel;
 
+  /// Optional endpoint-specific invalid-cursor recovery. Once matched, the
+  /// rejected continuation is never retried; only a fresh first page clears
+  /// the latch. Other callers retain their original same-page retry behavior.
+  final bool Function(Object error)? restartPageOnError;
+  final String? restartPageLabel;
+
   final ScrollPhysics? physics;
 
   /// Called after each successful load, with the full accumulated list. Used for caching a first page.
@@ -96,6 +104,7 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
   bool _loadingMore = false;
   Object? _firstError;
   Object? _pageError;
+  bool _restartRequired = false;
 
   List<T> get items => List.unmodifiable(_items);
 
@@ -134,6 +143,7 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
     _hasMore = page.nextCursor != null;
     _loadingMore = false;
     _pageError = null;
+    _restartRequired = false;
   }
 
   Future<void> _loadFirst() async {
@@ -159,7 +169,9 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
   }
 
   Future<void> _loadMore() async {
-    if (_loadingMore || !_hasMore || _loadingFirst || _pageError != null) return;
+    if (_loadingMore || !_hasMore || _loadingFirst || _pageError != null) {
+      return;
+    }
     final generation = _pageGeneration;
     final cursor = _cursor;
     setState(() => _loadingMore = true);
@@ -180,13 +192,67 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
       setState(() {
         _loadingMore = false;
         _pageError = error;
+        _restartRequired = widget.restartPageOnError?.call(error) == true;
       });
     }
   }
 
   void _retryPage() {
+    if (_restartRequired) {
+      _restartFromFirstPage();
+      return;
+    }
     setState(() => _pageError = null);
     _loadMore();
+  }
+
+  Future<void> _restartFromFirstPage() async {
+    if (_loadingMore || _loadingFirst || !_restartRequired) return;
+    final generation = ++_pageGeneration;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await widget.loader(null);
+      if (!mounted || generation != _pageGeneration) return;
+      setState(() {
+        _replaceFirstPage(page);
+        _firstError = null;
+      });
+      widget.onLoaded?.call(List.unmodifiable(_items), true);
+    } catch (error) {
+      if (!mounted || generation != _pageGeneration) return;
+      // A transient first-page failure is not permission to replay a known
+      // rejected cursor, nor evidence that the current list ended.
+      setState(() {
+        _loadingMore = false;
+        _pageError = error;
+        _restartRequired = true;
+      });
+    }
+  }
+
+  Widget _paginationFooter() {
+    if (_restartRequired &&
+        !_loadingMore &&
+        _pageError != null &&
+        widget.restartPageLabel != null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 16),
+        child: Center(
+          child: TextButton.icon(
+            onPressed: _retryPage,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text(widget.restartPageLabel!),
+          ),
+        ),
+      );
+    }
+    return PaginationFooter(
+      isLoading: _loadingMore,
+      error: _pageError,
+      onRetry: _retryPage,
+      hasMore: _hasMore,
+      endLabel: widget.endLabel,
+    );
   }
 
   /// Reloads from the first page. Safe to call from a parent via the state key.
@@ -246,23 +312,38 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
       return Column(
         children: [
           ?header,
-          Expanded(child: ErrorStateView(error: _firstError!, onRetry: _loadFirst)),
+          Expanded(
+            child: ErrorStateView(error: _firstError!, onRetry: _loadFirst),
+          ),
         ],
       );
     }
 
-    if (_items.isEmpty && _hasMore && widget.emptyContinuationLabel!=null) {
+    if (_items.isEmpty && _hasMore && widget.emptyContinuationLabel != null) {
       return RefreshIndicator(
-        onRefresh:refresh,
-        child:Column(children:[
-          ?header,
-          Expanded(child:ListView(controller:_scrollController,physics:const AlwaysScrollableScrollPhysics(),children:[
-            if (_loadingMore || _pageError!=null)
-              PaginationFooter(isLoading:_loadingMore,error:_pageError,onRetry:_retryPage,hasMore:true)
-            else
-              Center(child:TextButton(onPressed:_loadMore,child:Text(widget.emptyContinuationLabel!))),
-          ])),
-        ]),
+        onRefresh: refresh,
+        child: Column(
+          children: [
+            ?header,
+            Expanded(
+              child: ListView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  if (_loadingMore || _pageError != null)
+                    _paginationFooter()
+                  else
+                    Center(
+                      child: TextButton(
+                        onPressed: _loadMore,
+                        child: Text(widget.emptyContinuationLabel!),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
       );
     }
 
@@ -277,7 +358,9 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
                 builder: (context, constraints) => SingleChildScrollView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                    constraints: BoxConstraints(
+                      minHeight: constraints.maxHeight,
+                    ),
                     child: EmptyStateView(
                       title: widget.emptyTitle,
                       message: widget.emptyMessage,
@@ -310,21 +393,27 @@ class PagedListViewState<T> extends State<PagedListView<T>> {
               itemBuilder: (context, index) {
                 final lastIndex = _items.length * (separator == null ? 1 : 2);
                 if (index == lastIndex) {
-                  if (widget.emptyContinuationLabel!=null && _hasMore && !_loadingMore && _pageError==null) {
-                    return Center(child:TextButton(onPressed:_loadMore,child:Text(widget.emptyContinuationLabel!)));
+                  if (widget.emptyContinuationLabel != null &&
+                      _hasMore &&
+                      !_loadingMore &&
+                      _pageError == null) {
+                    return Center(
+                      child: TextButton(
+                        onPressed: _loadMore,
+                        child: Text(widget.emptyContinuationLabel!),
+                      ),
+                    );
                   }
-                  return PaginationFooter(
-                    isLoading: _loadingMore,
-                    error: _pageError,
-                    onRetry: _retryPage,
-                    hasMore: _hasMore,
-                    endLabel: widget.endLabel,
-                  );
+                  return _paginationFooter();
                 }
                 if (separator != null) {
                   if (index.isOdd) return separator;
                   final itemIndex = index ~/ 2;
-                  return widget.itemBuilder(context, _items[itemIndex], itemIndex);
+                  return widget.itemBuilder(
+                    context,
+                    _items[itemIndex],
+                    itemIndex,
+                  );
                 }
                 return widget.itemBuilder(context, _items[index], index);
               },

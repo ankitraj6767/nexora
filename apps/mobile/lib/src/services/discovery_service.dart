@@ -646,6 +646,7 @@ class BookmarkService {
     ).toString();
     final raw = await _api.readExactSession(
       path,
+      fresh: true,
       onHeaders: (headers) => complete = _completeCollectionsJson(headers),
     );
     if (!complete ||
