@@ -570,57 +570,73 @@ test.describe('communities', () => {
     ).toBeVisible();
     const pins = await apiAs<{ id: string }[]>(token, 'GET', apiPath);
     expect(pins.map((p) => p.id)).toEqual([postId]);
-    const pinnedList = main.getByRole('list', { name: 'Pinned', exact: true }),
-      pinnedRow = pinnedList.getByRole('listitem').filter({ hasText: body });
-    await expect(pinnedRow.getByText(body, { exact: true })).toBeVisible();
-    await expect(main.getByText(body, { exact: true })).toHaveCount(1);
     await expect(draft).toHaveValue(retained);
-    let writes = 0;
-    await page.route(`**${path}`, async (route) => {
-      if (route.request().method() !== 'POST' || !route.request().postData()?.includes(postId)) {
-        await route.continue();
-        return;
-      }
-      writes++;
-      const response = await route.fetch({ maxRedirects: 0 });
-      expect(response.status()).toBe(200);
-      await route.abort('failed');
-    });
-    await pinnedRow.getByRole('button', { name: 'Unpin this post', exact: true }).click();
-    await expect(
-      main
-        .getByRole('alert')
-        .getByText(
-          'We couldn’t confirm this pin change. Review the current pins before taking another action.',
-          { exact: true },
-        ),
-    ).toBeVisible();
-    await expect(pinnedRow.getByText(body, { exact: true })).toBeVisible();
-    await expect(
-      pinnedRow.getByRole('button', { name: 'Unpin this post', exact: true }),
-    ).toBeDisabled();
-    expect(await apiAs<unknown[]>(token, 'GET', apiPath)).toEqual([]);
-    await expect(draft).toHaveValue(retained);
-    expect(writes).toBe(1);
-    const reviewPromise = context.waitForEvent('page');
+    // A Next Flight may be discarded after the receipt; the explicit fresh review reads the
+    // authorized native list independently without replacing the original unsent draft.
+    const firstReviewPromise = context.waitForEvent('page');
     await main
       .getByRole('link', { name: 'Review current pins (opens in a new tab)', exact: true })
       .click();
-    const review = await reviewPromise;
+    const firstReview = await firstReviewPromise;
     try {
-      const reviewMain = review.locator('main#main');
-      await expect(reviewMain.getByRole('list', { name: 'Pinned', exact: true })).toHaveCount(0);
-      await expect(reviewMain.getByText(body, { exact: true })).toBeVisible();
+      const pinnedMain = firstReview.locator('main#main'),
+        pinnedList = pinnedMain.getByRole('list', { name: 'Pinned', exact: true }),
+        pinnedRow = pinnedList.getByRole('listitem').filter({ hasText: body });
+      await expect(pinnedRow.getByText(body, { exact: true })).toBeVisible();
+      await expect(pinnedMain.getByText(body, { exact: true })).toHaveCount(1);
+      await expect(draft).toHaveValue(retained);
+      expect((await apiAs<{ id: string }[]>(token, 'GET', apiPath)).map((p) => p.id)).toEqual([
+        postId,
+      ]);
+      let writes = 0;
+      await firstReview.route(`**${path}`, async (route) => {
+        if (route.request().method() !== 'POST' || !route.request().postData()?.includes(postId)) {
+          await route.continue();
+          return;
+        }
+        writes++;
+        const response = await route.fetch({ maxRedirects: 0 });
+        expect(response.status()).toBe(200);
+        await route.abort('failed');
+      });
+      await pinnedRow.getByRole('button', { name: 'Unpin this post', exact: true }).click();
       await expect(
-        reviewMain
-          .getByRole('listitem')
-          .filter({ hasText: body })
-          .getByRole('button', { name: 'Pin this post to the top of the community', exact: true }),
+        pinnedMain
+          .getByRole('alert')
+          .getByText(
+            'We couldn’t confirm this pin change. Review the current pins before taking another action.',
+            { exact: true },
+          ),
       ).toBeVisible();
+      await expect(pinnedRow.getByText(body, { exact: true })).toBeVisible();
+      await expect(
+        pinnedRow.getByRole('button', { name: 'Unpin this post', exact: true }),
+      ).toBeDisabled();
+      expect(await apiAs<unknown[]>(token, 'GET', apiPath)).toEqual([]);
       await expect(draft).toHaveValue(retained);
       expect(writes).toBe(1);
+      const reviewPromise = context.waitForEvent('page');
+      await pinnedMain
+        .getByRole('link', { name: 'Review current pins (opens in a new tab)', exact: true })
+        .click();
+      const review = await reviewPromise;
+      try {
+        const reviewMain = review.locator('main#main');
+        await expect(reviewMain.getByRole('list', { name: 'Pinned', exact: true })).toHaveCount(0);
+        await expect(reviewMain.getByText(body, { exact: true })).toBeVisible();
+        await expect(
+          reviewMain.getByRole('listitem').filter({ hasText: body }).getByRole('button', {
+            name: 'Pin this post to the top of the community',
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(draft).toHaveValue(retained);
+        expect(writes).toBe(1);
+      } finally {
+        await review.close();
+      }
     } finally {
-      await review.close();
+      await firstReview.close();
     }
   });
 
