@@ -1,22 +1,21 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
 import { deadlineLabel, exactCount, humanise, severityPill, shortId } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import {
-  LIST_TARGET_TYPES,
-  type CaseSummary,
-  type Page,
-  type QueueSummary,
-  type ReasonOption,
-} from '@/lib/types';
-import { CursorPager, Empty, NoAccess, Panel, ReadFailure } from '../Panel';
+import { param, queryOf } from '@/lib/read';
+import { LIST_TARGET_TYPES, type ReasonOption } from '@/lib/types';
+import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
 import { ClaimButton } from './ClaimButton';
+import {
+  PAGE_SIZE,
+  checkedQueues,
+  checkedCases,
+  checkedPage,
+  checkedReasons,
+  readQueueSection,
+  type VisibleCase,
+} from './queue-read';
 
 export const metadata: Metadata = { title: 'Moderation queues' };
-
-/** One page of a queue. The server caps a page at 50 (`QueueBrowseService.MAX_LIMIT`). */
-const PAGE_SIZE = 25;
 
 const ONLY_VALUES = ['OVERDUE', 'ESCALATED'] as const;
 
@@ -67,10 +66,10 @@ export default async function QueuesPage({
   const cursor = param(raw.cursor);
 
   const [queues, mine, cases, reasons] = await Promise.all([
-    apiOrForbidden<QueueSummary[]>('/api/v1/moderation/queues'),
-    apiOrForbidden<CaseSummary[]>('/api/v1/moderation/cases/mine'),
+    readQueueSection('/api/v1/moderation/queues', checkedQueues),
+    readQueueSection('/api/v1/moderation/cases/mine', checkedCases),
     selectedQueue
-      ? read<Page<CaseSummary>>(
+      ? readQueueSection(
           `/api/v1/moderation/queues/${encodeURIComponent(selectedQueue)}/cases${queryOf({
             severity: filters.severity,
             reason: filters.reason,
@@ -81,9 +80,12 @@ export default async function QueuesPage({
             cursor,
             limit: String(PAGE_SIZE),
           })}`,
+          (raw) => checkedPage(raw, selectedQueue, filters, cursor),
         )
       : Promise.resolve(null),
-    selectedQueue ? read<ReasonOption[]>('/api/v1/reports/reasons') : Promise.resolve(null),
+    selectedQueue
+      ? readQueueSection('/api/v1/reports/reasons', checkedReasons)
+      : Promise.resolve(null),
   ]);
 
   const filtering = Object.values(filters).some((value) => value !== undefined);
@@ -92,23 +94,32 @@ export default async function QueuesPage({
     <>
       <h1 className="mb-16 text-xl">Moderation queues</h1>
 
-      {mine && mine.length > 0 ? (
-        <Panel
-          title="Assigned to you"
-          description="Claimed cases are hidden from the queue, so they are only reachable from here."
-        >
-          <CaseTable cases={mine} />
-        </Panel>
-      ) : null}
+      <Panel
+        title="Assigned to you"
+        description="Current assigned cases available for your review. Opted-out categories are not displayed."
+      >
+        {mine.status !== 'ok' ? (
+          <ReadFailure result={mine} permission="moderation:queue:read" />
+        ) : mine.data.length === 0 ? (
+          <Empty>No assigned cases available to review.</Empty>
+        ) : (
+          <CaseTable cases={mine.data} />
+        )}
+      </Panel>
 
-      <Panel title="Queues" description="Ordered by overdue count, then depth.">
-        {queues === null ? (
-          <NoAccess permission="moderation:queue:read" />
-        ) : queues.length === 0 ? (
-          <Empty hint="Queues with no open cases are not listed.">Nothing is queued.</Empty>
+      <Panel
+        title="Queues"
+        description="Cases available to you, ordered by overdue count, then depth."
+      >
+        {queues.status !== 'ok' ? (
+          <ReadFailure result={queues} permission="moderation:queue:read" />
+        ) : queues.data.length === 0 ? (
+          <Empty hint="Queues with no cases available to you are not listed.">
+            No cases available in your queues.
+          </Empty>
         ) : (
           <ul className="divide-y divide-border">
-            {queues
+            {queues.data
               .slice()
               .sort((a, b) => b.overdue - a.overdue || b.depth - a.depth)
               .map((queue) => (
@@ -152,39 +163,52 @@ export default async function QueuesPage({
           <FilterForm
             queueName={selectedQueue}
             filters={filters}
-            reasons={reasons?.status === 'ok' ? reasons.data : []}
+            reasons={reasons?.status === 'ok' ? reasons.data : null}
             filtering={filtering}
           />
           {cases === null ? null : cases.status !== 'ok' ? (
-            <ReadFailure
-              result={cases}
-              permission={
-                filters.country
-                  ? 'moderation:queue:read (and users:pii:read:case to filter by country)'
-                  : 'moderation:queue:read'
-              }
-            />
-          ) : cases.data.items.length === 0 ? (
-            <Empty
-              hint={
-                filtering
-                  ? 'Filters are applied by the server to the whole queue. Cases opened before language and country were recorded match neither.'
-                  : 'Cases already claimed by another reviewer are not shown.'
-              }
-            >
-              {filtering
-                ? 'No open case in this queue matches these filters.'
-                : 'This queue has nothing open.'}
-            </Empty>
+            <>
+              <ReadFailure
+                result={cases}
+                permission={
+                  filters.country
+                    ? 'moderation:queue:read (and users:pii:read:case to filter by country)'
+                    : 'moderation:queue:read'
+                }
+              />
+              {cursor && cases.status === 'error' ? (
+                <CursorPager
+                  path="/queues"
+                  params={{ queue: selectedQueue, ...filters, cursor }}
+                  nextCursor={null}
+                />
+              ) : null}
+            </>
           ) : (
             <>
-              <p className="px-16 pt-12 text-xs text-text-subtle" aria-live="polite">
-                {filtering
-                  ? 'Filtered by the server across the whole queue, in claim order.'
-                  : 'The whole queue, in claim order.'}{' '}
-                Showing {cases.data.items.length} on this page.
-              </p>
-              <CaseTable cases={cases.data.items} />
+              {cases.data.items.length === 0 ? (
+                <Empty
+                  hint={
+                    filtering
+                      ? 'Filtered by the server across the whole queue within cases available to you. Cases opened before language and country were recorded match neither.'
+                      : 'Cases already claimed by another reviewer are not shown.'
+                  }
+                >
+                  {filtering
+                    ? 'No visible cases on this page match these filters.'
+                    : 'No open cases available on this page.'}
+                </Empty>
+              ) : (
+                <>
+                  <p className="px-16 pt-12 text-xs text-text-subtle" aria-live="polite">
+                    {filtering
+                      ? 'Filtered by the server across the whole queue within cases available to you, in claim order.'
+                      : 'Cases available to you, in claim order.'}{' '}
+                    Showing {cases.data.items.length} on this page.
+                  </p>
+                  <CaseTable cases={cases.data.items} />
+                </>
+              )}
               <CursorPager
                 path="/queues"
                 params={{ queue: selectedQueue, ...filters, cursor }}
@@ -220,7 +244,7 @@ function FilterForm({
     country?: string;
     only?: string;
   };
-  reasons: ReasonOption[];
+  reasons: ReasonOption[] | null;
   filtering: boolean;
 }) {
   return (
@@ -255,16 +279,23 @@ function FilterForm({
         <select
           id="filter-reason"
           name="reason"
+          disabled={reasons === null}
           className="nx-input"
           defaultValue={filters.reason ?? ''}
         >
           <option value="">Any</option>
-          {reasons.map((option) => (
+          {(reasons ?? []).map((option) => (
             <option key={option.reason} value={option.reason}>
               {humanise(option.reason)}
             </option>
           ))}
         </select>
+        {reasons === null ? (
+          <>
+            <p className="text-xs text-text-subtle">Reason catalogue unavailable.</p>
+            {filters.reason ? <input type="hidden" name="reason" value={filters.reason} /> : null}
+          </>
+        ) : null}
       </div>
       <div>
         <label htmlFor="filter-target" className="nx-label">
@@ -345,7 +376,7 @@ function FilterForm({
   );
 }
 
-function CaseTable({ cases }: { cases: CaseSummary[] }) {
+function CaseTable({ cases }: { cases: VisibleCase[] }) {
   return (
     <div className="overflow-x-auto">
       <table className="nx-table">
@@ -373,10 +404,12 @@ function CaseTable({ cases }: { cases: CaseSummary[] }) {
                   >
                     {shortId(item.caseId)}
                   </Link>
-                  {item.escalated ? <span className="nx-pill-danger ml-8">escalated</span> : null}
+                  {item.escalated ? (
+                    <span className="nx-pill-danger ml-8">immediate escalation</span>
+                  ) : null}
                 </td>
                 <td>{humanise(item.reason)}</td>
-                <td>{humanise(item.targetType)}</td>
+                <td>{item.targetType ? humanise(item.targetType) : 'Target not recorded'}</td>
                 <td>
                   <span className={severityPill(item.severity)}>{item.severity}</span>
                 </td>

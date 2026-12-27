@@ -41,6 +41,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -98,6 +99,22 @@ class ReviewerConflictDbTest {
                 reports.save(withdrawn);
                 reports.save(report(unrelated, independentReporter, "Synthetic unrelated report"));
             });
+
+            // Visible depth shares both conflicts, and a specialist queue is absent for a moderator.
+            Fixture hiddenQueue = fixture(jdbc, caseIds, UUID.randomUUID(), "LEGAL_ORDERS", 100);
+            List<CaseService.QueueSummary> scoped = tx.execute(status -> caseService.queueSummaries(FIRST));
+            assertThat(scoped).filteredOn(q -> q.queueName().equals(QUEUE)).singleElement()
+                    .satisfies(q -> assertThat(q.depth()).isEqualTo(1));
+            assertThat(scoped).noneMatch(q -> q.queueName().equals("LEGAL_ORDERS"));
+            when(optOuts.activeCategoriesFor(eq(FIRST.userId()), any())).thenReturn(Set.of("SPAM"));
+            List<CaseService.QueueSummary> opted = tx.execute(status -> caseService.queueSummaries(FIRST));
+            assertThat(opted).noneMatch(q -> q.queueName().equals(QUEUE));
+            when(optOuts.activeCategoriesFor(eq(FIRST.userId()), any())).thenReturn(Set.of());
+            List<CaseService.QueueSummary> otherScope = tx.execute(status -> caseService.queueSummaries(SECOND));
+            assertThat(otherScope).filteredOn(q -> q.queueName().equals(QUEUE)).singleElement()
+                    .satisfies(q -> assertThat(q.depth()).isEqualTo(3));
+            assertThat(jdbc.queryForObject("SELECT assignee_id IS NULL FROM moderation_case WHERE id=?",
+                    Boolean.class, hiddenQueue.id())).isTrue();
 
             // The first reviewer sees only an eligible case; a withdrawn report still makes them interested.
             List<CaseService.CaseSummary> peeked = tx.execute(status ->

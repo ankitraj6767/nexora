@@ -172,7 +172,7 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
     long countOverdue(@Param("now") Instant now);
 
     /**
-     * Queue depths in one query, for the operations dashboard.
+     * Visible queue depths in one query, scoped to the same reviewer as peek/claim.
      *
      * <p>Grouped rather than one count per queue: there are twelve queues and a dashboard that polls would
      * otherwise issue twelve queries every refresh.
@@ -182,9 +182,17 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
                    SUM(CASE WHEN c.slaDeadline < :now THEN 1 ELSE 0 END) AS overdue
             FROM CaseEntity c
             WHERE c.status IN ('OPEN', 'REOPENED')
+              AND c.queueName NOT IN :excludedQueues
+              AND c.reason NOT IN :excludedReasons
+              AND (c.subjectUserId IS NULL OR c.subjectUserId <> :reviewerId)
+              AND NOT EXISTS (SELECT r.id FROM ReportEntity r
+                              WHERE r.caseId = c.id AND r.reporterId = :reviewerId)
             GROUP BY c.queueName
             """)
-    List<QueueDepth> queueDepths(@Param("now") Instant now);
+    List<QueueDepth> queueDepths(@Param("now") Instant now,
+                                 @Param("reviewerId") UUID reviewerId,
+                                 @Param("excludedReasons") java.util.Collection<String> excludedReasons,
+                                 @Param("excludedQueues") java.util.Collection<String> excludedQueues);
 
     interface QueueDepth {
         String getQueueName();

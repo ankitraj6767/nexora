@@ -174,6 +174,14 @@ class WellbeingOptOutDbTest {
             } finally {
                 release.countDown();
             }
+            // The persisted preference also scopes the count endpoint, without hiding another reviewer's work.
+            var ownSummaries = tx.execute(status -> service.queueSummaries(actor));
+            assertThat(ownSummaries)
+                    .noneMatch(summary -> summary.queueName().equals("COMMUNITY_ESCALATION"));
+            var otherSummaries = tx.execute(status -> service.queueSummaries(other));
+            assertThat(otherSummaries)
+                    .filteredOn(summary -> summary.queueName().equals("COMMUNITY_ESCALATION"))
+                    .singleElement().satisfies(summary -> assertThat(summary.depth()).isEqualTo(1));
             var ownClaims = tx.execute(status -> service.claimedBy(actor));
             assertThat(ownClaims).extracting(CaseService.CaseSummary::caseId).containsExactly(safe);
             assertThat(jdbc.queryForObject("SELECT status FROM moderation_case WHERE id=?",

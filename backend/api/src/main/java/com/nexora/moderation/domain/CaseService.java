@@ -113,11 +113,16 @@ public class CaseService {
         this.clock = clock;
     }
 
-    /** Queue depths and overdue counts, for the operations view. */
+    /** Visible queue depths and overdue counts for this reviewer, under the same scope as peek and claim. */
     @Transactional(readOnly = true)
-    public List<QueueSummary> queueSummaries() {
+    public List<QueueSummary> queueSummaries(NexoraPrincipal reviewer) {
+        if (reviewer == null || reviewer.isAnonymous()
+                || reviewer.roles().stream().noneMatch(allowedRolesFor("SEV_STANDARD")::contains)) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
         Instant now = clock.instant();
-        return cases.queueDepths(now).stream()
+        return cases.queueDepths(now, reviewer.userId(), excludedReasonsFor(reviewer),
+                        queuesDeniedTo(reviewer)).stream()
                 .map(depth -> new QueueSummary(
                         depth.getQueueName(),
                         depth.getDepth(),

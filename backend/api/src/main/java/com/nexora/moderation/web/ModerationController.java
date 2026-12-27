@@ -66,7 +66,7 @@ public class ModerationController {
     @GetMapping("/queues")
     @RequiresPermission(Permission.MODERATION_QUEUE_READ)
     public List<CaseService.QueueSummary> queues() {
-        return cases.queueSummaries();
+        return cases.queueSummaries(CurrentPrincipal.require());
     }
 
     /**
