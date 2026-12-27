@@ -37,6 +37,7 @@ class AssetVideoPlayer extends StatefulWidget {
     this.interactive = true,
     this.analyticsItemId,
     this.onStarted,
+    this.onPlayingFrame,
   });
 
   final MediaAsset asset;
@@ -59,6 +60,10 @@ class AssetVideoPlayer extends StatefulWidget {
   /// Fired when playback first starts — at once for autoplay, or on the tap that starts a data-saver video —
   /// so a surrounding timer (the story progress bar) can wait for it.
   final VoidCallback? onStarted;
+
+  /// Optional actual playing positive-position witness, never a poster,
+  /// initialized-but-paused player, or buffering placeholder.
+  final VoidCallback? onPlayingFrame;
 
   @override
   State<AssetVideoPlayer> createState() => _AssetVideoPlayerState();
@@ -108,7 +113,10 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
   Future<void> _setUp() async {
     final services = NexoraScope.of(context);
     if (widget.asset.captions.isNotEmpty) {
-      _captions = VideoCaptions(media: services.media, tracks: widget.asset.captions);
+      _captions = VideoCaptions(
+        media: services.media,
+        tracks: widget.asset.captions,
+      );
     }
     _saveData = services.dataSaver.active;
     if (_saveData && widget.asset.playbackUrl != null) {
@@ -126,7 +134,9 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
   }
 
   Future<void> _startPlayer({required bool autoplay}) async {
-    final url = _saveData ? widget.asset.dataSaverPlaybackUrl : widget.asset.playbackUrl;
+    final url = _saveData
+        ? widget.asset.dataSaverPlaybackUrl
+        : widget.asset.playbackUrl;
     if (url == null) {
       setState(() {
         _error = widget.asset.isPending
@@ -135,7 +145,10 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       });
       return;
     }
-    final player = VideoPlayerController.networkUrl(Uri.parse(url), formatHint: VideoFormat.hls);
+    final player = VideoPlayerController.networkUrl(
+      Uri.parse(url),
+      formatHint: VideoFormat.hls,
+    );
     _player = player;
     try {
       await player.initialize();
@@ -144,7 +157,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       player.addListener(_onTick);
       if (!mounted) return;
       setState(() {});
-      if (autoplay) {
+      if (autoplay && widget.autoplay) {
         _autoplayed = !_saveData;
         await player.play();
       }
@@ -156,8 +169,18 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
 
   void _onTick() {
     final value = _player?.value;
-    if (value != null && value.isInitialized) _trackPlayback(value);
-    if (value == null || !value.isInitialized || widget.looping || _completed) return;
+    if (value != null && value.isInitialized) {
+      if (mounted &&
+          value.isPlaying &&
+          !value.isBuffering &&
+          value.position > Duration.zero) {
+        widget.onPlayingFrame?.call();
+      }
+      _trackPlayback(value);
+    }
+    if (value == null || !value.isInitialized || widget.looping || _completed) {
+      return;
+    }
     if (value.duration > Duration.zero && value.position >= value.duration) {
       _completed = true;
       widget.onCompleted?.call();
@@ -174,41 +197,61 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       _started = true;
       widget.onStarted?.call();
       if (itemId != null) {
-        services.analytics.record('video_started', properties: {
-          'itemId': itemId,
-          'autoplay': _autoplayed,
-          'isMetered': services.network.isMetered,
-        });
+        services.analytics.record(
+          'video_started',
+          properties: {
+            'itemId': itemId,
+            'autoplay': _autoplayed,
+            'isMetered': services.network.isMetered,
+          },
+        );
       }
     }
     if (itemId == null) return;
     final analytics = services.analytics;
     final position = value.position;
     final delta = position - _lastPosition;
-    if (delta > Duration.zero && delta < const Duration(seconds: 2)) _watchedMs += delta.inMilliseconds;
-    if (_loopCompleted && position < _lastPosition && position < const Duration(seconds: 1)) {
+    if (delta > Duration.zero && delta < const Duration(seconds: 2)) {
+      _watchedMs += delta.inMilliseconds;
+    }
+    if (_loopCompleted &&
+        position < _lastPosition &&
+        position < const Duration(seconds: 1)) {
       // Wrapped around, or restarted after the end: a replay, with fresh marks.
       _loopCompleted = false;
       _marks.clear();
       _replays += 1;
-      analytics.record('video_replayed', properties: {'itemId': itemId, 'replayIndex': _replays});
+      analytics.record(
+        'video_replayed',
+        properties: {'itemId': itemId, 'replayIndex': _replays},
+      );
     }
     _lastPosition = position;
     final total = value.duration.inMilliseconds;
     if (total <= 0) return;
     final fraction = position.inMilliseconds / total;
-    for (final (mark, name) in const [(25, 'video_25_percent'), (50, 'video_50_percent'), (75, 'video_75_percent')]) {
+    for (final (mark, name) in const [
+      (25, 'video_25_percent'),
+      (50, 'video_50_percent'),
+      (75, 'video_75_percent'),
+    ]) {
       if (fraction * 100 >= mark && _marks.add(mark)) {
-        analytics.record(name, properties: {'itemId': itemId, 'watchedMs': _watchedMs});
+        analytics.record(
+          name,
+          properties: {'itemId': itemId, 'watchedMs': _watchedMs},
+        );
       }
     }
     if (fraction >= 0.98 && !_loopCompleted) {
       _loopCompleted = true;
-      analytics.record('video_completed', properties: {
-        'itemId': itemId,
-        'watchedMs': _watchedMs,
-        'loopCount': _completions,
-      });
+      analytics.record(
+        'video_completed',
+        properties: {
+          'itemId': itemId,
+          'watchedMs': _watchedMs,
+          'loopCount': _completions,
+        },
+      );
       _completions += 1;
     }
   }
@@ -219,7 +262,9 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
     if (player.value.isPlaying) {
       player.pause();
     } else {
-      if (player.value.position >= player.value.duration) player.seekTo(Duration.zero);
+      if (player.value.position >= player.value.duration) {
+        player.seekTo(Duration.zero);
+      }
       player.play();
     }
     setState(() {});
@@ -237,7 +282,8 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       return Stack(
         fit: StackFit.expand,
         children: [
-          if (poster != null) CachedNetworkImage(imageUrl: poster, fit: widget.fit),
+          if (poster != null)
+            CachedNetworkImage(imageUrl: poster, fit: widget.fit),
           Center(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -245,13 +291,10 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
                 color: Colors.black54,
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: Text(
-                switch (error) {
-                  _VideoError.processing => l10n.reelViewerProcessing,
-                  _VideoError.unplayable => l10n.reelViewerUnplayable,
-                },
-                style: const TextStyle(color: Colors.white, fontSize: 13),
-              ),
+              child: Text(switch (error) {
+                _VideoError.processing => l10n.reelViewerProcessing,
+                _VideoError.unplayable => l10n.reelViewerUnplayable,
+              }, style: const TextStyle(color: Colors.white, fontSize: 13)),
             ),
           ),
         ],
@@ -260,7 +303,9 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
 
     if (_deferred) {
       return Semantics(
-        label: widget.asset.altText?.isNotEmpty == true ? widget.asset.altText : l10n.composerVideoLabel,
+        label: widget.asset.altText?.isNotEmpty == true
+            ? widget.asset.altText
+            : l10n.composerVideoLabel,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -284,7 +329,9 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
     final captions = _captions;
     if (!widget.interactive) {
       return Semantics(
-        label: widget.asset.altText?.isNotEmpty == true ? widget.asset.altText : l10n.composerVideoLabel,
+        label: widget.asset.altText?.isNotEmpty == true
+            ? widget.asset.altText
+            : l10n.composerVideoLabel,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -307,7 +354,9 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
       );
     }
     return Semantics(
-      label: widget.asset.altText?.isNotEmpty == true ? widget.asset.altText : l10n.composerVideoLabel,
+      label: widget.asset.altText?.isNotEmpty == true
+          ? widget.asset.altText
+          : l10n.composerVideoLabel,
       button: true,
       hint: playing ? l10n.videoPlayerHintPause : l10n.videoPlayerHintPlay,
       child: GestureDetector(
@@ -330,18 +379,28 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
                 ),
               ),
             if (!ready)
-              const Center(child: CircularProgressIndicator(color: Colors.white38)),
+              const Center(
+                child: CircularProgressIndicator(color: Colors.white38),
+              ),
             if (ready && !playing)
               const Center(
                 child: DecoratedBox(
-                  decoration: BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                  decoration: BoxDecoration(
+                    color: Colors.black45,
+                    shape: BoxShape.circle,
+                  ),
                   child: Padding(
                     padding: EdgeInsets.all(12),
-                    child: Icon(Icons.play_arrow, color: Colors.white, size: 36),
+                    child: Icon(
+                      Icons.play_arrow,
+                      color: Colors.white,
+                      size: 36,
+                    ),
                   ),
                 ),
               ),
-            if (ready && _captions?.selected != null) CaptionOverlay(player: player),
+            if (ready && _captions?.selected != null)
+              CaptionOverlay(player: player),
             if (ready)
               Align(
                 alignment: Alignment.bottomCenter,
@@ -355,9 +414,13 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
                   child: CaptionsButton(
                     on: captions.selected != null,
                     loading: captions.loading,
-                    onPressed: () => captions.choose(context, player, onChanged: () {
-                      if (mounted) setState(() {});
-                    }),
+                    onPressed: () => captions.choose(
+                      context,
+                      player,
+                      onChanged: () {
+                        if (mounted) setState(() {});
+                      },
+                    ),
                   ),
                 ),
               ),

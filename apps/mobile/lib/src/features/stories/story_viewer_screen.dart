@@ -67,6 +67,15 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   bool _loading = true;
   Object? _error;
   final _viewed = <String>{};
+  final _confirmedViewed = <String>{};
+  int _frameGeneration = 0;
+  bool _contentReady = false,
+      _foreground = true,
+      _routeVisible = true,
+      _overlayPaused = false,
+      _pressPaused = false,
+      _replyPaused = false;
+  late final AppLifecycleListener _lifecycle;
   late final Services _services;
   late final String? _scopeOwner;
   late final int _scopeSession;
@@ -106,6 +115,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       _stories = const [];
       _highlightTitle = null;
       _viewed.clear();
+      _confirmedViewed.clear();
+      _frameGeneration++;
+      _contentReady = false;
       _index = 0;
       _loading = false;
       _unavailable = true;
@@ -129,11 +141,27 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     _scopeOwner = _services.session.profileCacheOwner;
     _scopeSession = _services.api.sessionGeneration;
     _scopeCredential = _services.api.credentialEpoch;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    _lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        if (!mounted) return;
+        setState(() => _foreground = state == AppLifecycleState.resumed);
+        _syncClock();
+      },
+    );
     _services.session.addListener(_retireIfScopeChanged);
     _scopeEpoch = _services.api.credentialEpochChanges.listen(
       (_) => _retireIfScopeChanged(),
     );
     _load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _routeVisible = ModalRoute.of(context)?.isCurrent ?? true;
+    _syncClock();
   }
 
   @override
@@ -147,6 +175,9 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       _progress.stop();
       _stories = const [];
       _viewed.clear();
+      _confirmedViewed.clear();
+      _frameGeneration++;
+      _contentReady = false;
       _index = 0;
       _highlightTitle = null;
       if (_ownsScope) _load();
@@ -166,6 +197,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   void dispose() {
     _services.session.removeListener(_retireIfScopeChanged);
     _scopeEpoch?.cancel();
+    _lifecycle.dispose();
     _retireReport();
     _progress.dispose();
     super.dispose();
@@ -244,51 +276,113 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     }
   }
 
+  bool _visible(Story story) =>
+      _ownsStory(story) &&
+      _foreground &&
+      _routeVisible &&
+      !_overlayPaused &&
+      !_pressPaused &&
+      !_replyPaused;
+
+  void _syncClock() {
+    if (!_ownsScope || _index < 0 || _index >= _stories.length) {
+      _progress.stop();
+      return;
+    }
+    final story = _stories[_index];
+    if (!_visible(story) || !_contentReady || story.isVideo) {
+      _progress.stop();
+      return;
+    }
+    _registerVisible(story);
+    if (!_progress.isAnimating && _progress.value < 1) _progress.forward();
+  }
+
+  void _setOverlayPaused(Story story, bool paused) {
+    if (!_ownsStory(story)) return;
+    setState(() => _overlayPaused = paused);
+    _syncClock();
+  }
+
   void _startCurrent() {
     if (!_ownsScope || _index < 0 || _index >= _stories.length) return;
     final story = _stories[_index];
-    final services = _services;
+    _frameGeneration++;
+    _contentReady = false;
+    _overlayPaused = _pressPaused = _replyPaused = false;
     _progress
       ..stop()
-      ..duration = story.displayDuration;
-    // Under data saver a video frame waits on its poster for a tap, and the clock waits with it (see the
-    // player's `onStarted`); anything else starts at once.
-    final waitsForTap = story.isVideo && services.dataSaver.active;
-    if (waitsForTap) {
-      _progress.value = 0;
-    } else {
-      _progress.forward(from: 0);
-    }
+      ..duration = story.displayDuration
+      ..value = 0;
+    // Only the actual rendered content/player will start the visible clock.
+  }
 
-    if (_viewed.add(story.id)) {
-      services.stories.markViewed(story.id);
-      services.analytics.record(
-        'story_viewed',
-        properties: {
-          'storyId': story.id,
-          'authorId': story.authorId,
-          'position': _index,
-        },
-      );
+  void _scheduleVisible(Story story, {bool playingVideo = false}) {
+    final generation = _frameGeneration;
+    if (!_ownsStory(story) || _contentReady) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_ownsStory(story) ||
+          generation != _frameGeneration ||
+          _contentReady) {
+        return;
+      }
+      if (playingVideo && !_visible(story)) return;
+      _contentReady = true;
+      if (playingVideo) {
+        _registerVisible(story);
+      } else {
+        _syncClock();
+      }
+    });
+  }
+
+  void _registerVisible(Story story) {
+    final owner = _scopeOwner;
+    if (owner == null ||
+        !_visible(story) ||
+        !_contentReady ||
+        !StoryService.reportableStoryIdentity(story, owner) ||
+        !_viewed.add(story.id)) {
+      return;
     }
+    final generation = _frameGeneration,
+        position = _index,
+        analytics = _services.analytics;
+    final consent = analytics.mayCollectVideoTelemetry
+        ? analytics.feedTelemetryEpoch
+        : null;
+    unawaited(() async {
+      final received = await _services.stories.markViewedExact(story, owner);
+      if (!received || !_ownsStory(story) || generation != _frameGeneration) {
+        return;
+      }
+      _confirmedViewed.add(story.id);
+      if (consent != null &&
+          analytics.mayCollectVideoTelemetry &&
+          analytics.feedTelemetryEpoch == consent) {
+        analytics.record(
+          'story_viewed',
+          properties: {
+            'storyId': story.id,
+            'authorId': story.authorId,
+            'position': position,
+          },
+        );
+      }
+    }());
   }
 
   void _onProgressStatus(AnimationStatus status) {
-    if (_ownsScope &&
-        _index >= 0 &&
-        _index < _stories.length &&
-        status == AnimationStatus.completed) {
-      final story = _stories[_index];
-      _services.analytics.record(
-        'story_completed',
-        properties: {
-          'storyId': story.id,
-          'watchedMs': story.displayDuration.inMilliseconds,
-          'segmentIndex': _index,
-        },
-      );
-      _advance();
+    if (!_ownsScope ||
+        _index < 0 ||
+        _index >= _stories.length ||
+        status != AnimationStatus.completed) {
+      return;
     }
+    final story = _stories[_index];
+    if (!story.isVideo && _contentReady && _visible(story)) _advance();
+    // No timer-based completion telemetry: the subsequent measured evidence
+    // path must distinguish real media playback from elapsed screen time.
   }
 
   void _advance() {
@@ -310,7 +404,8 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     if (!_ownsScope || _stories.isEmpty) return;
     _retireReport();
     if (_index == 0) {
-      _progress.forward(from: 0);
+      _progress.value = 0;
+      _syncClock();
       return;
     }
     setState(() => _index -= 1);
@@ -338,7 +433,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         identical(_reportRetired, signal) &&
         !signal.value &&
         StoryService.reportableStoryIdentity(story, owner);
-    _progress.stop();
+    _setOverlayPaused(story, true);
     setState(() => _reportBusy = true);
     _reportExpiry = Timer(story.expiresAt!.difference(DateTime.now()), () {
       if (mounted && identical(_reportRetired, signal) && !signal.value) {
@@ -379,7 +474,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         _reportRetired = null;
         if (mounted) {
           setState(() => _reportBusy = false);
-          if (_ownsStory(story)) _progress.forward();
+          if (_ownsStory(story)) _setOverlayPaused(story, false);
         }
       }
       signal.dispose();
@@ -391,7 +486,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) {
       return;
     }
-    _progress.stop();
+    _setOverlayPaused(story, true);
     try {
       final viewers = await _services.stories.viewers(story.id);
       if (!mounted || !_ownsStory(story) || !scope.current) return;
@@ -454,7 +549,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         showMessage(context, describeError(error), isError: true);
       }
     } finally {
-      if (mounted && _ownsStory(story)) _progress.forward();
+      if (mounted && _ownsStory(story)) _setOverlayPaused(story, false);
     }
   }
 
@@ -463,7 +558,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     if (!_ownsStory(story) || story.authorId != _scopeOwner || !scope.current) {
       return;
     }
-    _progress.stop();
+    _setOverlayPaused(story, true);
     final l10n = L10n.of(context);
     final ok =
         await showDialog<bool>(
@@ -502,12 +597,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         ) ??
         false;
     if (!ok) {
-      if (mounted && _ownsStory(story)) _progress.forward();
+      if (mounted && _ownsStory(story)) _setOverlayPaused(story, false);
       return;
     }
     if (!mounted || !_ownsStory(story)) return;
     if (!scope.current) {
-      _progress.forward();
+      _setOverlayPaused(story, false);
       return;
     }
     final stories = _services.stories;
@@ -515,7 +610,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       await stories.delete(story.id);
       if (!mounted || !_ownsStory(story)) return;
       if (!scope.current) {
-        _progress.forward();
+        _setOverlayPaused(story, false);
         return;
       }
       setState(
@@ -536,7 +631,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         if (scope.current) {
           showMessage(context, describeError(error), isError: true);
         }
-        _progress.forward();
+        _setOverlayPaused(story, false);
       }
     }
   }
@@ -618,10 +713,16 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
               }
             },
             onLongPressStart: (_) {
-              if (_ownsStory(story)) _progress.stop();
+              if (_ownsStory(story)) {
+                setState(() => _pressPaused = true);
+                _syncClock();
+              }
             },
             onLongPressEnd: (_) {
-              if (_ownsStory(story)) _progress.forward();
+              if (_ownsStory(story)) {
+                setState(() => _pressPaused = false);
+                _syncClock();
+              }
             },
             child: _content(story),
           ),
@@ -808,11 +909,8 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
                     // Typing or choosing a reaction holds the frame; letting go resumes it.
                     onFocusChanged: (focused) {
                       if (!_ownsStory(story)) return;
-                      if (focused) {
-                        _progress.stop();
-                      } else if (mounted && !_progress.isAnimating) {
-                        _progress.forward();
-                      }
+                      setState(() => _replyPaused = focused);
+                      _syncClock();
                     },
                   ),
                 ),
@@ -825,6 +923,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
 
   Widget _content(Story story) {
     if (story.isText) {
+      if (story.textBody?.trim().isNotEmpty == true) _scheduleVisible(story);
       return Container(
         // A background token resolved against the palette rather than a raw colour, so a text story
         // respects the theme instead of being a hardcoded slab.
@@ -852,14 +951,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         key: ValueKey('story-video-${story.id}'),
         asset: media,
         interactive: false,
-        analyticsItemId: story.id,
-        onStarted: () {
-          // A data-saver frame's clock starts with the tap; for an autoplaying one it is already running.
-          if (_ownsStory(story) &&
-              !_progress.isAnimating &&
-              _progress.value == 0) {
-            _progress.forward(from: 0);
-          }
+        autoplay: _visible(story),
+        onPlayingFrame: () => _scheduleVisible(story, playingVideo: true),
+        onCompleted: () {
+          if (_visible(story)) _advance();
         },
       );
     }
@@ -892,8 +987,13 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     }
 
     return CachedNetworkImage(
+      key: ValueKey(('story-photo', story.id, _frameGeneration)),
       imageUrl: url,
       fit: BoxFit.contain,
+      imageBuilder: (context, provider) {
+        _scheduleVisible(story);
+        return Image(image: provider, fit: BoxFit.contain);
+      },
       placeholder: (context, _) =>
           const Center(child: CircularProgressIndicator(color: Colors.white24)),
       errorWidget: (context, _, _) => const Center(

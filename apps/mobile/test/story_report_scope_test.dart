@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/features/stories/story_viewer_screen.dart';
 import 'package:nexora_mobile/src/models/story.dart';
 
@@ -53,8 +54,8 @@ TestHarness fixture({Map<String, Object?>? row}) {
       '/api/v1/stories/users/$author',
       (_) => [story(), story(id: second, text: 'Current second story')],
     )
-    ..on('POST', '$endpoint/views', (_) => FakeBackend.json(null, 204))
-    ..on('POST', '$otherEndpoint/views', (_) => FakeBackend.json(null, 204))
+    ..on('POST', '$endpoint/views', (_) => http.Response('', 204))
+    ..on('POST', '$otherEndpoint/views', (_) => http.Response('', 204))
     ..on(
       'GET',
       reports.reasons,

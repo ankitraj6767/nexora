@@ -632,15 +632,30 @@ class StoryService {
     }
   }
 
-  /// Records that this viewer watched a story.
-  ///
-  /// Fire-and-forget: it drives the author's viewer list and the tray's unwatched ring, and a lost
-  /// record is invisible. Failing the viewer over it would not be.
-  Future<void> markViewed(String storyId) async {
+  /// Functional story-view receipt only for a current live non-owner.
+  /// The caller supplies actual display evidence; this method never guesses
+  /// it from a fetch, a placeholder, or a timer and cannot refresh/replay.
+  Future<bool> markViewedExact(
+    Story story,
+    String viewer, {
+    bool completed = false,
+  }) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        _api.hasSession &&
+        _viewerId?.call() == viewer &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch &&
+        reportableStoryIdentity(story, viewer);
+    if (!current()) return false;
     try {
-      await _api.post('/api/v1/stories/${Uri.encodeComponent(storyId)}/views');
+      final received = await _api.postExactSessionNoContent(
+        '/api/v1/stories/${Uri.encodeComponent(story.id)}/views',
+        body: {'completed': completed},
+      );
+      return received && current();
     } catch (_) {
-      // Telemetry, not a user action.
+      return false;
     }
   }
 
