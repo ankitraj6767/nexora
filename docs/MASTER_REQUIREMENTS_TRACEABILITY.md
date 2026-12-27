@@ -450,6 +450,28 @@ This is an exact-revision development observation, not a launch approval or free
   separately unqualified. All fixture processes stopped and private synthetic media, data
   and runtime logs were removed. No actual account, media, provider or deployment was used.
 
+## Interim HLS codec signaling correction — 28 December 2026, 01:41 IST
+
+- The separate native emitted-segment audit found five inaccurate codec declarations across six
+  generated rungs (video-only 360p/480p and silent AAC 360p/480p/720p/1080p).
+  The static manifest advertised AAC for video-only tracks and an AVC level that differed
+  from five of the actual streams. No browser playback failure was inferred.
+- [V1097 at 896d21e](https://github.com/ankitraj6767/nexora/commit/896d21e78a5f8e6719891536dfa25675c08b493c)
+  adds nullable verified per-rung codec metadata. The focused strict Maven suite passed 49/49,
+  including two actual PostgreSQL tests and generated six-rung pinned FFmpeg checks;
+  fresh PostgreSQL 16.16 applied all 90 migrations. A separate exact V1096→V1097 upgrade
+  retained its synthetic legacy HLS row unchanged with null codec metadata, validated
+  the new constraint and refused malformed/non-HLS values.
+- The compiled candidate API and worker passed 79/79 actual isolated native checks plus
+  persistence of all six verified codec rows. All six emitted TS streams now matched their
+  manifest: video-only 360p/480p `avc1.4d401e` without AAC; silent AAC 360p/480p, 720p and
+  1080p `avc1.4d401e`, `avc1.4d401f` and `avc1.4d4028` respectively with `mp4a.40.2`.
+  The candidate ran against private loopback PostgreSQL/Redis/S3Proxy and the pinned AMD64
+  FFmpeg/FFprobe. Legacy or ambiguous generated information omits the optional CODECS field;
+  no invented metadata, historical reconstruction, or read-time storage scan.
+- This is exact synthetic native backend evidence, not browser/device playback, external
+  storage/scanner/provider, ARM64, production deployment or migration qualification.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |

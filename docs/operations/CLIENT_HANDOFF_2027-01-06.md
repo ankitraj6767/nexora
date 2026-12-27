@@ -544,6 +544,29 @@ The dated follow-ups below record V1085 and V1086 separately.
   real MinIO/AWS, configured malware scanning, browser/device playback or external provider
   qualification. Complete those authorized staging/installation gates before release.
 
+### V1097 HLS codec metadata — exact new renditions, legacy unknown
+
+- **28 December 2026 (IST).** Additive `V1097__media_hls_codec_metadata.sql`
+  (blob `6d4d3a3a77cfc066cbbba85788fecd4477f01369`) adds a nullable, constrained codec
+  metadata field for the existing HLS rendition rows. Fresh disposable PostgreSQL 16.16
+  applied 90 migrations; V1096→V1097 applied exactly one, preserving the synthetic prior HLS
+  row unchanged with the new value null and validating the grammar and HLS-only constraint.
+  The focused Maven suite was 49/49, including two real PostgreSQL tests.
+- The prior native audit found inaccurate codec declarations in five of six generated
+  renditions. The corrected compiled API and actual pinned FFmpeg worker passed 79/79
+  isolated checks plus six persisted metadata rows. All six signed emitted segments matched
+  the manifest's actual AVC profile/constraint/level bytes and audio presence; no AAC is
+  advertised for video-only renditions. The encode-time probe is bounded, operates only on
+  generated local TS data, and never scans storage during playback. Ambiguous metadata and
+  legacy rows omit the optional CODECS attribute; existing media bytes are not reconstructed
+  or rewritten. Caption behavior and API/DTO routes are unchanged.
+- Apply migrations in order before compatible API/worker rollout; assess the ordinary
+  ALTER TABLE / CHECK validation lock and scan impact in protected staging, with backup
+  and maintenance planning. Mixed-version old workers can still produce null metadata,
+  so complete replica rollout before treating new rendition records as uniformly verified.
+  Local synthetic evidence does not establish browser/installed-device playback, ARM64,
+  real media/scanner/provider or production migration/deployment.
+
 ### V1096 reviewer wellbeing preferences — own generation and coordinated rollout
 
 - **27 December 2026 (IST).** `V1096__moderation_wellbeing_optout_generation.sql`
