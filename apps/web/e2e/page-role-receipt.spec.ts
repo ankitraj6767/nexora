@@ -39,8 +39,9 @@ test('current visible page role receipt and lost removal retire roster until exp
     roster = main.locator('section[aria-labelledby="roles-heading"]');
   const row = roster
     .getByRole('listitem')
-    .filter({ has: page.getByRole('link', { name: member.displayName, exact: true }) });
+    .filter({ has: page.locator(`a[href="/u/${member.handle}"]`) });
   await expect(row).toHaveCount(1);
+  await expect(row.getByRole('link', { name: member.displayName, exact: true })).toBeVisible();
   const select = row.getByRole('combobox');
   await expect(select).toBeEnabled();
   await expect(select).toHaveValue('EDITOR');
