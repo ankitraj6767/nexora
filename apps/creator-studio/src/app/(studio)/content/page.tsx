@@ -39,7 +39,8 @@ export default async function ContentPage() {
 
   // The exact current creator dashboard alone supplies the page publication capability.
   // A denied or malformed response never exposes an identity as publishable.
-  const publishable = await readPublishablePages(ownAuthorId(me));
+  const draftOwner = ownAuthorId(me);
+  const publishable = await readPublishablePages(draftOwner);
   /*
    * Whether to offer the scheduler. The server's own answer for this principal (`posts:schedule:write:own`),
    * so a plain account is never shown a control that would be refused. Absent counts as not allowed.
@@ -75,6 +76,8 @@ export default async function ContentPage() {
         <ErrorNote message="Page publishing identities could not be confirmed. You can still compose a personal post." />
       ) : null}
       <Composer
+        key={draftOwner ?? 'unconfirmed'}
+        draftOwner={draftOwner ?? undefined}
         maxChars={config.postBodyMaxChars}
         pages={publishable.status === 'ready' ? publishable.pages : []}
         canSchedule={canSchedule}

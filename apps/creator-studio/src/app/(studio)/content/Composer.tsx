@@ -1,10 +1,20 @@
 'use client';
 
 import Link from 'next/link';
-import { useActionState, useCallback, useEffect, useState } from 'react';
+import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
 import { createPost, type ComposerState } from './actions';
 import { OwnedMediaPicker } from './OwnedMediaPicker';
 import type { OwnedMediaChoice } from './owned-media';
+import {
+  createDraft,
+  draftStorageKey,
+  readDraft,
+  saveDraft,
+  discardDraft,
+  restoredTime,
+  tabDraftStorage,
+  type StudioDraft,
+} from './draft-storage';
 import {
   SCHEDULE_MAX_LEAD_DAYS,
   SCHEDULE_MIN_LEAD_MINUTES,
@@ -55,11 +65,14 @@ export function Composer({
   pages = [],
   canSchedule = false,
   maxMedia = 0,
+  draftOwner,
 }: {
   maxChars: number;
   pages?: PublishablePage[];
   canSchedule?: boolean;
   maxMedia?: number;
+  /** Exact current actor; absence means an in-memory draft only. */
+  draftOwner?: string;
 }) {
   const [state, action, pending] = useActionState<ComposerState, FormData>(createPost, {});
   const [body, setBody] = useState('');
@@ -70,6 +83,20 @@ export function Composer({
   const [readbackChecked, setReadbackChecked] = useState(false);
   const [selectedMedia, setSelectedMedia] = useState<OwnedMediaChoice[]>([]);
   const [pickerEpoch, setPickerEpoch] = useState('draft');
+  const storageKey = draftStorageKey(draftOwner);
+  const [restoredKey, setRestoredKey] = useState<string | null>(null);
+  const [invalidDraft, setInvalidDraft] = useState(false);
+  const [storageProblem, setStorageProblem] = useState(false);
+  const [storageDisabled, setStorageDisabled] = useState(false);
+  const [restoredReview, setRestoredReview] = useState(false);
+  const [mediaNeedsReview, setMediaNeedsReview] = useState(false);
+  const [timeNeedsReview, setTimeNeedsReview] = useState(false);
+  const submitGate = useRef(false);
+  const submitted = useRef<StudioDraft | null>(null);
+  const observed = useRef(state);
+  const clearing = useRef(false);
+  const savedInstant = useRef('');
+  const ready = storageKey === null || restoredKey === storageKey;
   // React calls native form.reset() after a function action, even when the returned state reports
   // a refusal. Cancel that form's automatic reset: otherwise the remaining draft can silently
   // revert from a private audience to the first option. Only a created post clears draft fields.
@@ -86,41 +113,229 @@ export function Composer({
   const scheduleInstant = schedule ? localToInstant(when) : '';
   // If the permission changed while this draft was being scheduled, require a deliberate change to
   // immediate publication. A rerender alone must not turn a scheduled draft into a post now.
-  const scheduleUnavailable = scheduling && !canSchedule && !asPage;
-
-  useEffect(() => {
-    setReadbackChecked(false);
-  }, [state]);
-
-  // Clear the field once a post is created. Keyed on the returned id so a second identical post is
-  // still cleared.
-  useEffect(() => {
-    if (state.createdId) {
-      setBody('');
-      setSelectedMedia([]);
-      setPickerEpoch(state.createdId);
-      setAudience('PUBLIC');
-      setWhen('');
-      setScheduling(false);
-      // The identity selector is deliberately NOT reset. Somebody posting for a page usually posts for it
-      // again, and silently reverting to their own account between posts is how a personal update ends up
-      // on a brand's timeline.
-    }
-  }, [state.createdId]);
-
+  const scheduleUnavailable = scheduling && (!canSchedule || asPage);
+  const pageUnavailable = asPage && !pages.some((page) => page.pageId === authorPageId);
+  const reviewRequired = Boolean(state.unconfirmed) || restoredReview;
+  const editingBlocked = pending || !ready || invalidDraft || (reviewRequired && !readbackChecked);
   const mediaMax = Number.isSafeInteger(maxMedia) && maxMedia > 0 ? maxMedia : 0;
   const remaining = maxChars - [...body].length;
   const over = remaining < 0;
+  const blocked =
+    pending ||
+    !ready ||
+    invalidDraft ||
+    pageUnavailable ||
+    scheduleUnavailable ||
+    mediaNeedsReview ||
+    timeNeedsReview ||
+    over ||
+    (body.trim().length === 0 && selectedMedia.length === 0) ||
+    selectedMedia.length > mediaMax ||
+    (schedule && !scheduleInstant) ||
+    (reviewRequired && !readbackChecked);
+
+  useEffect(() => {
+    if (!storageKey) return;
+    const result = readDraft(tabDraftStorage(), storageKey);
+    if (result.status === 'ready') {
+      const d = result.draft,
+        t = restoredTime(d);
+      setBody(d.body);
+      setAudience(d.audience);
+      setAuthorPageId(d.authorPageId);
+      setScheduling(d.scheduling);
+      setWhen(t.when);
+      setTimeNeedsReview(t.requiresReview);
+      savedInstant.current = d.scheduledFor;
+      // Revalidate saved media by explicitly reselecting from the current library. Never persist signed URLs/cursors.
+      setSelectedMedia(d.media.map((m) => ({ ...m, sourceCursor: null })));
+      setMediaNeedsReview(d.media.length > 0);
+      setRestoredReview(d.reviewRequired);
+    } else if (result.status === 'invalid') setInvalidDraft(true);
+    else if (result.status === 'unavailable') {
+      setStorageProblem(true);
+      setStorageDisabled(true);
+    }
+    setRestoredKey(storageKey);
+  }, [storageKey]);
+
+  // A native receipt clears only the submitted draft; another current draft is retained.
+  useEffect(() => {
+    if (observed.current === state) return;
+    observed.current = state;
+    const attempted = submitted.current;
+    submitted.current = null;
+    submitGate.current = false;
+    setReadbackChecked(false);
+    setRestoredReview(Boolean(state.unconfirmed));
+    if (state.createdId) {
+      const current = createDraft(
+        body,
+        audience,
+        authorPageId,
+        scheduling,
+        when,
+        selectedMedia,
+        false,
+      );
+      if (
+        !attempted ||
+        JSON.stringify({ ...attempted, reviewRequired: false }) === JSON.stringify(current)
+      ) {
+        clearing.current = true;
+        if (storageKey && !storageDisabled && !discardDraft(tabDraftStorage(), storageKey))
+          setStorageProblem(true);
+        setBody('');
+        setSelectedMedia([]);
+        setPickerEpoch(state.createdId);
+        setAudience('PUBLIC');
+        setWhen('');
+        setScheduling(false);
+        setMediaNeedsReview(false);
+        setTimeNeedsReview(false);
+        // Continue posting as the chosen identity, but never persist an empty draft.
+      }
+    }
+  }, [
+    state,
+    body,
+    audience,
+    authorPageId,
+    scheduling,
+    when,
+    selectedMedia,
+    storageKey,
+    storageDisabled,
+  ]);
+
+  useEffect(() => {
+    if (!storageKey || restoredKey !== storageKey || invalidDraft || storageDisabled) return;
+    if (clearing.current) {
+      if (body !== '' || selectedMedia.length > 0) return;
+      clearing.current = false;
+    }
+    const draft = createDraft(
+      body,
+      audience,
+      authorPageId,
+      scheduling,
+      when,
+      selectedMedia,
+      reviewRequired || submitGate.current,
+    );
+    const retained =
+      draft && timeNeedsReview ? { ...draft, scheduledFor: savedInstant.current } : draft;
+    setStorageProblem(!saveDraft(tabDraftStorage(), storageKey, retained));
+  }, [
+    state,
+    storageKey,
+    restoredKey,
+    invalidDraft,
+    storageDisabled,
+    timeNeedsReview,
+    body,
+    audience,
+    authorPageId,
+    scheduling,
+    when,
+    selectedMedia,
+    reviewRequired,
+  ]);
+
+  function discardCurrent() {
+    if (pending || submitGate.current) return;
+    if (storageKey && !storageDisabled && !discardDraft(tabDraftStorage(), storageKey))
+      setStorageProblem(true);
+    setBody('');
+    setAudience('PUBLIC');
+    setAuthorPageId('');
+    setScheduling(false);
+    setWhen('');
+    setSelectedMedia([]);
+    setMediaNeedsReview(false);
+    setTimeNeedsReview(false);
+    setInvalidDraft(false);
+    // A prior uncertain server action remains gated by explicit readback in this mounted form.
+    setRestoredReview(false);
+    setReadbackChecked(false);
+  }
 
   return (
-    <form ref={keepDraftOnReset} action={action} className="nx-card mb-24 space-y-12 p-16">
+    <form
+      ref={keepDraftOnReset}
+      action={action}
+      onSubmit={(event) => {
+        if (blocked || submitGate.current) {
+          event.preventDefault();
+          return;
+        }
+        submitGate.current = true;
+        const draft = createDraft(
+          body,
+          audience,
+          authorPageId,
+          scheduling,
+          when,
+          selectedMedia,
+          true,
+        );
+        submitted.current = draft;
+        if (storageKey && !storageDisabled && !saveDraft(tabDraftStorage(), storageKey, draft))
+          setStorageProblem(true);
+      }}
+      className="nx-card mb-24 space-y-12 p-16"
+    >
+      {storageProblem ? (
+        <p role="alert" className="text-sm text-text-muted">
+          This tab could not save your draft. Keep it open while posting.
+        </p>
+      ) : null}
+      {!ready ? (
+        <p role="status" className="text-sm text-text-muted">
+          Restoring your draft…
+        </p>
+      ) : null}
+      {invalidDraft ? (
+        <p role="alert" className="text-sm text-danger">
+          The saved draft could not be confirmed. Discard it explicitly to start again.
+        </p>
+      ) : null}
+      {storageKey && (invalidDraft || body !== '' || selectedMedia.length > 0 || restoredReview) ? (
+        <button
+          type="button"
+          className="nx-btn-ghost text-xs"
+          disabled={pending || !ready}
+          onClick={discardCurrent}
+        >
+          Discard saved draft
+        </button>
+      ) : null}
+      {mediaNeedsReview ? (
+        <div className="space-y-4 text-sm">
+          <p role="alert">
+            Restored media selections need review. Remove them explicitly, then choose any files you
+            still want from the current library.
+          </p>
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            disabled={editingBlocked}
+            onClick={() => {
+              setSelectedMedia([]);
+              setMediaNeedsReview(false);
+            }}
+          >
+            Remove restored media selections
+          </button>
+        </div>
+      ) : null}
       <input type="hidden" name="publicationIdentity" value={asPage ? 'page' : 'personal'} />
       <input
         type="hidden"
         name="publicationIntent"
         value={schedule || scheduleUnavailable ? 'later' : 'now'}
       />
-      {state.unconfirmed && readbackChecked ? (
+      {reviewRequired && readbackChecked ? (
         <input type="hidden" name="retryAfterReadback" value="yes" />
       ) : null}
       {state.error ? (
@@ -128,7 +343,7 @@ export function Composer({
           {state.error}
         </p>
       ) : null}
-      {state.unconfirmed ? (
+      {reviewRequired ? (
         <div className="space-y-8 rounded-md border border-border p-12 text-sm">
           <p>
             Check both lists in a new tab without losing this draft. If you find the post, verify
@@ -218,6 +433,7 @@ export function Composer({
           className="nx-input resize-y"
           placeholder="Share an update…"
           value={body}
+          disabled={editingBlocked}
           onChange={(event) => setBody(event.target.value)}
           aria-describedby="composer-count"
         />
@@ -235,12 +451,12 @@ export function Composer({
           selected={selectedMedia}
           max={mediaMax}
           onChange={setSelectedMedia}
-          disabled={pending}
+          disabled={editingBlocked || mediaNeedsReview}
         />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-12">
-        {pages.length > 0 ? (
+        {pages.length > 0 || asPage ? (
           <div>
             <label htmlFor="authorPageId" className="sr-only">
               Publish as
@@ -250,9 +466,15 @@ export function Composer({
               name="authorPageId"
               className="nx-input w-auto"
               value={authorPageId}
+              disabled={editingBlocked}
               onChange={(event) => setAuthorPageId(event.target.value)}
             >
               <option value="">Post as yourself</option>
+              {pageUnavailable ? (
+                <option value={authorPageId} disabled>
+                  Saved publishing page unavailable
+                </option>
+              ) : null}
               {pages.map((page) => (
                 <option key={page.pageId} value={page.pageId}>
                   {page.name}
@@ -262,6 +484,12 @@ export function Composer({
           </div>
         ) : null}
 
+        {pageUnavailable ? (
+          <p role="alert" className="text-sm text-danger">
+            Your saved publishing page is unavailable. Choose an identity deliberately before
+            posting.
+          </p>
+        ) : null}
         {asPage ? (
           /*
             Not a disabled <select>. A page post is public and cannot be anything else, so a greyed-out
@@ -281,6 +509,7 @@ export function Composer({
               name="audience"
               className="nx-input w-auto"
               value={audience}
+              disabled={editingBlocked}
               onChange={(event) => setAudience(event.target.value)}
             >
               {AUDIENCE_OPTIONS.map((option) => (
@@ -297,7 +526,11 @@ export function Composer({
               type="checkbox"
               className="nx-focusable"
               checked={scheduling}
-              onChange={(event) => setScheduling(event.target.checked)}
+              disabled={editingBlocked}
+              onChange={(event) => {
+                setScheduling(event.target.checked);
+                if (!event.target.checked) setTimeNeedsReview(false);
+              }}
               aria-controls="composer-schedule"
             />
             Schedule for later
@@ -305,25 +538,23 @@ export function Composer({
         ) : null}
         {scheduleUnavailable ? (
           <div className="space-y-4 text-sm">
-            <p role="alert">Scheduling is no longer available. Your draft is still here.</p>
-            <button type="button" className="nx-btn-secondary" onClick={() => setScheduling(false)}>
+            <p role="alert">
+              Scheduling is no longer available for the selected identity. Your draft is still here.
+            </p>
+            <button
+              type="button"
+              className="nx-btn-secondary"
+              disabled={editingBlocked}
+              onClick={() => {
+                setScheduling(false);
+                setTimeNeedsReview(false);
+              }}
+            >
               Choose to publish now instead
             </button>
           </div>
         ) : null}
-        <button
-          type="submit"
-          className="nx-btn-primary ml-auto"
-          disabled={
-            pending ||
-            scheduleUnavailable ||
-            over ||
-            (body.trim().length === 0 && selectedMedia.length === 0) ||
-            selectedMedia.length > mediaMax ||
-            (schedule && !scheduleInstant) ||
-            (Boolean(state.unconfirmed) && !readbackChecked)
-          }
-        >
+        <button type="submit" className="nx-btn-primary ml-auto" disabled={blocked}>
           {pending ? (schedule ? 'Scheduling…' : 'Posting…') : schedule ? 'Schedule' : 'Post'}
         </button>
       </div>
@@ -341,12 +572,21 @@ export function Composer({
               value={when}
               min={toLocalInput(new Date(Date.now() + SCHEDULE_MIN_LEAD_MINUTES * 60_000))}
               max={toLocalInput(new Date(Date.now() + SCHEDULE_MAX_LEAD_DAYS * 86_400_000))}
-              onChange={(event) => setWhen(event.target.value)}
+              disabled={editingBlocked}
+              onChange={(event) => {
+                setWhen(event.target.value);
+                setTimeNeedsReview(false);
+              }}
               required
               aria-invalid={Boolean(state.scheduleError)}
               aria-describedby={`composer-when-hint${state.scheduleError ? ' composer-when-error' : ''}`}
             />
           </div>
+          {timeNeedsReview ? (
+            <p role="alert" className="text-sm text-danger">
+              Review the restored time and choose it again.
+            </p>
+          ) : null}
           <p id="composer-when-hint" className="w-full text-xs text-text-subtle">
             At least {SCHEDULE_MIN_LEAD_MINUTES} minutes and at most {SCHEDULE_MAX_LEAD_DAYS} days
             ahead. Polls, page posts and community posts can&rsquo;t be scheduled.

@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '@/lib/api';
 import { createPost, type ComposerState } from './actions';
 import * as scheduleCopy from './schedule-copy';
+import * as storageHelpers from './draft-storage';
 import type { OwnedMediaChoice } from './owned-media';
 
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -52,6 +53,7 @@ type Props = {
   ref?: Ref;
   role?: string;
   action?: (data: FormData) => Promise<void>;
+  onSubmit?: (event: { preventDefault: () => void }) => void;
   onChange?: (event: { target: { value: string; checked?: boolean } }) => void;
 };
 
@@ -87,7 +89,7 @@ function elements(node: ReactNode): ReactElement<Props>[] {
   return [node, ...Children.toArray(node.props.children).flatMap(elements)];
 }
 
-function fixture() {
+function fixture(owner?: string, storage?: Storage) {
   const native = new NativeForm();
   const hooks: unknown[] = [];
   const effects: (() => void)[] = [];
@@ -135,6 +137,7 @@ function fixture() {
     './actions': { createPost },
     './OwnedMediaPicker': { OwnedMediaPicker: 'fixture-media-picker' },
     './schedule-copy': scheduleCopy,
+    './draft-storage': { ...storageHelpers, tabDraftStorage: () => storage ?? null },
   };
   const compiled = {} as { Composer: Component };
   load(compiled, (key) => {
@@ -147,6 +150,7 @@ function fixture() {
     const nodes = elements(
       compiled.Composer({
         maxChars: 500,
+        draftOwner: owner,
         maxMedia: 10,
         canSchedule,
         pages: [{ name: 'Fixture page', pageId: PAGE_ID }],
@@ -177,7 +181,25 @@ function fixture() {
     afterCommit.forEach((fn) => fn());
     if (replayAfterEffects && afterCommit.length > 0) return render(false);
     const submit = form.action;
+    const beginSubmit = () => {
+      let prevented = false;
+      form.onSubmit?.({
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      return !prevented;
+    };
     return {
+      beginSubmit,
+      discardSaved: () =>
+        nodes.find(({ props }) => props.children === 'Discard saved draft')?.props.onClick?.(),
+      removeRestoredMedia: () =>
+        nodes
+          .find(({ props }) => props.children === 'Remove restored media selections')
+          ?.props.onClick?.(),
+      selectedAuthor: author?.value,
+      selectedWhen: nodes.find(({ props }) => props.id === 'composer-when')?.props.value,
       postBody: body?.value,
       selectedAudience: native.audience,
       selectedMedia: picker?.props.selected,
@@ -210,6 +232,7 @@ function fixture() {
       },
       author: (value: string) => author?.onChange?.({ target: { value } }),
       submit: async () => {
+        if (owner && !beginSubmit()) return;
         const payload = new FormData();
         if (body?.value !== undefined) payload.set('body', body.value);
         if (author?.value) payload.set('authorPageId', author.value);
@@ -454,5 +477,169 @@ describe('Studio contributor explicit personal post audience', () => {
     const inactive = new Event('reset', { cancelable: true });
     form.native.dispatchEvent(inactive);
     expect(inactive.defaultPrevented).toBe(false);
+  });
+});
+
+function tabStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    key: (index) => [...map.keys()][index] ?? null,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
+describe('Owner-scoped tab draft restoration and review', () => {
+  const key = storageHelpers.draftStorageKey(ACCOUNT_ID);
+  if (!key) throw Error('fixture key');
+  it('restores private scheduled text on reload for only the exact owner', () => {
+    const storage = tabStorage(),
+      first = fixture(ACCOUNT_ID, storage);
+    first.setCanSchedule(true);
+    first.render().enter('Synthetic saved private draft');
+    first.render().choose('PRIVATE');
+    first.render().schedule(true);
+    first.render().when('2027-01-01T12:00');
+    first.render();
+    expect(storageHelpers.readDraft(storage, key)).toMatchObject({
+      status: 'ready',
+      draft: { body: 'Synthetic saved private draft', audience: 'PRIVATE', scheduling: true },
+    });
+    const reload = fixture(ACCOUNT_ID, storage);
+    reload.setCanSchedule(true);
+    expect(reload.render().postBody).toBe('Synthetic saved private draft');
+    expect(reload.render().selectedAudience).toBe('PRIVATE');
+    expect(reload.render().selectedWhen).toBe('2027-01-01T12:00');
+    expect(fixture(PAGE_ID, storage).render().postBody).toBe('');
+    expect(api).not.toHaveBeenCalled();
+  });
+  it('persists the review marker synchronously before native submit and never retries after reload without acknowledgement', async () => {
+    const storage = tabStorage(),
+      first = fixture(ACCOUNT_ID, storage);
+    first.render().enter('Synthetic uncertain draft');
+    first.render().choose('PRIVATE');
+    expect(first.render().beginSubmit()).toBe(true);
+    expect(first.render().beginSubmit()).toBe(false);
+    expect(storageHelpers.readDraft(storage, key)).toMatchObject({
+      status: 'ready',
+      draft: { reviewRequired: true },
+    });
+    const reload = fixture(ACCOUNT_ID, storage);
+    expect(reload.render().postBody).toBe('Synthetic uncertain draft');
+    expect(reload.render().submitDisabled).toBe(true);
+    await reload.render().submit();
+    expect(api).not.toHaveBeenCalled();
+    reload.render().acknowledgeReadback();
+    expect(reload.render().submitDisabled).toBe(false);
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockResolvedValueOnce(personalReceipt('Synthetic uncertain draft', 'PRIVATE'));
+    await reload.render().submit();
+    expect(reload.render().status).toBe('Posted.');
+    expect(reload.render().postBody).toBe('');
+    expect(storage.getItem(key)).toBeNull();
+  });
+  it('definite native refusal keeps draft and clears the pre-submit review marker', async () => {
+    const storage = tabStorage(),
+      first = fixture(ACCOUNT_ID, storage);
+    first.render().enter('Synthetic retained draft');
+    first.render().choose('PRIVATE');
+    vi.mocked(api)
+      .mockResolvedValueOnce(PROFILE)
+      .mockRejectedValueOnce(new ApiError(422, undefined, 'Synthetic refusal'));
+    await first.render().submit();
+    first.render();
+    expect(storageHelpers.readDraft(storage, key)).toMatchObject({
+      status: 'ready',
+      draft: { body: 'Synthetic retained draft', audience: 'PRIVATE', reviewRequired: false },
+    });
+    expect(fixture(ACCOUNT_ID, storage).render().submitDisabled).toBe(false);
+  });
+  it('restored media metadata contains no URLs or signed cursor and requires explicit reselection/removal', () => {
+    const storage = tabStorage(),
+      first = fixture(ACCOUNT_ID, storage);
+    first.render().enter('Synthetic media draft');
+    first.render().choose('PRIVATE');
+    first.render().pickMedia([
+      {
+        assetId: POST_ID,
+        kind: 'IMAGE',
+        sourceCursor: 'synthetic-cursor',
+        thumbnail: 'https://example.invalid/signed',
+        altText: 'synthetic alt',
+      },
+    ]);
+    first.render();
+    const saved = storage.getItem(key) ?? '';
+    expect(saved).not.toContain('synthetic-cursor');
+    expect(saved).not.toContain('example.invalid');
+    expect(saved).not.toContain('synthetic alt');
+    const reload = fixture(ACCOUNT_ID, storage);
+    expect(reload.render().selectedMedia).toEqual([
+      { assetId: POST_ID, kind: 'IMAGE', sourceCursor: null },
+    ]);
+    expect(reload.render().submitDisabled).toBe(true);
+    reload.render().removeRestoredMedia();
+    expect(reload.render().selectedMedia).toEqual([]);
+    expect(reload.render().submitDisabled).toBe(false);
+  });
+  it('malformed saved intent blocks until explicit discard without auto deleting bad record', () => {
+    const storage = tabStorage();
+    storage.setItem(key, '{malformed');
+    const reload = fixture(ACCOUNT_ID, storage);
+    expect(reload.render().submitDisabled).toBe(true);
+    expect(storage.getItem(key)).toBe('{malformed');
+    reload.render().discardSaved();
+    expect(reload.render().postBody).toBe('');
+    expect(storage.getItem(key)).toBeNull();
+  });
+  it('a saved publishing identity that no longer appears stays selected and blocked until deliberate change', () => {
+    const storage = tabStorage();
+    const unavailable = '00000000-0000-4000-8000-000000000099';
+    const draft = storageHelpers.createDraft(
+      'Synthetic page draft',
+      'PRIVATE',
+      unavailable,
+      false,
+      '',
+      [],
+      false,
+    );
+    expect(storageHelpers.saveDraft(storage, key, draft)).toBe(true);
+    const reload = fixture(ACCOUNT_ID, storage);
+    expect(reload.render().selectedAuthor).toBe(unavailable);
+    expect(reload.render().submitDisabled).toBe(true);
+    reload.render().author('');
+    expect(reload.render().selectedAudience).toBe('PRIVATE');
+    expect(reload.render().submitDisabled).toBe(false);
+    expect(api).not.toHaveBeenCalled();
+  });
+  it('restored scheduled intent stays blocked if current capability is unavailable', () => {
+    const storage = tabStorage();
+    const draft = storageHelpers.createDraft(
+      'Synthetic schedule draft',
+      'PRIVATE',
+      '',
+      true,
+      '2027-01-01T12:00',
+      [],
+      false,
+    );
+    expect(storageHelpers.saveDraft(storage, key, draft)).toBe(true);
+    const reload = fixture(ACCOUNT_ID, storage);
+    expect(reload.render().postBody).toBe('Synthetic schedule draft');
+    expect(reload.render().selectedAudience).toBe('PRIVATE');
+    expect(reload.render().submitDisabled).toBe(true);
+    reload.render().chooseNow();
+    expect(reload.render().submitDisabled).toBe(false);
+    expect(api).not.toHaveBeenCalled();
   });
 });

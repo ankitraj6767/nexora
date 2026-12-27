@@ -65,9 +65,34 @@ test('the scheduled private draft is confirmed with its actual browser timezone 
     return { local, instant: target.toISOString() };
   });
   await page.getByLabel('Publish at (your local time)').fill(expected.local);
+  // This disposable actor's saved tab draft must survive a document reload, preserving the
+  // private audience, scheduling intent and exact absolute time before any publication.
+  const key = 'nx_studio_draft:v1:' + creator.userId.toLowerCase();
+  await expect
+    .poll(() =>
+      page.evaluate((storageKey) => {
+        const raw = sessionStorage.getItem(storageKey);
+        if (!raw) return null;
+        const stored = JSON.parse(raw) as {
+          body?: string;
+          audience?: string;
+          scheduledFor?: string;
+        };
+        return { body: stored.body, audience: stored.audience, scheduledFor: stored.scheduledFor };
+      }, key),
+    )
+    .toEqual({ body, audience: 'PRIVATE', scheduledFor: expected.instant });
+  await page.reload();
+  await expect(page.getByLabel('Write a post')).toHaveValue(body);
+  await expect(page.getByLabel('Audience', { exact: true })).toHaveValue('PRIVATE');
+  await expect(page.getByLabel('Schedule for later')).toBeChecked();
+  await expect(page.getByLabel('Publish at (your local time)')).toHaveValue(expected.local);
   await page.getByRole('button', { name: 'Schedule', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: /Scheduled for/ })).toBeVisible();
   await expect(page.getByLabel('Write a post')).toHaveValue('');
+  await expect
+    .poll(() => page.evaluate((storageKey) => sessionStorage.getItem(storageKey), key))
+    .toBeNull();
 
   const scheduled = await call('/api/v1/posts/scheduled?limit=20', { token: creator.accessToken });
   expect(scheduled.status).toBe(200);
