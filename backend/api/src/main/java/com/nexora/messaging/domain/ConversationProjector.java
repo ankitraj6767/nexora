@@ -255,6 +255,22 @@ public class ConversationProjector {
                 ? Set.of()
                 : socialGraph.blockedAmong(viewer.userId(), Set.copyOf(counterpartByConversation.values()));
 
+        // The group inbox is a preview, not an explicit reveal of blocked history. Ask one-way
+        // block standing only for visible, non-tombstone group tails; direct and reverse reads stay unchanged.
+        Set<UUID> groupTailSenders = new LinkedHashSet<>();
+        for (int i = 0; i < conversationList.size(); i++) {
+            ConversationEntity conversation = conversationList.get(i);
+            MessageEntity tail = tails.get(conversation.getId());
+            if (conversation.getType() == ConversationEntity.Type.GROUP && tail != null
+                    && tail.isVisibleToMemberJoinedAt(selves.get(i).getJoinedAt())
+                    && !hiddenTails.contains(keyOf(tail)) && !tail.isDeletedForEveryone()
+                    && tail.getSenderId() != null && !viewer.userId().equals(tail.getSenderId())) {
+                groupTailSenders.add(tail.getSenderId());
+            }
+        }
+        Set<UUID> collapsedGroupTailSenders = groupTailSenders.isEmpty()
+                ? Set.of() : socialGraph.blockedByAmong(viewer.userId(), groupTailSenders);
+
         Instant now = clock.instant();
         List<ConversationView> views = new ArrayList<>(conversationList.size());
         for (int i = 0; i < conversationList.size(); i++) {
@@ -303,7 +319,10 @@ public class ConversationProjector {
                     || !tail.isVisibleToMemberJoinedAt(self.getJoinedAt())
                     || hiddenTails.contains(keyOf(tail))
                     ? null
-                    : projectMessagePreview(tail, accountsById);
+                    : projectMessagePreview(tail, accountsById,
+                            conversation.getType() == ConversationEntity.Type.GROUP
+                                    && tail.getSenderId() != null
+                                    && collapsedGroupTailSenders.contains(tail.getSenderId()));
 
             MessageRequestEntity request = requestByConversation.get(conversation.getId());
             ConversationView.RequestState requestState = request == null
@@ -397,6 +416,13 @@ public class ConversationProjector {
      */
     private MessageView projectMessagePreview(MessageEntity message,
                                               Map<UUID, AccountDirectory.Account> accountsById) {
+        // Nested thread previews keep their existing authorized history behavior.
+        return projectMessagePreview(message, accountsById, false);
+    }
+
+    private MessageView projectMessagePreview(MessageEntity message,
+                                              Map<UUID, AccountDirectory.Account> accountsById,
+                                              boolean collapsedGroupTail) {
         if (message.isDeletedForEveryone()) {
             return MessageView.tombstone(message.getId(), message.getConversationId(),
                     message.getSenderId(), message.getCreatedAt());
@@ -409,7 +435,7 @@ public class ConversationProjector {
                 sender == null ? null : sender.handle(),
                 sender == null ? null : sender.displayName(),
                 message.getKind().name(),
-                message.getBody(),
+                collapsedGroupTail ? null : message.getBody(),
                 // This is a terminal one-line preview, not a history read. The reply target has
                 // not been authorized for this viewer, so do not disclose its identifier.
                 null,
@@ -426,9 +452,8 @@ public class ConversationProjector {
                 List.of(),
                 message.getForwardedFromMessageId() != null,
                 message.getStoryId(),
-                // The inbox preview is not collapsed: a blocked sender cannot post into the group after the block
-                // (MessageService.send refuses it), so a preview from them is history the thread itself collapses.
-                false);
+                // A group preview must not reveal the body without the viewer opening the thread and revealing it.
+                collapsedGroupTail);
     }
 
     // ------------------------------------------------------------------ messages
