@@ -130,3 +130,19 @@ it('native403, failed read and malformed page distinct from genuine empty', asyn
     data: { items: [], nextCursor: null },
   });
 });
+it('selected target uses existing native 25-row bound and cursor instead of general browser limit', async () => {
+  const target = { targetType: 'POST', targetId: row.targetId };
+  const rows = Array.from({ length: 26 }, (_, i) => ({ ...row, caseId: id(99 - i) }));
+  expect(checkedCaseBrowse(page(rows), target, undefined, 25)).toBeNull();
+  expect(checkedCaseBrowse(page(rows), target)).not.toBeNull();
+  expect(
+    await readCaseBrowse({ targetType: 'MEDIA', targetId: row.targetId }, undefined, 25),
+  ).toMatchObject({ status: 'error' });
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api).mockResolvedValueOnce(page([row], 'next'));
+  expect(await readCaseBrowse(target, 'prior', 25)).toMatchObject({ status: 'ok' });
+  const [path, opts] = vi.mocked(api).mock.calls[0] ?? [];
+  const url = new URL(path ?? '', 'http://localhost');
+  expect(Object.fromEntries(url.searchParams)).toEqual({ ...target, limit: '25', cursor: 'prior' });
+  expect(opts).toEqual({ expectedStatus: 200, cache: 'no-store' });
+});

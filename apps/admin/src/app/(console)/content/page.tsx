@@ -1,26 +1,24 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { deadlineLabel, humanise, severityPill, shortId, timestamp } from '@/lib/format';
+import { humanise, severityPill, shortId, timestamp } from '@/lib/format';
 import { BROWSE_PARAMS, browseFromParams } from '@/lib/content-browse';
 import { callerPermissions } from '@/lib/permissions';
-import { param, queryOf, read } from '@/lib/read';
+import { param, read } from '@/lib/read';
 import { isUuid } from '@/lib/validate';
 import {
   CASE_TARGET_TYPES,
   LOOKUP_TARGET_TYPES,
-  type CaseSummary,
+  LIST_TARGET_TYPES,
   type LookupTargetType,
-  type Page,
   type ReasonOption,
 } from '@/lib/types';
-import { CursorPager, Empty, ErrorState, NoAccess, Panel, ReadFailure } from '../Panel';
+import { Empty, ErrorState, NoAccess, Panel, ReadFailure } from '../Panel';
+import { readCaseBrowse, TARGET_CASE_BROWSE_LIMIT } from '../cases/case-browse-read';
 import { ContentBrowser } from './ContentBrowser';
 import { ContentLookup } from './ContentLookup';
 import { OpenCaseForm } from './OpenCaseForm';
 
 export const metadata: Metadata = { title: 'Content lookup' };
-
-const CASES_PAGE_SIZE = 25;
 
 /** `PROFILE` is what cases and labels store for an account; the server also accepts `USER`. */
 function typeLabel(type: LookupTargetType): string {
@@ -66,20 +64,21 @@ export default async function ContentPage({
       ? { type: targetType, id: targetId }
       : null;
 
-  const [cases, permissions, reasons] = target
-    ? await Promise.all([
-        read<Page<CaseSummary>>(
-          `/api/v1/moderation/cases${queryOf({
-            targetType: target.type,
-            targetId: target.id,
-            cursor,
-            limit: String(CASES_PAGE_SIZE),
-          })}`,
-        ),
-        callerPermissions(),
-        read<ReasonOption[]>('/api/v1/reports/reasons'),
-      ])
-    : [null, null, null];
+  const caseListSupported =
+    target !== null && (LIST_TARGET_TYPES as readonly string[]).includes(target.type);
+  const caseCreationSupported =
+    target !== null && (CASE_TARGET_TYPES as readonly string[]).includes(target.type);
+  const [cases, permissions, reasons] = await Promise.all([
+    target && caseListSupported
+      ? readCaseBrowse(
+          { targetType: target.type, targetId: target.id },
+          cursor,
+          TARGET_CASE_BROWSE_LIMIT,
+        )
+      : Promise.resolve(null),
+    caseCreationSupported ? callerPermissions() : Promise.resolve(null),
+    caseCreationSupported ? read<ReasonOption[]>('/api/v1/reports/reasons') : Promise.resolve(null),
+  ]);
 
   return (
     <>
@@ -158,13 +157,18 @@ export default async function ContentPage({
 
           <Panel
             title="Cases about this target"
-            description="Every status, newest first. Reading this list is recorded in the audit trail."
+            description="Available case metadata for this exact target, every status, newest first. Opening a case has separate current access checks. Reading this list is recorded in the audit trail."
           >
-            {cases === null ? null : cases.status !== 'ok' ? (
+            {cases === null ? (
+              <Empty>
+                Media assets are lookup-only; no native case list exists for this target type. Use
+                the associated content target for its cases.
+              </Empty>
+            ) : cases.status !== 'ok' ? (
               <ReadFailure result={cases} permission="moderation:case:read" />
             ) : cases.data.items.length === 0 ? (
               <Empty hint="Cases in specialist queues your roles do not admit, or in categories you have opted out of, are excluded by the server.">
-                No cases about this target.
+                No visible cases about this target on this page.
               </Empty>
             ) : (
               <>
@@ -184,12 +188,13 @@ export default async function ContentPage({
                     </thead>
                     <tbody>
                       {cases.data.items.map((summary) => {
-                        const deadline = deadlineLabel(summary.slaDeadline);
+                        const open = ['OPEN', 'IN_REVIEW', 'REOPENED'].includes(summary.status);
                         return (
                           <tr key={summary.caseId}>
                             <td>
                               <Link
                                 href={`/cases/${summary.caseId}`}
+                                prefetch={false}
                                 className="nx-focusable rounded-sm text-accent-text underline"
                                 title={summary.caseId}
                               >
@@ -209,9 +214,11 @@ export default async function ContentPage({
                               ) : null}
                             </td>
                             <td className="text-xs">{summary.queueName}</td>
-                            <td className={`text-xs ${deadline.overdue ? 'text-danger' : ''}`}>
-                              {summary.status === 'OPEN' || summary.status === 'IN_REVIEW'
-                                ? deadline.label
+                            <td
+                              className={`text-xs ${open && summary.overdue ? 'text-danger' : ''}`}
+                            >
+                              {open
+                                ? `${summary.overdue ? 'Overdue' : 'Due'} · ${timestamp(summary.slaDeadline)}`
                                 : '—'}
                             </td>
                             <td className="text-xs">{timestamp(summary.createdAt)}</td>
@@ -221,13 +228,16 @@ export default async function ContentPage({
                     </tbody>
                   </table>
                 </div>
-                <CursorPager
-                  path="/content"
-                  params={{ targetType: target.type, targetId: target.id, cursor }}
-                  nextCursor={cases.data.nextCursor}
-                />
               </>
             )}
+            {cases !== null && cases.status !== 'forbidden' ? (
+              <TargetCasePager
+                type={target.type}
+                id={target.id}
+                cursor={cursor}
+                next={cases.status === 'ok' ? cases.data.nextCursor : null}
+              />
+            ) : null}
           </Panel>
 
           <Panel
@@ -285,5 +295,49 @@ export default async function ContentPage({
         </>
       )}
     </>
+  );
+}
+
+function TargetCasePager({
+  type,
+  id,
+  cursor,
+  next,
+}: {
+  type: string;
+  id: string;
+  cursor?: string;
+  next: string | null;
+}) {
+  if (!cursor && !next) return null;
+  const fields = (
+    <>
+      <input name="targetType" type="hidden" value={type} />
+      <input name="targetId" type="hidden" value={id} />
+    </>
+  );
+  return (
+    <nav
+      aria-label="Target case pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {cursor ? (
+        <form action="/content" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {next ? (
+        <form action="/content" method="get">
+          {fields}
+          <input type="hidden" name="cursor" value={next} />
+          <button type="submit" className="nx-btn-secondary ml-auto">
+            Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }

@@ -4,6 +4,8 @@ import { CASE_STATUSES, LIST_TARGET_TYPES } from '@/lib/types';
 import { isUuid } from '@/lib/validate';
 
 export const CASE_BROWSE_LIMIT = 50;
+export const TARGET_CASE_BROWSE_LIMIT = 25;
+type BrowseLimit = typeof CASE_BROWSE_LIMIT | typeof TARGET_CASE_BROWSE_LIMIT;
 const statuses = new Set<string>(CASE_STATUSES);
 const filtersTargets = new Set<string>(LIST_TARGET_TYPES);
 const visibleTargets = new Set<string>([...LIST_TARGET_TYPES, 'CONVERSATION']);
@@ -56,13 +58,19 @@ function validFilters(f: Filters, cursor?: string) {
     (cursor === undefined || cursorValue(cursor))
   );
 }
-export function checkedCaseBrowse(raw: unknown, f: Filters, cursor?: string): CasePage | null {
+export function checkedCaseBrowse(
+  raw: unknown,
+  f: Filters,
+  cursor?: string,
+  limit: BrowseLimit = CASE_BROWSE_LIMIT,
+): CasePage | null {
   const page = object(raw);
   if (
     !validFilters(f, cursor) ||
+    (limit !== CASE_BROWSE_LIMIT && limit !== TARGET_CASE_BROWSE_LIMIT) ||
     !page ||
     !Array.isArray(page.items) ||
-    page.items.length > CASE_BROWSE_LIMIT ||
+    page.items.length > limit ||
     page.totalCount !== null ||
     (page.nextCursor !== null && (!cursorValue(page.nextCursor) || page.nextCursor === cursor))
   )
@@ -129,14 +137,21 @@ export function checkedCaseBrowse(raw: unknown, f: Filters, cursor?: string): Ca
   }
   return { items, nextCursor: page.nextCursor };
 }
-export async function readCaseBrowse(f: Filters, cursor?: string): Promise<Read<CasePage>> {
-  if (!validFilters(f, cursor))
+export async function readCaseBrowse(
+  f: Filters,
+  cursor?: string,
+  limit: BrowseLimit = CASE_BROWSE_LIMIT,
+): Promise<Read<CasePage>> {
+  if (
+    !validFilters(f, cursor) ||
+    (limit !== CASE_BROWSE_LIMIT && limit !== TARGET_CASE_BROWSE_LIMIT)
+  )
     return {
       status: 'error',
       message:
         'The selected case filters or page cursor are invalid. A target id requires a target type.',
     };
-  const query = new URLSearchParams({ limit: String(CASE_BROWSE_LIMIT) });
+  const query = new URLSearchParams({ limit: String(limit) });
   for (const [key, value] of Object.entries({ ...f, cursor }))
     if (value !== undefined) query.set(key, value);
   try {
@@ -147,6 +162,7 @@ export async function readCaseBrowse(f: Filters, cursor?: string): Promise<Read<
       }),
       f,
       cursor,
+      limit,
     );
     return data === null
       ? { status: 'error', message: 'The server returned an unconfirmed case page. Try again.' }
