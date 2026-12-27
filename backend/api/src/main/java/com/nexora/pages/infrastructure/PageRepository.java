@@ -55,6 +55,13 @@ public interface PageRepository extends JpaRepository<PageEntity, UUID> {
     @Query("SELECT COUNT(p) FROM PageEntity p WHERE p.ownerUserId = :ownerId AND p.deletedAt IS NULL")
     long countOwnedBy(@Param("ownerId") UUID ownerId);
 
+    /** Serialize the existing creation cap for one owner, including when the owner has no pages yet. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:pages:create-owner:v1:', CAST(:ownerId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockCreationOwner(@Param("ownerId") UUID ownerId);
+
     @Query("SELECT p FROM PageEntity p WHERE p.ownerUserId = :ownerId AND p.deletedAt IS NULL")
     List<PageEntity> findOwnedBy(@Param("ownerId") UUID ownerId);
 

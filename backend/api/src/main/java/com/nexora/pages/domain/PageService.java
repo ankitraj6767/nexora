@@ -161,6 +161,7 @@ public class PageService implements PageAccess {
             throw NexoraException.validation("description", "TOO_LONG",
                     "A description is at most %d characters.".formatted(PageEntity.DESCRIPTION_MAX));
         }
+        pages.lockCreationOwner(ownerId);
         if (pages.countOwnedBy(ownerId) >= MAX_OWNED_PER_ACCOUNT) {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
