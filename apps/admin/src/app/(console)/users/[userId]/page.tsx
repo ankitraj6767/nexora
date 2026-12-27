@@ -1,17 +1,10 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { api, apiOrForbidden, ApiError } from '@/lib/api';
+import { apiOrForbidden } from '@/lib/api';
 import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
 import { param, queryOf, read } from '@/lib/read';
-import type {
-  AccountDetail,
-  AuditEntry,
-  Page,
-  ProfileView,
-  ReportView,
-  RoleDescription,
-} from '@/lib/types';
+import type { AuditEntry, Page, ReportView, RoleDescription } from '@/lib/types';
 import { Panel, NoAccess, Empty, ErrorState, CursorPager, ReadFailure } from '../../Panel';
 import { StaffAccessControls } from '../../staff/StaffAccessControls';
 import { activeStaffRoles } from '../../staff/standing';
@@ -20,6 +13,7 @@ import { AccountSessionRead } from './AccountSessionRead';
 import { ContactReveal } from './ContactReveal';
 import { RolesPanel } from './RolesPanel';
 import { SessionsPanel } from './SessionsPanel';
+import { readAccountDetail, readAccountSelf } from './account-detail-read';
 
 export const metadata: Metadata = { title: 'Account' };
 
@@ -69,29 +63,16 @@ export default async function AccountPage({
   const showReports = param(raw.reports) === 'show';
   const reportsCursor = param(raw.reportsCursor);
 
-  let detail: AccountDetail;
-  try {
-    detail = await api<AccountDetail>(`/api/v1/admin/users/${encodeURIComponent(userId)}`);
-  } catch (error) {
-    if (error instanceof ApiError) {
-      if (error.status === 404) {
-        notFound();
-      }
-      if (error.isForbidden) {
-        return (
-          <Panel title="Account">
-            <NoAccess permission="admin:user:read" />
-          </Panel>
-        );
-      }
-      return (
-        <Panel title="Account">
-          <ErrorState message={error.message} requestId={error.requestId} />
-        </Panel>
-      );
-    }
-    throw error;
+  const receipt = await readAccountDetail(userId);
+  if (receipt.status === 'not-found') notFound();
+  if (receipt.status !== 'ok') {
+    return (
+      <Panel title="Account">
+        <ReadFailure result={receipt} permission="admin:user:read" />
+      </Panel>
+    );
   }
+  const detail = receipt.data;
 
   // Independently permissioned, so a 403 degrades each panel and not the page.
   const [history, matrix, me, reports] = await Promise.all([
@@ -99,7 +80,7 @@ export default async function AccountPage({
       `/api/v1/admin/audit?targetUserId=${encodeURIComponent(userId)}&limit=20`,
     ),
     apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
-    api<ProfileView>('/api/v1/users/me'),
+    readAccountSelf(),
     showReports
       ? read<Page<ReportView>>(
           `/api/v1/moderation/reports${queryOf({
@@ -378,12 +359,16 @@ export default async function AccountPage({
                     <span title={lastStaffChange.actorId}>{shortId(lastStaffChange.actorId)}</span>.
                   </p>
                 ) : null}
-                <StaffAccessControls
-                  userId={account.userId}
-                  handle={account.handle}
-                  activeStaffRoles={staffRoles}
-                  self={account.userId === me.userId}
-                />
+                {me.status === 'ok' ? (
+                  <StaffAccessControls
+                    userId={account.userId}
+                    handle={account.handle}
+                    activeStaffRoles={staffRoles}
+                    self={account.userId.toLowerCase() === me.data.toLowerCase()}
+                  />
+                ) : (
+                  <ErrorState message="Current reviewer identity is not confirmed. Reload the account before managing staff access." />
+                )}
               </div>
             </Panel>
           ) : null}
