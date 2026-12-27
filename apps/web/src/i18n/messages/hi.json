@@ -1573,6 +1573,8 @@
     "systemUpdated": "यह बातचीत अपडेट की गई",
     "someoneWhoLeft": "कोई जो जा चुका है",
     "attachment": "अटैचमेंट",
+    "sentStatus": "भेजा गया",
+    "sentStatusHint": "सेवा ने संदेश स्वीकार किया है; यह डिलीवरी की पुष्टि नहीं है।",
     "readBy": "{count} ने पढ़ा",
     "read": "पढ़ा गया",
     "sendFailed": "हम वह संदेश नहीं भेज सके।",

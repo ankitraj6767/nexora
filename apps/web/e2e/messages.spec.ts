@@ -132,6 +132,20 @@ test.describe('messaging', () => {
       // that the send succeeded rather than that the field was reset optimistically.
       await expect(alicePage.getByLabel('Write a message')).toHaveValue('', { timeout: 15_000 });
       await expect(alicePage.getByText(first)).toBeVisible();
+      const ownFirst = alicePage
+        .locator('main#main')
+        .getByRole('listitem')
+        .filter({
+          has: alicePage.getByText(first, { exact: true }),
+        });
+      const accepted = ownFirst.locator('[data-message-send-state="sent"]');
+      await expect(accepted).toHaveCount(1);
+      await expect(accepted).toContainText('Sent');
+      await expect(accepted).toHaveAttribute(
+        'title',
+        'Accepted by the service; this is not a delivery receipt.',
+      );
+      await expect(ownFirst.getByText('Delivered', { exact: true })).toHaveCount(0);
 
       /*
        * Bob's side. This is the assertion the whole test exists for: the message crossed a process
@@ -149,6 +163,13 @@ test.describe('messaging', () => {
       await unread.click();
       await bobPage.waitForURL(/\/messages\/[0-9a-f-]{36}$/);
       await expect(bobPage.getByText(first)).toBeVisible();
+      const receivedFirst = bobPage
+        .locator('main#main')
+        .getByRole('listitem')
+        .filter({
+          has: bobPage.getByText(first, { exact: true }),
+        });
+      await expect(receivedFirst.locator('[data-message-send-state]')).toHaveCount(0);
 
       const reply = `hello back from bob ${Date.now()}`;
       await bobPage.getByLabel('Write a message').fill(reply);
@@ -177,6 +198,8 @@ test.describe('messaging', () => {
       await expect(sent.getByText(/read$/).filter({ visible: true })).toBeVisible({
         timeout: 20_000,
       });
+      await expect(sent.locator('[data-message-send-state="read"]')).toHaveCount(1);
+      await expect(sent.locator('[data-message-send-state="sent"]')).toHaveCount(0);
 
       // Use the same real conversation after changing the account locale. Both the visible time
       // and its exact hover timestamp should follow the saved preference.
@@ -273,6 +296,20 @@ test.describe('messaging', () => {
       await expect(strangerPage.locator('main#main').getByText(probe, { exact: true })).toHaveCount(
         1,
       );
+      const ownContact = strangerPage
+        .locator('main#main')
+        .getByRole('listitem')
+        .filter({
+          has: strangerPage.getByText(probe, { exact: true }),
+        });
+      const acceptedContact = ownContact.locator('[data-message-send-state="sent"]');
+      await expect(acceptedContact).toHaveCount(1);
+      await expect(acceptedContact).toContainText('Sent');
+      await expect(acceptedContact).toHaveAttribute(
+        'title',
+        'Accepted by the service; this is not a delivery receipt.',
+      );
+      await expect(ownContact.getByText('Delivered', { exact: true })).toHaveCount(0);
       const senderToken = await tokenFor(stranger);
       const senderConversation = new URL(strangerPage.url()).pathname.split('/').at(-1);
       expect(senderConversation).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);

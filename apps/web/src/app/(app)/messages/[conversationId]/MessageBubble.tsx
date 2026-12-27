@@ -8,6 +8,7 @@ import { getFormatLocale, getT } from '@/i18n/server';
 import { MessageMedia } from './MessageMedia';
 import { BlockedMessageGate } from './BlockedMessageGate';
 import { collapsesAsBlocked } from '@/lib/blocked-messages';
+import { ownMessageState } from './message-send-state';
 
 /**
  * One message.
@@ -26,8 +27,8 @@ import { collapsesAsBlocked } from '@/lib/blocked-messages';
  * The API exposes read receipts and nothing else. Whether a message reached somebody's device is not
  * something the other side is told, so there is no "delivered" state available to render and inventing
  * a single grey tick would be describing information this client does not have. `readBy` is empty when
- * the viewer has their own receipts switched off, which is reciprocal by design — and there is nothing
- * to say to the user about that empty array either, so nothing is said.
+ * the viewer has their own receipts switched off, which is reciprocal by design. A current own row
+ * confirms server acceptance only; an empty readBy array says nothing about recipient admission.
  *
  * <h2>No lock icon, anywhere</h2>
  * Messages are encrypted in transit and at rest, and that is not end-to-end encryption. Every class in
@@ -53,6 +54,7 @@ export async function MessageBubble({
 }) {
   const [t, formatLocale] = await Promise.all([getT(), getFormatLocale()]);
   const isOwn = message.senderId === viewerId;
+  const sendState = ownMessageState(message, viewerId, isGroup);
 
   if (message.deletedForEveryone) {
     return (
@@ -199,7 +201,7 @@ export async function MessageBubble({
           {message.media.length > 0 ? <MessageMedia media={message.media} own={isOwn} /> : null}
         </div>
 
-        <div className="mt-2 flex items-center gap-6 px-12">
+        <div className="mt-2 flex flex-wrap items-center gap-6 px-12">
           <time
             dateTime={message.sentAt}
             title={absoluteTime(message.sentAt, formatLocale)}
@@ -230,17 +232,20 @@ export async function MessageBubble({
             isOwnMessage={isOwn}
           />
 
-          {/*
-          Read state, own messages only, and only when there is something to report. In a group this is
-          a count rather than a list of names: sixteen names under every message is unreadable, and the
-          server caps the participant list anyway so a complete list is not always available.
-        */}
-          {isOwn && message.readBy.length > 0 ? (
-            <span className="text-2xs text-text-subtle">
+          {/* A persisted own row confirms Sent, not Delivered. Current native read receipts
+              may replace that label; missing receipts carry no inference about the recipient. */}
+          {sendState ? (
+            <span
+              data-message-send-state={sendState.kind}
+              title={sendState.kind === 'sent' ? t('messages.sentStatusHint') : undefined}
+              className="text-2xs text-text-subtle"
+            >
               <span aria-hidden="true">· </span>
-              {isGroup
-                ? t('messages.readBy', { count: message.readBy.length })
-                : t('messages.read')}
+              {sendState.kind === 'read-by'
+                ? t('messages.readBy', { count: sendState.count })
+                : sendState.kind === 'read'
+                  ? t('messages.read')
+                  : t('messages.sentStatus')}
             </span>
           ) : null}
 

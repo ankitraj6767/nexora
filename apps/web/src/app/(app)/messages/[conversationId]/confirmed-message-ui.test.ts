@@ -174,6 +174,9 @@ it('actual confirmed message UI bridges stale empty history until independent au
   expect(f.render().html).toContain('No messages yet.');
   expect(f.render().accept(message, 'Exact first contact', options, false)).toBe(true);
   expect(f.render().html).toContain('Exact first contact');
+  expect(f.render().html).toContain('data-message-send-state="sent"');
+  expect(f.render().html).toContain('messages.sentStatus');
+  expect(f.render().html).not.toContain('Delivered');
   expect(f.render().html).not.toContain('No messages yet.');
   expect(f.check).toHaveBeenCalledExactlyOnceWith(chat, 'Exact first contact', options);
   read.resolve({ ok: true, message });
@@ -194,6 +197,7 @@ it('denied/unavailable read and retirement remove only the temporary text, never
   await settle();
   const unresolved = f.render().html;
   expect(unresolved).not.toContain('Exact first contact');
+  expect(unresolved).not.toContain('data-message-send-state');
   expect(unresolved).toContain('messages.confirmedReadPending');
   expect(f.refresh).not.toHaveBeenCalled();
   f.viewer(other);

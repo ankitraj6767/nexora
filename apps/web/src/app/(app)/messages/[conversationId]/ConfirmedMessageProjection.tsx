@@ -194,6 +194,13 @@ export function ConfirmedMessageList({
                   <p className="whitespace-pre-wrap break-words text-sm">{receipt.body}</p>
                 </div>
               </div>
+              <p
+                data-message-send-state="sent"
+                title={t('messages.sentStatusHint')}
+                className="mt-2 px-12 text-end text-2xs text-text-subtle"
+              >
+                {t('messages.sentStatus')}
+              </p>
             </li>
           ))}
         </ol>

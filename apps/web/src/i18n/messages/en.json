@@ -1573,6 +1573,8 @@
     "systemUpdated": "This conversation was updated",
     "someoneWhoLeft": "Someone who left",
     "attachment": "Attachment",
+    "sentStatus": "Sent",
+    "sentStatusHint": "Accepted by the service; this is not a delivery receipt.",
     "readBy": "read by {count}",
     "read": "read",
     "sendFailed": "We could not send that message.",
