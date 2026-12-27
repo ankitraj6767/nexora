@@ -49,24 +49,35 @@ class NotificationCursorPagingTest {
         verify(rows).findForRecipientAfterKey(recipient, NOW, b.getId(), Limit.of(9));
     }
 
-    @Test void emptyBlockedWindowStillContinuesAndCannotBeReplayedAcrossAccountOrFilter() {
-        var a = row(5, blocked); var b = row(4, blocked); var c = row(3, blocked);
-        var d = row(2, blocked); var e = row(1, allowed);
-        when(rows.findForRecipientFirstPage(recipient, Limit.of(5))).thenReturn(List.of(a, b, c, d, e));
-        when(graph.blockedAmong(recipient, Set.of(blocked))).thenReturn(Set.of(blocked));
+    @Test void completeBlockSnapshotPreservesVisibleContinuationAndCannotBeReplayedAcrossAccountOrFilter() {
+        var a = row(2, allowed); var b = row(1, null);
+        when(graph.blockSnapshot(recipient)).thenReturn(new SocialGraph.BlockSnapshot(Set.of(blocked), true));
+        when(rows.findForRecipientFirstPageExcluding(recipient, Set.of(blocked), Limit.of(5)))
+                .thenReturn(List.of(a,b));
+        when(graph.blockedAmong(recipient, Set.of(allowed))).thenReturn(Set.of());
         var first = service.listPage(viewer, Set.of(), null, 1);
-        assertThat(first.items()).isEmpty();
+        assertThat(first.items()).containsExactly(a);
         assertThat(first.nextCursor()).isNotBlank();
         var foreign = principal(UUID.randomUUID());
         assertThatThrownBy(() -> service.listPage(foreign, Set.of(), first.nextCursor(), 1))
                 .isInstanceOfSatisfying(NexoraException.class, ex -> assertThat(ex.code()).isEqualTo(ErrorCode.INVALID_CURSOR));
         assertThatThrownBy(() -> service.listPage(viewer, Set.of(NotificationCategory.FOLLOW), first.nextCursor(), 1))
                 .isInstanceOfSatisfying(NexoraException.class, ex -> assertThat(ex.code()).isEqualTo(ErrorCode.INVALID_CURSOR));
-        when(rows.findForRecipientAfterKey(recipient, NOW, d.getId(), Limit.of(5))).thenReturn(List.of(e));
-        when(graph.blockedAmong(recipient, Set.of(allowed))).thenReturn(Set.of());
+        when(rows.findForRecipientAfterKeyExcluding(recipient, Set.of(blocked), NOW, a.getId(), Limit.of(5)))
+                .thenReturn(List.of(b));
         var second = service.listPage(viewer, Set.of(), first.nextCursor(), 1);
-        assertThat(second.items()).containsExactly(e);
+        assertThat(second.items()).containsExactly(b);
         assertThat(second.nextCursor()).isNull();
+    }
+
+    @Test void incompleteBlockSnapshotCannotAnchorEntirelyWithheldWindow() {
+        var a = row(5, blocked); var b = row(4, blocked); var c = row(3, blocked);
+        var d = row(2, blocked); var e = row(1, allowed);
+        when(graph.blockSnapshot(recipient)).thenReturn(new SocialGraph.BlockSnapshot(Set.of(), false));
+        when(rows.findForRecipientFirstPage(recipient, Limit.of(5))).thenReturn(List.of(a, b, c, d, e));
+        when(graph.blockedAmong(recipient, Set.of(blocked))).thenReturn(Set.of(blocked));
+        assertThatThrownBy(() -> service.listPage(viewer, Set.of(), null, 1))
+                .isInstanceOfSatisfying(NexoraException.class, ex -> assertThat(ex.code()).isEqualTo(ErrorCode.DEPENDENCY_UNAVAILABLE));
     }
 
     @Test void equalCategorySetInDifferentOrderUsesSameCursor() {

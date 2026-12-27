@@ -55,6 +55,27 @@ public interface NotificationRepository
                                                      @Param("beforeId") UUID beforeId,
                                                      Limit limit);
 
+    /** Optional complete internal block snapshot prefilter; actorless system rows remain visible. */
+    @Query("""
+            SELECT n FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId
+               AND (n.actorId IS NULL OR n.actorId NOT IN :blockedIds)
+             ORDER BY n.createdAt DESC,n.id DESC
+            """)
+    List<NotificationEntity> findForRecipientFirstPageExcluding(@Param("recipientId") UUID recipientId,
+            @Param("blockedIds") Collection<UUID> blockedIds, Limit limit);
+
+    @Query("""
+            SELECT n FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId
+               AND (n.actorId IS NULL OR n.actorId NOT IN :blockedIds)
+               AND (n.createdAt < :before OR (n.createdAt = :before AND n.id < :beforeId))
+             ORDER BY n.createdAt DESC,n.id DESC
+            """)
+    List<NotificationEntity> findForRecipientAfterKeyExcluding(@Param("recipientId") UUID recipientId,
+            @Param("blockedIds") Collection<UUID> blockedIds, @Param("before") Instant before,
+            @Param("beforeId") UUID beforeId, Limit limit);
+
     default List<NotificationEntity> findForRecipient(UUID recipientId, Instant before, Limit limit) {
         return before == null
                 ? findForRecipientFirstPage(recipientId, limit)
@@ -98,6 +119,28 @@ public interface NotificationRepository
                                                      @Param("before") Instant before,
                                                      @Param("beforeId") UUID beforeId,
                                                      Limit limit);
+
+    @Query("""
+            SELECT n FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId AND n.category IN :categories
+               AND (n.actorId IS NULL OR n.actorId NOT IN :blockedIds)
+             ORDER BY n.createdAt DESC,n.id DESC
+            """)
+    List<NotificationEntity> findByCategoriesFirstPageExcluding(@Param("recipientId") UUID recipientId,
+            @Param("categories") Collection<NotificationCategory> categories,
+            @Param("blockedIds") Collection<UUID> blockedIds, Limit limit);
+
+    @Query("""
+            SELECT n FROM NotificationEntity n
+             WHERE n.recipientId = :recipientId AND n.category IN :categories
+               AND (n.actorId IS NULL OR n.actorId NOT IN :blockedIds)
+               AND (n.createdAt < :before OR (n.createdAt = :before AND n.id < :beforeId))
+             ORDER BY n.createdAt DESC,n.id DESC
+            """)
+    List<NotificationEntity> findByCategoriesAfterKeyExcluding(@Param("recipientId") UUID recipientId,
+            @Param("categories") Collection<NotificationCategory> categories,
+            @Param("blockedIds") Collection<UUID> blockedIds, @Param("before") Instant before,
+            @Param("beforeId") UUID beforeId, Limit limit);
 
     default List<NotificationEntity> findByCategories(UUID recipientId,
                                                       Collection<NotificationCategory> categories,

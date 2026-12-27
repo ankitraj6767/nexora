@@ -86,6 +86,7 @@ REQUIRED = {
     "com.nexora.moderation.infrastructure.WellbeingOptOutDbTest": 3,
     "com.nexora.notifications.domain.DeviceOwnershipLifecycleDbTest": 1,
     "com.nexora.notifications.domain.NotificationPreferenceDeliveryDbTest": 1,
+    "com.nexora.notifications.domain.NotificationVisibleBoundaryDbTest": 7,
     "com.nexora.notifications.infrastructure.NotificationCursorDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationGroupOrphanDbTest": 1,
     "com.nexora.notifications.infrastructure.NotificationUnreadBadgeDbTest": 2,

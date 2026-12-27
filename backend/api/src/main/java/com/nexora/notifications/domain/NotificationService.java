@@ -502,8 +502,10 @@ public class NotificationService {
     }
 
     /**
-     * Stable keyset page. A filtered window may be empty and still have a continuation:
-     * the cursor advances across scanned rows, not only the displayed cells.
+     * Stable keyset page anchored only to a returned currently visible row. A complete internal block
+     * snapshot can remove withheld candidates before the bounded scan; the ordinary current read gate
+     * still runs after fetching. If no visible boundary exists and more candidates may remain, report
+     * temporary unavailability rather than disclose a withheld row or claim exhaustion.
      */
     @Transactional
     public Page<NotificationEntity> listPage(NexoraPrincipal viewer, Collection<NotificationCategory> categories,
@@ -516,6 +518,7 @@ public class NotificationService {
         Optional<Cursor> decoded = cursors.decode(encodedCursor, recipientId, PAGE_ENDPOINT, filter);
         int scanCap = capped * READ_OVERFETCH;
         Limit scan = Limit.of(scanCap + 1);
+        Set<UUID> blockedSnapshot = completePageBlockSnapshot(recipientId);
         List<NotificationEntity> rows;
         if (decoded.isPresent()) {
             Cursor key = decoded.get();
@@ -525,12 +528,23 @@ public class NotificationService {
             } catch (DateTimeParseException ex) {
                 throw new NexoraException(ErrorCode.INVALID_CURSOR);
             }
-            rows = selected.isEmpty()
-                    ? notifications.findForRecipientAfterKey(recipientId, before, key.lastId(), scan)
-                    : notifications.findByCategoriesAfterKey(recipientId, selected, before, key.lastId(), scan);
-        } else {
+            if (blockedSnapshot.isEmpty()) {
+                rows = selected.isEmpty()
+                        ? notifications.findForRecipientAfterKey(recipientId, before, key.lastId(), scan)
+                        : notifications.findByCategoriesAfterKey(recipientId, selected, before, key.lastId(), scan);
+            } else {
+                rows = selected.isEmpty()
+                        ? notifications.findForRecipientAfterKeyExcluding(recipientId, blockedSnapshot, before, key.lastId(), scan)
+                        : notifications.findByCategoriesAfterKeyExcluding(recipientId, selected, blockedSnapshot,
+                                before, key.lastId(), scan);
+            }
+        } else if (blockedSnapshot.isEmpty()) {
             rows = selected.isEmpty() ? notifications.findForRecipientFirstPage(recipientId, scan)
                     : notifications.findByCategoriesFirstPage(recipientId, selected, scan);
+        } else {
+            rows = selected.isEmpty()
+                    ? notifications.findForRecipientFirstPageExcluding(recipientId, blockedSnapshot, scan)
+                    : notifications.findByCategoriesFirstPageExcluding(recipientId, selected, blockedSnapshot, scan);
         }
         if (rows.stream().anyMatch(row -> !recipientId.equals(row.getRecipientId()))) {
             throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
@@ -539,14 +553,25 @@ public class NotificationService {
         List<NotificationEntity> window = rawMore ? rows.subList(0, scanCap) : rows;
         List<NotificationEntity> visible = visibleRows(recipientId, window);
         List<NotificationEntity> result = visible.size() > capped ? visible.subList(0, capped) : visible;
-        // If there are visible rows still in the window, leave them for the next page. Otherwise advance
-        // past the whole window; no repeated scans of already-filtered rows. Preserve the exact instant,
-        // not epoch milliseconds: PostgreSQL stores timestamp precision beyond one millisecond.
-        NotificationEntity anchor = visible.size() > capped ? result.getLast()
-                : rawMore ? window.getLast() : null;
+        boolean more = visible.size() > capped || rawMore;
+        if (more && result.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        // Preserve exact database instant precision; never encode a withheld row's ID or timestamp.
+        NotificationEntity anchor = more ? result.getLast() : null;
         String next = anchor == null ? null : cursors.encode(new Cursor(anchor.getCreatedAt().toString(),
                 anchor.getId(), recipientId, PAGE_ENDPOINT, filter, clock.instant()));
         return Page.of(result, next);
+    }
+
+    private Set<UUID> completePageBlockSnapshot(UUID recipientId) {
+        try {
+            SocialGraph.BlockSnapshot snapshot = socialGraph.blockSnapshot(recipientId);
+            if (snapshot != null && snapshot.complete()) return snapshot.accountIds();
+        } catch (RuntimeException unavailable) {
+            // An unavailable optimization must not replace the authoritative per-row read gate below.
+        }
+        return Set.of();
     }
 
     private List<NotificationEntity> visibleRows(UUID recipientId, List<NotificationEntity> rows) {
