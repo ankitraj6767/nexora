@@ -140,7 +140,12 @@ export default async function ModerationHistoryPage({
 
   return (
     <>
-      <h1 className="mb-16 text-xl">Moderation history</h1>
+      <div className="mb-16 flex flex-wrap items-center gap-12">
+        <h1 className="text-xl">Moderation history</h1>
+        <Link href="/cases" prefetch={false} className="nx-btn-secondary ml-auto">
+          Browse cases
+        </Link>
+      </div>
 
       <Panel
         title="Open a case"
