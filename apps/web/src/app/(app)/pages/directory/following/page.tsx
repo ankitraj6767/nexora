@@ -1,56 +1,30 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import type { Metadata } from 'next';
-import { api, ApiError } from '@/lib/api';
-import type { Page, PageView } from '@/lib/types';
 import { getViewer } from '@/lib/viewer';
 import { getT } from '@/i18n/server';
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { readFollowedPages, validPageActor } from '@/lib/managed-pages';
+import { ManagedPagesScope } from '../../managed/ManagedPagesScope';
+import { OwnPageNavigation } from '../../OwnPageNavigation';
 const DIRECTORY_PATH = '/pages/directory/following';
-
-type Card = Pick<PageView, 'id' | 'name' | 'category' | 'state' | 'viewerFollows'>;
-
-function isCard(value: unknown): value is Card {
-  if (typeof value !== 'object' || value === null) return false;
-  const card = value as Partial<Card>;
-  return (
-    typeof card.id === 'string' &&
-    UUID.test(card.id) &&
-    typeof card.name === 'string' &&
-    card.name.trim().length > 0 &&
-    typeof card.category === 'string' &&
-    (card.state === 'DRAFT' || card.state === 'PUBLISHED' || card.state === 'UNPUBLISHED') &&
-    typeof card.viewerFollows === 'boolean'
-  );
-}
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
   return { title: t('pages.followingDirectory.title') };
 }
 
-export default async function FollowingPages() {
+export default async function FollowingPages({
+  searchParams,
+}: {
+  searchParams: Promise<{ cursor?: string | string[] }>;
+}) {
   const [viewer, t] = await Promise.all([getViewer(), getT()]);
   if (viewer.kind === 'anonymous') redirect('/login');
   if (viewer.kind === 'expired') redirect('/session/expired');
 
-  // Native picks a bounded recent set and always returns a terminal Page. Do not accept a URL
-  // cursor or invent a continuation, even when some of the followed pages are now unpublished.
-  let cards: Card[] | null = null;
-  let retry = false;
-  try {
-    const result = await api<Page<unknown> | null>('/api/v1/pages/following?limit=50', {
-      noRetry: true,
-    });
-    if (Array.isArray(result?.items) && result.nextCursor == null && result.items.every(isCard)) {
-      cards = result.items.filter((card) => card.viewerFollows && card.state === 'PUBLISHED');
-    }
-  } catch (error) {
-    retry =
-      error instanceof TypeError ||
-      (error instanceof ApiError && (error.status === 503 || error.status === 504));
-  }
+  const viewerId = validPageActor(viewer.me?.userId) ? viewer.me.userId : undefined;
+  const params = await searchParams;
+  const read = await readFollowedPages(viewerId, params?.cursor);
 
   return (
     <div className="space-y-16">
@@ -62,33 +36,56 @@ export default async function FollowingPages() {
         <p className="mt-4 text-sm text-text-muted">{t('pages.followingDirectory.lead')}</p>
       </header>
 
-      {cards === null ? (
+      {read.kind !== 'ready' || !viewerId ? (
         <div role="alert" className="nx-card p-24 text-center">
-          <p>{t('pages.followingDirectory.unavailable')}</p>
-          {retry ? (
-            // A same-address document navigation guarantees a fresh authenticated GET.
+          <p>
+            {t(
+              read.kind === 'invalid'
+                ? 'pages.ownDirectory.invalidCursor'
+                : read.kind === 'denied'
+                  ? 'pages.followingDirectory.denied'
+                  : 'pages.followingDirectory.unavailable',
+            )}
+          </p>
+          {read.kind === 'invalid' || (read.kind === 'unavailable' && read.retry) ? (
             <a href={DIRECTORY_PATH} className="nx-btn-secondary mt-12">
-              {t('common.retry')}
+              {t(read.kind === 'invalid' ? 'pages.ownDirectory.first' : 'common.retry')}
             </a>
           ) : null}
         </div>
-      ) : cards.length === 0 ? (
-        <p className="nx-card p-24 text-center">{t('pages.followingDirectory.empty')}</p>
       ) : (
-        <ul className="grid gap-12 sm:grid-cols-2">
-          {cards.map((card) => (
-            <li key={card.id}>
-              <Link
-                href={`/pages/${card.id}`}
-                prefetch={false}
-                className="nx-card nx-focusable block p-16"
-              >
-                <p className="font-semibold text-text">{card.name}</p>
-                <p className="text-sm text-text-muted">{card.category}</p>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <ManagedPagesScope key={viewerId} viewerId={viewerId}>
+          {read.items.length === 0 ? (
+            <p className="nx-card p-24 text-center">
+              {t(
+                read.nextCursor
+                  ? 'pages.ownDirectory.emptyContinuation'
+                  : 'pages.followingDirectory.empty',
+              )}
+            </p>
+          ) : (
+            <ul className="grid gap-12 sm:grid-cols-2">
+              {read.items.map((card) => (
+                <li key={card.id}>
+                  <Link
+                    href={`/pages/${card.id}`}
+                    prefetch={false}
+                    className="nx-card nx-focusable block p-16"
+                  >
+                    <p className="font-semibold text-text">{card.name}</p>
+                    <p className="text-sm text-text-muted">{card.category}</p>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+          <OwnPageNavigation
+            base={DIRECTORY_PATH}
+            nextCursor={read.nextCursor}
+            older={read.older}
+            t={t}
+          />
+        </ManagedPagesScope>
       )}
     </div>
   );

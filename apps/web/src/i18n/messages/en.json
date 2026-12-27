@@ -3301,13 +3301,20 @@
   "pages": {
     "managed": {
       "title": "Pages you manage",
-      "bounded": "A current, limited view of up to 50 pages where you have a role. It may not include every page you manage.",
+      "bounded": "Pages where you have a current role, up to 50 per part of the list.",
       "draft": "Draft",
       "published": "Published",
       "unpublished": "Unpublished",
       "empty": "No managed pages were returned in this view.",
       "denied": "Your current account cannot access this managed page view.",
       "unavailable": "We couldn’t load your current managed pages."
+    },
+    "ownDirectory": {
+      "navigation": "Page directory navigation",
+      "older": "Show more pages",
+      "first": "Back to the first page",
+      "emptyContinuation": "No pages to show in this part of the list. Continue for more.",
+      "invalidCursor": "This list position is no longer valid. Open the first page."
     },
     "followUnconfirmed": "We couldn’t confirm your current follow status. Review the page before trying again.",
     "reviewPage": "Review the page (opens in a new tab)",
@@ -3322,8 +3329,9 @@
     "following": "Following",
     "followingDirectory": {
       "title": "Pages you follow",
-      "lead": "Recently followed pages that are still published.",
+      "lead": "Published pages you follow, shown in follow order.",
       "discover": "Discover pages",
+      "denied": "Your current account cannot access this followed page view.",
       "unavailable": "We couldn’t load the pages you follow.",
       "empty": "No followed pages to show."
     },
