@@ -2,9 +2,11 @@ package com.nexora.moderation.infrastructure;
 
 import com.nexora.moderation.domain.AppealEntity;
 import com.nexora.moderation.domain.AppealService;
+import com.nexora.moderation.domain.CaseEntity;
 import com.nexora.moderation.domain.DecisionEntity;
 import com.nexora.moderation.domain.DecisionService;
 import com.nexora.moderation.domain.EnforcementService;
+import com.nexora.moderation.domain.ReportEntity;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.security.NexoraPrincipal;
@@ -59,7 +61,9 @@ class AppealLifecycleDbTest {
         var jdbc = new JdbcTemplate(dataSource);
         var configuration = new Configuration()
                 .addAnnotatedClass(AppealEntity.class)
-                .addAnnotatedClass(DecisionEntity.class);
+                .addAnnotatedClass(DecisionEntity.class)
+                .addAnnotatedClass(CaseEntity.class)
+                .addAnnotatedClass(ReportEntity.class);
         configuration.getProperties().put("hibernate.connection.datasource", dataSource);
         configuration.setProperty("hibernate.hbm2ddl.auto", "validate");
 
@@ -170,7 +174,9 @@ class AppealLifecycleDbTest {
         var jdbc = new JdbcTemplate(dataSource);
         var configuration = new Configuration()
                 .addAnnotatedClass(AppealEntity.class)
-                .addAnnotatedClass(DecisionEntity.class);
+                .addAnnotatedClass(DecisionEntity.class)
+                .addAnnotatedClass(CaseEntity.class)
+                .addAnnotatedClass(ReportEntity.class);
         configuration.getProperties().put("hibernate.connection.datasource", dataSource);
         configuration.setProperty("hibernate.hbm2ddl.auto", "validate");
 
