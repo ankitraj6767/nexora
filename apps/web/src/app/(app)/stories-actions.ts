@@ -590,26 +590,6 @@ export async function deleteHighlight(highlightId: string): Promise<Result> {
   }
 }
 
-/** Adds one of the caller's stories to a highlight. Idempotent. */
-export async function addStoryToHighlight(
-  highlightId: string,
-  storyId: string,
-): Promise<Result<{ highlight: StoryHighlightView }>> {
-  if (!UUID.test(highlightId) || !UUID.test(storyId)) {
-    return { ok: false, error: (await getT())('stories.highlights.saveFailed') };
-  }
-  try {
-    const highlight = await api<StoryHighlightView>(
-      `/api/v1/stories/highlights/${highlightId}/stories`,
-      { method: 'POST', body: { storyId } },
-    );
-    revalidateHighlights();
-    return { ok: true, highlight };
-  } catch (error) {
-    return failure(error, 'stories.highlights.saveFailed');
-  }
-}
-
 /** Takes a story out of a highlight. */
 export async function removeStoryFromHighlight(
   highlightId: string,

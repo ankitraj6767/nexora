@@ -1340,6 +1340,8 @@
       "addToHighlight": "Add to highlight"
     },
     "highlights": {
+      "addUnconfirmed": "We couldn’t confirm every selected story in this highlight. Review your archive before trying again.",
+      "addPartial": "The last confirmed read showed {count} of {total} selected stories in this highlight. Review your archive before trying again.",
       "createUnconfirmed": "We couldn’t confirm that the highlight was created. Review your archive before trying again.",
       "reviewArchive": "Review highlights (opens in a new tab)",
       "title": "Highlights",
@@ -1361,7 +1363,7 @@
       "name": "Highlight name",
       "create": "Create highlight",
       "created": "Highlight created.",
-      "added": "Added to highlight.",
+      "added": "Selected stories are in the highlight.",
       "rename": "Save changes",
       "saved": "Highlight saved.",
       "reordered": "Highlight order saved.",

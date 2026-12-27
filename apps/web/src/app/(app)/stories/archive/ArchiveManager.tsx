@@ -6,6 +6,7 @@ import { useReactionViewer } from '@/app/_post/reactions';
 import { appendOwnStoryArchive } from '@/lib/story-archive-receipt';
 import { readOwnStoryArchive, readOwnHighlights, readOwnHighlight } from './story-archive-reads';
 import { createOwnHighlight } from './highlight-create-action';
+import { addOwnHighlightSelection } from './highlight-add-action';
 import { useLocale } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
@@ -13,7 +14,6 @@ import type { Audience, StoryHighlightView, StoryView } from '@/lib/types';
 import { Dialog } from '../../../_ui/Dialog';
 import { StoryThumb } from '../../../_stories/StoryThumb';
 import {
-  addStoryToHighlight,
   deleteHighlight,
   removeStoryFromHighlight,
   reorderHighlights,
@@ -80,12 +80,12 @@ export function ArchiveManager({
       alive.current = false;
     };
   }, []);
-  const createLock = useRef(false);
-  const [createBusy, setCreateBusy] = useState(false);
-  const [createReview, setCreateReview] = useState(false);
+  const selectionLock = useRef(false);
+  const [selectionBusy, setSelectionBusy] = useState(false);
+  const [selectionReview, setSelectionReview] = useState(false);
   const [createEpoch, setCreateEpoch] = useState(0);
   const ownerCurrent = () => alive.current && !retired.current;
-  const canAct = () => ownerCurrent() && !createLock.current;
+  const canAct = () => ownerCurrent() && !selectionLock.current;
   const retire = () => {
     if (!ownerCurrent()) return;
     retired.current = true;
@@ -168,34 +168,71 @@ export function ArchiveManager({
     );
   };
 
-  const replaceHighlight = (next: StoryHighlightView) =>
-    setHighlights((current) =>
-      current?.some((item) => item.id === next.id)
-        ? current.map((item) => (item.id === next.id ? next : item))
-        : [...(current ?? []), next],
-    );
-
   const addSelectionTo = (highlightId: string) => {
-    if (!canAct()) return;
+    if (
+      !canAct() ||
+      saving ||
+      selected.length < 1 ||
+      selected.length > 100 ||
+      !selected.every((id) =>
+        stories.some((story) => story.id === id && story.authorId === ownerId),
+      ) ||
+      !highlights?.some((item) => item.id === highlightId && item.ownerId === ownerId)
+    )
+      return;
+    const storyIds = [...selected];
+    selectionLock.current = true;
+    setSelectionBusy(true);
     setStatus(null);
-    startSaving(async () => {
-      let latest: StoryHighlightView | undefined;
-      for (const storyId of selected) {
-        if (!canAct()) return;
-        const result = await addStoryToHighlight(highlightId, storyId);
-        if (!canAct()) return;
-        if (!result.ok) {
-          setStatus(result.error ?? t('stories.highlights.saveFailed'));
-          if (latest) replaceHighlight(latest);
+    void (async () => {
+      try {
+        const result = await addOwnHighlightSelection({ owner: ownerId, highlightId, storyIds });
+        if (!ownerCurrent()) return;
+        if (result.kind === 'retired') {
+          retire();
           return;
         }
-        latest = result.highlight;
+        if (result.kind === 'confirmed') {
+          if (result.confirmedCount !== storyIds.length) {
+            setSelectionReview(true);
+            setStatus(t('stories.highlights.addUnconfirmed'));
+            return;
+          }
+          setHighlights(result.items);
+          setHighlightsError(result.items === null ? t('stories.highlights.loadError') : null);
+          setSelected([]);
+          setDialogOpen(false);
+          setCreateEpoch((epoch) => epoch + 1);
+          setStatus(t('stories.highlights.added'));
+          selectionLock.current = false;
+        } else if (result.kind === 'rejected') {
+          setStatus(t('stories.highlights.saveFailed'));
+          selectionLock.current = false;
+        } else {
+          setSelectionReview(true);
+          const count =
+            result.kind === 'review' &&
+            typeof result.confirmedCount === 'number' &&
+            Number.isSafeInteger(result.confirmedCount) &&
+            result.confirmedCount >= 0 &&
+            result.confirmedCount <= storyIds.length
+              ? result.confirmedCount
+              : null;
+          setStatus(
+            count === null
+              ? t('stories.highlights.addUnconfirmed')
+              : t('stories.highlights.addPartial', { count, total: storyIds.length }),
+          );
+        }
+      } catch {
+        if (ownerCurrent()) {
+          setSelectionReview(true);
+          setStatus(t('stories.highlights.addUnconfirmed'));
+        }
+      } finally {
+        if (ownerCurrent()) setSelectionBusy(false);
       }
-      if (latest) replaceHighlight(latest);
-      setSelected([]);
-      setDialogOpen(false);
-      setStatus(t('stories.highlights.added'));
-    });
+    })();
   };
 
   const createFromSelection = (title: string, audience: Audience) => {
@@ -210,8 +247,8 @@ export function ArchiveManager({
     )
       return;
     const storyIds = [...selected];
-    createLock.current = true;
-    setCreateBusy(true);
+    selectionLock.current = true;
+    setSelectionBusy(true);
     setStatus(null);
     void (async () => {
       try {
@@ -229,21 +266,21 @@ export function ArchiveManager({
           setDialogOpen(false);
           setCreateEpoch((epoch) => epoch + 1);
           setStatus(t('stories.highlights.created'));
-          createLock.current = false;
+          selectionLock.current = false;
         } else if (result.kind === 'rejected') {
           setStatus(t('stories.highlights.saveFailed'));
-          createLock.current = false;
+          selectionLock.current = false;
         } else {
-          setCreateReview(true);
+          setSelectionReview(true);
           setStatus(t('stories.highlights.createUnconfirmed'));
         }
       } catch {
         if (ownerCurrent()) {
-          setCreateReview(true);
+          setSelectionReview(true);
           setStatus(t('stories.highlights.createUnconfirmed'));
         }
       } finally {
-        if (ownerCurrent()) setCreateBusy(false);
+        if (ownerCurrent()) setSelectionBusy(false);
       }
     })();
   };
@@ -261,7 +298,7 @@ export function ArchiveManager({
 
   return (
     <fieldset
-      disabled={!mounted || createBusy || createReview}
+      disabled={!mounted || selectionBusy || selectionReview}
       className="min-w-0 space-y-24 border-0 p-0"
     >
       <p aria-live="polite" className="sr-only">
@@ -314,11 +351,11 @@ export function ArchiveManager({
 
         {status && !dialogOpen ? (
           <div
-            role={createReview ? 'alert' : 'status'}
+            role={selectionReview ? 'alert' : 'status'}
             className="space-y-4 rounded-md bg-surface-hover px-12 py-8 text-sm text-text"
           >
             <p>{status}</p>
-            {createReview ? (
+            {selectionReview ? (
               <a
                 href={CURRENT_ARCHIVE}
                 target="_blank"
@@ -409,12 +446,12 @@ export function ArchiveManager({
         key={createEpoch}
         open={dialogOpen}
         onClose={() => {
-          if (!createBusy) setDialogOpen(false);
+          if (!selectionBusy) setDialogOpen(false);
         }}
         highlights={highlights ?? []}
         count={selected.length}
-        busy={saving || createBusy}
-        reviewRequired={createReview}
+        busy={saving || selectionBusy}
+        reviewRequired={selectionReview}
         status={status}
         onAdd={addSelectionTo}
         onCreate={createFromSelection}

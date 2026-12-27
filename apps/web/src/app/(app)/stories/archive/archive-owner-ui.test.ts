@@ -42,6 +42,7 @@ type Props = {
   disabled?: boolean;
   'aria-label'?: string;
   onCreate?: (title: string, audience: Audience) => void;
+  onAdd?: (id: string) => void;
   onClose?: () => void;
   reviewRequired?: boolean;
   count?: number;
@@ -91,6 +92,7 @@ function fixture(
   const list = vi.fn<typeof import('./story-archive-reads').readOwnHighlights>();
   const writes = vi.fn();
   const create = vi.fn<typeof import('./highlight-create-action').createOwnHighlight>();
+  const add = vi.fn<typeof import('./highlight-add-action').addOwnHighlightSelection>();
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -144,8 +146,8 @@ function fixture(
       readOwnHighlight: vi.fn(),
     },
     './highlight-create-action': { createOwnHighlight: create },
+    './highlight-add-action': { addOwnHighlightSelection: add },
     '../../stories-actions': {
-      addStoryToHighlight: writes,
       deleteHighlight: writes,
       removeStoryFromHighlight: writes,
       reorderHighlights: writes,
@@ -177,6 +179,7 @@ function fixture(
     list,
     writes,
     create,
+    add,
     select: () =>
       find(
         render(),
@@ -297,4 +300,35 @@ it('confirmed exact detail with unavailable independent list does not fabricate 
   expect(f.html()).toContain('stories.highlights.created');
   expect(f.html()).toContain('stories.highlights.loadError');
   expect(f.html()).not.toContain('/stories/highlights/' + highlight.id);
+});
+
+it('one immutable selected existing highlight add, review partial without replay or unrelated writes', async () => {
+  const f = fixture();
+  const pending =
+    deferred<
+      Awaited<ReturnType<typeof import('./highlight-add-action').addOwnHighlightSelection>>
+    >();
+  f.add.mockReturnValueOnce(pending.promise);
+  f.html();
+  f.hydrate();
+  f.select();
+  const old = f.dialog();
+  old?.onAdd?.(highlight.id);
+  old?.onAdd?.(highlight.id);
+  old?.onCreate?.('Stale competing create', 'PUBLIC');
+  expect(f.add).toHaveBeenCalledExactlyOnceWith({
+    owner,
+    highlightId: highlight.id,
+    storyIds: [story.id],
+  });
+  expect(f.create).not.toHaveBeenCalled();
+  pending.resolve({ kind: 'review', confirmedCount: 0 });
+  await settle();
+  expect(f.dialog()?.reviewRequired).toBe(true);
+  expect(f.dialog()?.busy).toBe(false);
+  expect(f.dialog()?.count).toBe(1);
+  expect(f.dialog()?.status).toBe('stories.highlights.addPartial');
+  old?.onAdd?.(highlight.id);
+  expect(f.add).toHaveBeenCalledTimes(1);
+  expect(f.writes).not.toHaveBeenCalled();
 });
