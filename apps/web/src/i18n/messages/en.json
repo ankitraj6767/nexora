@@ -605,7 +605,17 @@
       "other": "{name} and {count} others posted in {event}"
     },
     "footer": "Notifications appear in the app. Push and email depend on providers configured for this deployment.",
+    "openEvent": "Open event",
+    "openPage": "Open page",
+    "reactionGrouped": {
+      "one": "{name} and {count} other reacted to your post",
+      "other": "{name} and {count} others reacted to your post"
+    },
     "category": {
+      "EVENT_INVITE": "{name} invited you to an event",
+      "EVENT_REMINDER": "There is an update about an event",
+      "PAGE_ACTIVITY": "New activity on a page",
+      "CREATOR_UPDATE": "{name} posted something new",
       "MESSAGE": "{name} sent you a message",
       "MESSAGE_REQUEST_ACCEPTED": "{name} accepted your message request",
       "COMMUNITY_INVITE": "{name} invited you to a community",

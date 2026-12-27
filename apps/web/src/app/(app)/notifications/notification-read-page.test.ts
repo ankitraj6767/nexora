@@ -8,11 +8,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import * as paging from './paging';
 import { absoluteTime, relativeTime } from '@/lib/format';
-import {
-  eventDiscussionCopy,
-  eventDiscussionHref,
-  messageConversationHref,
-} from '@/lib/notification-rows';
+import * as notificationRows from '@/lib/notification-rows';
 import { createTranslator } from '@/i18n/translate';
 import en from '@/i18n/messages/en.json';
 
@@ -37,6 +33,9 @@ const read = vi.fn((path: string): Promise<unknown> => {
   throw new Error(`Unexpected network call: ${path}`);
 });
 const markAllNotificationsRead = vi.fn();
+const hydratePeople = vi.fn((_ids: string[]) =>
+  Promise.resolve(new Map<string, { userId: string; displayName: string }>()),
+);
 const dependencies: Record<string, unknown> = {
   'react/jsx-runtime': { Fragment, jsx, jsxs },
   'next/link': {
@@ -68,8 +67,11 @@ const dependencies: Record<string, unknown> = {
   },
   '@/lib/api': { api: read, ApiError },
   '@/lib/format': { absoluteTime, relativeTime },
-  '@/lib/notification-rows': { eventDiscussionCopy, eventDiscussionHref, messageConversationHref },
-  '@/lib/people': { hydratePeople: () => Promise.resolve(new Map()), personName: () => 'Someone' },
+  '@/lib/notification-rows': notificationRows,
+  '@/lib/people': {
+    hydratePeople,
+    personName: (person?: { displayName?: string }) => person?.displayName ?? 'Someone',
+  },
   '@/i18n/server': {
     getT: () => Promise.resolve(createTranslator('en', en)),
     getFormatLocale: () => Promise.resolve('en'),
@@ -121,6 +123,7 @@ load(compiled, (specifier) => {
 
 beforeEach(() => {
   read.mockClear();
+  hydratePeople.mockClear();
 });
 
 it('binds each Security row to its exact read state and a unique accessible description, without writes', async () => {
@@ -476,3 +479,105 @@ it('uses accurate message and private community invite descriptions, with the ow
   expect(html).not.toContain(privateCommunity);
   expect(read.mock.calls).toEqual([['/api/v1/notifications/page?limit=20'], [countApi]]);
 });
+
+it('renders current authorized event and page activity, never claims a reminder is a start time', async () => {
+  const eventId = '0191bedb-95c0-7000-8000-000000000010';
+  const pageId = '0191bedb-95c0-7000-8000-000000000011';
+  const deniedEventId = '0191bedb-95c0-7000-8000-000000000012';
+  const base = { ...row, read: false };
+  read
+    .mockResolvedValueOnce({
+      items: [
+        {
+          ...base,
+          id: ownUnread,
+          category: 'EVENT_INVITE',
+          targetType: 'EVENT',
+          targetId: eventId,
+        },
+        {
+          ...base,
+          id: ownRead,
+          category: 'EVENT_REMINDER',
+          targetType: 'EVENT',
+          targetId: deniedEventId,
+        },
+        { ...base, id: outOfTab, category: 'PAGE_ACTIVITY', targetType: 'PAGE', targetId: pageId },
+      ],
+    })
+    .mockResolvedValueOnce({ unread: 3 })
+    .mockResolvedValueOnce({ id: eventId, title: 'Synthetic event', state: 'SCHEDULED' })
+    .mockRejectedValueOnce(new Error('withheld'))
+    .mockResolvedValueOnce({ id: pageId, state: 'PUBLISHED', viewerRole: 'ADMIN' });
+  const html = renderToStaticMarkup(await compiled.default({ searchParams: Promise.resolve({}) }));
+  expect(read.mock.calls).toEqual([
+    ['/api/v1/notifications/page?limit=20'],
+    [countApi],
+    [`/api/v1/events/${eventId}`],
+    [`/api/v1/events/${deniedEventId}`],
+    [`/api/v1/pages/${pageId}`],
+  ]);
+  expect(html).toContain('Someone invited you to an event');
+  expect(html).toContain('There is an update about an event');
+  expect(html).toContain('New activity on a page');
+  expect(html).not.toContain('starts soon');
+  expect(html).toContain(`href="/e/${eventId}"`);
+  expect(html).toContain(`href="/pages/${pageId}"`);
+  expect(html).not.toContain(deniedEventId);
+});
+
+it.each([true, false])(
+  'groups reactions only when the complete actor sample is currently visible (%s)',
+  async (bothVisible) => {
+    const actor = '0191bedb-95c0-7000-8000-000000000020';
+    const other = '0191bedb-95c0-7000-8000-000000000021';
+    const targetId = '0191bedb-95c0-7000-8000-000000000022';
+    const groupId = '0191bedb-95c0-7000-8000-000000000023';
+    read
+      .mockResolvedValueOnce({
+        items: [
+          {
+            ...row,
+            id: ownUnread,
+            category: 'REACTION',
+            targetType: 'POST',
+            targetId,
+            actorId: actor,
+            groupId,
+            read: false,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ unread: 1 })
+      .mockResolvedValueOnce({
+        id: groupId,
+        category: 'REACTION',
+        targetType: 'POST',
+        targetId,
+        actorCount: 2,
+        recentActorIds: [actor, other],
+        lastAt: row.createdAt,
+      });
+    hydratePeople.mockResolvedValueOnce(
+      new Map<string, { userId: string; displayName: string }>([
+        [actor, { userId: actor, displayName: 'Visible fixture' }],
+        ...(bothVisible
+          ? [[other, { userId: other, displayName: 'Second fixture' }] as const]
+          : []),
+      ]),
+    );
+    const html = renderToStaticMarkup(
+      await compiled.default({ searchParams: Promise.resolve({}) }),
+    );
+    expect(hydratePeople).toHaveBeenCalledOnce();
+    expect(new Set(hydratePeople.mock.calls[0]?.[0])).toEqual(new Set([actor, other]));
+    if (bothVisible) {
+      expect(html).toContain('Visible fixture and 1 other reacted to your post');
+    } else {
+      expect(html).toContain('Visible fixture reacted to your post');
+      expect(html).not.toContain('and 1 other');
+    }
+    expect(html).not.toContain(other);
+    expect(html).not.toContain('Second fixture');
+  },
+);

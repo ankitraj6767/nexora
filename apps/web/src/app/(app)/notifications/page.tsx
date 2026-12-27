@@ -1,8 +1,18 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
 import { api, ApiError } from '@/lib/api';
-import type { EventView, NotificationGroupView, NotificationView, Page } from '@/lib/types';
+import type {
+  EventView,
+  NotificationGroupView,
+  NotificationView,
+  Page,
+  PageView,
+} from '@/lib/types';
 import {
+  confirmedEventTarget,
+  confirmedPageActivityHref,
+  exactGroupActors,
+  visibleGroupCount,
   eventDiscussionCopy,
   eventDiscussionHref,
   messageConversationHref,
@@ -53,51 +63,77 @@ const KNOWN = new Set([
   'ENFORCEMENT_NOTICE',
   'DATA_REQUEST_READY',
   'INVITE_ACCEPTED',
+  'EVENT_INVITE',
+  'EVENT_REMINDER',
+  'PAGE_ACTIVITY',
+  'CREATOR_UPDATE',
   'EVENT_DISCUSSION',
   'COMMUNITY_POST_REMOVED',
 ]);
 
 /**
- * The event titles and group sizes `EVENT_DISCUSSION` rows need, fetched once per distinct event and group.
- *
- * The row stores ids only (a stored title would drift), so the title is read through the gated event endpoint —
- * an event this viewer can no longer see simply has no title here, and the row falls back to generic copy. Every
- * failure is absorbed: this decorates rows, it must never cost the page.
+ * Read exact targets and group samples through the existing viewer-gated API. Decorations fail closed:
+ * an unavailable target offers no new direct link, and an incomplete sample cannot supply group counts.
  */
-async function hydrateEventDiscussions(notifications: NotificationView[]): Promise<{
-  titles: Map<string, string>;
-  counts: Map<string, number>;
-}> {
-  const rows = notifications.filter(
-    (notification) =>
-      notification.category === 'EVENT_DISCUSSION' && notification.targetType === 'EVENT',
+async function hydrateNotificationDetails(notifications: NotificationView[]) {
+  const eventIds = Array.from(
+    new Set(
+      notifications
+        .filter(
+          (row) =>
+            row.targetType === 'EVENT' &&
+            ['EVENT_DISCUSSION', 'EVENT_INVITE', 'EVENT_REMINDER'].includes(row.category),
+        )
+        .map((row) => row.targetId)
+        .filter(isNotificationId),
+    ),
   );
-  const eventIds = [...new Set(rows.map((row) => row.targetId).filter((id): id is string => !!id))];
-  const groupIds = [...new Set(rows.map((row) => row.groupId).filter((id): id is string => !!id))];
-  const [events, groups] = await Promise.all([
+  const pageIds = Array.from(
+    new Set(
+      notifications
+        .filter((row) => row.category === 'PAGE_ACTIVITY' && row.targetType === 'PAGE')
+        .map((row) => row.targetId)
+        .filter(isNotificationId),
+    ),
+  );
+  const groupIds = Array.from(
+    new Set(
+      notifications
+        .filter(
+          (row) =>
+            (row.category === 'REACTION' && row.targetType === 'POST') ||
+            row.category === 'EVENT_DISCUSSION',
+        )
+        .map((row) => row.groupId)
+        .filter(isNotificationId),
+    ),
+  );
+  const [events, pages, groups] = await Promise.all([
     Promise.all(
-      eventIds.map((id) =>
-        api<EventView>(`/api/v1/events/${encodeURIComponent(id)}`).catch(() => null),
+      eventIds.map(
+        async (id) =>
+          [id, await api<EventView>(`/api/v1/events/${id}`).catch(() => undefined)] as const,
       ),
     ),
     Promise.all(
-      groupIds.map((id) =>
-        api<NotificationGroupView>(`/api/v1/notifications/groups/${encodeURIComponent(id)}`).catch(
-          () => null,
-        ),
+      pageIds.map(
+        async (id) =>
+          [id, await api<PageView>(`/api/v1/pages/${id}`).catch(() => undefined)] as const,
+      ),
+    ),
+    Promise.all(
+      groupIds.map(
+        async (id) =>
+          [
+            id,
+            await api<NotificationGroupView>(`/api/v1/notifications/groups/${id}`).catch(
+              () => undefined,
+            ),
+          ] as const,
       ),
     ),
   ]);
-  // Keyed by what the server answered rather than by position, so a reordering cannot mislabel a row.
-  const titles = new Map<string, string>();
-  for (const event of events) {
-    if (event?.title) titles.set(event.id, event.title);
-  }
-  const counts = new Map<string, number>();
-  for (const group of groups) {
-    if (group) counts.set(group.id, group.actorCount);
-  }
-  return { titles, counts };
+  return { events: new Map(events), pages: new Map(pages), groups: new Map(groups) };
 }
 
 /**
@@ -167,15 +203,20 @@ function describe(
   t: Translator,
   notification: NotificationView,
   name: string,
-  discussions: { titles: Map<string, string>; counts: Map<string, number> },
+  eventTitle: string | undefined,
+  groupCount: number | undefined,
 ): string {
   if (notification.category === 'EVENT_DISCUSSION') {
-    const copy = eventDiscussionCopy(
-      name,
-      notification.targetId ? discussions.titles.get(notification.targetId) : undefined,
-      notification.groupId ? discussions.counts.get(notification.groupId) : undefined,
-    );
+    const copy = eventDiscussionCopy(name, eventTitle, groupCount);
     return t(copy.key, copy.values);
+  }
+  if (
+    notification.category === 'REACTION' &&
+    notification.targetType === 'POST' &&
+    groupCount !== undefined &&
+    groupCount > 1
+  ) {
+    return t('notifications.reactionGrouped', { name, count: groupCount - 1 });
   }
   const category = KNOWN.has(notification.category) ? notification.category : 'OTHER';
   return t(`notifications.category.${category}` as MessageKey, { name });
@@ -242,10 +283,22 @@ export default async function NotificationsPage({
   }
   const loadWarning = error ?? (unread === null ? t('notifications.unreadCountUnavailable') : null);
   // One batched call for every actor on the page; a failure leaves names as "Someone", never the page broken.
-  const [people, discussions] = await Promise.all([
-    hydratePeople(notifications.map((notification) => notification.actorId ?? '').filter(Boolean)),
-    hydrateEventDiscussions(notifications),
+  const details = await hydrateNotificationDetails(viewerId ? notifications : []);
+  const actors = notifications.flatMap((row) => [
+    ...(isNotificationId(row.actorId) ? [row.actorId] : []),
+    ...exactGroupActors(row, row.groupId ? details.groups.get(row.groupId) : undefined),
   ]);
+  const people = await hydratePeople(viewerId ? actors : []);
+  const visibleActors = new Set(
+    Array.from(people.entries())
+      .filter(
+        ([id, person]) =>
+          person.userId === id &&
+          ((typeof person.displayName === 'string' && person.displayName.trim().length > 0) ||
+            (typeof person.handle === 'string' && person.handle.trim().length > 0)),
+      )
+      .map(([id]) => id),
+  );
 
   return (
     <div className="space-y-16">
@@ -354,7 +407,18 @@ export default async function NotificationsPage({
                       notification.actorId
                         ? personName(people.get(notification.actorId))
                         : t('common.someone'),
-                      discussions,
+                      notification.targetId &&
+                        confirmedEventTarget(
+                          notification,
+                          details.events.get(notification.targetId),
+                        )
+                        ? details.events.get(notification.targetId)?.title
+                        : undefined,
+                      visibleGroupCount(
+                        notification,
+                        notification.groupId ? details.groups.get(notification.groupId) : undefined,
+                        visibleActors,
+                      ),
                     )}
                   </p>
                   <time
@@ -422,8 +486,34 @@ export default async function NotificationsPage({
                   />
                 ) : notification.category === 'EVENT_DISCUSSION' ? (
                   <DiscussionLink
-                    href={eventDiscussionHref(notification.targetType, notification.targetId)}
+                    href={
+                      notification.targetId &&
+                      confirmedEventTarget(notification, details.events.get(notification.targetId))
+                        ? eventDiscussionHref(notification.targetType, notification.targetId)
+                        : null
+                    }
                     label={t('notifications.openDiscussion')}
+                  />
+                ) : notification.category === 'EVENT_INVITE' ||
+                  notification.category === 'EVENT_REMINDER' ? (
+                  <NotificationTargetLink
+                    href={
+                      notification.targetId &&
+                      confirmedEventTarget(notification, details.events.get(notification.targetId))
+                        ? `/e/${notification.targetId}`
+                        : null
+                    }
+                    label={t('notifications.openEvent')}
+                    describedBy={`notification-description-${notification.id}`}
+                  />
+                ) : notification.category === 'PAGE_ACTIVITY' ? (
+                  <NotificationTargetLink
+                    href={confirmedPageActivityHref(
+                      notification,
+                      notification.targetId ? details.pages.get(notification.targetId) : undefined,
+                    )}
+                    label={t('notifications.openPage')}
+                    describedBy={`notification-description-${notification.id}`}
                   />
                 ) : notification.targetType === 'STORY' ? (
                   <NotificationTargetLink
