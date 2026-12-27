@@ -2367,5 +2367,14 @@
   "communityListSearchMoreTitle": "أدخل حرفين على الأقل",
   "communityListSearchMoreBody": "ابحث باسم المجتمع أو عنوانه.",
   "communityListBoundedWindow": "نعرض النتائج المتوفرة حاليًا، وليس السجل الكامل.",
-  "communityListLoadMore": "تحميل المزيد من المجتمعات"
+  "communityListLoadMore": "تحميل المزيد من المجتمعات",
+  "pageCreateDraftInvalid": "تحقق من تفاصيل الصفحة قبل الإرسال.",
+  "pageCreateDraftUnavailable": "تعذر التحقق من المسودة الآمنة. لن يُرسل طلب إنشاء صفحة حتى تتوفر.",
+  "pageCreateReviewRequired": "تعذر تأكيد نتيجة إنشاء الصفحة. تم حفظ مسودتك للمراجعة ولن تُرسل مجددًا تلقائيًا.",
+  "pageCreateReviewServer": "راجع الصفحة الحالية",
+  "pageCreateDiscardReview": "تجاهل سجل محاولة الصفحة",
+  "pageCreateDiscardReviewBody": "تجاهل سجل المراجعة المحفوظ فقط. لن يؤدي ذلك إلى التراجع عن إنشاء أي صفحة. يمكنك تعديل المسودة بنفسك بعد ذلك.",
+  "pageCreateCurrentFound": "تم العثور على صفحة تملكها حاليًا. راجعها دون افتراض نجاح الإنشاء السابق.",
+  "pageCreateCurrentUnknown": "تعذر تأكيد الصفحة التي تملكها حاليًا. لا يثبت ذلك فشل الإنشاء. احتفظ بالمسودة للمراجعة.",
+  "pageCreateCategoryRequired": "اختر فئة"
 }

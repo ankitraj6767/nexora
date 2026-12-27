@@ -2368,5 +2368,14 @@
   "communityListSearchMoreTitle": "कम से कम दो अक्षर लिखें",
   "communityListSearchMoreBody": "समुदाय के नाम या पते से खोजें।",
   "communityListBoundedWindow": "मौजूदा उपलब्ध परिणाम दिखाए जा रहे हैं, पूरा इतिहास नहीं।",
-  "communityListLoadMore": "और समुदाय लोड करें"
+  "communityListLoadMore": "और समुदाय लोड करें",
+  "pageCreateDraftInvalid": "सबमिट करने से पहले पेज का विवरण जाँचें।",
+  "pageCreateDraftUnavailable": "सुरक्षित ड्राफ्ट की जाँच नहीं हो सकी। इसके उपलब्ध होने तक पेज बनाने का अनुरोध नहीं भेजा जाएगा।",
+  "pageCreateReviewRequired": "पेज बनने की पुष्टि नहीं हो सकी। आपका ड्राफ्ट समीक्षा के लिए सहेजा गया है और इसे अपने आप फिर से नहीं भेजा जाएगा।",
+  "pageCreateReviewServer": "मौजूदा पेज की समीक्षा करें",
+  "pageCreateDiscardReview": "पेज प्रयास रिकॉर्ड हटाएँ",
+  "pageCreateDiscardReviewBody": "केवल सहेजा गया समीक्षा रिकॉर्ड हटाएँ। इससे बनाया गया कोई पेज पूर्ववत नहीं होगा। इसके बाद आप स्वयं ड्राफ्ट संशोधित कर सकते हैं।",
+  "pageCreateCurrentFound": "मौजूदा स्वामित्व वाला पेज मिला। पिछले निर्माण को सफल माने बिना उसकी समीक्षा करें।",
+  "pageCreateCurrentUnknown": "मौजूदा स्वामित्व वाले पेज की पुष्टि नहीं हो सकी। इससे यह साबित नहीं होता कि निर्माण विफल हुआ। समीक्षा के लिए ड्राफ्ट रखें।",
+  "pageCreateCategoryRequired": "श्रेणी चुनें"
 }

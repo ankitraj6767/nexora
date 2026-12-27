@@ -121,6 +121,97 @@ class PageService {
     return PageProfile.fromJson(json as Map<String, dynamic>);
   }
 
+  static final _pageCreateId = RegExp(
+    r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+  );
+  static bool validPageCreateDraft(Map<String, Object?> payload) {
+    final name = payload['name'],
+        slug = payload['slug'],
+        description = payload['description'],
+        category = payload['category'];
+    return payload.keys.every(
+          (key) =>
+              const {'name', 'slug', 'description', 'category'}.contains(key),
+        ) &&
+        name is String &&
+        name.isNotEmpty &&
+        name == name.trim() &&
+        name.length <= 120 &&
+        slug is String &&
+        RegExp(r'^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$').hasMatch(slug) &&
+        category is String &&
+        category.isNotEmpty &&
+        category == category.trim() &&
+        category.length <= 48 &&
+        (description == null ||
+            (description is String &&
+                description.isNotEmpty &&
+                description == description.trim() &&
+                description.length <= 2000));
+  }
+
+  Future<PageProfile> createExact(
+    String owner,
+    Map<String, Object?> payload,
+  ) async {
+    if (owner.isEmpty || !validPageCreateDraft(payload)) {
+      throw const FormatException('Invalid page creation draft');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/pages',
+      expectedStatus: 201,
+      body: payload,
+      onHeaders: (h) => complete = _wholePageJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_pageCreateId.hasMatch(raw['id'] as String)) {
+      throw const FormatException('Unconfirmed page creation receipt');
+    }
+    final page = _pageReceipt(raw, raw['id'] as String);
+    if (page.ownerUserId != owner ||
+        !page.isAdmin ||
+        !page.isDraft ||
+        page.canPublish ||
+        page.viewerFollows ||
+        page.verified ||
+        page.followerCount != 0 ||
+        page.name != payload['name'] ||
+        page.slug != payload['slug'] ||
+        page.description != payload['description'] ||
+        page.category != payload['category']) {
+      throw const FormatException('Unconfirmed page creation receipt');
+    }
+    return page;
+  }
+
+  /// A freshly read current owned page is not proof that an earlier create committed.
+  Future<PageProfile> reviewCreatedSlug(String owner, String slug) async {
+    if (owner.isEmpty ||
+        !RegExp(r'^[a-z0-9][a-z0-9_-]{1,58}[a-z0-9]$').hasMatch(slug)) {
+      throw const FormatException('Invalid page review');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/pages/by-slug/${Uri.encodeComponent(slug)}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholePageJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_pageCreateId.hasMatch(raw['id'] as String)) {
+      throw const FormatException('Unconfirmed page review');
+    }
+    final page = _pageReceipt(raw, raw['id'] as String);
+    if (page.slug != slug || page.ownerUserId != owner || !page.isAdmin) {
+      throw const FormatException('Unconfirmed current owned page');
+    }
+    return page;
+  }
+
   Future<PageProfile> create({
     required String name,
     required String slug,

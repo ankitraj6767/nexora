@@ -4458,5 +4458,14 @@
   "communityListSearchMoreTitle": "Enter at least two characters",
   "communityListSearchMoreBody": "Search by community name or address.",
   "communityListBoundedWindow": "Showing currently available results, not a complete history.",
-  "communityListLoadMore": "Load more communities"
+  "communityListLoadMore": "Load more communities",
+  "pageCreateDraftInvalid": "Check the page details before submitting.",
+  "pageCreateDraftUnavailable": "The secure draft could not be checked. No page creation will be sent until it is available.",
+  "pageCreateReviewRequired": "The page creation outcome could not be confirmed. Your draft is saved for review and will not be sent again automatically.",
+  "pageCreateReviewServer": "Review current page",
+  "pageCreateDiscardReview": "Discard page attempt record",
+  "pageCreateDiscardReviewBody": "Discard only the saved review record. This does not undo any page creation. You can revise the draft yourself afterward.",
+  "pageCreateCurrentFound": "Current owned page found. Review it without assuming the earlier creation succeeded.",
+  "pageCreateCurrentUnknown": "The current owned page could not be confirmed. This does not prove creation failed. Keep the draft for review.",
+  "pageCreateCategoryRequired": "Choose a category"
 }

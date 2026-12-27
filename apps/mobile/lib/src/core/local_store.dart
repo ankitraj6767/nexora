@@ -42,6 +42,7 @@ class LocalStore {
   static const _postContextReviewKey = 'nx_post_context_review_drafts';
   static const _eventReviewKey = 'nx_event_attempt_reviews';
   static const _communityCreateReviewKey = 'nx_community_create_review';
+  static const _pageCreateReviewKey = 'nx_page_create_review';
   static const _recentSearchKey = 'nx_recent_searches';
   static const _profileCacheKey = 'nx_cached_profiles';
   static const _dataSaverKey = 'nx_data_saver';
@@ -398,39 +399,73 @@ class LocalStore {
     return cleared;
   }
 
-  /// A single owner-scoped attempted community draft, never an offline
-  /// mutation. An unreadable marker blocks a new dispatch rather than being
+  /// Single owner-scoped attempted creation drafts, never offline
+  /// mutations. An unreadable marker blocks a new dispatch rather than being
   /// mistaken for an empty slot.
-  Future<Map<String, dynamic>?> readCommunityCreateReview(
+  Future<Map<String, dynamic>?> readCommunityCreateReview(String viewerId) =>
+      _readCreateReview(_communityCreateReviewKey, viewerId);
+
+  Future<Map<String, dynamic>?> readPageCreateReview(String viewerId) =>
+      _readCreateReview(_pageCreateReviewKey, viewerId);
+
+  Future<Map<String, dynamic>?> _readCreateReview(
+    String key,
     String viewerId,
   ) async {
     final generation = _privatePageGeneration;
     await _privatePageQueue;
     if (!_privatePagesReadable || generation != _privatePageGeneration) {
-      throw StateError('Community review unavailable');
+      throw StateError('Creation review unavailable');
     }
-    final raw = await _storage.read(key: _communityCreateReviewKey);
+    final raw = await _storage.read(key: key);
     if (!_privatePagesReadable || generation != _privatePageGeneration) {
-      throw StateError('Community review retired');
+      throw StateError('Creation review retired');
     }
     if (raw == null) return null;
     final envelope = jsonDecode(raw);
     if (envelope is! Map<String, dynamic> ||
         envelope['viewerId'] is! String ||
         (envelope['viewerId'] as String).isEmpty) {
-      throw const FormatException('Invalid community review');
+      throw const FormatException('Invalid creation review');
     }
     if (envelope['viewerId'] != viewerId) return null;
     if (envelope['reviewOnly'] != true ||
         envelope['attemptId'] is! String ||
         (envelope['attemptId'] as String).isEmpty ||
         envelope['payload'] is! Map<String, dynamic>) {
-      throw const FormatException('Invalid community review');
+      throw const FormatException('Invalid creation review');
     }
     return envelope;
   }
 
   Future<bool> reserveCommunityCreateReview(
+    String attemptId,
+    Map<String, Object?> payload, {
+    required String viewerId,
+    required int generation,
+  }) => _reserveCreateReview(
+    _communityCreateReviewKey,
+    attemptId,
+    payload,
+    viewerId: viewerId,
+    generation: generation,
+  );
+
+  Future<bool> reservePageCreateReview(
+    String attemptId,
+    Map<String, Object?> payload, {
+    required String viewerId,
+    required int generation,
+  }) => _reserveCreateReview(
+    _pageCreateReviewKey,
+    attemptId,
+    payload,
+    viewerId: viewerId,
+    generation: generation,
+  );
+
+  Future<bool> _reserveCreateReview(
+    String key,
     String attemptId,
     Map<String, Object?> payload, {
     required String viewerId,
@@ -447,7 +482,7 @@ class LocalStore {
           generation != _privatePageGeneration) {
         return;
       }
-      final raw = await _storage.read(key: _communityCreateReviewKey);
+      final raw = await _storage.read(key: key);
       final existing = raw == null ? null : jsonDecode(raw);
       if (raw != null &&
           (existing is! Map<String, dynamic> ||
@@ -461,7 +496,7 @@ class LocalStore {
       }
       if (generation != _privatePageGeneration) return;
       await _storage.write(
-        key: _communityCreateReviewKey,
+        key: key,
         value: jsonEncode({
           'viewerId': viewerId,
           'attemptId': attemptId,
@@ -478,6 +513,29 @@ class LocalStore {
     String attemptId, {
     required String viewerId,
     required int generation,
+  }) => _clearCreateReview(
+    _communityCreateReviewKey,
+    attemptId,
+    viewerId: viewerId,
+    generation: generation,
+  );
+
+  Future<bool> clearPageCreateReview(
+    String attemptId, {
+    required String viewerId,
+    required int generation,
+  }) => _clearCreateReview(
+    _pageCreateReviewKey,
+    attemptId,
+    viewerId: viewerId,
+    generation: generation,
+  );
+
+  Future<bool> _clearCreateReview(
+    String key,
+    String attemptId, {
+    required String viewerId,
+    required int generation,
   }) async {
     var cleared = false;
     await _serialPrivatePages(() async {
@@ -486,7 +544,7 @@ class LocalStore {
           generation != _privatePageGeneration) {
         return;
       }
-      final raw = await _storage.read(key: _communityCreateReviewKey);
+      final raw = await _storage.read(key: key);
       if (raw == null) {
         cleared = true;
         return;
@@ -498,7 +556,7 @@ class LocalStore {
           generation != _privatePageGeneration) {
         return;
       }
-      await _storage.delete(key: _communityCreateReviewKey);
+      await _storage.delete(key: key);
       cleared = generation == _privatePageGeneration;
     });
     return cleared;
@@ -772,6 +830,7 @@ class LocalStore {
         _postContextReviewKey,
         _eventReviewKey,
         _communityCreateReviewKey,
+        _pageCreateReviewKey,
       ]) {
         try {
           await _storage.delete(key: key);
