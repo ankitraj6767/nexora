@@ -41,6 +41,7 @@ REQUIRED = {
     "com.nexora.communities.domain.InviteInboxVisibilityDbTest": 1,
     "com.nexora.communities.domain.JoinRequestDecisionDbTest": 1,
     "com.nexora.communities.infrastructure.CommunitiesAccountExportDbTest": 1,
+    "com.nexora.events.domain.EventCohostWriteDbTest": 5,
     "com.nexora.events.domain.EventCursorPrivacyDbTest": 3,
     "com.nexora.events.domain.OwnEventPageDbTest": 4,
     "com.nexora.events.infrastructure.EventsAccountExportDbTest": 1,
