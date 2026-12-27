@@ -71,3 +71,8 @@ export function exactPublicationReceipt(
     state: desired,
   });
 }
+
+/** Explicit exact typed current slug, never a guessed page or a clamped confirmation. */
+export function validPageDeletion(scope: PublicationScope, typedSlug: unknown): boolean {
+  return validPublicationScope(scope) && typeof typedSlug === 'string' && typedSlug === scope.slug;
+}

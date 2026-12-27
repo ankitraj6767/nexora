@@ -3358,7 +3358,16 @@
       "unconfirmed": "We couldn’t confirm this publication change. Review the current state before trying again.",
       "review": "Review current publication",
       "loadError": "We could not load the current publication state.",
-      "error": "That publication change did not work."
+      "error": "That publication change did not work.",
+      "deleteTitle": "Delete this page",
+      "deleteHint": "Deleting removes the page from view. Its address is not released, and the app does not provide a restore action.",
+      "delete": "Delete page",
+      "deleteConfirm": "This removes the page and its management controls. Type the exact address slug {slug} to confirm.",
+      "deleteLabel": "Page address slug",
+      "confirmDelete": "Confirm page deletion",
+      "deleted": "The page deletion was confirmed. Review your current managed pages.",
+      "deleteUnconfirmed": "We couldn’t confirm this page deletion. Review your current managed pages before taking another action.",
+      "reviewManaged": "Review your managed pages"
     },
     "roles": {
       "title": "Page roles",

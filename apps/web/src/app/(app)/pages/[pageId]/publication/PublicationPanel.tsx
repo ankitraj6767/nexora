@@ -2,8 +2,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useReactionViewer } from '@/app/_post/reactions';
 import { useT } from '@/i18n/client';
-import { setPagePublication } from './page-publication-actions';
-import type { PublicationScope, PublicationTarget } from '@/lib/page-publication-receipt';
+import { deletePage, setPagePublication } from './page-publication-actions';
+import {
+  validPageDeletion,
+  type PublicationScope,
+  type PublicationTarget,
+} from '@/lib/page-publication-receipt';
 export function PublicationPanel({
   scope,
   header,
@@ -21,7 +25,11 @@ export function PublicationPanel({
     [confirming, setConfirming] = useState(false),
     [pending, setPending] = useState(false),
     [error, setError] = useState<string | null>(null),
-    [result, setResult] = useState<PublicationTarget | 'unknown' | null>(null);
+    [result, setResult] = useState<
+      PublicationTarget | 'unknown' | 'deleted' | 'deleteUnknown' | null
+    >(null),
+    [deleteConfirming, setDeleteConfirming] = useState(false),
+    [typedSlug, setTypedSlug] = useState('');
   if (actor !== scope.viewerId || initial.current !== JSON.stringify(scope)) retired.current = true;
   useEffect(() => {
     mounted.current = true;
@@ -56,11 +64,42 @@ export function PublicationPanel({
       if (mounted.current) setPending(false);
     }
   };
+  const runDelete = async () => {
+    if (
+      !mounted.current ||
+      retired.current ||
+      lock.current ||
+      !deleteConfirming ||
+      !validPageDeletion(scope, typedSlug)
+    )
+      return;
+    lock.current = true;
+    setPending(true);
+    setError(null);
+    try {
+      const reply = await deletePage(scope, typedSlug);
+      if (!mounted.current || retired.current) return;
+      if (reply.ok || reply.unconfirmed) {
+        retired.current = true;
+        setResult(reply.ok ? 'deleted' : 'deleteUnknown');
+        return;
+      }
+      setError(reply.error ?? t('pages.publication.error'));
+      lock.current = false;
+    } catch {
+      if (mounted.current && !retired.current) {
+        retired.current = true;
+        setResult('deleteUnknown');
+      }
+    } finally {
+      if (mounted.current) setPending(false);
+    }
+  };
   if (retired.current) {
     if (actor !== scope.viewerId || initial.current !== JSON.stringify(scope)) return null;
     return (
       <section
-        role={result && result !== 'unknown' ? 'status' : 'alert'}
+        role={result && result !== 'unknown' && result !== 'deleteUnknown' ? 'status' : 'alert'}
         className="nx-card p-16 space-y-8"
       >
         <p>
@@ -69,12 +108,24 @@ export function PublicationPanel({
               ? 'pages.publication.published'
               : result === 'UNPUBLISHED'
                 ? 'pages.publication.unpublished'
-                : 'pages.publication.unconfirmed',
+                : result === 'deleted'
+                  ? 'pages.publication.deleted'
+                  : result === 'deleteUnknown'
+                    ? 'pages.publication.deleteUnconfirmed'
+                    : 'pages.publication.unconfirmed',
           )}
         </p>
-        <a href={`/pages/${scope.pageId}/publication`} className="nx-btn-secondary">
-          {t('pages.publication.review')}
-        </a>
+        {result === 'deleted' || result === 'deleteUnknown' ? (
+          // Deliberate fresh own managed pages read, not a stale Flight or proof by list absence.
+          // eslint-disable-next-line @next/next/no-html-link-for-pages
+          <a href="/pages/managed" className="nx-btn-secondary">
+            {t('pages.publication.reviewManaged')}
+          </a>
+        ) : (
+          <a href={`/pages/${scope.pageId}/publication`} className="nx-btn-secondary">
+            {t('pages.publication.review')}
+          </a>
+        )}
       </section>
     );
   }
@@ -131,19 +182,86 @@ export function PublicationPanel({
         ) : (
           <button
             type="button"
-            disabled={!ready}
+            disabled={!ready || pending}
             className="nx-btn-secondary"
-            onClick={() => setConfirming(true)}
+            onClick={() => {
+              setConfirming(true);
+              setDeleteConfirming(false);
+              setTypedSlug('');
+              setError(null);
+            }}
           >
             {t(publish ? 'pages.publication.publish' : 'pages.publication.unpublish')}
           </button>
         )}
-        {error ? (
-          <p role="alert" className="text-xs text-danger">
-            {error}
-          </p>
-        ) : null}
       </section>
+      <section aria-labelledby="delete-page-heading" className="nx-card p-16 space-y-12">
+        <h2 id="delete-page-heading" className="text-base font-semibold text-danger">
+          {t('pages.publication.deleteTitle')}
+        </h2>
+        <p className="text-sm text-text-muted">{t('pages.publication.deleteHint')}</p>
+        {deleteConfirming ? (
+          <div className="rounded-lg border border-danger p-12 space-y-8">
+            <p className="text-sm text-text">
+              {t('pages.publication.deleteConfirm', { slug: scope.slug })}
+            </p>
+            <label htmlFor="delete-page-slug" className="block text-xs text-text-muted">
+              {t('pages.publication.deleteLabel')}
+            </label>
+            <input
+              id="delete-page-slug"
+              className="nx-input"
+              value={typedSlug}
+              autoComplete="off"
+              disabled={!ready || pending}
+              onChange={(event) => setTypedSlug(event.target.value)}
+            />
+            <div className="flex flex-wrap gap-8">
+              <button
+                type="button"
+                className="nx-btn-danger"
+                disabled={!ready || pending || !validPageDeletion(scope, typedSlug)}
+                onClick={() => {
+                  void runDelete();
+                }}
+              >
+                {pending ? t('common.saving') : t('pages.publication.confirmDelete')}
+              </button>
+              <button
+                type="button"
+                disabled={!ready || pending}
+                className="nx-btn-ghost"
+                onClick={() => {
+                  setDeleteConfirming(false);
+                  setTypedSlug('');
+                  setError(null);
+                }}
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="nx-btn-danger"
+            disabled={!ready || pending}
+            onClick={() => {
+              setDeleteConfirming(true);
+              setConfirming(false);
+              setTypedSlug('');
+              setError(null);
+            }}
+          >
+            {t('pages.publication.delete')}
+          </button>
+        )}
+      </section>
+      {error ? (
+        <p role="alert" className="text-xs text-danger">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }
