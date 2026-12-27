@@ -1,14 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { api, apiOrForbidden } from '@/lib/api';
+import { api } from '@/lib/api';
 import { PageHeader, EmptyState, ErrorNote, AccessNotice } from '@/components/ui';
 import { readOwnContent, type OwnContentRow } from './own-post-list';
-import { Composer, type PublishablePage } from './Composer';
+import { Composer } from './Composer';
+import { readPublishablePages } from './publishable-pages';
+import { ownAuthorId } from './post-receipt';
 import { CreatorPostRow } from './PostRow';
 import { relativeTime } from '@/lib/format';
 import { EngagementPanel } from '@/components/EngagementPanel';
 import { readEngagementSeries } from '@/lib/engagement-receipt';
-import type { CreatorDashboard, MetaConfig, OwnProfileView } from '@/lib/types';
+import type { MetaConfig, OwnProfileView } from '@/lib/types';
 
 export const metadata: Metadata = { title: 'Content' };
 
@@ -35,20 +37,9 @@ export default async function ContentPage() {
   const posts = publishedRead.status === 'ready' ? publishedRead.rows : null;
   const pending = pendingRead.status === 'ready' ? pendingRead.rows : null;
 
-  /*
-   * Which identities this creator can publish as.
-   *
-   * `apiOrForbidden` because the creator-insights permission is granted to CREATOR and BUSINESS accounts
-   * only: a plain account reaching this screen gets 403 here and simply sees no identity selector, rather
-   * than the whole content library failing over a control they would not have used.
-   *
-   * `canPublish` is the server's own conjunction of role and page state, so a page held as ANALYST and a
-   * page still in draft are both excluded — the selector offers exactly what would succeed.
-   */
-  const dashboard = await apiOrForbidden<CreatorDashboard>('/api/v1/creators/me/dashboard?days=1');
-  const publishable: PublishablePage[] = (dashboard?.pages ?? [])
-    .filter((page) => page.canPublish)
-    .map((page) => ({ pageId: page.pageId, name: page.name }));
+  // The exact current creator dashboard alone supplies the page publication capability.
+  // A denied or malformed response never exposes an identity as publishable.
+  const publishable = await readPublishablePages(ownAuthorId(me));
   /*
    * Whether to offer the scheduler. The server's own answer for this principal (`posts:schedule:write:own`),
    * so a plain account is never shown a control that would be refused. Absent counts as not allowed.
@@ -80,9 +71,12 @@ export default async function ContentPage() {
         }
       />
 
+      {publishable.status === 'unavailable' ? (
+        <ErrorNote message="Page publishing identities could not be confirmed. You can still compose a personal post." />
+      ) : null}
       <Composer
         maxChars={config.postBodyMaxChars}
-        pages={publishable}
+        pages={publishable.status === 'ready' ? publishable.pages : []}
         canSchedule={canSchedule}
         maxMedia={config.mediaPerPostMax}
       />

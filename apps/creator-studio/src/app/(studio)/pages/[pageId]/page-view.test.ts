@@ -115,6 +115,7 @@ it('exact admin page, native roster since, and empty history permits current-tar
   expect(result.html).toContain(date);
   expect(result.html).toContain('Edit ' + id);
   expect(result.html).toContain('Verify ' + id);
+  expect(result.html).toContain('/pages/' + id + '/posts');
 });
 it('unavailable history does not offer verification, roster corrupt not false empty', async () => {
   const result = await render({
@@ -150,4 +151,14 @@ it('denied or unconfirmed page never renders forms, missing stays not found', as
     expect(result.html).not.toContain('Edit ' + id);
   }
   await expect(render({ status: 'missing' })).rejects.toThrow('missing fixture');
+});
+
+it('unpublished page does not offer a public timeline link', async () => {
+  const result = await render({
+    status: 'ready',
+    page: { ...page, state: 'UNPUBLISHED', editable: { ...page.editable, state: 'UNPUBLISHED' } },
+    roster: { status: 'ready', value: [] },
+    verification: { status: 'ready', value: [] },
+  });
+  expect(result.html).not.toContain('/pages/' + id + '/posts');
 });

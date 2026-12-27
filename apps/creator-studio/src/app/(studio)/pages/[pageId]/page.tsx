@@ -48,6 +48,11 @@ export default async function ManagePagePage({ params }: { params: Promise<{ pag
             <Link href={`/pages/${page.id}/insights`} className="nx-btn-secondary">
               Insights
             </Link>
+            {page.state === 'PUBLISHED' ? (
+              <Link href={`/pages/${page.id}/posts`} className="nx-btn-secondary">
+                Published posts
+              </Link>
+            ) : null}
             <Link href="/pages" className="nx-btn-ghost">
               All pages
             </Link>
