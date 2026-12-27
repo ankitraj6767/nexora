@@ -4516,5 +4516,8 @@
   "editProfileReviewChanged": "Your current profile or privacy setting could not be confirmed against this draft. Review the current values before saving.",
   "editProfilePrivacyPartial": "Your profile changes were confirmed, but the requested birthday visibility was not confirmed. Review the current setting before trying again.",
   "editProfilePrivacyDifferent": "The current birthday visibility differs from your requested choice. Review the current setting.",
-  "editProfileNoChanges": "No changes to save."
+  "editProfileNoChanges": "No changes to save.",
+  "editProfilePhotoCheckUnknown": "The selected photo’s current status is unconfirmed. Check this asset before trying another upload.",
+  "editProfilePhotoProcessing": "Photo is still being processed. The profile has not been changed.",
+  "editProfilePhotoCheckAction": "Check photo status"
 }

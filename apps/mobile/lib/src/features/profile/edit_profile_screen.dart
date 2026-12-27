@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
@@ -26,8 +25,8 @@ import 'profile_links_editor.dart';
 ///
 /// `PATCH /users/me/profile` takes bio, pronouns, location, links, workplace and education, plus the
 /// avatar and cover: an asset uploaded through the media pipeline (`avatarMediaId` / `coverMediaId`) or a
-/// removal (`clearAvatar` / `clearCover`). A photo is applied as soon as its upload lands — the same as
-/// onboarding's photo step — so it never waits on the text form's Save. The handle has its own route
+/// removal (`clearAvatar` / `clearCover`). A photo is applied only after its exact current owned READY image
+/// is confirmed, independently of the text form's Save. The handle has its own route
 /// (`PATCH /users/me/handle`, the Username row). The display name travels in the same PATCH, only when it
 /// changed; the server's field codes (`BLANK`, `TOO_LONG`, `INVALID_CHARACTERS`) are shown as localised
 /// errors under the field rather than as the server's English.
@@ -39,7 +38,11 @@ import 'profile_links_editor.dart';
 /// at all is the privacy setting `privacy.profile.birthday_visibility`, saved through `PATCH /privacy/settings`
 /// only when it moved. For a minor that setting is forced to `NO_ONE`, so the control is replaced by the reason.
 class EditProfileScreen extends StatefulWidget {
-  const EditProfileScreen({super.key});
+  const EditProfileScreen({super.key, this.photoPicker});
+
+  /// Optional gallery adapter for deterministic host tests. The ordinary
+  /// editor uses the platform image picker.
+  final Future<XFile?> Function(bool avatar)? photoPicker;
 
   @override
   State<EditProfileScreen> createState() => _EditProfileScreenState();
@@ -49,10 +52,14 @@ enum _ImageSlot { avatar, cover }
 
 /// One photo being replaced: the picked bytes (shown at once), then the upload, then the PATCH.
 class _ImageUpload {
-  _ImageUpload(this.bytes, this.contentType);
+  _ImageUpload(this.bytes, this.contentType, this.previousAssetId);
 
   final Uint8List bytes;
   final String contentType;
+  final String? previousAssetId;
+  String? assetId;
+  int serial = 0;
+  bool finished = false, terminalFailure = false, attachAttempted = false;
   UploadPhase phase = UploadPhase.requestingTicket;
   double fraction = 0;
   String? error;
@@ -71,7 +78,11 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   final Map<_ImageSlot, _ImageUpload> _uploads = {};
   final Set<_ImageSlot> _removing = {};
-  bool _saving = false, _loading = true, _retired = false, _reviewOnly = false;
+  bool _saving = false,
+      _loading = true,
+      _retired = false,
+      _reviewOnly = false,
+      _picking = false;
   Object? _loadError;
   String? _reviewMessage;
   late final Services _services;
@@ -147,6 +158,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     }
     _uploads.clear();
     _removing.clear();
+    _picking = false;
     for (final controller in [
       _displayName,
       _bio,
@@ -319,135 +331,246 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   // ------------------------------------------------------------------ photos
 
+  String? _slotAsset(Profile? profile, _ImageSlot slot) =>
+      slot == _ImageSlot.avatar
+      ? profile?.avatarMediaId
+      : profile?.coverMediaId;
+
+  String? _photoContentType(XFile file) {
+    if (file.mimeType != null) return file.mimeType;
+    final name = file.name.toLowerCase();
+    if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
+    if (name.endsWith('.png')) return 'image/png';
+    if (name.endsWith('.webp')) return 'image/webp';
+    if (name.endsWith('.heic')) return 'image/heic';
+    if (name.endsWith('.heif')) return 'image/heif';
+    return null;
+  }
+
   Future<void> _choose(_ImageSlot slot) async {
     if (!_editable ||
+        _picking ||
         _removing.isNotEmpty ||
-        _uploads.keys.any((current) => current != slot)) {
+        _uploads.keys.any((current) => current != slot) ||
+        _uploads[slot]?.applying == true) {
       return;
     }
-    final generation = _generation;
-    final l10n = L10n.of(context);
-    final config = NexoraScope.of(context).config.config;
-    final XFile? file;
+    final generation = _generation, previous = _slotAsset(_renderProfile, slot);
+    final l = L10n.of(context), config = _services.config.config;
+    setState(() => _picking = true);
     try {
-      // Resized on pick: an avatar shows at most at 112 dp and a cover at screen width, so a 12-megapixel
-      // original is upload budget spent on pixels nobody sees.
-      file = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: slot == _ImageSlot.avatar ? 1024 : 2048,
-        maxHeight: slot == _ImageSlot.avatar ? 1024 : 2048,
-      );
+      final picker = widget.photoPicker;
+      final file = picker != null
+          ? await picker(slot == _ImageSlot.avatar)
+          : await ImagePicker().pickImage(
+              source: ImageSource.gallery,
+              maxWidth: slot == _ImageSlot.avatar ? 1024 : 2048,
+              maxHeight: slot == _ImageSlot.avatar ? 1024 : 2048,
+            );
+      if (file == null || !mounted || !_current(generation) || !_editable) {
+        return;
+      }
+      final bytes = await file.readAsBytes();
+      if (!mounted || !_current(generation) || !_editable) return;
+      final type = _photoContentType(file);
+      if (type == null ||
+          !type.startsWith('image/') ||
+          type == 'image/gif' ||
+          !config.allowedImageTypes.contains(type) ||
+          bytes.isEmpty) {
+        showMessage(context, l.composerUnsupportedType, isError: true);
+        return;
+      }
+      if (bytes.length > config.maxImageBytes) {
+        showMessage(
+          context,
+          l.composerImageTooLarge(
+            (config.maxImageBytes / (1024 * 1024)).round(),
+          ),
+          isError: true,
+        );
+        return;
+      }
+      if (_slotAsset(_renderProfile, slot) != previous) {
+        _review(l.editProfileReviewChanged, generation);
+        return;
+      }
+      unawaited(_uploads[slot]?.subscription?.cancel());
+      setState(() => _uploads[slot] = _ImageUpload(bytes, type, previous));
+      _start(slot);
     } catch (_) {
       if (mounted && _current(generation)) {
-        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+        showMessage(context, l.composerCantOpenPhotos, isError: true);
       }
-      return;
+    } finally {
+      if (_current(generation)) setState(() => _picking = false);
     }
-    if (file == null || !mounted || !_current(generation) || !_editable) return;
-    final Uint8List bytes;
-    try {
-      bytes = await file.readAsBytes();
-    } catch (_) {
-      if (mounted && _current(generation)) {
-        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
-      }
-      return;
-    }
-    if (!mounted || !_current(generation) || !_editable) return;
-    final type = file.mimeType ?? 'image/jpeg';
-    if (!config.allowedImageTypes.contains(type)) {
-      showMessage(context, l10n.composerUnsupportedType, isError: true);
-      return;
-    }
-    if (bytes.length > config.maxImageBytes) {
-      showMessage(
-        context,
-        l10n.composerImageTooLarge(
-          (config.maxImageBytes / (1024 * 1024)).round(),
-        ),
-        isError: true,
-      );
-      return;
-    }
-    _uploads[slot]?.subscription?.cancel();
-    setState(() => _uploads[slot] = _ImageUpload(bytes, type));
-    _start(slot);
   }
 
   void _start(_ImageSlot slot) {
-    final upload = _uploads[slot], owner = _owner;
-    if (upload == null || owner == null || !_editable) return;
-    final generation = _generation;
-    final services = NexoraScope.of(context);
-    final l10n = L10n.of(context);
-    upload.subscription?.cancel();
+    final upload = _uploads[slot];
+    if (upload == null ||
+        !_editable ||
+        upload.applying ||
+        upload.attachAttempted ||
+        upload.assetId != null) {
+      return;
+    }
+    final generation = _generation,
+        serial = ++upload.serial,
+        l = L10n.of(context);
+    bool current() =>
+        _uploadCurrent(slot, upload, generation) && upload.serial == serial;
+    unawaited(upload.subscription?.cancel());
     setState(() {
       upload
         ..phase = UploadPhase.requestingTicket
         ..fraction = 0
         ..error = null
-        ..applying = false;
+        ..finished = false
+        ..terminalFailure = false;
     });
-    upload.subscription = services.media
+    upload.subscription = _services.media
         .upload(bytes: upload.bytes, contentType: upload.contentType)
-        .listen((progress) async {
-          if (!_uploadCurrent(slot, upload, generation)) return;
-          setState(() {
-            upload
-              ..phase = progress.phase
-              ..fraction = progress.fraction
-              ..error = progress.phase == UploadPhase.failed
-                  ? (progress.error ?? l10n.composerUploadFailed)
-                  : null;
-          });
-          final uploaded =
-              progress.phase == UploadPhase.processing ||
-              progress.phase == UploadPhase.ready;
-          final assetId = progress.assetId;
-          if (!uploaded || assetId == null || upload.applying) return;
-          upload.applying = true;
-          // The rest of the stream is processing polls the profile does not need to wait for: the server
-          // accepts an uploaded asset and renders it once processed.
-          await upload.subscription?.cancel();
-          if (!_uploadCurrent(slot, upload, generation)) return;
-          try {
-            final receipt = await services.profiles.updateOwnExact(owner, {
-              slot == _ImageSlot.avatar ? 'avatarMediaId' : 'coverMediaId':
-                  assetId,
-            });
-            if (!mounted ||
-                !_uploadCurrent(slot, upload, generation) ||
-                !_adoptReceipt(receipt, generation)) {
+        .listen(
+          (progress) {
+            if (!current()) return;
+            final id = progress.assetId;
+            if (id != null && upload.assetId != null && id != upload.assetId) {
+              setState(() {
+                upload
+                  ..error = l.editProfilePhotoCheckUnknown
+                  ..finished = true
+                  ..terminalFailure = true;
+              });
+              unawaited(upload.subscription?.cancel());
               return;
             }
             setState(() {
-              _renderProfile = receipt;
-              _uploads.remove(slot);
+              upload
+                ..assetId = id ?? upload.assetId
+                ..phase = progress.phase
+                ..fraction = progress.fraction
+                ..terminalFailure = progress.asset?.hasFailed == true
+                ..error = progress.phase == UploadPhase.failed
+                    ? l.composerUploadFailed
+                    : null;
             });
-            showMessage(
-              context,
-              slot == _ImageSlot.avatar
-                  ? l10n.editProfilePhotoUpdated
-                  : l10n.editProfileCoverUpdated,
-            );
-          } catch (_) {
-            if (_uploadCurrent(slot, upload, generation)) {
+            if (progress.phase == UploadPhase.ready) {
+              if (id == null ||
+                  progress.asset?.id != id ||
+                  progress.asset?.kind != 'IMAGE' ||
+                  progress.asset?.isReady != true) {
+                setState(() {
+                  upload
+                    ..error = l.editProfilePhotoCheckUnknown
+                    ..finished = true;
+                });
+                return;
+              }
+              unawaited(_checkAndApply(slot, upload, generation));
+            }
+          },
+          onError: (Object _) {
+            if (current()) {
               setState(() {
-                _reviewOnly = true;
-                _reviewMessage = l10n.editProfileReviewUnknown;
-                for (final active in _uploads.values) {
-                  unawaited(active.subscription?.cancel());
-                }
-                _uploads.clear();
+                upload
+                  ..error = l.editProfilePhotoCheckUnknown
+                  ..finished = true;
               });
             }
-          }
+          },
+          onDone: () {
+            if (current()) setState(() => upload.finished = true);
+          },
+        );
+  }
+
+  Future<void> _checkAndApply(
+    _ImageSlot slot,
+    _ImageUpload upload,
+    int generation,
+  ) async {
+    final owner = _owner, id = upload.assetId;
+    if (owner == null ||
+        id == null ||
+        !_uploadCurrent(slot, upload, generation) ||
+        upload.applying ||
+        upload.attachAttempted ||
+        upload.terminalFailure) {
+      return;
+    }
+    final l = L10n.of(context);
+    setState(() {
+      upload
+        ..applying = true
+        ..error = null;
+    });
+    bool current() => _uploadCurrent(slot, upload, generation);
+    try {
+      final asset = await _services.media.readOwnProfileImageExact(id);
+      if (!current()) return;
+      if (!asset.isReady) {
+        setState(() {
+          upload
+            ..applying = false
+            ..finished = true
+            ..phase = asset.hasFailed
+                ? UploadPhase.failed
+                : UploadPhase.processing
+            ..terminalFailure = asset.hasFailed
+            ..error = asset.hasFailed ? l.composerUploadFailed : null;
         });
+        return;
+      }
+      final fresh = await _services.profiles.ownExact(owner);
+      if (!current()) return;
+      if (_slotAsset(fresh, slot) != upload.previousAssetId) {
+        if (_adoptReceipt(fresh, generation)) {
+          setState(() => _renderProfile = fresh);
+        }
+        _review(l.editProfileReviewChanged, generation);
+        return;
+      }
+      upload.attachAttempted = true;
+      final receipt = await _services.profiles.updateOwnExact(owner, {
+        slot == _ImageSlot.avatar ? 'avatarMediaId' : 'coverMediaId': id,
+      });
+      if (!mounted || !current() || !_adoptReceipt(receipt, generation)) return;
+      setState(() {
+        _renderProfile = receipt;
+        _uploads.remove(slot);
+      });
+      showMessage(
+        context,
+        slot == _ImageSlot.avatar
+            ? l.editProfilePhotoUpdated
+            : l.editProfileCoverUpdated,
+      );
+    } catch (_) {
+      if (!current()) return;
+      if (upload.attachAttempted) {
+        unawaited(upload.subscription?.cancel());
+        _uploads.remove(slot);
+        _review(l.editProfileReviewUnknown, generation);
+      } else {
+        setState(() {
+          upload
+            ..applying = false
+            ..finished = true
+            ..error = l.editProfilePhotoCheckUnknown;
+        });
+      }
+    }
   }
 
   Future<void> _remove(_ImageSlot slot) async {
-    final owner = _owner, generation = _generation;
+    final owner = _owner,
+        generation = _generation,
+        selected = _slotAsset(_renderProfile, slot);
     if (owner == null ||
+        selected == null ||
+        _picking ||
         !_editable ||
         _uploads.isNotEmpty ||
         _removing.isNotEmpty) {
@@ -494,13 +617,26 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     if (ok != true ||
         !_current(generation) ||
         !_editable ||
+        _picking ||
+        _slotAsset(_renderProfile, slot) != selected ||
         _uploads.isNotEmpty ||
         _removing.isNotEmpty) {
       return;
     }
     final services = _services;
     setState(() => _removing.add(slot));
+    var attempted = false;
     try {
+      final fresh = await services.profiles.ownExact(owner);
+      if (!_current(generation)) return;
+      if (_slotAsset(fresh, slot) != selected) {
+        if (_adoptReceipt(fresh, generation)) {
+          setState(() => _renderProfile = fresh);
+        }
+        _review(l10n.editProfileReviewChanged, generation);
+        return;
+      }
+      attempted = true;
       final receipt = await services.profiles.updateOwnExact(owner, {
         slot == _ImageSlot.avatar ? 'clearAvatar' : 'clearCover': true,
       });
@@ -515,7 +651,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       if (_current(generation)) {
         setState(() {
           _reviewOnly = true;
-          _reviewMessage = l10n.editProfileReviewUnknown;
+          _reviewMessage = attempted
+              ? l10n.editProfileReviewUnknown
+              : l10n.editProfileReviewChanged;
         });
       }
     } finally {
@@ -573,6 +711,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     if (!_editable ||
         baseline == null ||
         owner == null ||
+        _picking ||
         _uploads.isNotEmpty ||
         _removing.isNotEmpty ||
         !(_formKey.currentState?.validate() ?? false)) {
@@ -743,7 +882,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             padding: const EdgeInsets.all(Space.x8),
             child: FilledButton(
               onPressed:
-                  !_editable || _uploads.isNotEmpty || _removing.isNotEmpty
+                  !_editable ||
+                      _picking ||
+                      _uploads.isNotEmpty ||
+                      _removing.isNotEmpty
                   ? null
                   : _save,
               style: FilledButton.styleFrom(minimumSize: const Size(64, 36)),
@@ -1033,9 +1175,19 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final colors = context.colors;
     final coverUpload = _uploads[_ImageSlot.cover];
     final avatarUpload = _uploads[_ImageSlot.avatar];
-    final coverUrl = me?.cover
-        ?.renditionFor(targetWidth: MediaQuery.sizeOf(context).width * 2)
-        ?.url;
+    final coverUrl = MediaService.profileImageRendition(
+      me?.cover,
+      targetWidth: MediaQuery.sizeOf(context).width * 2,
+    )?.url;
+    final avatarUrl = MediaService.profileImageRendition(
+      me?.avatar,
+      targetWidth: 72 * MediaQuery.devicePixelRatioOf(context),
+    )?.url;
+    final fallbackAvatar = Avatar(
+      label: me?.title ?? '',
+      seed: me?.userId,
+      size: 72,
+    );
     final hasCover = me?.coverMediaId != null || me?.cover != null;
     final hasAvatar = me?.avatarMediaId != null || me?.avatar != null;
 
@@ -1044,13 +1196,15 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       cover = Image.memory(
         coverUpload.bytes,
         fit: BoxFit.cover,
-        gaplessPlayback: true,
+        gaplessPlayback: false,
       );
     } else if (coverUrl != null && coverUrl.isNotEmpty) {
-      cover = CachedNetworkImage(
-        imageUrl: coverUrl,
+      cover = Image.network(
+        coverUrl,
+        key: ValueKey('own-cover-${me?.coverMediaId}'),
         fit: BoxFit.cover,
-        errorWidget: (_, _, _) => ColoredBox(color: colors.surfaceSunken),
+        gaplessPlayback: false,
+        errorBuilder: (_, _, _) => ColoredBox(color: colors.surfaceSunken),
       );
     } else {
       cover = ColoredBox(color: colors.surfaceSunken);
@@ -1075,6 +1229,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           canRemove: hasCover && coverUpload == null,
           busy:
               !_editable ||
+              _picking ||
               _removing.isNotEmpty ||
               _uploads.containsKey(_ImageSlot.avatar) ||
               (coverUpload != null && coverUpload.error == null),
@@ -1100,11 +1255,18 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                         fit: BoxFit.cover,
                       ),
                     )
-                  : Avatar(
-                      label: me?.title ?? '',
-                      seed: me?.userId,
-                      size: 72,
-                      image: me?.avatar,
+                  : avatarUrl == null
+                  ? fallbackAvatar
+                  : ClipOval(
+                      child: Image.network(
+                        avatarUrl,
+                        key: ValueKey('own-avatar-${me?.avatarMediaId}'),
+                        width: 72,
+                        height: 72,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: false,
+                        errorBuilder: (_, _, _) => fallbackAvatar,
+                      ),
                     ),
             ),
             const SizedBox(width: Space.x12),
@@ -1115,6 +1277,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 canRemove: hasAvatar && avatarUpload == null,
                 busy:
                     !_editable ||
+                    _picking ||
                     _removing.isNotEmpty ||
                     _uploads.containsKey(_ImageSlot.cover) ||
                     (avatarUpload != null && avatarUpload.error == null),
@@ -1131,29 +1294,51 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   }
 
   Widget _progress(BuildContext context, _ImageSlot slot, _ImageUpload upload) {
-    final l10n = L10n.of(context);
+    final l = L10n.of(context), generation = _generation;
+    void discard() {
+      if (!_uploadCurrent(slot, upload, generation) || upload.attachAttempted) {
+        return;
+      }
+      unawaited(upload.subscription?.cancel());
+      setState(() => _uploads.remove(slot));
+    }
+
+    final canCheck =
+        upload.finished &&
+        upload.assetId != null &&
+        !upload.applying &&
+        !upload.attachAttempted &&
+        !upload.terminalFailure;
     return Padding(
       padding: const EdgeInsetsDirectional.only(top: Space.x8),
-      child: UploadProgressRow(
-        label: upload.error != null
-            ? l10n.composerUploadFailed
-            : upload.phase == UploadPhase.processing ||
-                  upload.phase == UploadPhase.ready ||
-                  upload.applying
-            ? l10n.onboardingPhotoApplying
-            : l10n.composerUploading,
-        fraction: upload.fraction,
-        error: upload.error,
-        onRetry: upload.error != null ? () => _start(slot) : null,
-        onCancel: () {
-          if (!_ownsScope ||
-              !identical(_uploads[slot], upload) ||
-              upload.applying) {
-            return;
-          }
-          upload.subscription?.cancel();
-          setState(() => _uploads.remove(slot));
-        },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          UploadProgressRow(
+            label: upload.applying
+                ? l.onboardingPhotoApplying
+                : upload.phase == UploadPhase.processing
+                ? l.editProfilePhotoProcessing
+                : l.composerUploading,
+            fraction: upload.fraction,
+            error: upload.error,
+            // A known asset is checked read-only, not uploaded again.
+            onRetry:
+                upload.error != null &&
+                    upload.assetId == null &&
+                    !upload.applying &&
+                    !upload.attachAttempted
+                ? () => _start(slot)
+                : null,
+            onCancel: upload.attachAttempted ? null : discard,
+          ),
+          if (canCheck)
+            OutlinedButton(
+              key: ValueKey('profile-photo-check-${slot.name}'),
+              onPressed: () => _checkAndApply(slot, upload, generation),
+              child: Text(l.editProfilePhotoCheckAction),
+            ),
+        ],
       ),
     );
   }
