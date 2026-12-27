@@ -131,6 +131,7 @@ REQUIRED = {
     "com.nexora.socialgraph.domain.OwnBlockedPageDbTest": 2,
     "com.nexora.socialgraph.infrastructure.GraphAccountExportDbTest": 1,
     "com.nexora.socialgraph.infrastructure.SocialGraphCountersDbTest": 8,
+    "com.nexora.stories.domain.StoryHighlightConcurrencyDbTest": 12,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,
     "com.nexora.users.domain.DataExportClaimDbTest": 3,
     "com.nexora.users.domain.ExportRequestReceiptDbTest": 2,

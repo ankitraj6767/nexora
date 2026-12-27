@@ -22,6 +22,13 @@ public interface StoryHighlightRepository extends JpaRepository<StoryHighlightEn
             """)
     List<StoryHighlightEntity> findByOwner(@Param("ownerId") UUID ownerId, Limit limit);
 
+    /** One owner-scoped mutation lock for the bounded profile order and all its highlight items. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:stories:highlight-owner:v1:', CAST(:ownerId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockMutationOwner(@Param("ownerId") UUID ownerId);
+
     @Query("SELECT COUNT(h) FROM StoryHighlightEntity h WHERE h.ownerId = :ownerId")
     long countByOwner(@Param("ownerId") UUID ownerId);
 }

@@ -121,6 +121,13 @@ public interface StoryRepository extends JpaRepository<StoryEntity, UUID> {
             """)
     List<UUID> findNewlyExpired(@Param("since") Instant since, @Param("now") Instant now, Limit limit);
 
+    /** Serialize the existing live-story creation cap for one author, including an empty story set. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:stories:create-author:v1:', CAST(:authorId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockCreationAuthor(@Param("authorId") UUID authorId);
+
     @Query("SELECT COUNT(s) FROM StoryEntity s "
             + "WHERE s.authorId = :authorId AND s.deletedAt IS NULL AND s.expiresAt > :now")
     long countLiveByAuthor(@Param("authorId") UUID authorId, @Param("now") Instant now);

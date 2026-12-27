@@ -152,6 +152,7 @@ public class StoryHighlightService {
             throw NexoraException.validation("coverStoryId", "NOT_IN_HIGHLIGHT",
                     "Choose a cover from the stories in this highlight.");
         }
+        highlights.lockMutationOwner(ownerId);
         long existing = highlights.countByOwner(ownerId);
         StoryHighlightRules.checkCapacity(existing);
 
@@ -181,6 +182,7 @@ public class StoryHighlightService {
      */
     @Transactional
     public StoryHighlightView update(NexoraPrincipal actor, UUID highlightId, UpdateCommand command) {
+        highlights.lockMutationOwner(actor.userId());
         StoryHighlightEntity highlight = requireOwn(actor, highlightId);
         Instant now = clock.instant();
         if (command.title() != null) {
@@ -212,6 +214,7 @@ public class StoryHighlightService {
     @Transactional
     public List<StoryHighlightView> reorder(NexoraPrincipal actor, List<UUID> highlightIds) {
         UUID ownerId = actor.userId();
+        highlights.lockMutationOwner(ownerId);
         List<StoryHighlightEntity> current = highlights.findByOwner(ownerId,
                 Limit.of(StoryHighlightRules.MAX_HIGHLIGHTS_PER_OWNER));
         Map<UUID, StoryHighlightEntity> byId = new LinkedHashMap<>();
@@ -233,6 +236,7 @@ public class StoryHighlightService {
     /** Deletes a highlight. The stories are untouched; only the collection goes. Idempotent for a missing id. */
     @Transactional
     public void delete(NexoraPrincipal actor, UUID highlightId) {
+        highlights.lockMutationOwner(actor.userId());
         StoryHighlightEntity highlight = highlights.findById(highlightId).orElse(null);
         if (highlight == null) {
             return;
@@ -259,6 +263,7 @@ public class StoryHighlightService {
      */
     @Transactional
     public StoryHighlightView addStory(NexoraPrincipal actor, UUID highlightId, UUID storyId) {
+        highlights.lockMutationOwner(actor.userId());
         StoryHighlightEntity highlight = requireOwn(actor, highlightId);
         StoryEntity story = requireOwnStory(actor, storyId);
         List<StoryHighlightItemEntity> current = items.findByHighlight(highlightId);
@@ -275,6 +280,7 @@ public class StoryHighlightService {
     /** Takes a story out of a highlight. Idempotent. The highlight is kept even when it becomes empty. */
     @Transactional
     public void removeStory(NexoraPrincipal actor, UUID highlightId, UUID storyId) {
+        highlights.lockMutationOwner(actor.userId());
         StoryHighlightEntity highlight = requireOwn(actor, highlightId);
         List<StoryHighlightItemEntity> current = items.findByHighlight(highlightId);
         StoryHighlightItemEntity target = current.stream()

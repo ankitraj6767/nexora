@@ -168,7 +168,6 @@ public class StoryService implements StoryAccess {
     @Transactional
     public StoryView create(NexoraPrincipal actor, CreateCommand command) {
         UUID authorId = actor.userId();
-        Instant now = clock.instant();
 
         StoryKind kind = command.kind() == null ? StoryKind.TEXT : command.kind();
         Audience audience = command.audience() == null ? defaultAudienceFor(authorId) : command.audience();
@@ -198,6 +197,8 @@ public class StoryService implements StoryAccess {
                     "A story can carry at most %d stickers.".formatted(MAX_STICKERS));
         }
 
+        stories.lockCreationAuthor(authorId);
+        Instant now = clock.instant();
         if (stories.countLiveByAuthor(authorId, now) >= MAX_LIVE_PER_AUTHOR) {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
