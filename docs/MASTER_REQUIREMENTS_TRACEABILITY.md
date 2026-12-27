@@ -380,6 +380,28 @@ This is an exact-revision development observation, not a launch approval or free
   configured staging and device acceptance remain operator gates. No deployment or release
   activation occurred.
 
+## Interim synthetic recovery and restore — 28 December 2026, 01:00 IST
+
+- The combined local guarded delivery fixture passed **84/84** assertions (24 notification delivery,
+  29 SMTP recovery, 31 synthetic SMS recovery), with exit 0 and isolated services stopped.
+  The recovery legs covered uniform known/unknown responses, no unknown-recipient dispatch,
+  exact fixture-only recovery challenge delivery, one-use reset receipt and replay refusal,
+  revocation of two existing access/refresh sessions, old-password refusal and new distinct
+  same-owner session. The SMTP transport used Mailpit; SMS used an isolated loopback stand-in,
+  never a real carrier or actual recipient.
+- [Hosted CI 692](https://github.com/ankitraj6767/nexora/actions/runs/52158232226/job/161285758388)
+  on exact `01bfb09` passed 24 delivery + 29 SMTP assertions in its isolated lane. The SMS leg
+  subsequently entered main at `7fbafc0d36f95a7a0f6f88211479b4e306002f60`; its hosted result remains
+  pending at this checkpoint. This is not real SMTP/FCM/APNs/SMS or device delivery qualification.
+- The local PostgreSQL 16.16 logical restore passed in separate disposable clusters: all 89
+  migrations, 250 physical tables / 443 rows with exact row signatures, 7,679 logical catalog
+  records with the narrow logical normalization documented in
+  [Disaster Recovery §4.3](operations/DISASTER_RECOVERY.md#43-local-synthetic-logical-restore--28-december-2026-0100-ist).
+  Restored non-owner role permissions and selected constraints were tested, rolled back and the
+  unchanged row signatures rechecked. The copied data and archive were removed. Local fixture
+  durations do not establish AWS snapshot/PITR recovery, production RPO/RTO, media recovery,
+  audit replay or application readiness.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |

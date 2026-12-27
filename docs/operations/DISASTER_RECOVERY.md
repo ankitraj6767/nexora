@@ -9,7 +9,8 @@
 ## 0. Status: what exists and what is still a target
 
 Nothing below has been applied to an AWS account yet (`infrastructure/terraform/README.md`), so every
-RTO in §1 is an estimate until the first drill in §4 replaces it. What the Terraform actually builds:
+RTO in §1 is an estimate until a measured cloud service recovery drill in §4 replaces it. A local
+logical restore is separately evidenced below; it does not establish AWS recovery timing. What the Terraform actually builds:
 
 | Control                                                | Where                         | State                                                                      |
 | ------------------------------------------------------ | ----------------------------- | -------------------------------------------------------------------------- |
@@ -18,7 +19,7 @@ RTO in §1 is an estimate until the first drill in §4 replaces it. What the Ter
 | AWS Backup: daily, 35 days, copy to `dr_region`        | `modules/backup`              | Written. RDS + media + exports buckets. Same account, no Vault Lock        |
 | S3 versioning on media and exports                     | `modules/storage`             | Written. Noncurrent versions expire after 7 days (media) / 1 day (exports) |
 | ECR, immutable tags, last 15/30 releases               | `modules/registry`            | Written. No cross-region replication                                       |
-| Restore drill                                          | `scripts/dr/restore-drill.sh` | Written, dry-run tested only                                               |
+| Restore drill                                          | `scripts/dr/restore-drill.sh` | AWS dry-run tested; local logical restore separately proved (§4.3)         |
 | Cross-account vault, Object Lock audit archive, S3 CRR | —                             | **Target, not built.** Listed in §1/§2 as the design; see §7               |
 
 ## 1. Objectives
@@ -226,6 +227,37 @@ target; the script reports snapshot age, not a verified loss window.
 §1 becomes 2 h 40 m — we do not keep a flattering number that no drill supports.
 
 A failed drill is a **SEV3 incident** with a post-mortem, not a retry-next-quarter.
+
+### 4.3 Local synthetic logical restore — 28 December 2026, 01:00 IST
+
+This is evidence of logical recoverability for a disposable PostgreSQL fixture, not a cloud
+snapshot or PITR drill. A PostgreSQL 16.16 source copy with all 89 successful migrations through
+V1096 and verified synthetic-only identities was used; the original source was untouched. A
+representative post and an other-author orphan preserved by V1093 were seeded only in that copy.
+The matching PostgreSQL 16.16 client was checksum-verified against the PGDG signed release
+metadata.
+
+- A custom logical archive (1,010,166 bytes; SHA-256
+  `dc1c270df0b9adfc87281ac99b9cf6aa4bd110b19baa83b795974d862d4ddad4`) and role definitions
+  without password hashes were exported and restored into a separate fresh disposable cluster.
+  The observed local dump and restore durations were 1 s and 11 s respectively.
+- All 250 physical tables (443 rows) matched exact row-count and SHA-256 content signatures;
+  7,679 logical catalog, ACL, role, function, partition and sequence records matched. The
+  comparison used visible column order (logical restore does not preserve a dropped physical
+  slot), and normalized only equivalent constant varchar-array to text-array cast forms. No
+  other differences were accepted. The restored migration ledger contained 89 successful versions.
+- The restored non-owner application role could read and write its intended tables, could not read
+  Flyway history, and could not update or delete append-only audit records. A rolled-back
+  transactional fixture verified the V1093 orphan foreign-key behavior and V1083 open-deletion
+  partial uniqueness and status checks. All restored row signatures remained unchanged afterward.
+- Both isolated clusters stopped; the private archive, role file and copied data directories were
+  removed. No production or staging records, provider credentials, AWS resources or live
+  configuration were accessed.
+
+The timings are for this small local fixture only, not achieved RPO or application recovery RTO.
+Cloud RDS snapshot/PITR, backup encryption and access controls, media and cross-region recovery,
+audit-chain verification and deletion replay against an authorized restored environment, application
+readiness and recovered-transaction evidence remain separate operator gates.
 
 ## 5. Ownership
 
