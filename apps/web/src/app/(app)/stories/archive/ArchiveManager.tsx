@@ -8,13 +8,18 @@ import { readOwnStoryArchive, readOwnHighlights, readOwnHighlight } from './stor
 import { createOwnHighlight } from './highlight-create-action';
 import { addOwnHighlightSelection } from './highlight-add-action';
 import { removeOwnHighlightStory, type HighlightRemoveReceipt } from './highlight-remove-action';
+import {
+  updateOwnHighlightField,
+  type HighlightUpdateField,
+  type HighlightUpdateReceipt,
+} from './highlight-update-action';
 import { useLocale } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
 import type { Audience, StoryHighlightView, StoryView } from '@/lib/types';
 import { Dialog } from '../../../_ui/Dialog';
 import { StoryThumb } from '../../../_stories/StoryThumb';
-import { deleteHighlight, reorderHighlights, updateHighlight } from '../../stories-actions';
+import { deleteHighlight, reorderHighlights } from '../../stories-actions';
 
 const AUDIENCES: { value: Audience; label: MessageKey }[] = [
   { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
@@ -94,7 +99,11 @@ export function ArchiveManager({
     setStatus(null);
     return true;
   };
-  const finishRemoval = (receipt: HighlightRemoveReceipt) => {
+  const finishScopedChange = (
+    receipt: HighlightRemoveReceipt | HighlightUpdateReceipt,
+    success: MessageKey,
+    unknown: MessageKey,
+  ) => {
     if (!ownerCurrent()) return;
     setSelectionBusy(false);
     if (receipt.kind === 'retired') {
@@ -104,16 +113,24 @@ export function ArchiveManager({
     if (receipt.kind === 'confirmed') {
       setHighlights(receipt.items);
       setHighlightsError(receipt.items === null ? t('stories.highlights.loadError') : null);
-      setStatus(t('stories.highlights.removed'));
+      setStatus(t(success));
       selectionLock.current = false;
     } else if (receipt.kind === 'rejected') {
       setStatus(t('stories.highlights.saveFailed'));
       selectionLock.current = false;
     } else {
       setSelectionReview(true);
-      setStatus(t('stories.highlights.removeUnconfirmed'));
+      setStatus(t(unknown));
     }
   };
+  const finishRemoval = (receipt: HighlightRemoveReceipt) =>
+    finishScopedChange(
+      receipt,
+      'stories.highlights.removed',
+      'stories.highlights.removeUnconfirmed',
+    );
+  const finishUpdate = (receipt: HighlightUpdateReceipt) =>
+    finishScopedChange(receipt, 'stories.highlights.saved', 'stories.highlights.updateUnconfirmed');
   const seenCursors = useRef(new Set(initialCursor ? [initialCursor] : []));
 
   const loadMore = () => {
@@ -333,6 +350,7 @@ export function ArchiveManager({
         ownerCurrent={ownerCurrent}
         beginScopedWrite={beginScopedWrite}
         finishRemoval={finishRemoval}
+        finishUpdate={finishUpdate}
         canAct={canAct}
         onRetired={retire}
         highlights={highlights}
@@ -622,6 +640,7 @@ function HighlightsManager({
   ownerCurrent,
   beginScopedWrite,
   finishRemoval,
+  finishUpdate,
   ownerId,
   canAct,
   onRetired,
@@ -636,6 +655,7 @@ function HighlightsManager({
   ownerCurrent: () => boolean;
   beginScopedWrite: () => boolean;
   finishRemoval: (receipt: HighlightRemoveReceipt) => void;
+  finishUpdate: (receipt: HighlightUpdateReceipt) => void;
   ownerId: string;
   canAct: () => boolean;
   onRetired: () => void;
@@ -703,6 +723,7 @@ function HighlightsManager({
               ownerCurrent={ownerCurrent}
               beginScopedWrite={beginScopedWrite}
               finishRemoval={finishRemoval}
+              finishUpdate={finishUpdate}
               canAct={canAct}
               onRetired={onRetired}
               highlight={highlight}
@@ -710,9 +731,6 @@ function HighlightsManager({
               last={index === highlights.length - 1}
               busy={busy || pending}
               onMove={(delta) => move(index, delta)}
-              onUpdated={(next) =>
-                onChange(highlights.map((item) => (item.id === next.id ? next : item)))
-              }
               onDeleted={() => onChange(highlights.filter((item) => item.id !== highlight.id))}
               onStatus={onStatus}
             />
@@ -727,6 +745,7 @@ function HighlightRow({
   ownerCurrent,
   beginScopedWrite,
   finishRemoval,
+  finishUpdate,
   ownerId,
   canAct,
   onRetired,
@@ -735,13 +754,13 @@ function HighlightRow({
   last,
   busy,
   onMove,
-  onUpdated,
   onDeleted,
   onStatus,
 }: {
   ownerCurrent: () => boolean;
   beginScopedWrite: () => boolean;
   finishRemoval: (receipt: HighlightRemoveReceipt) => void;
+  finishUpdate: (receipt: HighlightUpdateReceipt) => void;
   ownerId: string;
   canAct: () => boolean;
   onRetired: () => void;
@@ -750,7 +769,6 @@ function HighlightRow({
   last: boolean;
   busy: boolean;
   onMove: (delta: number) => void;
-  onUpdated: (next: StoryHighlightView) => void;
   onDeleted: () => void;
   onStatus: (message: string) => void;
 }) {
@@ -758,26 +776,86 @@ function HighlightRow({
   const titleId = useId();
   const audienceId = useId();
   const [title, setTitle] = useState(highlight.title);
+  const titleBase = useRef(highlight.title);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
   const [items, setItems] = useState<StoryView[] | null>(null);
   const [itemsError, setItemsError] = useState<string | null>(null);
   const [removeReview, setRemoveReview] = useState(false);
+  const [updateReview, setUpdateReview] = useState(false);
+  const [audienceDraft, setAudienceDraft] = useState<Audience | null>(null);
   const [pending, startTransition] = useTransition();
   const disabled = busy || pending;
 
-  const save = (changes: { title?: string; audience?: Audience; coverStoryId?: string }) =>
-    startTransition(async () => {
-      if (!canAct()) return;
-      const result = await updateHighlight(highlight.id, changes);
-      if (!canAct()) return;
-      if (!result.ok || !result.highlight) {
-        onStatus(result.error ?? t('stories.highlights.saveFailed'));
-        return;
+  const save = (field: HighlightUpdateField, value: string) => {
+    if (disabled || !canAct()) return;
+    const expected =
+      field === 'title'
+        ? titleBase.current
+        : field === 'audience'
+          ? (highlight.audience ?? null)
+          : (highlight.cover?.storyId ?? null);
+    if (
+      value === expected ||
+      (field === 'coverStoryId' &&
+        !items?.some((row) => row.id === value && row.authorId === ownerId)) ||
+      !beginScopedWrite()
+    )
+      return;
+    if (field === 'audience') setAudienceDraft(value as Audience);
+    void (async () => {
+      let result: HighlightUpdateReceipt;
+      try {
+        result = await updateOwnHighlightField({
+          owner: ownerId,
+          highlightId: highlight.id,
+          field,
+          expected,
+          value,
+        });
+      } catch {
+        result = { kind: 'review' };
       }
-      onUpdated(result.highlight);
-      onStatus(t('stories.highlights.saved'));
-    });
+      if (!ownerCurrent()) return;
+      if (result.kind === 'confirmed') {
+        const row = result.detail.highlight;
+        const actual =
+          field === 'title'
+            ? row.title
+            : field === 'audience'
+              ? (row.audience ?? null)
+              : (row.cover?.storyId ?? null);
+        if (
+          row.id !== highlight.id ||
+          row.ownerId !== ownerId ||
+          actual !== value ||
+          (field === 'coverStoryId' &&
+            !result.detail.stories.some(
+              (story) => story.id === value && story.authorId === ownerId,
+            ))
+        )
+          result = { kind: 'review' };
+      }
+      if (result.kind === 'confirmed') {
+        const current =
+          result.items?.find((item) => item.id === highlight.id) ?? result.detail.highlight;
+        // A cover/audience save must not erase an unrelated unsaved rename draft.
+        if (field === 'title' || title === titleBase.current) {
+          titleBase.current = current.title;
+          setTitle(current.title);
+        }
+        setAudienceDraft(null);
+        setItems(result.detail.stories);
+        setItemsError(null);
+        setUpdateReview(false);
+      } else if (result.kind === 'rejected') {
+        setAudienceDraft(null);
+      } else if (result.kind === 'review') {
+        setUpdateReview(true);
+      }
+      finishUpdate(result);
+    })();
+  };
 
   const loadingItems = useRef(false);
   const loadItems = () => {
@@ -871,7 +949,7 @@ function HighlightRow({
           className="flex min-w-0 flex-1 items-end gap-8"
           onSubmit={(event) => {
             event.preventDefault();
-            if (title.trim() && title.trim() !== highlight.title) save({ title: title.trim() });
+            if (title.trim() && title.trim() !== highlight.title) save('title', title.trim());
           }}
         >
           <div className="min-w-0 flex-1">
@@ -883,7 +961,10 @@ function HighlightRow({
               className="nx-input"
               value={title}
               maxLength={TITLE_MAX}
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => {
+                if (title === highlight.title) titleBase.current = highlight.title;
+                setTitle(event.target.value);
+              }}
             />
           </div>
           <button
@@ -901,9 +982,9 @@ function HighlightRow({
           <select
             id={audienceId}
             className="nx-input"
-            value={highlight.audience ?? 'FOLLOWERS'}
+            value={audienceDraft ?? highlight.audience ?? 'FOLLOWERS'}
             disabled={disabled}
-            onChange={(event) => save({ audience: event.target.value as Audience })}
+            onChange={(event) => save('audience', event.target.value)}
           >
             {AUDIENCES.map((option) => (
               <option key={option.value} value={option.value}>
@@ -975,6 +1056,19 @@ function HighlightRow({
         )}
       </div>
 
+      {updateReview ? (
+        <div role="alert" className="space-y-4 text-sm text-text">
+          <p>{t('stories.highlights.updateUnconfirmed')}</p>
+          <a
+            href={CURRENT_ARCHIVE}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable underline"
+          >
+            {t('stories.highlights.reviewArchive')}
+          </a>
+        </div>
+      ) : null}
       {removeReview ? (
         <div role="alert" className="space-y-4 text-sm text-text">
           <p>{t('stories.highlights.removeUnconfirmed')}</p>
@@ -1034,7 +1128,7 @@ function HighlightRow({
                   type="button"
                   className="nx-btn-ghost w-full px-4 text-2xs"
                   disabled={disabled || highlight.cover?.storyId === story.id}
-                  onClick={() => save({ coverStoryId: story.id })}
+                  onClick={() => save('coverStoryId', story.id)}
                 >
                   {highlight.cover?.storyId === story.id
                     ? t('stories.highlights.isCover')

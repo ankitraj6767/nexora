@@ -50,6 +50,10 @@ type Props = {
   count?: number;
   busy?: boolean;
   status?: string | null;
+  value?: string;
+  onChange?: (event: { target: { value: string } }) => void;
+  onSubmit?: (event: { preventDefault: () => void }) => void;
+  highlight?: StoryHighlightView;
 };
 const source = ts.transpileModule(
   readFileSync(new URL('./ArchiveManager.tsx', import.meta.url), 'utf8'),
@@ -95,6 +99,7 @@ function fixture(
   const writes = vi.fn();
   const create = vi.fn<typeof import('./highlight-create-action').createOwnHighlight>();
   const add = vi.fn<typeof import('./highlight-add-action').addOwnHighlightSelection>();
+  const update = vi.fn<typeof import('./highlight-update-action').updateOwnHighlightField>();
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -150,10 +155,10 @@ function fixture(
     './highlight-create-action': { createOwnHighlight: create },
     './highlight-add-action': { addOwnHighlightSelection: add },
     './highlight-remove-action': { removeOwnHighlightStory: vi.fn() },
+    './highlight-update-action': { updateOwnHighlightField: update },
     '../../stories-actions': {
       deleteHighlight: writes,
       reorderHighlights: writes,
-      updateHighlight: writes,
     },
   };
   const target = {} as typeof import('./ArchiveManager');
@@ -175,13 +180,25 @@ function fixture(
       initialHighlights: highlights,
     });
   }
+  function row() {
+    const manager = find(render(), (e) => typeof e.props.beginScopedWrite === 'function');
+    if (!manager || typeof manager.type !== 'function')
+      throw Error('Missing synthetic highlight manager');
+    const managed = (manager.type as (props: Props) => ReactNode)(manager.props);
+    const selected = find(managed, (e) => e.props.highlight?.id === highlight.id);
+    if (!selected || typeof selected.type !== 'function')
+      throw Error('Missing synthetic highlight row');
+    return (selected.type as (props: Props) => ReactNode)(selected.props);
+  }
   return {
     render,
+    row,
     read,
     list,
     writes,
     create,
     add,
+    update,
     select: () =>
       find(
         render(),
@@ -354,4 +371,43 @@ it('selected row operation shares exact synchronous owner lock and unknown remov
   expect(f.html()).toContain('stories.highlights.reviewArchive');
   expect(f.html()).toContain('<fieldset disabled=""');
   expect(management?.beginScopedWrite?.()).toBe(false);
+});
+
+it('confirmed audience update preserves unrelated unsaved title and original field baseline', async () => {
+  const f = fixture();
+  const changed = { ...highlight, audience: 'PUBLIC' as const, title: 'Fresh other-device title' };
+  f.update
+    .mockResolvedValueOnce({
+      kind: 'confirmed',
+      detail: { highlight: changed, stories: [] },
+      items: [changed],
+    })
+    .mockResolvedValueOnce({ kind: 'review' });
+  f.html();
+  f.hydrate();
+  find(f.row(), (e) => e.type === 'input')?.props.onChange?.({
+    target: { value: 'My unsaved title' },
+  });
+  find(f.row(), (e) => e.type === 'select')?.props.onChange?.({ target: { value: 'PUBLIC' } });
+  expect(f.update).toHaveBeenCalledExactlyOnceWith({
+    owner,
+    highlightId: highlight.id,
+    field: 'audience',
+    expected: 'FRIENDS',
+    value: 'PUBLIC',
+  });
+  await settle();
+  expect(find(f.row(), (e) => e.type === 'input')?.props.value).toBe('My unsaved title');
+  expect(find(f.row(), (e) => e.type === 'select')?.props.value).toBe('PUBLIC');
+  find(f.row(), (e) => e.type === 'form')?.props.onSubmit?.({ preventDefault: () => {} });
+  expect(f.update).toHaveBeenNthCalledWith(2, {
+    owner,
+    highlightId: highlight.id,
+    field: 'title',
+    expected: highlight.title,
+    value: 'My unsaved title',
+  });
+  await settle();
+  expect(f.html()).toContain('stories.highlights.updateUnconfirmed');
+  expect(find(f.row(), (e) => e.type === 'input')?.props.value).toBe('My unsaved title');
 });

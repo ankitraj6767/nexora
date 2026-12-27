@@ -3,7 +3,6 @@
 import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type {
-  Audience,
   MessageView,
   MediaView,
   ProfileView,
@@ -531,30 +530,6 @@ export async function setStoryReaction(
 function revalidateHighlights() {
   revalidatePath('/stories/archive');
   revalidatePath('/u/[handle]', 'page');
-}
-
-/** Renames a highlight, changes its audience, or picks its cover. Absent fields are unchanged. */
-export async function updateHighlight(
-  highlightId: string,
-  changes: { title?: string; audience?: Audience; coverStoryId?: string },
-): Promise<Result<{ highlight: StoryHighlightView }>> {
-  if (!UUID.test(highlightId) || (changes.coverStoryId && !UUID.test(changes.coverStoryId))) {
-    return { ok: false, error: (await getT())('stories.highlights.saveFailed') };
-  }
-  try {
-    const highlight = await api<StoryHighlightView>(`/api/v1/stories/highlights/${highlightId}`, {
-      method: 'PATCH',
-      body: {
-        ...(changes.title !== undefined ? { title: changes.title.trim() } : {}),
-        ...(changes.audience ? { audience: changes.audience } : {}),
-        ...(changes.coverStoryId ? { coverStoryId: changes.coverStoryId } : {}),
-      },
-    });
-    revalidateHighlights();
-    return { ok: true, highlight };
-  } catch (error) {
-    return failure(error, 'stories.highlights.saveFailed');
-  }
 }
 
 /** Sets the profile order. Must list every one of the caller's highlights once. */
