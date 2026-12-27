@@ -1,13 +1,15 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { exactCount, relativeTime, shortId, shortTimestamp, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { DeadLetterEntry, DeadLetterQueue, Page } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure, Stat } from '../Panel';
+import { param, queryOf } from '@/lib/read';
+import { Empty, Panel, ReadFailure, Stat } from '../Panel';
+import {
+  DEAD_LETTER_STATUSES,
+  readDeadLetterList,
+  readDeadLetterSummary,
+} from './dead-letter-list-read';
 
 export const metadata: Metadata = { title: 'Dead-letter queue' };
-
-const STATUSES = ['UNRESOLVED', 'RESOLVED', 'ALL'] as const;
 
 /**
  * The dead-letter queue: events the outbox gave up on.
@@ -30,16 +32,15 @@ export default async function DeadLettersPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const raw = await searchParams;
-  const status = param(raw.status);
+  const status = param(raw.status) ?? 'UNRESOLVED';
   const eventType = param(raw.eventType);
   const consumer = param(raw.consumer);
   const cursor = param(raw.cursor);
 
+  const filters = { status, eventType, consumer };
   const [summary, list] = await Promise.all([
-    read<DeadLetterQueue>(`/api/v1/admin/dead-letters/summary${queryOf({ eventType, consumer })}`),
-    read<Page<DeadLetterEntry>>(
-      `/api/v1/admin/dead-letters${queryOf({ status, eventType, consumer, cursor, limit: '50' })}`,
-    ),
+    readDeadLetterSummary(),
+    readDeadLetterList(filters, cursor),
   ]);
   const filtered = eventType !== undefined || consumer !== undefined;
 
@@ -49,15 +50,11 @@ export default async function DeadLettersPage({
 
       <Panel
         title="Unresolved"
-        description={
-          filtered
-            ? `Filtered to ${[eventType, consumer].filter(Boolean).join(' · ')}.`
-            : 'Across every event type and consumer.'
-        }
+        description="Global counts across every event type and consumer. Counts, oldest entry and groups are sampled separately by the server."
         action={
           filtered ? (
-            <Link href="/dead-letters" className="nx-btn-ghost">
-              Clear filters
+            <Link href="/dead-letters" prefetch={false} className="nx-btn-ghost">
+              Clear entry filters
             </Link>
           ) : null
         }
@@ -93,10 +90,16 @@ export default async function DeadLettersPage({
                   </thead>
                   <tbody>
                     {summary.data.breakdown.map((row) => (
-                      <tr key={`${row.eventType}:${row.consumerName ?? ''}`}>
+                      <tr key={JSON.stringify([row.eventType, row.consumerName ?? null])}>
                         <td>
                           <Link
                             href={`/dead-letters${queryOf({ eventType: row.eventType, consumer: row.consumerName })}`}
+                            prefetch={false}
+                            title={
+                              row.consumerName
+                                ? 'Filter entries to this event and consumer'
+                                : 'Filter entries to this event across all consumers'
+                            }
                             className="nx-focusable rounded-sm text-accent-text underline"
                           >
                             <code>{row.eventType}</code>
@@ -129,20 +132,24 @@ export default async function DeadLettersPage({
 
       <Panel
         title="Entries"
-        description="Newest first."
+        description={
+          filtered
+            ? `Newest first. Filters: ${[eventType, consumer].filter(Boolean).join(' · ')}.`
+            : 'Newest first.'
+        }
         action={
           <form method="GET" className="flex flex-wrap items-end gap-8">
             <div>
               <label htmlFor="status" className="nx-label">
                 Status
               </label>
-              <select
-                id="status"
-                name="status"
-                className="nx-input"
-                defaultValue={status ?? 'UNRESOLVED'}
-              >
-                {STATUSES.map((value) => (
+              <select id="status" name="status" className="nx-input" defaultValue={status}>
+                {!(DEAD_LETTER_STATUSES as readonly string[]).includes(status) ? (
+                  <option value={status} disabled>
+                    Invalid status
+                  </option>
+                ) : null}
+                {DEAD_LETTER_STATUSES.map((value) => (
                   <option key={value} value={value}>
                     {value.charAt(0) + value.slice(1).toLowerCase()}
                   </option>
@@ -183,7 +190,7 @@ export default async function DeadLettersPage({
           <ReadFailure result={list} permission="admin:dead-letter:read" />
         ) : list.data.items.length === 0 ? (
           <Empty hint="Filters match exactly. An empty queue is the normal state.">
-            Nothing in the dead-letter queue matches.
+            Nothing in the dead-letter queue matches on this page.
           </Empty>
         ) : (
           <>
@@ -206,6 +213,7 @@ export default async function DeadLettersPage({
                       <th scope="row" className="font-medium">
                         <Link
                           href={`/dead-letters/${entry.id}`}
+                          prefetch={false}
                           className="nx-focusable rounded-sm text-accent-text underline"
                         >
                           <code>{entry.eventType}</code>
@@ -234,14 +242,54 @@ export default async function DeadLettersPage({
                 </tbody>
               </table>
             </div>
-            <CursorPager
-              path="/dead-letters"
-              params={{ status, eventType, consumer, cursor }}
-              nextCursor={list.data.nextCursor}
-            />
           </>
         )}
+        {list.status !== 'forbidden' ? (
+          <EntryPager
+            filters={filters}
+            cursor={cursor}
+            next={list.status === 'ok' ? list.data.nextCursor : null}
+          />
+        ) : null}
       </Panel>
     </>
+  );
+}
+function EntryPager({
+  filters,
+  cursor,
+  next,
+}: {
+  filters: Record<string, string | undefined>;
+  cursor?: string;
+  next: string | null;
+}) {
+  if (!cursor && !next) return null;
+  const fields = Object.entries(filters)
+    .filter(([, v]) => v !== undefined)
+    .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
+  return (
+    <nav
+      aria-label="Entry pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {cursor ? (
+        <form action="/dead-letters" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {next ? (
+        <form action="/dead-letters" method="get" className="ml-auto">
+          {fields}
+          <input type="hidden" name="cursor" value={next} />
+          <button type="submit" className="nx-btn-secondary">
+            Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }
