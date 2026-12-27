@@ -20,7 +20,8 @@ import java.util.UUID;
  * This does not reconstruct replies lost to historical erasures. The exact live published rows this
  * transaction deletes decrement the existing post aggregate through the posts port; held, hidden and
  * previously soft-deleted rows do not decrement it again. This is not a viewer-visible count or a recount
- * of historical counter drift. Parent-reply counter semantics remain separate.
+ * of historical counter drift. The same deleted live published direct children decrement their surviving
+ * live parents in the erasure store under the same post write lock.
  *
  * <h2>Mentions are unlinked, not deleted</h2>
  * Same reasoning as {@code posts}: {@code comments_entity} marks a span inside somebody else's text, so the

@@ -73,8 +73,8 @@ class CommentErasurePostCounterDbTest {
             assertThat(f.published(second)).isEqualTo(1);
             assertThat(f.jdbc.queryForMap("SELECT parent_comment_id,root_comment_id,depth FROM comments_comment WHERE id=?",foreignChild))
                     .containsEntry("parent_comment_id",null).containsEntry("root_comment_id",ownRoot);
-            // Parent reply counters are deliberately not redefined or historically recounted here.
-            assertThat(f.jdbc.queryForObject("SELECT reply_count FROM comments_comment WHERE id=?",Integer.class,root)).isOne();
+            // The surviving direct parent loses exactly the erased published child.
+            assertThat(f.jdbc.queryForObject("SELECT reply_count FROM comments_comment WHERE id=?",Integer.class,root)).isZero();
             assertThat(f.tx.execute(s -> f.eraser.erase(owner)).rowsRemoved()).isZero();
             assertThat(f.count(first)).isEqualTo(2);
             assertThat(f.count(second)).isOne();
@@ -268,17 +268,17 @@ class CommentErasurePostCounterDbTest {
         }
     }
 
-    private static void await(CountDownLatch latch) {
+    static void await(CountDownLatch latch) {
         try { if (!latch.await(30,TimeUnit.SECONDS)) throw new IllegalStateException("Synthetic concurrency barrier timeout"); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
     }
 
-    private static NexoraPrincipal principal(UUID id) {
+    static NexoraPrincipal principal(UUID id) {
         return new NexoraPrincipal(id,UUID.randomUUID(),Set.of(),Set.of(),NexoraPrincipal.AccountState.ACTIVE,
                 NexoraPrincipal.TrustLevel.T1,NexoraPrincipal.AgeBand.ADULT_18_PLUS,Set.of("pwd"),null,null,"en","IN");
     }
 
-    private static final class Fixture implements AutoCloseable {
+    static final class Fixture implements AutoCloseable {
         final javax.sql.DataSource ds=ThrowawayPostgres.dataSource();
         final JdbcTemplate jdbc=new JdbcTemplate(ds);
         final EntityManagerFactory emf;
@@ -289,6 +289,7 @@ class CommentErasurePostCounterDbTest {
         final CommentRepository commentRepo;
         final AccountDirectory accounts=mock(AccountDirectory.class);
         final CommentService comments;
+        final CommentControlRepository controls=mock(CommentControlRepository.class);
         final UUID postAuthor=UUID.randomUUID();
         final List<UUID> postsMade=new ArrayList<>();
 
@@ -317,7 +318,10 @@ class CommentErasurePostCounterDbTest {
             var limits=mock(EffectiveLimits.class);when(limits.current()).thenReturn(props.limits());
             var keywords=mock(MutedKeywords.class);when(keywords.matcherFor(any(),any())).thenReturn(MutedKeywordMatcher.NONE);
             var gate=new CommentReaderGate(repo,postAccess,mock(CommentSafety.class),mock(SocialGraph.class));
-            comments=new CommentService(repo,mock(CommentControlRepository.class),postAccess,mock(PrivacyDecisionService.class),
+            var privacy=mock(PrivacyDecisionService.class);
+            when(privacy.relationshipFor(any(),any())).thenAnswer(call -> new Relationship(
+                    ((NexoraPrincipal)call.getArgument(0)).userId(), call.getArgument(1), false,false,false,false,false,false,false,false,-1));
+            comments=new CommentService(repo,controls,postAccess,privacy,
                     gate,accounts,mock(ViewerReactions.class),mock(RateLimiter.class),
                     mock(DomainEventPublisher.class),clock,props,limits,new SignedCursor(props,clock),mock(LinkGuard.class),
                     mock(InteractionLimits.class),keywords);

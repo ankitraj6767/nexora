@@ -4,6 +4,7 @@ import com.nexora.comments.domain.CommentEntity;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
@@ -23,6 +24,16 @@ public interface CommentRepository extends JpaRepository<CommentEntity, UUID> {
 
     @Query(value = POST_WRITE_LOCK_SQL, nativeQuery = true)
     Integer lockPostWrites(@Param("postId") UUID postId);
+
+    /** The surviving live direct parent only; caller already holds the shared post mutation lock. */
+    String REPLY_COUNT_DELTA_SQL = """
+            UPDATE comments_comment SET reply_count = GREATEST(0, reply_count + :delta)
+             WHERE id = :parentId AND post_id = :postId AND deleted_at IS NULL
+            """;
+
+    @Modifying(flushAutomatically = true)
+    @Query(value = REPLY_COUNT_DELTA_SQL, nativeQuery = true)
+    int adjustReplyCount(@Param("postId") UUID postId, @Param("parentId") UUID parentId, @Param("delta") int delta);
 
     /** Scalar locator only; do not load a managed comment before acquiring its post write lock. */
     @Query("SELECT c.postId FROM CommentEntity c WHERE c.id = :id AND c.deletedAt IS NULL")

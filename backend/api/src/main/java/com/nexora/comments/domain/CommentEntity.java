@@ -89,7 +89,7 @@ public class CommentEntity {
     @Column(name = "reaction_count", nullable = false)
     private int reactionCount;
 
-    @Column(name = "reply_count", nullable = false)
+    @Column(name = "reply_count", nullable = false, updatable = false)
     private int replyCount;
 
     @Column(name = "state", nullable = false, length = 16)
@@ -264,10 +264,6 @@ public class CommentEntity {
         if (this.deletedAt == null) {
             this.deletedAt = now;
         }
-    }
-
-    public void adjustReplyCount(int delta) {
-        this.replyCount = Math.max(0, this.replyCount + delta);
     }
 
     public boolean withinEditWindow(Instant now, Duration window) {

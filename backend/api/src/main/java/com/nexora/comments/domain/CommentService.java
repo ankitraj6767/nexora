@@ -256,10 +256,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         // inflated the post's count in the meantime.
         if (state == CommentEntity.State.PUBLISHED) {
             postAccess.adjustCommentCount(postId, +1);
-            if (parent != null) {
-                parent.adjustReplyCount(+1);
-                comments.save(parent);
-            }
+            adjustParentReplyCount(comment, +1);
         }
 
         // Only a published comment is announced. Notifying on a held comment would defeat hold-for-review
@@ -638,6 +635,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
             comments.save(comment);
             // Now counted, having deliberately not been counted while held.
             postAccess.adjustCommentCount(comment.getPostId(), +1);
+            adjustParentReplyCount(comment, +1);
             log.info("Comment {} approved by post author {}", commentId, actor.userId());
         }
         return viewOf(actor, comment, post.authorId(), null, List.of());
@@ -723,6 +721,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
         if (reheld != null) {
             comment.hold(reheld);
             postAccess.adjustCommentCount(comment.getPostId(), -1);
+            adjustParentReplyCount(comment, -1);
             if (reheld == CommentEntity.HeldReason.CONTROLS) {
                 events.publish(new com.nexora.comments.api.CommentEvents.CommentHeldForReview(
                         Uuid7.generate(), comment.getId(), comment.getPostId(), post.authorId(),
@@ -810,6 +809,7 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
             comment.hide(clock.instant());
             comments.save(comment);
             postAccess.adjustCommentCount(comment.getPostId(), -1);
+            adjustParentReplyCount(comment, -1);
             log.info("Comment {} hidden by post author {}", commentId, actor.userId());
         }
     }
@@ -848,15 +848,17 @@ public class CommentService implements com.nexora.comments.api.CommentAccess {
 
         if (wasPublished) {
             postAccess.adjustCommentCount(comment.getPostId(), -1);
-            if (comment.getParentCommentId() != null) {
-                comments.findLive(comment.getParentCommentId()).ifPresent(parent -> {
-                    parent.adjustReplyCount(-1);
-                    comments.save(parent);
-                });
-            }
+            adjustParentReplyCount(comment, -1);
         }
         log.info("Comment {} deleted by {} (post author: {})",
                 commentId, actor.userId(), isPostAuthor && !isCommentAuthor);
+    }
+
+    /** Keep the existing live published direct-child aggregate, not a viewer-specific visibility count. */
+    private void adjustParentReplyCount(CommentEntity comment, int delta) {
+        if (comment.getParentCommentId() != null) {
+            comments.adjustReplyCount(comment.getPostId(), comment.getParentCommentId(), delta);
+        }
     }
 
     // ------------------------------------------------------------------ controls
