@@ -543,13 +543,22 @@ The dated follow-ups below record V1085 and V1086 separately.
   V1096: focused strict 41/41 and merged Creator/GIF/counter 13/13 passed.
   Six real database tests include both previous same-row delete/erasure lock
   orders, concurrent distinct writes, exact repeat/rollback and stale ORM edit.
+- The follow-up direct-parent aggregate correction uses the same writer lock.
+  Actual PUBLISHED creation and approval increment the surviving live direct parent;
+  actual re-hold, hide, deletion and physical erasure decrement it exactly once.
+  Held, hidden and already soft-deleted children do not decrement again. Erased or
+  soft-deleted parents are not revived. The parent ORM mapping cannot overwrite
+  atomic reply-count changes from a stale entity edit. On a fresh disposable
+  PostgreSQL 16.16 database, all 89 migrations through V1096 applied and the focused
+  full 49/49 suite passed, including four direct-parent and six post-counter
+  database regressions, existing GIF/orphan/privacy and architecture checks.
 - **Coordinate compatible writers before running account erasure.** Pause
   deletion workers and comment mutation traffic during a mixed old/new
   backend rollout; confirm all writing API replicas and worker processes
   run the compatible per-post lock before resuming. Review contention on
   heavily active posts in authorized staging/load gates; no global scale claim.
   No new schema migration, live erasure or historical counter repair was
-  performed. Parent reply-counter transition consistency is a separate scope.
+  performed. These aggregates are not viewer-visible counts or historical repairs.
 
 ### External dependencies that cannot be closed by coding alone
 
