@@ -3298,7 +3298,8 @@
       "refusedTitle": "This isn’t available to you",
       "refusedAdmin": "Only an admin of this page can do this.",
       "loading": "Loading page tools…",
-      "refusedRole": "Only people with a role on this page can see this."
+      "refusedRole": "Only people with a role on this page can see this.",
+      "publication": "Publication"
     },
     "edit": {
       "scopeChanged": "Your current admin access to this page could not be confirmed. Review the page settings.",
@@ -3338,6 +3339,26 @@
         "unsupportedCta": "That button type isn’t available.",
         "generic": "We could not save the page. Try again."
       }
+    },
+    "publication": {
+      "title": "Page publication",
+      "lead": "Control when this page is publicly visible.",
+      "current": "Current publication state",
+      "stateDraft": "Draft — visible only to people with a role on this page.",
+      "statePublished": "Published — publicly visible.",
+      "stateUnpublished": "Unpublished — visible only to people with a role on this page.",
+      "publish": "Publish page",
+      "unpublish": "Unpublish page",
+      "publishConfirm": "Publishing makes this page publicly visible, discoverable and followable. Posts still follow their own visibility rules.",
+      "unpublishConfirm": "People without a page role will no longer be able to view or follow this page. Existing followers are retained, and new page posts are unavailable until it is published again.",
+      "confirmPublish": "Publish publicly",
+      "confirmUnpublish": "Confirm unpublishing",
+      "published": "The page was published. Review its current publication state.",
+      "unpublished": "The page was unpublished. Review its current publication state.",
+      "unconfirmed": "We couldn’t confirm this publication change. Review the current state before trying again.",
+      "review": "Review current publication",
+      "loadError": "We could not load the current publication state.",
+      "error": "That publication change did not work."
     },
     "roles": {
       "title": "Page roles",
