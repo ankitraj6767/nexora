@@ -1,5 +1,8 @@
 package com.nexora.pages.domain;
 
+import com.nexora.identity.api.CurrentRoleAuthority;
+import com.nexora.platform.security.Role;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.pages.api.PageAccess;
 import com.nexora.pages.api.PageEvents;
@@ -95,6 +98,7 @@ public class PageService implements PageAccess {
     private final NexoraProperties.Limits limits;
     private final ObjectMapper json;
     private final java.time.Clock clock;
+    private final CurrentRoleAuthority currentRoles;
 
     public PageService(PageRepository pages,
                        PageRoleRepository roles,
@@ -107,7 +111,8 @@ public class PageService implements PageAccess {
                        SignedCursor cursors,
                        NexoraProperties properties,
                        ObjectMapper json,
-                       java.time.Clock clock) {
+                       java.time.Clock clock,
+                       CurrentRoleAuthority currentRoles) {
         this.pages = pages;
         this.roles = roles;
         this.followers = followers;
@@ -120,6 +125,7 @@ public class PageService implements PageAccess {
         this.limits = properties.limits();
         this.json = json;
         this.clock = clock;
+        this.currentRoles = currentRoles;
     }
 
     // ------------------------------------------------------------------ create
@@ -601,7 +607,7 @@ public class PageService implements PageAccess {
     /**
      * Transfers the page to another admin. Owner only.
      *
-     * <p>The new owner must already hold {@code ADMIN}: transferring to somebody outside the roster would hand a
+     * <p>The new owner must already hold page {@code ADMIN} and a current professional account grant: transferring to somebody outside the roster would hand a
      * brand to an account that has not agreed to hold it and that the existing admins have never seen. The
      * outgoing owner stays an admin rather than being demoted — they built it, and a page that loses its
      * founder's authority in the same action that changes its owner is a page with a sudden gap.
@@ -622,6 +628,14 @@ public class PageService implements PageAccess {
         if (heir.getRole() != PageRole.ADMIN) {
             throw NexoraException.validation("newOwnerId", "NOT_AN_ADMIN",
                     "Only an admin of the page can become its owner.");
+        }
+        // The local ADMIN role alone does not grant any page-management endpoint. Prove an active
+        // professional grant on the primary, while the page role and owner are locked, without
+        // disclosing the candidate's account state or which grant is absent/expired.
+        if (!currentRoles.lockCurrentRole(newOwnerId, Role.CREATOR)
+                && !currentRoles.lockCurrentRole(newOwnerId, Role.BUSINESS)) {
+            throw NexoraException.validation("newOwnerId", "OWNER_NOT_ELIGIBLE",
+                    "Choose an admin who can currently manage pages.");
         }
         page.transferOwnership(newOwnerId);
         pages.save(page);

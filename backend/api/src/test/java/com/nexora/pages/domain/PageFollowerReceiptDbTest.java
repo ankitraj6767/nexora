@@ -1,5 +1,7 @@
 package com.nexora.pages.domain;
 
+import com.nexora.identity.domain.CurrentRoleAuthorityService;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.pages.api.PageRole;
 import com.nexora.pages.api.PageState;
@@ -207,7 +209,7 @@ class PageFollowerReceiptDbTest {
                     new PlatformConfiguration().nexoraObjectMapper(),clock);
             service=new PageService(pages,roles,followers,verifications,authority,
                     new PageProjector(roles,followers,mock(ProfileSummaries.class)),rate,events,
-                    new SignedCursor(props,clock),props,new ObjectMapper(),clock);
+                    new SignedCursor(props,clock),props,new ObjectMapper(),clock,new CurrentRoleAuthorityService(jdbc,clock));
             tx.executeWithoutResult(s->{
                 var row=PageEntity.create(page,"fixture-"+page,"Synthetic page","Creator",null,owner.userId(),NOW);
                 row.transitionTo(PageState.PUBLISHED);

@@ -1,5 +1,7 @@
 package com.nexora.pages.domain;
 
+import com.nexora.identity.domain.CurrentRoleAuthorityService;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.pages.api.PageRole;
 import com.nexora.pages.infrastructure.*;
@@ -189,7 +191,16 @@ class PageOwnershipRoleDbTest {
             var clock = Clock.fixed(NOW, ZoneOffset.UTC);
             service = new PageService(pages, roles, followers, verifications, new PageAuthority(pages, roles),
                     new PageProjector(roles, followers, mock(ProfileSummaries.class)), mock(RateLimiter.class),
-                    mock(DomainEventPublisher.class), new SignedCursor(props, clock), props, new ObjectMapper(), clock);
+                    mock(DomainEventPublisher.class), new SignedCursor(props, clock), props, new ObjectMapper(), clock, new CurrentRoleAuthorityService(jdbc,clock));
+            String heirHandle="pf"+heir.userId().toString().replace("-","").substring(0,19);
+            jdbc.update("""
+                    INSERT INTO identity_user(id,handle,handle_normalized,display_name,state,age_band,region)
+                    VALUES (?,?,?,?,'ACTIVE','ADULT_18_PLUS','ROW')
+                    """,heir.userId(),heirHandle,heirHandle,"Synthetic heir");
+            jdbc.update("""
+                    INSERT INTO identity_user_role(id,user_id,role,granted_at)
+                    VALUES (?,?,'CREATOR',?)
+                    """,UUID.randomUUID(),heir.userId(),java.sql.Timestamp.from(NOW.minusSeconds(60)));
             tx.executeWithoutResult(s -> {
                 pages.saveAndFlush(PageEntity.create(page, "fixture-"+page, "Synthetic page", "Creator",
                         "Synthetic description", owner.userId(), NOW));
@@ -214,6 +225,8 @@ class PageOwnershipRoleDbTest {
 
         @Override public void close() {
             jdbc.update("DELETE FROM pages_page WHERE id=?", page);
+            jdbc.update("DELETE FROM identity_user_role WHERE user_id=?",heir.userId());
+            jdbc.update("DELETE FROM identity_user WHERE id=?",heir.userId());
             emf.close();
         }
     }

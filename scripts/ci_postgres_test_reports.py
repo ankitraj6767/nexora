@@ -82,6 +82,7 @@ REQUIRED = {
     "com.nexora.pages.domain.PageFollowerErasureDbTest": 4,
     "com.nexora.pages.domain.PageFollowerReceiptDbTest": 5,
     "com.nexora.pages.domain.PageFollowerReconcileDbTest": 3,
+    "com.nexora.pages.domain.PageOwnerEligibilityDbTest": 7,
     "com.nexora.pages.domain.PageOwnershipRoleDbTest": 5,
     "com.nexora.pages.domain.PageVerificationConcurrencyDbTest": 1,
     "com.nexora.posts.domain.BookmarkPreserveDbTest": 2,

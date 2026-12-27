@@ -1,5 +1,7 @@
 package com.nexora.pages.domain;
 
+import com.nexora.identity.domain.CurrentRoleAuthorityService;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.pages.api.PageEvents;
 import com.nexora.pages.api.PageRole;
@@ -88,11 +90,21 @@ class PageVerificationConcurrencyDbTest {
             var events = mock(DomainEventPublisher.class);
             var clock = Clock.fixed(now, ZoneOffset.UTC);
             var service = new PageService(pages,roles,followers,verifications,authority,projector,
-                    mock(RateLimiter.class),events,new SignedCursor(props,clock),props,mapper,clock);
+                    mock(RateLimiter.class),events,new SignedCursor(props,clock),props,mapper,clock,new CurrentRoleAuthorityService(jdbc,clock));
             var owner = principal(ownerId);
             var admin = principal(adminId);
             var staffOne = principal(staffOneId);
             var staffTwo = principal(staffTwoId);
+            // This fixture's transfer-race heir is an actually eligible professional account.
+            String heirHandle="pf"+adminId.toString().replace("-","").substring(0,19);
+            jdbc.update("""
+                    INSERT INTO identity_user(id,handle,handle_normalized,display_name,state,age_band,region)
+                    VALUES (?,?,?,?,'ACTIVE','ADULT_18_PLUS','ROW')
+                    """,adminId,heirHandle,heirHandle,"Synthetic heir");
+            jdbc.update("""
+                    INSERT INTO identity_user_role(id,user_id,role,granted_at)
+                    VALUES (?,?,'BUSINESS',?)
+                    """,UUID.randomUUID(),adminId,java.sql.Timestamp.from(now.minusSeconds(60)));
             tx.executeWithoutResult(s -> {
                 for (UUID id : ids) {
                     var page = PageEntity.create(id,"fixture-"+id.toString(),"Synthetic page","Creator",
@@ -210,6 +222,8 @@ class PageVerificationConcurrencyDbTest {
             }
         } finally {
             ids.forEach(id -> jdbc.update("DELETE FROM pages_page WHERE id=?",id));
+            jdbc.update("DELETE FROM identity_user_role WHERE user_id=?",adminId);
+            jdbc.update("DELETE FROM identity_user WHERE id=?",adminId);
         }
     }
 

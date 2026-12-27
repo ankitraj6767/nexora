@@ -217,11 +217,10 @@ class ModuleBoundaryArchTest {
             // is no `moderation` here: labels reach it through the companion post's gate rather than being read
             // again, so `ShortVideoVisibility` is one call to `PostAccess.resolveForActor`.
             Map.entry("shortvideo", Set.of("media", "posts", "privacy", "profiles", "socialgraph")),
-            // `pages` depends on `profiles` alone, which is the shortest dependency set of any content module and is
-            // worth noticing: a page has its own role model, its own visibility rule and its own follower table, so
-            // it needs neither the social graph nor the privacy evaluator. Its only outside need is turning a user
-            // id into a face and a name for the roster.
-            Map.entry("pages", Set.of("profiles")),
+            // Pages owns its own role/visibility/follower rules. Profiles supplies the roster summaries, and
+            // identity.api.CurrentRoleAuthority supplies the primary current professional grant for a manual
+            // owner handoff. Identity imports no pages, so this documented edge closes no cycle.
+            Map.entry("pages", Set.of("profiles", "identity")),
             Map.entry("events", Set.of("communities", "identity", "media", "privacy", "profiles",
                     "socialgraph")),
             // `recommendations` sits at the leaf of the graph: it depends on four modules and nothing depends on it.
