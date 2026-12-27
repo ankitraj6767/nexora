@@ -7567,8 +7567,10 @@
           },
           "expiresAt": {
             "format": "date-time",
-            "nullable": true,
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "preferenceId": {
             "format": "uuid",
