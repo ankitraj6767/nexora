@@ -1,20 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { humanise, shortTimestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { Incident, Page } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
+import { queryOf } from '@/lib/read';
+import { incidentFilters, readIncidents, FILTERS } from './list-read';
+import { Empty, Panel, ReadFailure } from '../Panel';
 import { IncidentForm } from './IncidentForm';
 import { duration, severityPill, statusPill } from './display';
 
 export const metadata: Metadata = { title: 'Incidents' };
-
-const FILTERS = [
-  { value: 'UNRESOLVED', label: 'Unresolved' },
-  { value: 'OPEN', label: 'Open' },
-  { value: 'MITIGATED', label: 'Mitigated' },
-  { value: 'RESOLVED', label: 'Resolved' },
-] as const;
 
 /**
  * The system incident log: what is broken, how badly, and where it stands.
@@ -29,12 +22,21 @@ export default async function IncidentsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const raw = await searchParams;
-  const status = param(raw.status);
-  const cursor = param(raw.cursor);
-  const list = await read<Page<Incident>>(
-    `/api/v1/admin/incidents${queryOf({ status, cursor, limit: '50' })}`,
-  );
+  const filters = incidentFilters(await searchParams);
+  if (!filters)
+    return (
+      <>
+        <h1 className="mb-16 text-xl">Incidents</h1>
+        <p role="alert" className="mb-16 text-sm text-danger">
+          The selected incident filters or page are invalid. No incidents were requested.
+        </p>
+        <Link href="/incidents" prefetch={false} className="nx-btn-ghost">
+          Review all incidents
+        </Link>
+      </>
+    );
+  const { status, cursor } = filters;
+  const list = await readIncidents(filters);
   return (
     <>
       <h1 className="mb-16 text-xl">Incidents</h1>
@@ -66,7 +68,9 @@ export default async function IncidentsPage({
           <ReadFailure result={list} permission="admin:incident:read" />
         ) : list.data.items.length === 0 ? (
           <Empty hint={status ? 'Clear the status filter to see every incident.' : undefined}>
-            {status ? `No ${humanise(status).toLowerCase()} incidents.` : 'No incidents recorded.'}
+            {status
+              ? `No ${humanise(status).toLowerCase()} incidents were returned on this page.`
+              : 'No incidents were returned on this page.'}
           </Empty>
         ) : (
           <>
@@ -89,6 +93,7 @@ export default async function IncidentsPage({
                       <th scope="row" className="font-medium">
                         <Link
                           href={`/incidents/${item.id}`}
+                          prefetch={false}
                           className="nx-focusable rounded-sm text-accent-text underline"
                         >
                           {item.title}
@@ -111,13 +116,33 @@ export default async function IncidentsPage({
                 </tbody>
               </table>
             </div>
-            <CursorPager
-              path="/incidents"
-              params={{ status, cursor }}
-              nextCursor={list.data.nextCursor}
-            />
           </>
         )}
+        {cursor !== undefined || (list.status === 'ok' && list.data.nextCursor) ? (
+          <nav
+            aria-label="Incident pagination"
+            className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+          >
+            {cursor !== undefined ? (
+              <Link
+                href={`/incidents${queryOf({ status })}`}
+                prefetch={false}
+                className="nx-btn-ghost"
+              >
+                Back to the first page
+              </Link>
+            ) : null}
+            {list.status === 'ok' && list.data.nextCursor ? (
+              <Link
+                href={`/incidents${queryOf({ status, cursor: list.data.nextCursor })}`}
+                prefetch={false}
+                className="nx-btn-secondary ml-auto"
+              >
+                Next page
+              </Link>
+            ) : null}
+          </nav>
+        ) : null}
       </Panel>
       <Panel
         title="Open an incident"
