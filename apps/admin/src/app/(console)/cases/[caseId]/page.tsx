@@ -1,27 +1,19 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { api, ApiError } from '@/lib/api';
-import {
-  deadlineLabel,
-  exactCount,
-  humanise,
-  severityPill,
-  shortId,
-  timestamp,
-} from '@/lib/format';
+import { exactCount, humanise, severityPill, shortId, timestamp } from '@/lib/format';
 import { callerPermissions } from '@/lib/permissions';
 import { quarantineProvenance } from '@/lib/decision-provenance';
 import { param } from '@/lib/read';
 import { readCaseNotes } from '@/lib/case-notes';
-import type { CaseDetail } from '@/lib/types';
-import { Empty, ErrorState, NoAccess, Panel } from '../../Panel';
+import { Empty, NoAccess, Panel, ReadFailure } from '../../Panel';
 import { CaseContentReveal } from './CaseContentReveal';
 import { CaseMessagesReveal } from './CaseMessagesReveal';
 import { DecisionForm } from './DecisionForm';
 import { EscalateButton } from './EscalateButton';
 import { CaseNotes } from './CaseNotes';
 import { ReleaseButton } from './ReleaseButton';
+import { readCaseDetail } from './case-detail-read';
 
 export const metadata: Metadata = { title: 'Case' };
 
@@ -72,28 +64,21 @@ export default async function CasePage({
   const lock = param(raw.lock);
   const notesCursor = param(raw.notesCursor);
 
-  let detail: CaseDetail;
-  try {
-    detail = await api<CaseDetail>(`/api/v1/moderation/cases/${encodeURIComponent(caseId)}`);
-  } catch (error) {
-    if (error instanceof ApiError) {
-      // 404 for an unknown case and for one this reviewer may not see — the server does not
-      // distinguish them, and neither does this.
-      if (error.status === 404) {
-        notFound();
-      }
-      return (
-        <Panel title="Case" description={caseId}>
-          <ErrorState message={error.message} requestId={error.requestId} />
-        </Panel>
-      );
-    }
-    throw error;
-  }
-
+  const result = await readCaseDetail(caseId);
+  if (result.status === 'not-found') notFound();
+  if (result.status !== 'ok')
+    return (
+      <Panel title="Case" description={caseId}>
+        <ReadFailure result={result} permission="moderation:case:read" />
+      </Panel>
+    );
+  const detail = result.data;
   const summary = detail.summary;
-  const deadline = deadlineLabel(summary.slaDeadline);
-  const messageCase = MESSAGE_TARGETS.has(summary.targetType);
+  const target =
+    summary.targetType && summary.targetId
+      ? { type: summary.targetType, id: summary.targetId }
+      : null;
+  const messageCase = target !== null && MESSAGE_TARGETS.has(target.type);
 
   const [notes, permissions] = await Promise.all([
     readCaseNotes(summary.caseId, notesCursor),
@@ -110,8 +95,10 @@ export default async function CasePage({
         </h1>
         <span className={severityPill(summary.severity)}>severity {summary.severity}</span>
         {summary.escalated ? <span className="nx-pill-danger">escalated</span> : null}
-        <span className={deadline.overdue ? 'nx-pill-danger' : 'nx-pill-neutral'}>
-          {deadline.label}
+        <span className={summary.overdue ? 'nx-pill-danger' : 'nx-pill-neutral'}>
+          {summary.overdue
+            ? `Overdue · ${timestamp(summary.slaDeadline)}`
+            : `Due ${timestamp(summary.slaDeadline)}`}
         </span>
         <div className="ml-auto flex gap-8">
           <Link href="/queues" className="nx-btn-ghost">
@@ -156,10 +143,17 @@ export default async function CasePage({
             )}
           </Panel>
 
-          {messageCase ? (
+          {!target ? (
+            <Panel title="Reported target">
+              <Empty>
+                The original target is not available on this case. Content and decision controls are
+                not offered without an exact target.
+              </Empty>
+            </Panel>
+          ) : messageCase ? (
             <Panel
               title="Reported messages"
-              description={`${humanise(summary.targetType)} · ${summary.targetId}. Private messages: the strictest read in the console.`}
+              description={`${humanise(target.type)} · ${target.id}. Private messages: the strictest read in the console.`}
             >
               {permissions !== null && !permissions.has('moderation:message:read:case') ? (
                 <NoAccess permission="moderation:message:read:case" />
@@ -173,40 +167,42 @@ export default async function CasePage({
                   caseId={summary.caseId}
                   subjectHandle={detail.subject?.handle}
                   subjectId={detail.subject?.userId}
-                  anchorMessageId={summary.targetType === 'MESSAGE' ? summary.targetId : undefined}
+                  anchorMessageId={target.type === 'MESSAGE' ? target.id : undefined}
                 />
               )}
             </Panel>
           ) : (
             <Panel
               title="Reported content"
-              description={`${humanise(summary.targetType)} · ${summary.targetId}. Read on request, with a reason; each read is audited.`}
+              description={`${humanise(target.type)} · ${target.id}. Read on request, with a reason; each read is audited.`}
             >
               <CaseContentReveal
-                key={JSON.stringify([summary.caseId, summary.targetType, summary.targetId])}
+                key={JSON.stringify([summary.caseId, target.type, target.id])}
                 caseId={summary.caseId}
-                targetType={summary.targetType}
-                targetId={summary.targetId}
+                targetType={target.type}
+                targetId={target.id}
               />
             </Panel>
           )}
 
-          <Panel
-            title="Decide"
-            description="Recorded against your account and audited. Some enforcement requires a second approver."
-          >
-            <DecisionForm
-              key={JSON.stringify([summary.caseId, lock])}
-              caseId={summary.caseId}
-              assignedToYou={detail.assignedToYou}
-              lockToken={lock}
-              subjectHandle={detail.subject?.handle}
-              targetType={summary.targetType}
-              targetLabel={`${humanise(summary.targetType)} · ${summary.targetId}`}
-            />
-          </Panel>
+          {target ? (
+            <Panel
+              title="Decide"
+              description="Recorded against your account and audited. Some enforcement requires a second approver."
+            >
+              <DecisionForm
+                key={JSON.stringify([summary.caseId, lock])}
+                caseId={summary.caseId}
+                assignedToYou={detail.assignedToYou}
+                lockToken={lock}
+                subjectHandle={detail.subject?.handle}
+                targetType={target.type}
+                targetLabel={`${humanise(target.type)} · ${target.id}`}
+              />
+            </Panel>
+          ) : null}
 
-          {detail.assignedToYou ? (
+          {target && detail.assignedToYou ? (
             <Panel
               title="Escalate"
               description="Not yours to decide? Send it to more senior reviewers."
@@ -238,9 +234,12 @@ export default async function CasePage({
                 <Field label="Account">
                   <Link
                     href={`/users/${detail.subject.userId}`}
+                    prefetch={false}
                     className="nx-focusable rounded-sm text-accent-text underline"
                   >
-                    @{detail.subject.handle}
+                    {detail.subject.handle
+                      ? `@${detail.subject.handle}`
+                      : `Account ${shortId(detail.subject.userId)} (handle unavailable)`}
                   </Link>
                 </Field>
                 {/*
@@ -250,10 +249,10 @@ export default async function CasePage({
                 <Field label="Active strike weight">
                   <span className="nx-num">{detail.subject.activeStrikeWeight.toFixed(2)}</span>
                 </Field>
-                <Field label="Visible strikes">
+                <Field label="Visible strikes (up to 10)">
                   <span className="nx-num">{exactCount(detail.subject.visibleStrikes)}</span>
                 </Field>
-                <Field label="Prior cases">
+                <Field label="Recent prior cases (up to 25)">
                   <span className="nx-num">{exactCount(detail.subject.priorCases)}</span>
                 </Field>
                 <Field label="Distinct reporters, 90 days">

@@ -40,7 +40,10 @@ describe('case note authoritative readback', () => {
       body: { body },
       expectedStatus: 201,
     });
-    expect(api).toHaveBeenNthCalledWith(2, `${path}?limit=50`);
+    expect(api).toHaveBeenNthCalledWith(2, `${path}?limit=50`, {
+      expectedStatus: 200,
+      cache: 'no-store',
+    });
     expect(api).toHaveBeenCalledTimes(2);
     expect(result).toMatchObject({ recorded: true, notes: { status: 'ok', data: page } });
     expect(result).not.toHaveProperty('note');
@@ -52,7 +55,10 @@ describe('case note authoritative readback', () => {
     const pagination = { items: [older], nextCursor: 'next', totalCount: null };
     vi.mocked(api).mockResolvedValueOnce(note).mockResolvedValueOnce(pagination);
     const result = await addCaseNote(caseId, body, { cursor: 'opaque+cursor=' });
-    expect(api).toHaveBeenNthCalledWith(2, `${path}?cursor=opaque%2Bcursor%3D&limit=50`);
+    expect(api).toHaveBeenNthCalledWith(2, `${path}?cursor=opaque%2Bcursor%3D&limit=50`, {
+      expectedStatus: 200,
+      cache: 'no-store',
+    });
     expect(result.notes).toEqual({ status: 'ok', data: pagination });
     expect(JSON.stringify(result)).not.toContain(note.noteId);
   });
