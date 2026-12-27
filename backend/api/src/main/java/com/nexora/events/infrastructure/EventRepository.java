@@ -76,11 +76,11 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
     // ------------------------------------------------------------------ by host and container
 
     @Query("""
-            SELECT e FROM EventEntity e
+            SELECT e.id FROM EventEntity e
              WHERE e.hostId = :hostId
              ORDER BY e.startsAt DESC, e.id DESC
             """)
-    List<EventEntity> findByHost(@Param("hostId") UUID hostId, Limit limit);
+    List<UUID> findHostedIds(@Param("hostId") UUID hostId, Limit limit);
 
     /**
      * "Mine": owner-host or current GOING/INTERESTED. The union deduplicates host/RSVP overlap.

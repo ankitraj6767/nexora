@@ -1,6 +1,5 @@
 package com.nexora.events.infrastructure;
 
-import com.nexora.events.domain.EventAttendeeEntity;
 import com.nexora.events.domain.EventEntity;
 import com.nexora.platform.account.AccountErasure;
 import com.nexora.platform.persistence.TableEraser;
@@ -13,11 +12,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Erases the account's attendance, invitations and reminders — and deals with the events it hosted.
@@ -92,19 +90,16 @@ public class EventsAccountErasure implements AccountErasure {
         int removed = 0;
         List<Retention> retained = new ArrayList<>();
 
-        // 1. Cancel the account's upcoming events, before its own attendance rows go. Cancelling reads the
-        //    attendee list to notify, and the account's own GOING row being present is harmless.
-        Outcome outcome = cancelUpcomingHostedEvents(userId, now);
+        // Collect the existing bounded hosted/recount windows without loading managed entities.
+        // Lock their union in the same event-first order as scheduler and RSVP writes before deleting any edges.
+        // The fresh recount then reads after any prior writer commits, rather than taking a snapshot while waiting
+        // on an UPDATE. The configured caps and account-keyed deletion policy are unchanged.
+        List<UUID> hosted = events.findHostedIds(userId, HOSTED_SCAN);
+        List<UUID> answered = attendees.findAnsweredIds(userId, ATTENDANCE_SCAN);
+        Stream.concat(hosted.stream(), answered.stream()).distinct().sorted()
+                .forEach(events::lockScheduleEvent);
 
-        // 2. Every event the account answered, read BEFORE the rows are deleted so the counts can be recomputed.
-        //    The eraser reports how many rows it removed and not which, so the ids have to be collected first —
-        //    getting that order wrong would leave every answered event's count one too high with nothing left to
-        //    identify them by.
-        Set<UUID> answered = new LinkedHashSet<>();
-        attendees.findAllForUser(userId).stream()
-                .limit(ATTENDANCE_SCAN.max())
-                .map(EventAttendeeEntity::getEventId)
-                .forEach(answered::add);
+        Outcome outcome = cancelUpcomingHostedEvents(userId, hosted, now);
 
         // 3. Reminders first: they reference the account and nothing references them, so removing them cannot
         //    orphan anything.
@@ -123,7 +118,7 @@ public class EventsAccountErasure implements AccountErasure {
         removed += eraser.eraseBy("events_attendee", "user_id", userId);
 
         // 7. Recompute, never decrement.
-        for (UUID eventId : answered) {
+        for (UUID eventId : answered.stream().sorted().toList()) {
             events.recountAttendance(eventId);
         }
 
@@ -157,11 +152,15 @@ public class EventsAccountErasure implements AccountErasure {
      * <p>That is a real limitation and it is the right trade: a duplicate cancellation notification to every
      * attendee of every event is worse than a cancellation the attendee discovers on the event page.
      */
-    private Outcome cancelUpcomingHostedEvents(UUID hostId, Instant now) {
+    private Outcome cancelUpcomingHostedEvents(UUID hostId, List<UUID> hosted, Instant now) {
         int cancelled = 0;
         int past = 0;
 
-        for (EventEntity event : events.findByHost(hostId, HOSTED_SCAN)) {
+        for (UUID eventId : hosted) {
+            EventEntity event = events.findAnyById(eventId).orElse(null);
+            if (event == null || !hostId.equals(event.getHostId())) {
+                continue;
+            }
             if (event.hasFinished(now)) {
                 past++;
                 continue;

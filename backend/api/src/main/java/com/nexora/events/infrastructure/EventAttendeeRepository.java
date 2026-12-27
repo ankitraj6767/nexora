@@ -68,6 +68,7 @@ public interface EventAttendeeRepository
                                          @Param("statuses") Collection<String> statuses,
                                          Limit limit);
 
-    @Query("SELECT a FROM EventAttendeeEntity a WHERE a.userId = :userId")
-    List<EventAttendeeEntity> findAllForUser(@Param("userId") UUID userId);
+    /** Bounded scalar recount candidates; do not materialize the account's entire attendance history. */
+    @Query("SELECT a.eventId FROM EventAttendeeEntity a WHERE a.userId = :userId ORDER BY a.eventId ASC")
+    List<UUID> findAnsweredIds(@Param("userId") UUID userId, Limit limit);
 }
