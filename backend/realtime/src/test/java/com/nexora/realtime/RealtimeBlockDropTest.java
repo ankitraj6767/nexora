@@ -46,7 +46,7 @@ class RealtimeBlockDropTest {
     private final ConnectionRegistry registry = new ConnectionRegistry(new SimpleMeterRegistry());
     private final RealtimeSubscriber subscriber = new RealtimeSubscriber(registry, new Frames(json),
             Mockito.mock(MessageService.class), Mockito.mock(com.nexora.notifications.api.NotificationRealtimeRead.class),
-            json, new RealtimeRestrictionFilter(socialGraph, online),
+            json, new RealtimeRestrictionFilter(online, Mockito.mock(com.nexora.messaging.domain.ReceiptService.class)),
             new SimpleMeterRegistry());
 
     private final UUID blocker = Uuid7.generate();

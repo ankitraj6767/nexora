@@ -143,6 +143,28 @@ public class ReceiptStore {
         return byMessage;
     }
 
+    /** Exact durable READ proof for current realtime delivery, not a listing of other readers. */
+    public boolean hasCurrentVisibleRead(UUID conversationId, UUID messageId, UUID readerId, UUID viewerId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1 FROM messaging_receipt r
+                    JOIN messaging_message m ON m.conversation_id=r.conversation_id AND m.id=r.message_id
+                    JOIN messaging_participant reader ON reader.conversation_id=r.conversation_id
+                        AND reader.user_id=r.user_id
+                    JOIN messaging_participant viewer ON viewer.conversation_id=r.conversation_id
+                        AND viewer.user_id=?::uuid
+                    WHERE r.conversation_id=?::uuid AND r.message_id=?::uuid AND r.user_id=?::uuid
+                      AND r.state='READ' AND m.deleted_at IS NULL AND m.sender_id<>r.user_id
+                      AND reader.left_at IS NULL AND viewer.left_at IS NULL
+                      AND m.created_at>=reader.joined_at AND m.created_at>=viewer.joined_at
+                      AND r.at>=reader.joined_at AND r.at>=m.created_at
+                      AND NOT EXISTS (SELECT 1 FROM messaging_message_hidden h
+                           WHERE h.conversation_id=m.conversation_id AND h.message_id=m.id
+                             AND h.user_id=viewer.user_id)
+                )
+                """,Boolean.class,viewerId,conversationId,messageId,readerId));
+    }
+
     /** Removes every receipt this account left. For the erasure participant. */
     public int deleteByUser(UUID userId) {
         return jdbc.update("DELETE FROM messaging_receipt WHERE user_id = ?::uuid", userId.toString());

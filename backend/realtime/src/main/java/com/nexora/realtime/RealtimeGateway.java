@@ -504,7 +504,8 @@ public class RealtimeGateway extends TextWebSocketHandler {
              * Announced only when a receipt was actually written. `markRead` returns zero when the caller has
              * READ_RECEIPTS off — their own unread marker still advanced, which is their business, but nothing
              * may be told to anybody else. Publishing regardless would defeat the setting entirely, and it
-             * would do so silently because the REST path would still look correct.
+             * would do so silently because the REST path would still look correct. Delivery independently
+             * rechecks the current visible durable READ row for the exact through message and viewer.
              */
             if (written > 0) {
                 bus.publish(RealtimeNotice.of("RECEIPT", channel.get(), actor.userId(), Map.of(

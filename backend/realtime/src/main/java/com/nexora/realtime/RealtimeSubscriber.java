@@ -223,16 +223,21 @@ public class RealtimeSubscriber implements MessageListener {
         }
 
         /*
-         * The second filter: a receipt respects the existing restriction rule; presence rechecks the current
-         * reciprocal online authorization, including block/restrict and current privacy, once per viewer.
-         * A subscription may predate that decision — see RealtimeRestrictionFilter.
+         * Current reciprocal receipt and online authorization is rechecked once per viewer per notice.
+         * A subscription may predate a revocation — see RealtimeRestrictionFilter.
          */
         if (restrictions.withholds(notice, actor, restrictionVerdicts)) {
             suppressed.increment();
             return;
         }
 
-        connection.send(frames.data(notice.type(), notice.channel(), notice.data()));
+        Map<String,Object> payload=notice.data();
+        if ("RECEIPT".equals(notice.type())) {
+            var signal=RealtimeRestrictionFilter.receiptSignal(notice);
+            if(signal.isEmpty()) return;
+            payload=signal.get().payload();
+        }
+        connection.send(frames.data(notice.type(), notice.channel(), payload));
         delivered.increment();
     }
 

@@ -3,6 +3,7 @@ package com.nexora.realtime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nexora.messaging.domain.MessageService;
 import com.nexora.messaging.domain.PresenceService;
+import com.nexora.messaging.domain.ReceiptService;
 import com.nexora.messaging.domain.ConversationMembership;
 import com.nexora.messaging.infrastructure.ParticipantRepository;
 import com.nexora.messaging.infrastructure.PresenceStore;
@@ -55,6 +56,7 @@ class RealtimeRestrictionDeliveryTest {
 
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final SocialGraph socialGraph = Mockito.mock(SocialGraph.class);
+    private final ReceiptService receiptGate=Mockito.mock(ReceiptService.class);
     private final PrivacyDecisionService privacy = Mockito.mock(PrivacyDecisionService.class);
     private final PresenceStore activity = Mockito.mock(PresenceStore.class);
     private final PresenceService online = new PresenceService(activity, Mockito.mock(ParticipantRepository.class),
@@ -64,7 +66,7 @@ class RealtimeRestrictionDeliveryTest {
     private final ConnectionRegistry registry = new ConnectionRegistry(new SimpleMeterRegistry());
     private final RealtimeSubscriber subscriber = new RealtimeSubscriber(registry, new Frames(json),
             Mockito.mock(MessageService.class), Mockito.mock(com.nexora.notifications.api.NotificationRealtimeRead.class),
-            json, new RealtimeRestrictionFilter(socialGraph, online),
+            json, new RealtimeRestrictionFilter(online, receiptGate),
             new SimpleMeterRegistry());
 
     private final UUID owner = Uuid7.generate();       // reads, or whose presence it is; restricts `restricted`
@@ -73,6 +75,10 @@ class RealtimeRestrictionDeliveryTest {
 
     @BeforeEach
     void currentPrivacy() {
+        when(receiptGate.canSeeRealtimeReceipt(any(),any(),any(),any())).thenAnswer(call -> {
+            NexoraPrincipal viewer=call.getArgument(0);UUID reader=call.getArgument(3);
+            return !socialGraph.restricts(reader,viewer.userId());
+        });
         when(privacy.settingsOf(Mockito.<Collection<UUID>>any())).thenAnswer(call -> {
             Collection<UUID> ids=call.getArgument(0);
             Map<UUID,PrivacySettings> result=new HashMap<>();
@@ -212,6 +218,44 @@ class RealtimeRestrictionDeliveryTest {
         assertThat(viewer.frames).hasSize(2); assertThat(secondDevice.frames).hasSize(2);
         assertThat(otherViewer.frames).hasSize(4); assertThat(own.frames).hasSize(5);
         Mockito.verifyNoInteractions(activity);
+    }
+
+    @Test
+    void exactReceiptGateOncePerViewerAndNoOwnEchoOrStalePayload() throws Exception {
+        RealtimeChannel group=RealtimeChannel.conversation(Uuid7.generate());
+        Socket phone=new Socket(restricted,group.name());
+        Socket laptop=new Socket(restricted,group.name());
+        Socket another=new Socket(bystander,group.name());
+        Socket own=new Socket(owner,group.name());
+        UUID message=Uuid7.generate();
+        doAnswer(call->!((NexoraPrincipal)call.getArgument(0)).userId().equals(restricted))
+                .when(receiptGate).canSeeRealtimeReceipt(any(),Mockito.eq(group.id()),Mockito.eq(message),Mockito.eq(owner));
+        var exact=RealtimeNotice.of("RECEIPT",group,owner,Map.of("messageId",message.toString(),"userId",owner.toString(),"state","READ"));
+        publish(exact);
+        assertThat(phone.frames).isEmpty(); assertThat(laptop.frames).isEmpty();
+        assertThat(another.frames).singleElement().asString().contains(message.toString(),owner.toString(),"READ");
+        assertThat(own.frames).isEmpty();
+        verify(receiptGate,times(1)).canSeeRealtimeReceipt(Mockito.argThat(p->p.userId().equals(restricted)),Mockito.eq(group.id()),Mockito.eq(message),Mockito.eq(owner));
+        verify(receiptGate,times(1)).canSeeRealtimeReceipt(Mockito.argThat(p->p.userId().equals(bystander)),Mockito.eq(group.id()),Mockito.eq(message),Mockito.eq(owner));
+        verify(receiptGate,Mockito.never()).canSeeRealtimeReceipt(Mockito.argThat(p->p.userId().equals(owner)),any(),any(),any());
+
+        Mockito.clearInvocations(receiptGate);
+        publish(RealtimeNotice.of("RECEIPT",group,owner,Map.of("messageId",message.toString(),"userId",bystander.toString(),"state","READ")));
+        publish(RealtimeNotice.of("RECEIPT",group,owner,Map.of("messageId","1-1-1-1-1","userId",owner.toString(),"state","READ")));
+        publish(RealtimeNotice.of("RECEIPT",group,owner,Map.of("messageId",message.toString(),"userId",owner.toString(),"state","DELIVERED")));
+        publish(RealtimeNotice.of("RECEIPT",group,owner,Map.of("messageId",message.toString(),"userId",owner.toString(),"state","READ","extra","unexpected")));
+        assertThat(another.frames).hasSize(1);
+        Mockito.verifyNoInteractions(receiptGate);
+    }
+
+    @Test
+    void currentReceiptDependencyFailureSilentlyWithholds() throws Exception {
+        RealtimeChannel group=RealtimeChannel.conversation(Uuid7.generate());
+        Socket viewer=new Socket(restricted,group.name());
+        Mockito.doThrow(new IllegalStateException("unavailable"))
+                .when(receiptGate).canSeeRealtimeReceipt(any(),any(),any(),any());
+        publish(receipt(group,owner));
+        assertThat(viewer.frames).isEmpty();
     }
 
     @Test

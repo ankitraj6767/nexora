@@ -152,6 +152,29 @@ public class ReceiptService {
         return written;
     }
 
+    /**
+     * Current primary authorization for one exact queued live read signal.
+     * A valid historical receipt may remain after the reader leaves, but a stale live subscription
+     * or a departed reader cannot deliver a new frame. The reader's private hide after a valid read
+     * does not retrospectively revoke the stored receipt.
+     */
+    @Transactional
+    public boolean canSeeRealtimeReceipt(NexoraPrincipal viewer, UUID conversationId, UUID messageId,
+                                         UUID readerId) {
+        if (viewer == null || viewer.isAnonymous() || conversationId == null || messageId == null
+                || readerId == null || readerId.equals(viewer.userId())) return false;
+        UUID viewerId=viewer.userId();
+        if (!receipts.hasCurrentVisibleRead(conversationId,messageId,readerId,viewerId)) return false;
+        var settings=privacy.settingsOf(java.util.Set.of(viewerId,readerId));
+        var viewerSettings=settings.get(viewerId);
+        var readerSettings=settings.get(readerId);
+        return viewerSettings!=null && readerSettings!=null
+                && viewerSettings.flag(PrivacySetting.READ_RECEIPTS)
+                && readerSettings.flag(PrivacySetting.READ_RECEIPTS)
+                && !socialGraph.blockedEitherWay(viewerId,readerId)
+                && !socialGraph.restricts(readerId,viewerId);
+    }
+
     /** Same retained membership floor and exact self-hidden predicate as current message history. */
     private MessageEntity visibleMessage(NexoraPrincipal actor, UUID conversationId, UUID messageId,
                                          ParticipantEntity self) {
