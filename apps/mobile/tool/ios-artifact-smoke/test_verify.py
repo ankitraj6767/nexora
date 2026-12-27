@@ -291,6 +291,38 @@ class SmokeGuard(unittest.TestCase):
                 self.assertNotIn("private", output)
                 self.assertNotIn("synthetic detail", output)
 
+    def test_first_screen_failure_classification_is_allowlisted_and_never_success(self):
+        base = {"passedTests": 0, "failedTests": 1, "skippedTests": 0,
+                "expectedFailures": 0, "totalTestCount": 1}
+        marker = "NEXORA_IOS_WITNESS:welcome-create-exists NEXORA_IOS_DIAGNOSTIC:"
+        flags = ("foreground=1 create-label=0 signin-button=0 welcome-tagline=0 "
+                 "progress=1 unreachable=0")
+        def diagnostic(message):
+            return subprocess.run(
+                ["python3", str(HERE / "verify.py"), "diagnostic-summary"],
+                input=json.dumps({**base, "testFailures": [{"failureText": message}]}),
+                text=True, capture_output=True, check=True,
+            ).stdout
+        for message in (marker + flags, "XCTAssertTrue failed - " + marker + flags):
+            with self.subTest(message=message):
+                output = diagnostic(message)
+                self.assertIn("failed assertion (not a pass): welcome-create-exists", output)
+                self.assertIn("first-screen classification (not a pass): " + flags, output)
+                self.assertNotIn(marker, output)
+                self.assertNotIn("opened the signed-out welcome", output)
+        for message in (
+            marker + flags + " private synthetic detail",
+            "private synthetic detail " + marker + flags,
+            marker + flags.replace("progress=1", "progress=2"),
+            marker.replace("welcome-create-exists", "signin-password-exists") + flags,
+            marker + flags.replace("create-label=0", "create-label=private synthetic detail"),
+        ):
+            with self.subTest(message=message):
+                output = diagnostic(message)
+                self.assertNotIn("first-screen classification", output)
+                self.assertNotIn("failed assertion", output)
+                self.assertNotIn("private synthetic detail", output)
+
     def test_failed_summary_is_not_success(self):
         result, _ = self.execute("summary-fail")
         self.assertNotEqual(result.returncode, 0)

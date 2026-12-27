@@ -21,7 +21,28 @@ final class FirstScreenSmoke: XCTestCase {
 
     let create = app.buttons["Create an account"]
     let signIn = app.buttons["I already have an account"]
-    XCTAssertTrue(create.waitForExistence(timeout: 20), "NEXORA_IOS_WITNESS:welcome-create-exists")
+    let createExists = create.waitForExistence(timeout: 20)
+    var createWitness = "NEXORA_IOS_WITNESS:welcome-create-exists"
+    if !createExists {
+      // Failure classification only. Never read values, dump the accessibility
+      // tree, take screenshots, or relax the exact button witness.
+      let foreground = app.state == .runningForeground
+      let createLabel = foreground && app.descendants(matching: .any).matching(NSPredicate(
+        format: "label == %@", "Create an account"
+      )).firstMatch.exists
+      let signInButton = foreground && signIn.exists
+      let welcomeTagline = foreground && app.staticTexts["People, communities and conversations."].exists
+      let progress = foreground && app.progressIndicators.firstMatch.exists
+      let unreachable = foreground && app.staticTexts[
+        "You’re still signed in. We just couldn’t check your session — usually that means no connection."
+      ].exists
+      func bit(_ value: Bool) -> Int { value ? 1 : 0 }
+      createWitness += " NEXORA_IOS_DIAGNOSTIC:foreground=\(bit(foreground))" +
+        " create-label=\(bit(createLabel)) signin-button=\(bit(signInButton))" +
+        " welcome-tagline=\(bit(welcomeTagline)) progress=\(bit(progress))" +
+        " unreachable=\(bit(unreachable))"
+    }
+    XCTAssertTrue(createExists, createWitness)
     XCTAssertTrue(create.isHittable, "NEXORA_IOS_WITNESS:welcome-create-hittable")
     XCTAssertTrue(signIn.isHittable, "NEXORA_IOS_WITNESS:welcome-signin-hittable")
     signIn.tap()

@@ -194,6 +194,21 @@ def diagnostic_summary(summary):
             "signin-title-exists", "signin-identifier-exists", "signin-password-exists",
             "signin-identifier-empty", "signin-password-empty",
         )
+        # The create-button failure alone may carry six bounded booleans. Match
+        # the entire known diagnostic format; never print the source message.
+        screen = re.fullmatch(
+            r"(?:XCTAssertTrue failed - )?NEXORA_IOS_WITNESS:welcome-create-exists "
+            r"NEXORA_IOS_DIAGNOSTIC:foreground=([01]) create-label=([01]) "
+            r"signin-button=([01]) welcome-tagline=([01]) progress=([01]) unreachable=([01])",
+            message,
+        ) if isinstance(message, str) else None
+        if screen:
+            fields = ("foreground", "create-label", "signin-button", "welcome-tagline",
+                      "progress", "unreachable")
+            print("iOS smoke failed assertion (not a pass): welcome-create-exists")
+            print("iOS smoke first-screen classification (not a pass): " +
+                  " ".join(f"{key}={value}" for key, value in zip(fields, screen.groups())))
+            return
         for label in labels:
             marker = f"NEXORA_IOS_WITNESS:{label}"
             if message in (marker, f"XCTAssertTrue failed - {marker}"):
