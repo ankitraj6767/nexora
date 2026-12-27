@@ -1,5 +1,5 @@
-import { writeFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { closeSync, constants, lstatSync, openSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { apiAs } from './helpers/api';
@@ -40,11 +40,56 @@ type PositiveStage =
 
 function markStage(stage: PositiveStage) {
   const scratch = process.env.NEXORA_GIF_POSITIVE_SCRATCH;
-  if (scratch && isAbsolute(scratch)) {
-    writeFileSync(join(scratch, 'gif-positive-stage'), stage + '\n', {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
+  const runnerTemp = process.env.RUNNER_TEMP;
+  if (
+    process.env.GITHUB_ACTIONS !== 'true' ||
+    process.env.CI !== 'true' ||
+    process.env.GITHUB_JOB !== 'browser-projects' ||
+    process.env.NEXORA_GIF_COMMENTS_E2E !== '1' ||
+    !scratch ||
+    !runnerTemp ||
+    !isAbsolute(scratch) ||
+    !isAbsolute(runnerTemp)
+  )
+    return;
+  try {
+    const directory = lstatSync(scratch);
+    const canonical = realpathSync(scratch);
+    if (
+      !directory.isDirectory() ||
+      directory.isSymbolicLink() ||
+      (directory.mode & 0o777) !== 0o700 ||
+      dirname(canonical) !== realpathSync(runnerTemp) ||
+      !/^nexora-gif-positive\.[A-Za-z0-9]{8}$/.test(basename(canonical))
+    )
+      return;
+    const marker = join(canonical, 'gif-positive-stage');
+    // A private, newly created wrapper directory is the only supported destination.
+    // Reject an existing symlink/non-regular/hardlinked marker, and use O_NOFOLLOW.
+    try {
+      const previous = lstatSync(marker);
+      if (
+        !previous.isFile() ||
+        previous.isSymbolicLink() ||
+        previous.nlink !== 1 ||
+        (previous.mode & 0o777) !== 0o600
+      )
+        return;
+    } catch (error) {
+      if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') return;
+    }
+    const fd = openSync(
+      marker,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW,
+      0o600,
+    );
+    try {
+      writeFileSync(fd, stage + '\n', 'utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Diagnostic failure must not change the existing synthetic assertion outcome.
   }
 }
 
