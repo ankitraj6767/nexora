@@ -302,10 +302,18 @@ test.describe('queue filters', () => {
     await expect(page.getByLabel('Subject language')).toHaveValue('hi');
     await expect(
       page
-        .getByText('Filtered by the server across the whole queue, in claim order.', {
-          exact: false,
-        })
-        .or(page.getByText('No open case in this queue matches these filters.')),
+        .getByText(
+          'Filtered by the server across the whole queue within cases available to you, in claim order.',
+          {
+            exact: true,
+          },
+        )
+        .or(
+          page.getByText(
+            'Filtered by the server across the whole queue within cases available to you. Cases opened before language and country were recorded match neither.',
+            { exact: true },
+          ),
+        ),
     ).toBeVisible();
 
     await page.goto('/queues?queue=SEV_STANDARD&language=hindi');
