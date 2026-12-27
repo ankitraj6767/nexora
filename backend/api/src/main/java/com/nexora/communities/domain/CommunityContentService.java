@@ -218,7 +218,7 @@ public class CommunityContentService {
     @Transactional
     public CommunityAnnouncementView announce(NexoraPrincipal actor, UUID communityId, String body,
                                               Instant pinnedUntil) {
-        authority.requireModerator(actor, communityId);
+        authority.requireCurrentModeratorForMutation(actor, communityId);
 
         String cleanBody = body == null ? "" : body.trim();
         if (cleanBody.isBlank()) {
@@ -260,7 +260,7 @@ public class CommunityContentService {
     /** Removes an announcement. Moderator or owner. */
     @Transactional
     public void removeAnnouncement(NexoraPrincipal actor, UUID communityId, UUID announcementId) {
-        authority.requireModerator(actor, communityId);
+        authority.requireCurrentModeratorForMutation(actor, communityId);
         AnnouncementEntity announcement = announcements.findInCommunity(communityId, announcementId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
         announcements.delete(announcement);
