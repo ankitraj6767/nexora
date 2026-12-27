@@ -278,15 +278,23 @@ test.describe('case page: private messages', () => {
     await signIn(page, support);
     await page.goto(`/cases/${caseId}`);
     const panel = page.locator('section', {
-      has: page.getByRole('heading', { name: 'Reported messages' }),
+      has: page.getByRole('heading', { name: 'Reported messages', exact: true }),
     });
-    // Either the case itself is outside SUPPORT's queues (the page says so), or the panel names the permission.
+    const casePanel = page.locator('section', {
+      has: page.getByRole('heading', { name: 'Case', exact: true }),
+    });
+    // Either the case itself is unavailable to SUPPORT, or the message panel names the permission.
+    // A global route announcer is not evidence that either panel denied access.
     await expect(
       panel
-        .getByText('moderation:message:read:case')
-        .or(page.getByText(NO_ACCESS).first())
-        .or(page.getByRole('alert').first()),
+        .getByText('moderation:message:read:case', { exact: true })
+        .or(casePanel.getByText(NO_ACCESS))
+        .or(casePanel.getByRole('alert').filter({ hasText: /\S/ })),
     ).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Read reported messages' })).toHaveCount(0);
+    await expect(
+      page.getByRole('list', { name: 'Messages around the reported message, oldest first' }),
+    ).toHaveCount(0);
   });
 });
 
