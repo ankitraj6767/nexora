@@ -297,7 +297,8 @@ class SmokeGuard(unittest.TestCase):
         marker = "NEXORA_IOS_WITNESS:welcome-create-exists NEXORA_IOS_DIAGNOSTIC:"
         flags = ("foreground=1 create-label=0 signin-button=0 welcome-tagline=0 "
                  "progress=1 unreachable=0 storage-title=1 update-title=0 "
-                 "brand-label=1 localized-welcome=0")
+                 "brand-label=1 localized-welcome=0 storage-plugin=0 "
+                 "storage-entitlement=0 storage-interaction=0 storage-other=0")
         def diagnostic(message):
             return subprocess.run(
                 ["python3", str(HERE / "verify.py"), "diagnostic-summary"],
@@ -311,8 +312,22 @@ class SmokeGuard(unittest.TestCase):
                 self.assertIn("first-screen classification (not a pass): " + flags, output)
                 self.assertNotIn(marker, output)
                 self.assertNotIn("opened the signed-out welcome", output)
+        for kind in ("storage-plugin", "storage-entitlement",
+                     "storage-interaction", "storage-other"):
+            with self.subTest(kind=kind):
+                classified = flags.replace(f"{kind}=0", f"{kind}=1")
+                output = diagnostic(marker + classified)
+                self.assertIn("first-screen classification (not a pass): " + classified, output)
+                self.assertNotIn("opened the signed-out welcome", output)
         for message in (
             marker + flags + " private synthetic detail",
+            marker + flags.replace("storage-other=0", "storage-other=2"),
+            marker + flags.replace("storage-other=0", "storage-other=private synthetic detail"),
+            marker + flags.replace(" storage-other=0", ""),
+            marker + flags.replace("storage-title=1", "storage-title=0")
+                          .replace("storage-entitlement=0", "storage-entitlement=1"),
+            marker + flags.replace("storage-entitlement=0", "storage-entitlement=1")
+                          .replace("storage-plugin=0", "storage-plugin=1"),
             "private synthetic detail " + marker + flags,
             marker + flags.replace("progress=1", "progress=2"),
             marker + flags.replace("storage-title=1", "storage-title=private synthetic detail"),

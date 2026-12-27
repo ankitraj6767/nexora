@@ -194,22 +194,30 @@ def diagnostic_summary(summary):
             "signin-title-exists", "signin-identifier-exists", "signin-password-exists",
             "signin-identifier-empty", "signin-password-empty",
         )
-        # The create-button failure alone may carry ten bounded booleans. Match
+        # The create-button failure alone may carry fourteen bounded booleans. Match
         # the entire known diagnostic format; never print the source message.
         screen = re.fullmatch(
             r"(?:XCTAssertTrue failed - )?NEXORA_IOS_WITNESS:welcome-create-exists "
             r"NEXORA_IOS_DIAGNOSTIC:foreground=([01]) create-label=([01]) "
             r"signin-button=([01]) welcome-tagline=([01]) progress=([01]) unreachable=([01]) "
-            r"storage-title=([01]) update-title=([01]) brand-label=([01]) localized-welcome=([01])",
+            r"storage-title=([01]) update-title=([01]) brand-label=([01]) localized-welcome=([01]) "
+            r"storage-plugin=([01]) storage-entitlement=([01]) storage-interaction=([01]) storage-other=([01])",
             message,
         ) if isinstance(message, str) else None
         if screen:
+            flags = screen.groups()
+            # A storage classification cannot be inferred from an absent title or
+            # multiple conflicting identifiers. Unknown (all four zero) is valid.
+            storage_kinds = sum(map(int, flags[10:]))
+            if storage_kinds > 1 or (storage_kinds and flags[6] != "1"):
+                return
             fields = ("foreground", "create-label", "signin-button", "welcome-tagline",
                       "progress", "unreachable", "storage-title", "update-title",
-                      "brand-label", "localized-welcome")
+                      "brand-label", "localized-welcome", "storage-plugin",
+                      "storage-entitlement", "storage-interaction", "storage-other")
             print("iOS smoke failed assertion (not a pass): welcome-create-exists")
             print("iOS smoke first-screen classification (not a pass): " +
-                  " ".join(f"{key}={value}" for key, value in zip(fields, screen.groups())))
+                  " ".join(f"{key}={value}" for key, value in zip(fields, flags)))
             return
         for label in labels:
             marker = f"NEXORA_IOS_WITNESS:{label}"

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/generated/app_localizations.dart';
 import '../services/services.dart';
+import '../services/session_controller.dart';
 import '../theme/brand.dart';
 import '../theme/theme.dart';
 import '../theme/tokens.dart';
@@ -157,10 +158,16 @@ class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
                   color: context.colors.textSubtle,
                 ),
                 const SizedBox(height: Space.x20),
-                Text(
-                  l10n.splashStorageUnavailableTitle,
-                  style: Theme.of(context).textTheme.titleLarge,
-                  textAlign: TextAlign.center,
+                Semantics(
+                  identifier:
+                      (NexoraScope.of(context).session.storageFailure ??
+                              StorageFailure.other)
+                          .semanticsIdentifier,
+                  child: Text(
+                    l10n.splashStorageUnavailableTitle,
+                    style: Theme.of(context).textTheme.titleLarge,
+                    textAlign: TextAlign.center,
+                  ),
                 ),
                 const SizedBox(height: Space.x8),
                 Text(

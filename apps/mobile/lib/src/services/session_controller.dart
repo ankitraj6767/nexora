@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../core/api_client.dart';
 import '../core/api_exception.dart';
@@ -30,6 +31,35 @@ enum AuthStatus {
   storageUnavailable,
 }
 
+/// Closed, non-sensitive diagnosis from the current secure-store restore.
+/// The plugin returns a fixed error code with integer OSStatus details on
+/// iOS; arbitrary messages, details and credential values are never kept.
+enum StorageFailure {
+  pluginUnavailable,
+  entitlement,
+  interactionUnavailable,
+  other;
+
+  String get semanticsIdentifier => switch (this) {
+    pluginUnavailable => 'nexora-storage-plugin-unavailable',
+    entitlement => 'nexora-storage-entitlement',
+    interactionUnavailable => 'nexora-storage-interaction-unavailable',
+    other => 'nexora-storage-other',
+  };
+
+  static StorageFailure classify(Object error) {
+    if (error is MissingPluginException) return pluginUnavailable;
+    if (error is PlatformException &&
+        error.code == 'Unexpected security result code' &&
+        error.details is int) {
+      // Security.framework errSecMissingEntitlement / errSecInteractionNotAllowed.
+      if (error.details == -34018) return entitlement;
+      if (error.details == -25308) return interactionUnavailable;
+    }
+    return other;
+  }
+}
+
 /// The single source of truth for "who is signed in", and the seam every screen listens to.
 ///
 /// A [ChangeNotifier] rather than a heavier state solution: the app has exactly one piece of global
@@ -57,6 +87,7 @@ class SessionController extends ChangeNotifier {
   final LocalStore _store;
 
   AuthStatus _status = AuthStatus.unknown;
+  StorageFailure? _storageFailure;
   Profile? _me;
   bool _validated = false;
   int? _profileScopeGeneration;
@@ -65,6 +96,8 @@ class SessionController extends ChangeNotifier {
   String? _pendingOnboardingOwner;
 
   AuthStatus get status => _status;
+  StorageFailure? get storageFailure =>
+      _status == AuthStatus.storageUnavailable ? _storageFailure : null;
   Profile? get me => _me;
   bool get needsOnboarding =>
       _pendingOnboardingOwner != null &&
@@ -111,8 +144,9 @@ class SessionController extends ChangeNotifier {
     final generation = _api.sessionGeneration;
     try {
       await restoring;
-    } catch (_) {
+    } catch (error) {
       if (generation == _api.sessionGeneration) {
+        _storageFailure = StorageFailure.classify(error);
         _set(AuthStatus.storageUnavailable, null, validated: false);
       }
       return;
@@ -337,6 +371,7 @@ class SessionController extends ChangeNotifier {
     _validated = false;
     _profileScopeGeneration = null;
     _status = AuthStatus.signedOut;
+    _storageFailure = null;
     _pendingOnboardingOwner = null;
     _onboardingEntry = _OnboardingEntry.none;
     notifyListeners();
@@ -345,6 +380,7 @@ class SessionController extends ChangeNotifier {
 
   void _set(AuthStatus status, Profile? me, {required bool validated}) {
     _status = status;
+    if (status != AuthStatus.storageUnavailable) _storageFailure = null;
     if (status == AuthStatus.signedOut) {
       _pendingOnboardingOwner = null;
       _onboardingEntry = _OnboardingEntry.none;

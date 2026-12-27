@@ -47,6 +47,17 @@ final class FirstScreenSmoke: XCTestCase {
       let storageTitle = hasKnownLabel([
         "Secure storage unavailable", "सुरक्षित स्टोरेज उपलब्ध नहीं है", "التخزين الآمن غير متاح"
       ])
+      // The app exposes only one of these fixed identifiers on the known unavailable
+      // title. Missing or unrecognized identifiers remain unknown; never read error data.
+      func hasStorageKind(_ identifier: String) -> Bool {
+        storageTitle && app.descendants(matching: .any).matching(NSPredicate(
+          format: "identifier == %@", identifier
+        )).firstMatch.exists
+      }
+      let storagePlugin = hasStorageKind("nexora-storage-plugin-unavailable")
+      let storageEntitlement = hasStorageKind("nexora-storage-entitlement")
+      let storageInteraction = hasStorageKind("nexora-storage-interaction-unavailable")
+      let storageOther = hasStorageKind("nexora-storage-other")
       let updateTitle = hasKnownLabel([
         "Update Nexora", "Nexora अपडेट करें", "تحديث Nexora", "حدِّث Nexora"
       ])
@@ -61,7 +72,9 @@ final class FirstScreenSmoke: XCTestCase {
         " welcome-tagline=\(bit(welcomeTagline)) progress=\(bit(progress))" +
         " unreachable=\(bit(unreachable)) storage-title=\(bit(storageTitle))" +
         " update-title=\(bit(updateTitle)) brand-label=\(bit(brandLabel))" +
-        " localized-welcome=\(bit(localizedWelcome))"
+        " localized-welcome=\(bit(localizedWelcome))" +
+        " storage-plugin=\(bit(storagePlugin)) storage-entitlement=\(bit(storageEntitlement))" +
+        " storage-interaction=\(bit(storageInteraction)) storage-other=\(bit(storageOther))"
     }
     XCTAssertTrue(createExists, createWitness)
     XCTAssertTrue(create.isHittable, "NEXORA_IOS_WITNESS:welcome-create-hittable")

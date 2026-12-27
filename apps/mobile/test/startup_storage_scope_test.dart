@@ -17,6 +17,48 @@ import 'support/fake_storage.dart';
 import 'support/harness.dart';
 
 void main() {
+  test('only exact closed secure-store failures may be classified', () {
+    expect(
+      StorageFailure.classify(MissingPluginException('synthetic detail')),
+      StorageFailure.pluginUnavailable,
+    );
+    for (final (status, expected) in [
+      (-34018, StorageFailure.entitlement),
+      (-25308, StorageFailure.interactionUnavailable),
+      (-25300, StorageFailure.other),
+    ]) {
+      expect(
+        StorageFailure.classify(
+          PlatformException(
+            code: 'Unexpected security result code',
+            details: status,
+            message: 'synthetic private detail',
+          ),
+        ),
+        expected,
+      );
+    }
+    expect(
+      StorageFailure.classify(
+        PlatformException(
+          code: 'Unexpected security result code',
+          details: '-34018',
+        ),
+      ),
+      StorageFailure.other,
+    );
+    expect(
+      StorageFailure.classify(
+        PlatformException(code: 'unknown', details: -34018),
+      ),
+      StorageFailure.other,
+    );
+    expect(
+      StorageFailure.classify(StateError('synthetic')),
+      StorageFailure.other,
+    );
+  });
+
   test(
     'failed secure read blocks identity and retry validates saved session',
     () async {
@@ -44,17 +86,20 @@ void main() {
       );
       await session.bootstrap();
       expect(session.status, AuthStatus.storageUnavailable);
+      expect(session.storageFailure, StorageFailure.other);
       expect(session.me, isNull);
       expect(api.hasSession, isFalse);
       expect(data, hasLength(2));
       expect(backend.requests, isEmpty);
       await session.retryValidation();
       expect(session.status, AuthStatus.storageUnavailable);
+      expect(session.storageFailure, StorageFailure.other);
       expect(backend.requests, isEmpty);
       expect(data, hasLength(2));
       failed = false;
       await session.retryValidation();
       expect(session.status, AuthStatus.signedIn);
+      expect(session.storageFailure, isNull);
       expect(session.isValidated, isTrue);
       expect(backend.calls('GET', '/api/v1/users/me'), hasLength(1));
       expect(data['nx_access_token'], 'fixture');
@@ -106,11 +151,9 @@ void main() {
       try {
         final data = <String, String>{};
         final storage = inMemorySecureStorage(data);
-        var failed = true;
+        Object? failure = MissingPluginException('synthetic private detail');
         when(() => storage.read(key: 'nx_access_token')).thenAnswer((_) async {
-          if (failed) {
-            throw PlatformException(code: 'fixture-storage-unavailable');
-          }
+          if (failure != null) throw failure;
           return null;
         });
         final backend = FakeBackend(signedIn: false);
@@ -127,16 +170,53 @@ void main() {
         await tester.pumpAndSettle();
         final l10n = await english();
         expect(find.text(l10n.splashStorageUnavailableTitle), findsOneWidget);
+        expect(
+          find.bySemanticsIdentifier('nexora-storage-plugin-unavailable'),
+          findsOneWidget,
+        );
         expect(find.text(l10n.welcomeCreateAccount), findsNothing);
         expect(find.text(l10n.splashSignOutInstead), findsNothing);
         expect(backend.calls('GET', '/api/v1/users/me'), isEmpty);
-        await tester.tap(find.text(l10n.actionRetry));
-        await tester.pumpAndSettle();
-        expect(find.text(l10n.splashStorageUnavailableTitle), findsOneWidget);
-        failed = false;
+        for (final (error, identifier) in [
+          (
+            PlatformException(
+              code: 'Unexpected security result code',
+              details: -34018,
+              message: 'synthetic private detail',
+            ),
+            'nexora-storage-entitlement',
+          ),
+          (
+            PlatformException(
+              code: 'Unexpected security result code',
+              details: -25308,
+            ),
+            'nexora-storage-interaction-unavailable',
+          ),
+          (
+            PlatformException(code: 'unknown', details: -34018),
+            'nexora-storage-other',
+          ),
+        ]) {
+          failure = error;
+          await tester.tap(find.text(l10n.actionRetry));
+          await tester.pumpAndSettle();
+          expect(find.text(l10n.splashStorageUnavailableTitle), findsOneWidget);
+          expect(find.bySemanticsIdentifier(identifier), findsOneWidget);
+          expect(find.text('synthetic private detail'), findsNothing);
+          expect(find.text(l10n.welcomeCreateAccount), findsNothing);
+          expect(find.text(l10n.splashSignOutInstead), findsNothing);
+          expect(backend.calls('GET', '/api/v1/users/me'), isEmpty);
+        }
+        failure = null;
         await tester.tap(find.text(l10n.actionRetry));
         await tester.pumpAndSettle();
         expect(services.session.status, AuthStatus.signedOut);
+        expect(services.session.storageFailure, isNull);
+        expect(
+          find.bySemanticsIdentifier('nexora-storage-other'),
+          findsNothing,
+        );
         final create = find.bySemanticsLabel(l10n.welcomeCreateAccount);
         final signIn = find.bySemanticsLabel(l10n.welcomeSignIn);
         for (final finder in [create, signIn]) {
