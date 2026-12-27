@@ -37,13 +37,22 @@ public class CurrentRoleAuthorityService implements CurrentRoleAuthority {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public boolean lockCurrentRole(UUID userId, Role role) {
+    public boolean lockCurrentActiveAccount(UUID userId) {
+        return lockActiveAccount(userId);
+    }
+
+    private boolean lockActiveAccount(UUID userId) {
         // State transitions and account deletion serialize with the account row. NO KEY UPDATE
         // is compatible with the FK key-share obtained by legitimate role grant insertions.
-        boolean active = jdbc.query("""
+        return jdbc.query("""
                 SELECT state FROM identity_user WHERE id=? FOR NO KEY UPDATE
                 """, (rs, row) -> "ACTIVE".equals(rs.getString(1)), userId).stream().findFirst().orElse(false);
-        if (!active) {
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockCurrentRole(UUID userId, Role role) {
+        if (!lockActiveAccount(userId)) {
             return false;
         }
         // Re-grant/revocation writes conflict with this exact row lock until the caller commits.

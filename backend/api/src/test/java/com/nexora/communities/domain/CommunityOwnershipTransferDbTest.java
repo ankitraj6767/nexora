@@ -5,6 +5,7 @@ import com.nexora.communities.api.CommunityRole;
 import com.nexora.platform.ratelimit.RateLimiter;
 import com.nexora.communities.infrastructure.*;
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.identity.domain.CurrentRoleAuthorityService;
 import com.nexora.platform.PlatformConfiguration;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
@@ -245,6 +246,7 @@ class CommunityOwnershipTransferDbTest {
         final UUID owner = UUID.randomUUID();
         final NexoraPrincipal ownerActor = principal(owner);
         final List<UUID> ids = new ArrayList<>();
+        final Set<UUID> syntheticAccounts = new HashSet<>();
         final AdjustableClock clock = new AdjustableClock();
         final JdbcTemplate jdbc;
         final EntityManagerFactory emf;
@@ -297,7 +299,7 @@ class CommunityOwnershipTransferDbTest {
             memberService = new MembershipService(communities, memberships, requests, invites, bans, authority,
                     projector, moderation, events, cursor, props, privacy, clock);
             communityService = new CommunityService(communities, memberships, authority, projector, moderation,
-                    mock(RateLimiter.class), events, cursor, props, clock);
+                    mock(RateLimiter.class), events, cursor, props, clock, new CurrentRoleAuthorityService(jdbc,clock));
             joinService = new JoinRequestService(requests, authority, projector, memberService, moderation,
                     cursor, props, privacy, clock);
             inviteService = new InviteService(invites, communities, memberships, authority, projector, memberService,
@@ -346,6 +348,13 @@ class CommunityOwnershipTransferDbTest {
         }
 
         MembershipService.JoinOutcome join(UUID user, UUID c) {
+            if (syntheticAccounts.add(user)) {
+                String handle = "co" + user.toString().replace("-", "").substring(0, 19);
+                jdbc.update("""
+                        INSERT INTO identity_user(id,handle,handle_normalized,display_name,state,age_band,region,account_type)
+                        VALUES (?,?,?,?,'ACTIVE','ADULT_18_PLUS','ROW','PERSONAL')
+                        """,user,handle,handle,"Synthetic member");
+            }
             return tx.execute(s -> memberService.join(principal(user), c, null));
         }
 
@@ -395,6 +404,7 @@ class CommunityOwnershipTransferDbTest {
                 jdbc.update("DELETE FROM platform_outbox_event WHERE payload->>'communityId'=?", id.toString());
                 jdbc.update("DELETE FROM communities_community WHERE id=?", id);
             }
+            for (UUID user : syntheticAccounts) jdbc.update("DELETE FROM identity_user WHERE id=?",user);
             emf.close();
         }
     }

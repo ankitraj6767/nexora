@@ -5,6 +5,7 @@ import com.nexora.communities.api.CommunityView;
 import com.nexora.communities.api.CommunityVisibility;
 import com.nexora.communities.infrastructure.CommunityRepository;
 import com.nexora.communities.infrastructure.MembershipRepository;
+import com.nexora.identity.api.CurrentRoleAuthority;
 import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
@@ -76,6 +77,7 @@ public class CommunityService {
     private final SignedCursor cursors;
     private final NexoraProperties.Limits limits;
     private final java.time.Clock clock;
+    private final CurrentRoleAuthority currentRoles;
 
     public CommunityService(CommunityRepository communities,
                             MembershipRepository memberships,
@@ -86,7 +88,8 @@ public class CommunityService {
                             DomainEventPublisher events,
                             SignedCursor cursors,
                             NexoraProperties properties,
-                            java.time.Clock clock) {
+                            java.time.Clock clock,
+                            CurrentRoleAuthority currentRoles) {
         this.communities = communities;
         this.memberships = memberships;
         this.authority = authority;
@@ -97,6 +100,7 @@ public class CommunityService {
         this.cursors = cursors;
         this.limits = properties.limits();
         this.clock = clock;
+        this.currentRoles = currentRoles;
     }
 
     // ------------------------------------------------------------------ create
@@ -398,6 +402,12 @@ public class CommunityService {
         // Quarantine is applied to a specific owner/decision. Do not hand it to a different person during
         // the active decision; expiry is checked at the same row lock, not from the initial read.
         authority.requireCurrentOwnerForMutation(resolved, true);
+        // A local membership alone does not prove the account can administer the community. Keep the
+        // target's current primary ACTIVE proof through commit without requiring a professional role.
+        if (!currentRoles.lockCurrentActiveAccount(newOwnerId)) {
+            throw NexoraException.validation("newOwnerId", "OWNER_NOT_ELIGIBLE",
+                    "Choose an eligible active community member.");
+        }
 
         heir.assignRole(com.nexora.communities.api.CommunityRole.OWNER);
         memberships.save(heir);

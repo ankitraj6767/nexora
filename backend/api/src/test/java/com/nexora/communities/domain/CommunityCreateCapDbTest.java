@@ -4,6 +4,7 @@ import com.nexora.communities.api.CommunityRole;
 import com.nexora.communities.api.CommunityVisibility;
 import com.nexora.communities.api.CommunityView;
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.identity.domain.CurrentRoleAuthorityService;
 import com.nexora.platform.PlatformConfiguration;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.event.OutboxEvent;
@@ -180,7 +181,7 @@ class CommunityCreateCapDbTest {
                     new PlatformConfiguration().nexoraObjectMapper(),clock);
             service=new CommunityService(communities,memberships,authority,projector,
                     new CommunityModerationLog(logs,clock),mock(RateLimiter.class),events,
-                    new SignedCursor(props,clock),props,clock);
+                    new SignedCursor(props,clock),props,clock,new CurrentRoleAuthorityService(jdbc,clock));
         }
 
         UUID community() {
