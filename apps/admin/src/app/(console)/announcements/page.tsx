@@ -1,15 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { humanise, shortTimestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { Announcement, AnnouncementStatus, Page } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
+import { queryOf } from '@/lib/read';
+import { announcementFilters, readAnnouncementList, STATUSES } from './list-read';
+import { Empty, Panel, ReadFailure } from '../Panel';
 import { AnnouncementForm } from './AnnouncementForm';
 import { describeTarget, severityPillOf, statusPill } from './display';
 
 export const metadata: Metadata = { title: 'Announcements' };
-
-const STATUSES: AnnouncementStatus[] = ['ACTIVE', 'SCHEDULED', 'ENDED', 'WITHDRAWN'];
 
 /**
  * Platform announcements: the list, a status filter, and the composer.
@@ -26,20 +24,28 @@ export default async function AnnouncementsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const raw = await searchParams;
-  const status = param(raw.status);
-  const cursor = param(raw.cursor);
-  const list = await read<Page<Announcement>>(
-    `/api/v1/admin/announcements${queryOf({ status, cursor, limit: '50' })}`,
-  );
-
+  const filters = announcementFilters(await searchParams);
+  if (!filters)
+    return (
+      <>
+        <h1 className="mb-16 text-xl">Announcements</h1>
+        <p role="alert" className="mb-16 text-sm text-danger">
+          The selected announcement filters or page are invalid. No announcements were requested.
+        </p>
+        <Link href="/announcements" prefetch={false} className="nx-btn-ghost">
+          Review all announcements
+        </Link>
+      </>
+    );
+  const { status, cursor } = filters;
+  const list = await readAnnouncementList(filters);
   return (
     <>
       <h1 className="mb-16 text-xl">Announcements</h1>
 
       <Panel
         title="Announcements"
-        description="Newest first. Shown to every viewer they target, signed in or not."
+        description="Newest first. Status and targeting are snapshots from the server."
         action={
           <form method="GET" className="flex items-end gap-8">
             <div>
@@ -65,7 +71,9 @@ export default async function AnnouncementsPage({
           <ReadFailure result={list} permission="admin:announcement:write" />
         ) : list.data.items.length === 0 ? (
           <Empty hint={status ? 'Clear the status filter to see every announcement.' : undefined}>
-            {status ? `No ${status.toLowerCase()} announcements.` : 'No announcements yet.'}
+            {status
+              ? `No ${status.toLowerCase()} announcements were returned on this page.`
+              : 'No announcements were returned on this page.'}
           </Empty>
         ) : (
           <>
@@ -87,6 +95,7 @@ export default async function AnnouncementsPage({
                       <th scope="row" className="font-medium">
                         <Link
                           href={`/announcements/${item.id}`}
+                          prefetch={false}
                           className="nx-focusable rounded-sm text-accent-text underline"
                         >
                           {item.title}
@@ -110,21 +119,43 @@ export default async function AnnouncementsPage({
                 </tbody>
               </table>
             </div>
-            <CursorPager
-              path="/announcements"
-              params={{ status, cursor }}
-              nextCursor={list.data.nextCursor}
-            />
           </>
         )}
+        {cursor !== undefined || (list.status === 'ok' && list.data.nextCursor) ? (
+          <nav
+            aria-label="Announcement pagination"
+            className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+          >
+            {cursor !== undefined ? (
+              <Link
+                href={`/announcements${queryOf({ status })}`}
+                prefetch={false}
+                className="nx-btn-ghost"
+              >
+                Back to the first page
+              </Link>
+            ) : null}
+            {list.status === 'ok' && list.data.nextCursor ? (
+              <Link
+                href={`/announcements${queryOf({ status, cursor: list.data.nextCursor })}`}
+                prefetch={false}
+                className="nx-btn-secondary ml-auto"
+              >
+                Next page
+              </Link>
+            ) : null}
+          </nav>
+        ) : null}
       </Panel>
 
-      <Panel
-        title="New announcement"
-        description="Validated by the server: a critical notice cannot be dismissible, and a window runs at most a year."
-      >
-        <AnnouncementForm />
-      </Panel>
+      {list.status === 'ok' ? (
+        <Panel
+          title="New announcement"
+          description="Validated by the server: a critical notice cannot be dismissible, and a window runs at most a year."
+        >
+          <AnnouncementForm />
+        </Panel>
+      ) : null}
     </>
   );
 }

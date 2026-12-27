@@ -20,7 +20,7 @@ export function severityPillOf(severity: string): string {
 }
 
 /** Targeting in one line. An empty list on an axis means everyone on that axis. */
-export function describeTarget(item: Announcement): string {
+export function describeTarget(item: Pick<Announcement, 'target'>): string {
   return [
     item.target.platforms.length ? item.target.platforms.join(', ') : 'all platforms',
     item.target.countries.length ? item.target.countries.join(', ') : 'all countries',
