@@ -102,6 +102,7 @@ function fixture(
   const add = vi.fn<typeof import('./highlight-add-action').addOwnHighlightSelection>();
   const update = vi.fn<typeof import('./highlight-update-action').updateOwnHighlightField>();
   const reorder = vi.fn<typeof import('./highlight-reorder-action').reorderOwnHighlights>();
+  const removeHighlight = vi.fn<typeof import('./highlight-delete-action').deleteOwnHighlight>();
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -159,9 +160,7 @@ function fixture(
     './highlight-remove-action': { removeOwnHighlightStory: vi.fn() },
     './highlight-update-action': { updateOwnHighlightField: update },
     './highlight-reorder-action': { reorderOwnHighlights: reorder },
-    '../../stories-actions': {
-      deleteHighlight: writes,
-    },
+    './highlight-delete-action': { deleteOwnHighlight: removeHighlight },
   };
   const target = {} as typeof import('./ArchiveManager');
   (
@@ -205,6 +204,7 @@ function fixture(
     add,
     update,
     reorder,
+    removeHighlight,
     select: () =>
       find(
         render(),
@@ -448,4 +448,43 @@ it('one current complete reorder captures baseline and desired, unknown keeps pr
   expect(f.html()).toContain('stories.highlights.reviewArchive');
   move?.(1);
   expect(f.reorder).toHaveBeenCalledTimes(1);
+});
+
+it('explicit selected delete confirmation captures immutable current own row, stale callback cannot replay uncertain result', async () => {
+  const f = fixture();
+  const pending =
+    deferred<Awaited<ReturnType<typeof import('./highlight-delete-action').deleteOwnHighlight>>>();
+  f.removeHighlight.mockReturnValueOnce(pending.promise);
+  f.html();
+  f.hydrate();
+  find(
+    f.row(),
+    (e) => e.type === 'button' && e.props.children === 'stories.highlights.delete',
+  )?.props.onClick?.();
+  const confirm = find(
+    f.row(),
+    (e) => e.type === 'button' && e.props.children === 'stories.highlights.confirmDelete',
+  );
+  expect(confirm).toBeDefined();
+  expect(f.removeHighlight).not.toHaveBeenCalled();
+  confirm?.props.onClick?.();
+  confirm?.props.onClick?.();
+  expect(f.removeHighlight).toHaveBeenCalledExactlyOnceWith({
+    owner,
+    highlightId: highlight.id,
+    expected: {
+      title: highlight.title,
+      audience: 'FRIENDS',
+      storyCount: 0,
+      coverStoryId: null,
+      updatedAt: highlight.updatedAt,
+    },
+  });
+  pending.resolve({ kind: 'review' });
+  await settle();
+  expect(f.html()).toContain('stories.highlights.deleteUnconfirmed');
+  expect(f.html()).toContain('stories.highlights.reviewArchive');
+  expect(f.management()?.highlights).toEqual([highlight]);
+  confirm?.props.onClick?.();
+  expect(f.removeHighlight).toHaveBeenCalledTimes(1);
 });

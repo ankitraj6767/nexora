@@ -1340,6 +1340,8 @@
       "addToHighlight": "Add to highlight"
     },
     "highlights": {
+      "confirmDeleteBody": "Remove “{title}” from your highlights? Its stories stay in your archive.",
+      "deleteUnconfirmed": "We couldn’t confirm that this highlight was removed. Review your archive before trying again.",
       "reorderUnconfirmed": "We couldn’t confirm this highlight order. Review your archive before trying again.",
       "updateUnconfirmed": "We couldn’t confirm this highlight change. Review your archive before trying again.",
       "removeUnconfirmed": "We couldn’t confirm that the selected story was removed from this highlight. Review your archive before trying again.",

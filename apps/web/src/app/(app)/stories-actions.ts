@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type {
   MessageView,
@@ -521,26 +520,5 @@ export async function setStoryReaction(
     )
       return failure(error, 'stories.reactFailed');
     return unknown;
-  }
-}
-
-// ---------------------------------------------------------------------------- highlight writes
-
-function revalidateHighlights() {
-  revalidatePath('/stories/archive');
-  revalidatePath('/u/[handle]', 'page');
-}
-
-/** Deletes a highlight. The stories in it are untouched. */
-export async function deleteHighlight(highlightId: string): Promise<Result> {
-  if (!UUID.test(highlightId)) {
-    return { ok: false, error: (await getT())('stories.highlights.saveFailed') };
-  }
-  try {
-    await api<void>(`/api/v1/stories/highlights/${highlightId}`, { method: 'DELETE' });
-    revalidateHighlights();
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'stories.highlights.saveFailed');
   }
 }

@@ -19,7 +19,11 @@ import { absoluteTime } from '@/lib/format';
 import type { Audience, StoryHighlightView, StoryView } from '@/lib/types';
 import { Dialog } from '../../../_ui/Dialog';
 import { StoryThumb } from '../../../_stories/StoryThumb';
-import { deleteHighlight } from '../../stories-actions';
+import {
+  deleteOwnHighlight,
+  type HighlightDeleteSelection,
+  type HighlightDeleteReceipt,
+} from './highlight-delete-action';
 import { reorderOwnHighlights, type HighlightReorderReceipt } from './highlight-reorder-action';
 
 const AUDIENCES: { value: Audience; label: MessageKey }[] = [
@@ -101,7 +105,11 @@ export function ArchiveManager({
     return true;
   };
   const finishScopedChange = (
-    receipt: HighlightRemoveReceipt | HighlightUpdateReceipt | HighlightReorderReceipt,
+    receipt:
+      | HighlightRemoveReceipt
+      | HighlightUpdateReceipt
+      | HighlightReorderReceipt
+      | HighlightDeleteReceipt,
     success: MessageKey,
     unknown: MessageKey,
   ) => {
@@ -137,6 +145,12 @@ export function ArchiveManager({
       receipt,
       'stories.highlights.reordered',
       'stories.highlights.reorderUnconfirmed',
+    );
+  const finishDelete = (receipt: HighlightDeleteReceipt) =>
+    finishScopedChange(
+      receipt,
+      'stories.highlights.deleted',
+      'stories.highlights.deleteUnconfirmed',
     );
   const seenCursors = useRef(new Set(initialCursor ? [initialCursor] : []));
 
@@ -359,6 +373,7 @@ export function ArchiveManager({
         finishRemoval={finishRemoval}
         finishUpdate={finishUpdate}
         finishReorder={finishReorder}
+        finishDelete={finishDelete}
         canAct={canAct}
         onRetired={retire}
         highlights={highlights}
@@ -366,8 +381,6 @@ export function ArchiveManager({
         busy={saving || selectionBusy || selectionReview}
         profileHref={profileHref}
         onRetry={refreshHighlights}
-        onChange={setHighlights}
-        onStatus={setStatus}
       />
 
       <section aria-labelledby="archive-stories" className="space-y-12">
@@ -650,6 +663,7 @@ function HighlightsManager({
   finishRemoval,
   finishUpdate,
   finishReorder,
+  finishDelete,
   ownerId,
   canAct,
   onRetired,
@@ -658,14 +672,13 @@ function HighlightsManager({
   busy,
   profileHref,
   onRetry,
-  onChange,
-  onStatus,
 }: {
   ownerCurrent: () => boolean;
   beginScopedWrite: () => boolean;
   finishRemoval: (receipt: HighlightRemoveReceipt) => void;
   finishUpdate: (receipt: HighlightUpdateReceipt) => void;
   finishReorder: (receipt: HighlightReorderReceipt) => void;
+  finishDelete: (receipt: HighlightDeleteReceipt) => void;
   ownerId: string;
   canAct: () => boolean;
   onRetired: () => void;
@@ -674,8 +687,6 @@ function HighlightsManager({
   busy: boolean;
   profileHref?: string;
   onRetry: () => void;
-  onChange: (next: StoryHighlightView[]) => void;
-  onStatus: (message: string) => void;
 }) {
   const { t } = useLocale();
   const [reorderReview, setReorderReview] = useState(false);
@@ -758,6 +769,7 @@ function HighlightsManager({
               beginScopedWrite={beginScopedWrite}
               finishRemoval={finishRemoval}
               finishUpdate={finishUpdate}
+              finishDelete={finishDelete}
               canAct={canAct}
               onRetired={onRetired}
               highlight={highlight}
@@ -765,8 +777,6 @@ function HighlightsManager({
               last={index === highlights.length - 1}
               busy={busy}
               onMove={(delta) => move(index, delta)}
-              onDeleted={() => onChange(highlights.filter((item) => item.id !== highlight.id))}
-              onStatus={onStatus}
             />
           ))}
         </ul>
@@ -780,6 +790,7 @@ function HighlightRow({
   beginScopedWrite,
   finishRemoval,
   finishUpdate,
+  finishDelete,
   ownerId,
   canAct,
   onRetired,
@@ -788,13 +799,12 @@ function HighlightRow({
   last,
   busy,
   onMove,
-  onDeleted,
-  onStatus,
 }: {
   ownerCurrent: () => boolean;
   beginScopedWrite: () => boolean;
   finishRemoval: (receipt: HighlightRemoveReceipt) => void;
   finishUpdate: (receipt: HighlightUpdateReceipt) => void;
+  finishDelete: (receipt: HighlightDeleteReceipt) => void;
   ownerId: string;
   canAct: () => boolean;
   onRetired: () => void;
@@ -803,15 +813,14 @@ function HighlightRow({
   last: boolean;
   busy: boolean;
   onMove: (delta: number) => void;
-  onDeleted: () => void;
-  onStatus: (message: string) => void;
 }) {
   const { t, formatLocale } = useLocale();
   const titleId = useId();
   const audienceId = useId();
   const [title, setTitle] = useState(highlight.title);
   const titleBase = useRef(highlight.title);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteDraft, setDeleteDraft] = useState<HighlightDeleteSelection | null>(null);
+  const [deleteReview, setDeleteReview] = useState(false);
   const [editing, setEditing] = useState(false);
   const [items, setItems] = useState<StoryView[] | null>(null);
   const [itemsError, setItemsError] = useState<string | null>(null);
@@ -957,18 +966,37 @@ function HighlightRow({
     })();
   };
 
-  const destroy = () =>
-    startTransition(async () => {
-      if (!canAct()) return;
-      const result = await deleteHighlight(highlight.id);
-      if (!canAct()) return;
-      if (!result.ok) {
-        onStatus(result.error ?? t('stories.highlights.saveFailed'));
-        return;
-      }
-      onDeleted();
-      onStatus(t('stories.highlights.deleted'));
+  const chooseDelete = () => {
+    if (disabled || !canAct() || !highlight.audience) return;
+    setDeleteDraft({
+      title: highlight.title,
+      audience: highlight.audience,
+      storyCount: highlight.storyCount,
+      coverStoryId: highlight.cover?.storyId ?? null,
+      updatedAt: highlight.updatedAt,
     });
+  };
+  const destroy = () => {
+    if (disabled || !canAct() || !deleteDraft || !beginScopedWrite()) return;
+    const expected = { ...deleteDraft };
+    void (async () => {
+      let result: HighlightDeleteReceipt;
+      try {
+        result = await deleteOwnHighlight({ owner: ownerId, highlightId: highlight.id, expected });
+      } catch {
+        result = { kind: 'review' };
+      }
+      if (!ownerCurrent()) return;
+      if (
+        result.kind === 'confirmed' &&
+        result.items.some((row) => row.ownerId !== ownerId || row.id === highlight.id)
+      )
+        result = { kind: 'review' };
+      if (result.kind === 'confirmed' || result.kind === 'rejected') setDeleteDraft(null);
+      if (result.kind === 'review') setDeleteReview(true);
+      finishDelete(result);
+    })();
+  };
 
   return (
     <li className="nx-card space-y-12 p-12">
@@ -1066,15 +1094,19 @@ function HighlightRow({
         >
           {t('stories.highlights.editStories')}
         </button>
-        {confirmDelete ? (
+        {deleteDraft ? (
           <>
+            <p className="text-xs text-text-muted">
+              {t('stories.highlights.confirmDeleteBody', { title: deleteDraft.title })}
+            </p>
             <button type="button" className="nx-btn-danger" disabled={disabled} onClick={destroy}>
               {t('stories.highlights.confirmDelete')}
             </button>
             <button
               type="button"
               className="nx-btn-ghost px-12 text-sm"
-              onClick={() => setConfirmDelete(false)}
+              disabled={disabled}
+              onClick={() => setDeleteDraft(null)}
             >
               {t('common.cancel')}
             </button>
@@ -1083,13 +1115,27 @@ function HighlightRow({
           <button
             type="button"
             className="nx-btn-ghost px-12 text-sm text-danger"
-            onClick={() => setConfirmDelete(true)}
+            disabled={disabled}
+            onClick={chooseDelete}
           >
             {t('stories.highlights.delete')}
           </button>
         )}
       </div>
 
+      {deleteReview ? (
+        <div role="alert" className="space-y-4 text-sm text-text">
+          <p>{t('stories.highlights.deleteUnconfirmed')}</p>
+          <a
+            href={CURRENT_ARCHIVE}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable underline"
+          >
+            {t('stories.highlights.reviewArchive')}
+          </a>
+        </div>
+      ) : null}
       {updateReview ? (
         <div role="alert" className="space-y-4 text-sm text-text">
           <p>{t('stories.highlights.updateUnconfirmed')}</p>
