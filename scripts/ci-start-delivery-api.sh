@@ -85,7 +85,19 @@ export NEXORA_DB_REPLICA_URL='' NEXORA_EVENTS_TRANSPORT=inprocess NEXORA_SEARCH_
 export SERVER_ADDRESS=127.0.0.1 SERVER_PORT=8080 NEXORA_BOOTSTRAP_ADMIN_ENABLED=false
 export NEXORA_STORAGE_PROVIDER=local NEXORA_STORAGE_LOCAL_PATH="$scratch/media"
 export NEXORA_MAIL_PROVIDER=smtp SMTP_HOST=127.0.0.1 SMTP_PORT=1025 SMTP_STARTTLS=false SMTP_USERNAME='' SMTP_PASSWORD=''
-export NEXORA_SMS_PROVIDER=log NEXORA_PUSH_PROVIDER=auto
+# An explicit Twilio mode enables only the existing loopback stand-in for the
+# synthetic SMS recovery leg. The ordinary independent CI log-SMS lane is unchanged.
+case "${NEXORA_SMS_PROVIDER:-log}" in
+  log) export NEXORA_SMS_PROVIDER=log ;;
+  twilio)
+    export NEXORA_SMS_PROVIDER=twilio NEXORA_SMS_ALLOWED_PREFIXES=+1
+    export TWILIO_ACCOUNT_SID="AC$(printf '0%.0s' {1..32})" TWILIO_AUTH_TOKEN=local-mock-token
+    export TWILIO_FROM_NUMBER=+15005550006 TWILIO_MESSAGING_SERVICE_SID=''
+    export NEXORA_TWILIO_ENDPOINT="$PUSH"
+    ;;
+  *) echo 'Unsupported SMS fixture mode' >&2; exit 1 ;;
+esac
+export NEXORA_PUSH_PROVIDER=auto
 export NEXORA_FCM_PROJECT_ID=nexora-local NEXORA_FCM_SERVICE_ACCOUNT_JSON="$FCM_JSON"
 export NEXORA_FCM_ENDPOINT="$PUSH" NEXORA_FCM_TOKEN_ENDPOINT="$PUSH/token"
 export NEXORA_APNS_TEAM_ID=TEAMLOCAL1 NEXORA_APNS_KEY_ID=KEYLOCAL01 NEXORA_APNS_BUNDLE_ID=com.nexora.app

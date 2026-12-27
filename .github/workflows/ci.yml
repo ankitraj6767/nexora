@@ -1962,6 +1962,7 @@ jobs:
         timeout-minutes: 12
         env:
           BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+          NEXORA_SMS_PROVIDER: twilio
         run: |
           set -euo pipefail
           umask 077
@@ -2029,6 +2030,7 @@ jobs:
           grep -aq 'Authorization coverage verified' "$scratch/boot.log"
           bash scripts/smoke-delivery.sh http://127.0.0.1:8080 "$scratch/boot.log"
           bash scripts/smoke-smtp-recovery.sh http://127.0.0.1:8080 "$scratch/boot.log"
+          bash scripts/smoke-sms-recovery.sh http://127.0.0.1:8080 "$scratch/boot.log"
           if grep -aq 'Unhandled exception' "$scratch/boot.log"; then
             echo "::error::synthetic delivery API logged unhandled exceptions"
             exit 1
