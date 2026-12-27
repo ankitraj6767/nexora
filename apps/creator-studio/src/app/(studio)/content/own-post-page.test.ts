@@ -9,6 +9,7 @@ import * as format from '@/lib/format';
 import { ownAuthorId } from './post-receipt';
 import { checkedPublishablePages } from './publishable-pages';
 import type { OwnContentRead, OwnContentRow } from './own-post-list';
+import { PollCard } from './poll-card-test-fixture';
 import type { PostRowData } from './PostRow';
 type Page = typeof import('./page').default;
 type Row = typeof import('./PostRow').CreatorPostRow;
@@ -125,6 +126,7 @@ it('exact published and pending rows remain independent', async () => {
 });
 it('unavailable page byline is explicitly withheld and cannot offer deletion; valid scope still can', () => {
   const Row = load<Row>('./PostRow.tsx', 'CreatorPostRow', {
+    './PollCard': { PollCard },
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: { useState: () => [false, () => undefined] },
     'next/link': link,

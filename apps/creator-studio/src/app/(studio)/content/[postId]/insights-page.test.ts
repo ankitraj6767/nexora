@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
+import { PollCard } from '../poll-card-test-fixture';
 import * as receipts from './insights-receipt';
 import * as formats from '@/lib/format';
 import * as captionReceipt from './published-caption-receipt';
@@ -99,6 +100,7 @@ function base(api: unknown) {
     '@/lib/format': formats,
     '@/components/ui': ui,
     './insights-receipt': receipts,
+    '../PollCard': { PollCard },
   };
 }
 async function renderPost(values: unknown[]) {

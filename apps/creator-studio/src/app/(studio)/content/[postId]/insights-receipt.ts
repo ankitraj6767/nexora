@@ -1,5 +1,6 @@
 import { checkedCommentGif } from '@/lib/comment-gif-preview';
 import type { Audience, CommentView, PostInsights, ReactionState } from '@/lib/types';
+import { readPollSummary, type PollRead } from '../poll-read';
 import { checkedPostMedia, type PostMediaRead } from '@/lib/post-media-preview';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const audiences: readonly Audience[] = [
@@ -44,6 +45,7 @@ export function checkedPost(
   createdAt: string;
   reactionCount: number;
   attachments: PostMediaRead;
+  poll?: PollRead;
 } | null {
   const p = object(raw);
   if (
@@ -56,6 +58,7 @@ export function checkedPost(
     !count(p.reactionCount)
   )
     return null;
+  const poll = readPollSummary(p);
   return {
     id: p.id,
     body: typeof p.body === 'string' && p.body.length > 0 ? p.body : undefined,
@@ -63,6 +66,7 @@ export function checkedPost(
     createdAt: p.createdAt,
     reactionCount: p.reactionCount,
     attachments: checkedPostMedia(p.media),
+    ...(poll ? { poll } : {}),
   };
 }
 export function checkedInsights(raw: unknown, postId: string): PostInsights | null {

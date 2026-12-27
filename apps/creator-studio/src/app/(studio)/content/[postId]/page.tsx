@@ -7,6 +7,7 @@ import { AccessNotice, ErrorNote, PageHeader, StatTile } from '@/components/ui';
 import { checkedPost, checkedInsights, checkedReactions, postIdentity } from './insights-receipt';
 import type { PostInsights, ReactionState } from '@/lib/types';
 import { PostComments } from './PostComments';
+import { PollCard } from '../PollCard';
 import { PostMediaPreview } from '@/components/PostMediaPreview';
 import { captionForPost } from './published-caption-read';
 import { PublishedCaptionEditor } from './PublishedCaptionEditor';
@@ -122,6 +123,7 @@ export default async function PostInsightsPage({
             {post.body ?? <span className="text-text-subtle">(no caption)</span>}
           </p>
         )}
+        {post.poll ? <PollCard poll={post.poll} /> : null}
         <PostMediaPreview media={post.attachments} />
       </article>
 

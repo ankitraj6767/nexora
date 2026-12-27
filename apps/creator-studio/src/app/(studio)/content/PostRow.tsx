@@ -4,6 +4,8 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { compactCount } from '@/lib/format';
 
+import { PollCard } from './PollCard';
+import type { PollRead } from './poll-read';
 import { PostActions } from './PostActions';
 import { ArchiveControls } from './archive/ArchiveControls';
 import type { ArchiveSnapshot } from './archive/archive-receipt';
@@ -28,6 +30,7 @@ export type PostRowData = {
   audience: string;
   edited: boolean;
   body: string;
+  poll?: PollRead;
   reactionCount: number;
   commentCount: number;
   shareCount: number;
@@ -106,8 +109,10 @@ export function CreatorPostRow({
           the studio renders text and does not attempt to re-link them, which is correct — an
           unresolved mention must never be rendered as a link. */}
       <p className="whitespace-pre-wrap break-words text-base text-text">
-        {post.body || <span className="text-text-subtle">(media post, no caption)</span>}
+        {post.body ||
+          (!post.poll ? <span className="text-text-subtle">(media post, no caption)</span> : null)}
       </p>
+      {post.poll ? <PollCard poll={post.poll} /> : null}
 
       <div className="mt-12 flex items-center gap-16 text-sm text-text-muted">
         <span title="Reactions">
