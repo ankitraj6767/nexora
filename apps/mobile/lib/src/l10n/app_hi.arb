@@ -2329,5 +2329,6 @@
   "splashStorageUnavailableBody": "सहेजे गए साइन-इन की सुरक्षित जाँच नहीं हो सकी। ऐप ने आपका सत्र नहीं मिटाया है। अपना डिवाइस अनलॉक करें और फिर कोशिश करें।",
   "communitySettingsReviewTitle": "मौजूदा सेटिंग्स की समीक्षा करें",
   "communitySettingsReviewBody": "बदलाव की पुष्टि नहीं हो सकी। दूसरा बदलाव करने से पहले मौजूदा समुदाय की समीक्षा करें। कुछ भी अपने आप फिर से नहीं भेजा जाएगा।",
-  "communitySettingsRulesUnavailable": "नियम उपलब्ध नहीं हैं"
+  "communitySettingsRulesUnavailable": "नियम उपलब्ध नहीं हैं",
+  "communitySettingsEditRule": "नियम संपादित करें"
 }

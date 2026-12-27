@@ -4418,5 +4418,6 @@
   "splashStorageUnavailableBody": "Saved sign-in could not be checked securely. The app has not erased your session. Unlock your device and try again.",
   "communitySettingsReviewTitle": "Review current settings",
   "communitySettingsReviewBody": "The change could not be confirmed. Review the current community before making another change. Nothing will be resent automatically.",
-  "communitySettingsRulesUnavailable": "Rules unavailable"
+  "communitySettingsRulesUnavailable": "Rules unavailable",
+  "communitySettingsEditRule": "Edit rule"
 }

@@ -532,13 +532,122 @@ class CommunityService {
     return _array(json).map(CommunityRule.fromJson).toList(growable: false);
   }
 
+  static final _ruleUuid = RegExp(
+    r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+  );
+
+  static CommunityRule _ruleWriteReceipt(
+    Object? raw,
+    String title,
+    String? description, {
+    CommunityRule? existing,
+    List<CommunityRule> current = const [],
+  }) {
+    if (raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_ruleUuid.hasMatch(raw['id'] as String) ||
+        raw['sortOrder'] is! int ||
+        (raw['sortOrder'] as int) < 1 ||
+        (raw['sortOrder'] as int) > 32767 ||
+        raw['title'] != title ||
+        raw['description'] != description ||
+        (existing != null &&
+            (raw['id'] != existing.id ||
+                raw['sortOrder'] != existing.position)) ||
+        (existing == null &&
+            current.any(
+              (row) =>
+                  row.id == raw['id'] ||
+                  row.position >= (raw['sortOrder'] as int),
+            ))) {
+      throw const FormatException('Unconfirmed community rule receipt');
+    }
+    return CommunityRule(
+      id: raw['id'] as String,
+      position: raw['sortOrder'] as int,
+      title: title,
+      detail: description,
+    );
+  }
+
+  Future<CommunityRule> addRuleExact(
+    String communityId,
+    List<CommunityRule> current, {
+    required String title,
+    String? description,
+  }) async {
+    final cleanTitle = title.trim(), cleanDescription = description?.trim();
+    final detail = cleanDescription == null || cleanDescription.isEmpty
+        ? null
+        : cleanDescription;
+    if (communityId.isEmpty ||
+        cleanTitle.isEmpty ||
+        cleanTitle.length > 160 ||
+        (detail?.length ?? 0) > 1000 ||
+        current.length >= 20) {
+      throw const FormatException('Invalid community rule');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules',
+      expectedStatus: 201,
+      body: {'title': cleanTitle, 'description': ?detail},
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete) throw const FormatException('Unconfirmed community rule');
+    return _ruleWriteReceipt(raw, cleanTitle, detail, current: current);
+  }
+
+  Future<CommunityRule> editRuleExact(
+    String communityId,
+    CommunityRule existing, {
+    required String title,
+    String? description,
+  }) async {
+    final cleanTitle = title.trim(), cleanDescription = description?.trim();
+    final detail = cleanDescription == null || cleanDescription.isEmpty
+        ? null
+        : cleanDescription;
+    if (communityId.isEmpty ||
+        !_ruleUuid.hasMatch(existing.id) ||
+        cleanTitle.isEmpty ||
+        cleanTitle.length > 160 ||
+        (detail?.length ?? 0) > 1000) {
+      throw const FormatException('Invalid community rule');
+    }
+    final changes = <String, Object?>{
+      if (cleanTitle != existing.title) 'title': cleanTitle,
+      if (detail != existing.detail) 'description': detail ?? '',
+    };
+    if (changes.isEmpty) return existing;
+    var complete = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(existing.id)}',
+      body: changes,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete) throw const FormatException('Unconfirmed community rule');
+    return _ruleWriteReceipt(raw, cleanTitle, detail, existing: existing);
+  }
+
+  Future<void> removeRuleExact(String communityId, String ruleId) async {
+    if (communityId.isEmpty ||
+        !_ruleUuid.hasMatch(ruleId) ||
+        !await _api.deleteExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules/${Uri.encodeComponent(ruleId)}',
+          requireEmptyBody: true,
+        )) {
+      throw const FormatException('Unconfirmed community rule removal');
+    }
+  }
+
   Future<void> addRule(
     String communityId, {
     required String title,
     String? detail,
   }) => _api.post(
     '/api/v1/communities/${Uri.encodeComponent(communityId)}/rules',
-    body: {'title': title, 'detail': ?detail},
+    body: {'title': title, 'description': ?detail},
   );
 
   Future<void> updateRule(
@@ -569,6 +678,48 @@ class CommunityService {
     return _array(
       json,
     ).map(CommunityAnnouncement.fromJson).toList(growable: false);
+  }
+
+  Future<CommunityAnnouncement> postAnnouncementExact(
+    String communityId,
+    String actor,
+    String body,
+  ) async {
+    final clean = body.trim();
+    if (communityId.isEmpty ||
+        actor.isEmpty ||
+        clean.isEmpty ||
+        clean.length > 2000) {
+      throw const FormatException('Invalid community announcement');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/announcements',
+      expectedStatus: 201,
+      body: {'body': clean},
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !_ruleUuid.hasMatch(raw['id'] as String) ||
+        raw['communityId'] != communityId ||
+        raw['createdBy'] != actor ||
+        raw['body'] != clean ||
+        raw['pinnedUntil'] != null ||
+        raw['createdAt'] is! String ||
+        DateTime.tryParse(raw['createdAt'] as String)?.isUtc != true ||
+        raw['postId'] != null ||
+        (raw['createdByHandle'] != null && raw['createdByHandle'] is! String)) {
+      throw const FormatException('Unconfirmed community announcement');
+    }
+    return CommunityAnnouncement(
+      id: raw['id'] as String,
+      body: clean,
+      authorId: actor,
+      authorDisplayName: raw['createdByHandle'] as String?,
+      createdAt: DateTime.parse(raw['createdAt'] as String),
+    );
   }
 
   Future<void> postAnnouncement(String communityId, String body) => _api.post(

@@ -248,6 +248,19 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
     }
   }
 
+  /// Text controllers outlive the reverse transition, not merely the pop result.
+  Future<T?> _showInput<T>(WidgetBuilder builder) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<T>(
+      context: context,
+      builder: builder,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+    );
+    final result = await navigator.push(route);
+    await route.completed;
+    return result;
+  }
+
   Future<void> _editDescription() async {
     final baseline = _community, generation = _generation;
     if (baseline == null || !_selected(baseline, generation) || _busy) return;
@@ -255,12 +268,12 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
     final controller = TextEditingController(
       text: _community?.description ?? '',
     );
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) => _scopedDialog(
+    final result = await _showInput<String>(
+      (context) => _scopedDialog(
         baseline,
         generation,
         AlertDialog(
+          scrollable: true,
           title: Text(l10n.communitySettingsDescription),
           content: TextField(
             controller: controller,
@@ -288,26 +301,38 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
     await _patch({'description': result});
   }
 
-  Future<void> _addRule() async {
+  Future<void> _editRule([CommunityRule? existing]) async {
     final baseline = _community, generation = _generation;
-    if (baseline == null || !_selected(baseline, generation) || _busy) return;
+    if (baseline == null ||
+        !_selected(baseline, generation) ||
+        _busy ||
+        _rulesError != null ||
+        (existing == null && _rules.length >= 20) ||
+        (existing != null && !_rules.contains(existing))) {
+      return;
+    }
     final l10n = L10n.of(context);
-    final title = TextEditingController();
-    final detail = TextEditingController();
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (context) => _scopedDialog(
+    final currentRules = List<CommunityRule>.of(_rules);
+    final title = TextEditingController(text: existing?.title ?? '');
+    final detail = TextEditingController(text: existing?.detail ?? '');
+    final saved = await _showInput<bool>(
+      (context) => _scopedDialog(
         baseline,
         generation,
         AlertDialog(
-          title: Text(l10n.communitySettingsAddRule),
+          scrollable: true,
+          title: Text(
+            existing == null
+                ? l10n.communitySettingsAddRule
+                : l10n.communitySettingsEditRule,
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(
                 controller: title,
                 autofocus: true,
-                maxLength: 120,
+                maxLength: 160,
                 decoration: InputDecoration(
                   labelText: l10n.communitySettingsRuleLabel,
                   counterText: '',
@@ -317,7 +342,7 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
               TextField(
                 controller: detail,
                 maxLines: 3,
-                maxLength: 300,
+                maxLength: 1000,
                 decoration: InputDecoration(
                   labelText: l10n.communitySettingsRuleDetailLabel,
                 ),
@@ -331,7 +356,9 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
             ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child: Text(l10n.communitySettingsAdd),
+              child: Text(
+                existing == null ? l10n.communitySettingsAdd : l10n.actionSave,
+              ),
             ),
           ],
         ),
@@ -347,23 +374,92 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
       return;
     }
 
-    try {
-      await _services.communities.addRule(
-        widget.communityId,
-        title: ruleTitle,
-        detail: ruleDetail.isEmpty ? null : ruleDetail,
+    if (_busy) return;
+    if (existing != null &&
+        existing.title == ruleTitle &&
+        (existing.detail ?? '') == ruleDetail) {
+      return;
+    }
+    await _ruleMutation(baseline, generation, currentRules, (fresh) async {
+      if (existing == null) {
+        await _services.communities.addRuleExact(
+          _target,
+          fresh,
+          title: ruleTitle,
+          description: ruleDetail.isEmpty ? null : ruleDetail,
+        );
+      } else {
+        await _services.communities.editRuleExact(
+          _target,
+          existing,
+          title: ruleTitle,
+          description: ruleDetail.isEmpty ? null : ruleDetail,
+        );
+      }
+    });
+  }
+
+  bool _sameRules(List<CommunityRule> a, List<CommunityRule> b) =>
+      a.length == b.length &&
+      List.generate(a.length, (i) => i).every(
+        (i) =>
+            a[i].id == b[i].id &&
+            a[i].position == b[i].position &&
+            a[i].title == b[i].title &&
+            a[i].detail == b[i].detail,
       );
+
+  Future<void> _ruleMutation(
+    Community baseline,
+    int generation,
+    List<CommunityRule> original,
+    Future<void> Function(List<CommunityRule>) action,
+  ) async {
+    if (!_selected(baseline, generation) || _busy) return;
+    setState(() => _busy = true);
+    var dispatched = false;
+    try {
+      final fresh = await _services.communities.byIdExact(_target);
+      if (!_selected(baseline, generation)) return;
+      if (!_authorised(fresh)) {
+        _retire();
+        return;
+      }
+      final current = await _services.communities.rulesExact(_target);
+      if (!_selected(baseline, generation)) return;
+      if (!_sameRules(original, current)) {
+        _requireReview();
+        return;
+      }
+      dispatched = true;
+      await action(current);
       if (_selected(baseline, generation)) await _load();
     } catch (error) {
-      if (mounted && _selected(baseline, generation)) {
+      if (!mounted || !_selected(baseline, generation)) return;
+      if (_denied(error)) {
+        _retire();
+        return;
+      }
+      if (dispatched) {
+        _requireReview();
+      } else {
         showMessage(context, describeError(error), isError: true);
       }
+    } finally {
+      if (_current) setState(() => _busy = false);
     }
   }
 
   Future<void> _removeRule(CommunityRule rule) async {
     final baseline = _community, generation = _generation;
-    if (baseline == null || !_selected(baseline, generation) || _busy) return;
+    if (baseline == null ||
+        !_selected(baseline, generation) ||
+        _busy ||
+        !_rules.contains(rule) ||
+        _rulesError != null) {
+      return;
+    }
+    final currentRules = List<CommunityRule>.of(_rules);
     final l10n = L10n.of(context);
     final ok = await _confirm(
       baseline,
@@ -372,15 +468,13 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
       l10n.communitySettingsRemoveRuleBody,
       l10n.actionRemove,
     );
-    if (ok != true || !_selected(baseline, generation)) return;
-    try {
-      await _services.communities.removeRule(widget.communityId, rule.id);
-      if (_selected(baseline, generation)) await _load();
-    } catch (error) {
-      if (mounted && _selected(baseline, generation)) {
-        showMessage(context, describeError(error), isError: true);
-      }
-    }
+    if (ok != true || !_selected(baseline, generation) || _busy) return;
+    await _ruleMutation(
+      baseline,
+      generation,
+      currentRules,
+      (_) => _services.communities.removeRuleExact(_target, rule.id),
+    );
   }
 
   Future<void> _postAnnouncement() async {
@@ -388,17 +482,17 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
     if (baseline == null || !_selected(baseline, generation) || _busy) return;
     final l10n = L10n.of(context);
     final controller = TextEditingController();
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (context) => _scopedDialog(
+    final saved = await _showInput<bool>(
+      (context) => _scopedDialog(
         baseline,
         generation,
         AlertDialog(
+          scrollable: true,
           title: Text(l10n.communitySettingsNewAnnouncement),
           content: TextField(
             controller: controller,
             maxLines: 4,
-            maxLength: 500,
+            maxLength: 2000,
             autofocus: true,
             textCapitalization: TextCapitalization.sentences,
           ),
@@ -421,15 +515,34 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
       return;
     }
 
+    if (_busy) return;
+    setState(() => _busy = true);
+    var dispatched = false;
     try {
-      await _services.communities.postAnnouncement(widget.communityId, body);
+      final fresh = await _services.communities.byIdExact(_target);
+      if (!_selected(baseline, generation)) return;
+      if (!_authorised(fresh)) {
+        _retire();
+        return;
+      }
+      dispatched = true;
+      await _services.communities.postAnnouncementExact(_target, _owner!, body);
       if (mounted && _selected(baseline, generation)) {
         showMessage(context, l10n.communitySettingsAnnouncementPosted);
       }
     } catch (error) {
-      if (mounted && _selected(baseline, generation)) {
+      if (!mounted || !_selected(baseline, generation)) return;
+      if (_denied(error)) {
+        _retire();
+        return;
+      }
+      if (dispatched) {
+        _requireReview();
+      } else {
         showMessage(context, describeError(error), isError: true);
       }
+    } finally {
+      if (_current) setState(() => _busy = false);
     }
   }
 
@@ -660,6 +773,7 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                                   fontSize: 12,
                                 ),
                               ),
+                        onTap: _busy ? null : () => _editRule(rule),
                         trailing: IconButton(
                           onPressed: _busy ? null : () => _removeRule(rule),
                           icon: const Icon(Icons.delete_outline),
@@ -669,7 +783,9 @@ class _CommunitySettingsScreenState extends State<CommunitySettingsScreen> {
                         ),
                       ),
                     ListTile(
-                      onTap: _busy || _rulesError != null ? null : _addRule,
+                      onTap: _busy || _rulesError != null || _rules.length >= 20
+                          ? null
+                          : () => _editRule(),
                       leading: Icon(Icons.add, color: colors.accent),
                       title: Text(
                         l10n.communitySettingsAddRule,

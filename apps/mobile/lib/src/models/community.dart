@@ -262,9 +262,9 @@ class CommunityRule {
 
   factory CommunityRule.fromJson(Map<String, dynamic> json) => CommunityRule(
     id: json['id'] as String? ?? '',
-    position: (json['position'] as num?)?.toInt() ?? 0,
+    position: (json['sortOrder'] as num?)?.toInt() ?? 0,
     title: json['title'] as String? ?? '',
-    detail: json['detail'] as String?,
+    detail: json['description'] as String?,
   );
 }
 
@@ -288,8 +288,8 @@ class CommunityAnnouncement {
       CommunityAnnouncement(
         id: json['id'] as String? ?? '',
         body: json['body'] as String? ?? '',
-        authorId: json['authorId'] as String?,
-        authorDisplayName: json['authorDisplayName'] as String?,
+        authorId: json['createdBy'] as String?,
+        authorDisplayName: json['createdByHandle'] as String?,
         createdAt: _date(json['createdAt']),
       );
 }
