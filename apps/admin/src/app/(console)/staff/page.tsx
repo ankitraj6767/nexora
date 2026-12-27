@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
 import { accountStatePill, humanise, timestamp } from '@/lib/format';
 import { INVITATION_TTL_DAYS } from '@/lib/limits';
 import { param, queryOf, read, type Read } from '@/lib/read';
@@ -9,7 +8,6 @@ import type {
   RoleGrant,
   StaffInvitation,
   StaffInvitationStatus,
-  StaffMember,
 } from '@/lib/types';
 import { Panel, NoAccess, Empty, ReadFailure, ErrorState } from '../Panel';
 import { InviteForm } from './InviteForm';
@@ -18,6 +16,7 @@ import { StaffAccessControls } from './StaffAccessControls';
 import { activeStaffRoles, invitationStanding } from './standing';
 import { readRoleMatrix } from '@/lib/role-matrix-read';
 import { readAccountSelf, readOwnRoleGrants } from '../users/[userId]/account-detail-read';
+import { readStaffRoster } from './staff-roster-read';
 
 export const metadata: Metadata = { title: 'Staff & roles' };
 
@@ -60,7 +59,7 @@ export default async function StaffPage({
   const serverStatus = filter === 'EXPIRED' ? 'PENDING' : filter;
 
   const [roster, matrix, me, invitations] = await Promise.all([
-    apiOrForbidden<StaffMember[]>('/api/v1/admin/staff'),
+    readStaffRoster(),
     readRoleMatrix(),
     readAccountSelf(),
     read<StaffInvitation[]>(`/api/v1/admin/staff/invitations${queryOf({ status: serverStatus })}`),
@@ -82,14 +81,12 @@ export default async function StaffPage({
 
       <Panel
         title="Roster"
-        description="Every account holding a role other than USER. Lapsed grants are shown."
+        description="Accounts with a role grant other than USER, including product roles and lapsed grants. This is not a count of active staff."
       >
-        {roster === null ? (
-          <NoAccess permission="admin:staff:read" />
-        ) : roster.length === 0 ? (
-          <Empty hint="A staff role has to be granted, or an invitation accepted, before anybody appears here.">
-            No staff accounts.
-          </Empty>
+        {roster.status !== 'ok' ? (
+          <ReadFailure result={roster} permission="admin:staff:read" />
+        ) : roster.data.length === 0 ? (
+          <Empty>No accounts with a non-USER role grant.</Empty>
         ) : (
           <table className="nx-table">
             <thead>
@@ -101,7 +98,7 @@ export default async function StaffPage({
               </tr>
             </thead>
             <tbody>
-              {roster.map((member) => {
+              {roster.data.map((member) => {
                 const staffRoles = activeStaffRoles(member.grants);
                 return (
                   <tr key={member.userId}>
@@ -146,9 +143,15 @@ export default async function StaffPage({
                       {meId ? (
                         <details>
                           <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
-                            {staffRoles.length > 0 ? 'Disable…' : 'Re-enable…'}
+                            {staffRoles.length > 0 ? 'Disable…' : 'Review staff access…'}
                           </summary>
                           <div className="mt-8">
+                            {staffRoles.length === 0 ? (
+                              <p className="mb-8 text-xs text-text-muted">
+                                No live staff grants shown. The server checks whether a previous
+                                disablement can be restored.
+                              </p>
+                            ) : null}
                             <StaffAccessControls
                               userId={member.userId}
                               handle={member.handle}

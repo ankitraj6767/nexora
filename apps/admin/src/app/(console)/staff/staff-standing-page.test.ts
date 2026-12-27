@@ -12,6 +12,7 @@ import { checkedRoleMatrix } from '@/lib/role-matrix-read';
 import { checkedSelfId, checkedRoleGrants } from '../users/[userId]/account-detail-read';
 import type { RoleDescription } from '@/lib/types';
 import * as standing from './standing';
+import { checkedStaffRoster } from './staff-roster-read';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
   compilerOptions: {
@@ -85,13 +86,18 @@ const checked = (fixture: Fixture, parse: (raw: unknown) => unknown) => {
     ? { status: 'error', message: 'Synthetic unconfirmed current receipt' }
     : { status: 'ok', data };
 };
-function setup(self: Fixture, matrix: Fixture, grants: Fixture) {
+function setup(
+  self: Fixture,
+  matrix: Fixture,
+  grants: Fixture,
+  rosterFixture: Fixture = { status: 'ok', raw: roster },
+) {
   const readAccountSelf = vi.fn(() => Promise.resolve(checked(self, checkedSelfId)));
   const readRoleMatrix = vi.fn(() => Promise.resolve(checked(matrix, checkedRoleMatrix)));
   const readOwnRoleGrants = vi.fn((current: { status: string; data?: string }) =>
     Promise.resolve(current.status === 'ok' ? checked(grants, checkedRoleGrants) : current),
   );
-  const apiOrForbidden = vi.fn().mockResolvedValue(roster);
+  const readStaffRoster = vi.fn(() => Promise.resolve(checked(rosterFixture, checkedStaffRoster)));
   const read = vi.fn().mockResolvedValue({ status: 'ok', data: [] });
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
@@ -99,7 +105,7 @@ function setup(self: Fixture, matrix: Fixture, grants: Fixture) {
       default: ({ href, children }: { href: string; children: ReactNode }) =>
         createElement('a', { href }, children),
     },
-    '@/lib/api': { apiOrForbidden },
+    './staff-roster-read': { readStaffRoster },
     '@/lib/format': format,
     '@/lib/limits': limits,
     '@/lib/read': { param, queryOf, read },
@@ -156,7 +162,7 @@ function setup(self: Fixture, matrix: Fixture, grants: Fixture) {
   });
   const render = () =>
     out.default({ searchParams: Promise.resolve({}) }).then((tree) => renderToStaticMarkup(tree));
-  return { render, readAccountSelf, readOwnRoleGrants, readRoleMatrix, apiOrForbidden };
+  return { render, readAccountSelf, readOwnRoleGrants, readRoleMatrix, readStaffRoster };
 }
 const confirmed = { status: 'ok', raw: { userId: selfId, isSelf: true } } as const;
 const validMatrix = { status: 'ok', raw: catalogue } as const;
@@ -199,4 +205,40 @@ it('denied or malformed matrix/grants hide invitations independently and keep cu
     expect(html).not.toContain('data-invite="yes"');
     expect(html).toContain('data-access="' + selfId + '" data-self="true"');
   }
+});
+
+it('native roster truthfully includes product-only non-USER grants without claiming current staff or disablement', async () => {
+  const product = [
+    {
+      ...roster[0],
+      userId: otherId,
+      handle: 'synthetic_creator',
+      grants: [{ ...grant, role: 'CREATOR' }],
+    },
+  ];
+  const fixture = setup(confirmed, validMatrix, own, { status: 'ok', raw: product });
+  const html = await fixture.render();
+  expect(fixture.readStaffRoster).toHaveBeenCalledTimes(1);
+  expect(html).toContain('including product roles and lapsed grants');
+  expect(html).toContain('This is not a count of active staff.');
+  expect(html).toContain('synthetic_creator');
+  expect(html).toContain('Review staff access');
+  expect(html).toContain(
+    'No live staff grants shown. The server checks whether a previous disablement can be restored.',
+  );
+});
+it('roster true empty, malformed and native denial remain independent of existing confirmed invitation standing', async () => {
+  const empty = setup(confirmed, validMatrix, own, { status: 'ok', raw: [] });
+  expect(await empty.render()).toContain('No accounts with a non-USER role grant.');
+  const malformed = setup(confirmed, validMatrix, own, {
+    status: 'ok',
+    raw: [{ ...roster[0], grants: [] }],
+  });
+  const html = await malformed.render();
+  expect(html).toContain('Synthetic unconfirmed current receipt');
+  expect(html).not.toContain('data-access=');
+  expect(html).not.toContain('No accounts with a non-USER role grant.');
+  expect(html).toContain('data-invite="yes"');
+  const denied = setup(confirmed, validMatrix, own, { status: 'forbidden' });
+  expect(await denied.render()).toContain('Denied admin:staff:read');
 });
