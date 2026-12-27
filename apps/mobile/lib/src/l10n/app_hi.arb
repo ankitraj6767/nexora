@@ -2381,5 +2381,10 @@
   "messagesSearchUnavailableTitle": "बातचीत की खोज उपलब्ध नहीं है",
   "messagesSearchUnavailableBody": "मौजूदा साइन-इन सत्र आवश्यक है। कनेक्शन और सत्र उपलब्ध होने पर फिर कोशिश करें।",
   "messagesSearchTooLong": "खोज शब्द बहुत लंबा है",
-  "messagesSearchTooLongBody": "200 अक्षरों तक का उपयोग करें।"
+  "messagesSearchTooLongBody": "200 अक्षरों तक का उपयोग करें।",
+  "communityMembersTransferOwner": "स्वामित्व हस्तांतरित करें",
+  "communityMembersTransferBody": "{name} ({handle}) को स्वामित्व हस्तांतरित करें? आप मॉडरेटर बनेंगे। सर्वर जाँचेगा कि यह सदस्य अभी योग्य है या नहीं।",
+  "communityMembersTransferType": "पुष्टि करने के लिए {handle} लिखें",
+  "communityMembersTransferConfirmed": "समुदाय का स्वामित्व हस्तांतरित हो गया। अब आप मॉडरेटर हैं।",
+  "communityMembersTransferNotEligible": "चुना गया सदस्य अभी योग्य नहीं है। फिर चुनने से पहले समुदाय की समीक्षा करें।"
 }

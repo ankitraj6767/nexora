@@ -4471,5 +4471,12 @@
   "messagesSearchUnavailableTitle": "Conversation search unavailable",
   "messagesSearchUnavailableBody": "A current signed-in session is required. Try again when your connection and session are available.",
   "messagesSearchTooLong": "Search term is too long",
-  "messagesSearchTooLongBody": "Use up to 200 characters."
+  "messagesSearchTooLongBody": "Use up to 200 characters.",
+  "communityMembersTransferOwner": "Transfer ownership",
+  "communityMembersTransferBody": "Transfer ownership to {name} ({handle})? You will become a moderator. The server checks whether this member is currently eligible.",
+  "communityMembersTransferType": "Type {handle} to confirm",
+  "communityMembersTransferConfirmed": "Community ownership transferred. You are now a moderator.",
+  "communityMembersTransferNotEligible": "The selected member is not currently eligible. Review the community before choosing again.",
+  "@communityMembersTransferBody": {"placeholders": {"name": {"type": "String"},"handle": {"type": "String"}}},
+  "@communityMembersTransferType": {"placeholders": {"handle": {"type": "String"}}}
 }

@@ -653,10 +653,53 @@ class CommunityService {
     '/api/v1/communities/${Uri.encodeComponent(communityId)}/leave',
   );
 
+  /// Current owner transfer receipt; the old owner becomes a moderator.
+  /// The server's locked ACTIVE successor check is authoritative.
+  Future<Community> transferOwnershipExact(
+    Community baseline,
+    String currentOwner,
+    CommunityMember target,
+  ) async {
+    final communityId = baseline.id, targetUserId = target.userId;
+    if (communityId.isEmpty ||
+        currentOwner.isEmpty ||
+        baseline.ownerId != currentOwner ||
+        !baseline.isOwner ||
+        !baseline.canRead ||
+        baseline.viewerBanned ||
+        baseline.quarantined ||
+        targetUserId == currentOwner ||
+        !const {'MEMBER', 'MODERATOR'}.contains(target.role) ||
+        target.handle == null ||
+        !_ruleUuid.hasMatch(targetUserId)) {
+      throw const FormatException('Invalid community ownership transfer');
+    }
+    var complete = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/owner',
+      expectedStatus: 200,
+      body: {'newOwnerId': targetUserId},
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete) {
+      throw const FormatException('Unconfirmed ownership transfer');
+    }
+    final row = _communityReceipt(raw, communityId);
+    if (row.ownerId != targetUserId ||
+        row.viewerRole != 'MODERATOR' ||
+        row.viewerBanned ||
+        !row.canRead ||
+        row.viewerRequestPending ||
+        row.quarantined) {
+      throw const FormatException('Unconfirmed ownership transfer receipt');
+    }
+    return row;
+  }
+
   Future<void> transferOwnership(String communityId, String userId) =>
       _api.post(
         '/api/v1/communities/${Uri.encodeComponent(communityId)}/owner',
-        body: {'userId': userId},
+        body: {'newOwnerId': userId},
       );
 
   // ------------------------------------------------------------------ members

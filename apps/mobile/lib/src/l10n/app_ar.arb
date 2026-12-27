@@ -2380,5 +2380,10 @@
   "messagesSearchUnavailableTitle": "البحث في المحادثات غير متاح",
   "messagesSearchUnavailableBody": "يلزم تسجيل دخول حالي. حاول مرة أخرى عندما يتوفر اتصالك وجلستك.",
   "messagesSearchTooLong": "عبارة البحث طويلة جدًا",
-  "messagesSearchTooLongBody": "استخدم ما يصل إلى 200 حرف."
+  "messagesSearchTooLongBody": "استخدم ما يصل إلى 200 حرف.",
+  "communityMembersTransferOwner": "نقل الملكية",
+  "communityMembersTransferBody": "هل تريد نقل الملكية إلى {name} ({handle})؟ ستصبح مشرفًا. يتحقق الخادم مما إذا كان هذا العضو مؤهلاً حاليًا.",
+  "communityMembersTransferType": "اكتب {handle} للتأكيد",
+  "communityMembersTransferConfirmed": "تم نقل ملكية المجتمع. أنت الآن مشرف.",
+  "communityMembersTransferNotEligible": "العضو المحدد غير مؤهل حاليًا. راجع المجتمع قبل الاختيار مرة أخرى."
 }

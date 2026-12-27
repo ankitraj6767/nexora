@@ -76,6 +76,12 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
       row.handle != null &&
       ((c.isOwner && c.ownerId == _owner) ||
           (c.viewerRole == 'MODERATOR' && row.role == 'MEMBER'));
+  bool _canTransfer(Community c, CommunityMember row) =>
+      _canAct(c, row) &&
+      c.isOwner &&
+      c.ownerId == _owner &&
+      !c.quarantined &&
+      const {'MEMBER', 'MODERATOR'}.contains(row.role);
   bool _selected(CommunityMember row, int generation) =>
       _valid(generation) && _rows.contains(row) && !_review && !_loading;
   String _title(L10n l, CommunityMember row) =>
@@ -379,6 +385,82 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
     );
   }
 
+  Future<bool?> _confirmTransfer(CommunityMember row, int generation) async {
+    if (!_selected(row, generation) || row.handle == null) return false;
+    final l = L10n.of(context), signal = _retirement;
+    final expected = '@${row.handle}', controller = TextEditingController();
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<bool>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: signal,
+        builder: (context, retired, _) => retired || !_selected(row, generation)
+            ? AlertDialog(
+                title: Text(l.communitySettingsUnavailableTitle),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: Text(l.actionCancel),
+                  ),
+                ],
+              )
+            : StatefulBuilder(
+                builder: (context, setDialog) => AlertDialog(
+                  scrollable: true,
+                  title: Text(l.communityMembersTransferOwner),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l.communityMembersTransferBody(
+                          _title(l, row),
+                          expected,
+                        ),
+                      ),
+                      const SizedBox(height: Space.x12),
+                      TextField(
+                        key: const Key('community-transfer-handle'),
+                        controller: controller,
+                        maxLength: 100,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        decoration: InputDecoration(
+                          labelText: l.communityMembersTransferType(expected),
+                        ),
+                        onChanged: (_) => setDialog(() {}),
+                      ),
+                    ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(false),
+                      child: Text(l.actionCancel),
+                    ),
+                    FilledButton(
+                      key: const Key('community-transfer-confirm'),
+                      onPressed:
+                          controller.text == expected &&
+                              _selected(row, generation)
+                          ? () => Navigator.of(context).pop(true)
+                          : null,
+                      child: Text(l.communityMembersTransferOwner),
+                    ),
+                  ],
+                ),
+              ),
+      ),
+    );
+    try {
+      final result = await navigator.push(route);
+      await route.completed;
+      return result;
+    } finally {
+      controller.dispose();
+    }
+  }
+
   Future<void> _memberMenu(CommunityMember row, int generation) async {
     final community = _community;
     if (community == null ||
@@ -424,6 +506,13 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
                         title: Text(l.communityMembersMakeMember),
                         onTap: () => Navigator.of(context).pop('MEMBER'),
                       ),
+                    if (_canTransfer(community, row))
+                      ListTile(
+                        key: const Key('community-transfer-ownership'),
+                        leading: const Icon(Icons.swap_horiz_outlined),
+                        title: Text(l.communityMembersTransferOwner),
+                        onTap: () => Navigator.of(context).pop('transfer'),
+                      ),
                     if (canAct) ...[
                       ListTile(
                         leading: const Icon(Icons.person_remove_outlined),
@@ -449,7 +538,10 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
     }
     if (!canAct) return;
     final bool? confirmed;
-    if (action == 'remove') {
+    if (action == 'transfer') {
+      if (!_canTransfer(community, row)) return;
+      confirmed = await _confirmTransfer(row, generation);
+    } else if (action == 'remove') {
       confirmed = await _confirm(
         row,
         generation,
@@ -500,7 +592,8 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
         return;
       }
       if (!_canAct(fresh, row) ||
-          ((action == 'MODERATOR' || action == 'MEMBER') && !fresh.isOwner)) {
+          ((action == 'MODERATOR' || action == 'MEMBER') && !fresh.isOwner) ||
+          (action == 'transfer' && !_canTransfer(fresh, row))) {
         _requireReview();
         return;
       }
@@ -509,19 +602,28 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
         cursor: position,
       );
       if (!_selected(row, generation)) return;
-      if (!page.items.any(
-        (r) =>
-            r.userId == row.userId &&
-            r.role == row.role &&
-            r.joinedAt == row.joinedAt &&
-            r.handle == row.handle &&
-            r.displayName == row.displayName,
-      )) {
+      final selected = page.items
+          .where(
+            (r) =>
+                r.userId == row.userId &&
+                r.role == row.role &&
+                r.joinedAt == row.joinedAt &&
+                r.handle == row.handle &&
+                r.displayName == row.displayName,
+          )
+          .toList();
+      if (selected.length != 1) {
         _requireReview();
         return;
       }
       dispatched = true;
       switch (action) {
+        case 'transfer':
+          await _services.communities.transferOwnershipExact(
+            fresh,
+            _owner!,
+            selected.single,
+          );
         case 'remove':
           await _services.communities.removeMemberExact(_target, row.userId);
         case 'ban':
@@ -537,7 +639,12 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
           throw const FormatException('Invalid member action');
       }
       if (!mounted || !_selected(row, generation)) return;
-      showMessage(context, l.actionDone);
+      showMessage(
+        context,
+        action == 'transfer'
+            ? l.communityMembersTransferConfirmed
+            : l.actionDone,
+      );
       await _load();
     } catch (e) {
       if (!mounted || !_selected(row, generation)) return;
@@ -546,6 +653,15 @@ class _CommunityMembersScreenState extends State<CommunityMembersScreen> {
         return;
       }
       if (dispatched) {
+        if (action == 'transfer' &&
+            e is ApiException &&
+            e.fieldCode('newOwnerId') == 'OWNER_NOT_ELIGIBLE') {
+          showMessage(
+            context,
+            l.communityMembersTransferNotEligible,
+            isError: true,
+          );
+        }
         _requireReview();
       } else {
         showMessage(context, describeError(e), isError: true);
