@@ -8,6 +8,7 @@ import { expect, it } from 'vitest';
 import { ApiError } from '@/lib/api';
 import * as format from '@/lib/format';
 import { ownAuthorId } from '../post-receipt';
+import * as receipt from './archive-receipt';
 import { checkedPublishablePages } from '../publishable-pages';
 
 type Archive = typeof import('./page').default;
@@ -42,6 +43,22 @@ const archive = '/content/archive';
 const endpoint = '/api/v1/posts/archived';
 const noScope = 'A synthetic gateway sign-in handoff';
 const owner = '00000000-0000-4000-8000-000000000001';
+const archivedId = '00000000-0000-4000-8000-000000000002';
+const baseArchived = {
+  id: archivedId,
+  isOwn: true,
+  state: 'PUBLISHED',
+  pendingApproval: false,
+  createdAt: '2025-01-01T00:00:00Z',
+  archivedAt: '2026-12-01T10:00:00Z',
+};
+const readOptions = { expectedStatus: 200, cache: 'no-store' };
+function expectedReads(cursor?: string) {
+  return [
+    { url: '/api/v1/users/me', options: readOptions },
+    { url: path(cursor), options: readOptions },
+  ];
+}
 function publishableFixture(actor: string | null) {
   const pages = checkedPublishablePages({ pages: [] });
   return Promise.resolve(
@@ -64,18 +81,41 @@ function fixture(reply: unknown) {
       return createElement('a', { href: props.href }, props.children);
     },
   };
+  const api = (url: string, options: unknown) => {
+    reads.push({ url, options });
+    if (url === '/api/v1/users/me') return Promise.resolve({ userId: owner, isSelf: true });
+    if (reply === null) return Promise.reject(new ApiError(403, undefined, 'Denied'));
+    return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
+  };
+  const archiveRead = component<typeof import('./archive-list-read')>(
+    new URL('./archive-list-read.ts', import.meta.url),
+    {
+      '@/lib/api': {
+        api,
+        ApiError,
+        redirectUnauthenticated: () => {
+          throw Error(noScope);
+        },
+      },
+      '../post-receipt': { ownAuthorId },
+      './archive-receipt': receipt,
+    },
+  );
+  const rowComponent = component<typeof import('./ArchivedPostRow')>(
+    new URL('./ArchivedPostRow.tsx', import.meta.url),
+    {
+      react: { useState: () => [false, () => undefined] },
+      'next/link': link,
+      './ArchiveControls': { ArchiveControls: () => createElement('button', null, 'Restore') },
+    },
+  );
   const { default: Route } = component<{ default: Archive }>(
     new URL('./page.tsx', import.meta.url),
     {
       'next/link': link,
       '@/components/ui': ui,
-      '@/lib/api': {
-        ApiError,
-        apiOrForbidden: (url: string, options: unknown) => {
-          reads.push({ url, options });
-          return reply instanceof Error ? Promise.reject(reply) : Promise.resolve(reply);
-        },
-      },
+      './archive-list-read': archiveRead,
+      './ArchivedPostRow': rowComponent,
     },
   );
   return {
@@ -142,7 +182,7 @@ it('renders only the existing scoped response caption and archive date, and trea
   const f = fixture({
     items: [
       {
-        id: 'fixture-private-row-id',
+        ...baseArchived,
         body: 'Own & <private> archived caption',
         archivedAt: '2026-12-01T10:00:00Z',
         createdAt: '2025-01-01T00:00:00Z',
@@ -153,14 +193,14 @@ it('renders only the existing scoped response caption and archive date, and trea
     nextCursor: next,
   });
   const html = await f.render(current);
-  expect(f.reads).toEqual([{ url: path(current), options: { cache: 'no-store' } }]);
+  expect(f.reads).toEqual(expectedReads(current));
   expect(html).toContain('<h1 class="text-2xl">Archived posts</h1>');
   expect(html).toContain('Own &amp; &lt;private&gt; archived caption');
   expect(html).toContain('dateTime="2026-12-01T10:00:00Z"');
   expect(html).not.toContain('2025-01-01');
   expect(html).not.toContain('fixture.invalid');
   expect(html).not.toContain('fixture-handle');
-  expect(html).not.toContain('fixture-private-row-id');
+  expect(html).not.toContain(archivedId);
   expect(html).not.toMatch(/<form|<video|<img|Restore|Delete/);
   expect(f.links).toContainEqual(
     expect.objectContaining({
@@ -174,7 +214,7 @@ it('renders only the existing scoped response caption and archive date, and trea
 it('does not request another page automatically when the authorized page has zero visible rows', async () => {
   const f = fixture({ items: [], nextCursor: next });
   expect(await f.render(current)).toContain('No archived posts on this page');
-  expect(f.reads).toHaveLength(1);
+  expect(f.reads).toHaveLength(2);
   expect(f.links).toContainEqual(
     expect.objectContaining({ children: 'Older archived posts', prefetch: false }),
   );
@@ -186,10 +226,10 @@ it('accepts an omitted or null authoritative cursor and shows truthful first-pag
     expect(await empty.render()).toContain('Nothing archived yet');
     expect(empty.links.some((x) => x.href.includes('?'))).toBe(false);
   }
-  const nonCaption = fixture({ items: [{ id: 'fixture-one' }], nextCursor: null });
+  const nonCaption = fixture({ items: [baseArchived], nextCursor: null });
   const html = await nonCaption.render(current);
   expect(html).toContain('No caption');
-  expect(html).not.toContain('<time');
+  expect(html).toContain('dateTime="2026-12-01T10:00:00Z"');
 });
 
 it('never treats an explicit malformed or self cursor as genuine empty or a terminal nonempty page', async () => {
@@ -217,7 +257,7 @@ it('shows denied as unavailable, not as an empty archive or an invitation to ret
   expect(html).not.toContain('Nothing archived');
   expect(denied.links).toHaveLength(1);
   expect(html).not.toContain('<form');
-  expect(denied.reads).toEqual([{ url: path(current), options: { cache: 'no-store' } }]);
+  expect(denied.reads).toEqual(expectedReads(current));
 });
 
 it('rejects an API-declared invalid cursor with explicit first page, and rejects a repeated cursor before GET', async () => {
@@ -232,7 +272,7 @@ it('rejects an API-declared invalid cursor with explicit first page, and rejects
   expect(invalid.links).toContainEqual(
     expect.objectContaining({ href: archive, children: 'Back to the first page', prefetch: false }),
   );
-  expect(invalid.reads).toHaveLength(1);
+  expect(invalid.reads).toHaveLength(2);
   const duplicate = fixture(undefined);
   expect(await duplicate.render([current, next])).toContain(
     'This archive page is no longer available',
@@ -257,7 +297,7 @@ it('offers explicit exact-page retry for failure and malformed response, preserv
     expect(html).toMatch(/<input type="hidden" name="cursor" value="[^"]*shared\.synthetic\./);
     expect(html).toMatch(/<button type="submit"[^>]*>Try again<\/button>/);
     expect(f.links.some((link) => link.children === 'Try again')).toBe(false);
-    expect(f.reads).toHaveLength(1);
+    expect(f.reads).toHaveLength(2);
   }
   const first = fixture(new TypeError('Synthetic first-page outage'));
   const firstHtml = await first.render();
@@ -314,3 +354,27 @@ it.each([
     }
   },
 );
+
+it('offers restore only for exact current personal archived snapshot while never rendering media URLs or raw IDs', async () => {
+  const f = fixture({
+    items: [
+      {
+        ...baseArchived,
+        authorId: owner,
+        kind: 'IMAGE',
+        body: 'Synthetic private archived media caption',
+        audience: 'PRIVATE',
+        media: [
+          { id: '00000000-0000-4000-8000-000000000003', url: 'https://example.invalid/signed' },
+        ],
+      },
+    ],
+    nextCursor: null,
+  });
+  const html = await f.render();
+  expect(html).toContain('Restore');
+  expect(html).toContain('Synthetic private archived media caption');
+  expect(html).not.toContain('example.invalid');
+  expect(html).not.toContain(archivedId);
+  expect(f.reads).toEqual(expectedReads());
+});

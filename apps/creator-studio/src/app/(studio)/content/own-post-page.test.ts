@@ -132,6 +132,9 @@ it('unavailable page byline is explicitly withheld and cannot offer deletion; va
     './PostActions': {
       PostActions: () => createElement('button', null, 'Synthetic delete control'),
     },
+    './archive/ArchiveControls': {
+      ArchiveControls: () => createElement('button', null, 'Synthetic archive control'),
+    },
   });
   const data: PostRowData = {
     id: postId,
@@ -148,6 +151,7 @@ it('unavailable page byline is explicitly withheld and cannot offer deletion; va
   const withheld = renderToStaticMarkup(Row({ post: data }));
   expect(withheld).toContain('Publishing page unavailable');
   expect(withheld).not.toContain('Synthetic delete control');
+  expect(withheld).not.toContain('Synthetic archive control');
   const known = renderToStaticMarkup(
     Row({ post: { ...data, pageUnavailable: false, canDelete: true } }),
   );

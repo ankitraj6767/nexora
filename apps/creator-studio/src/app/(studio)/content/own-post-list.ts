@@ -1,5 +1,6 @@
 import { api, ApiError, redirectUnauthenticated } from '@/lib/api';
 import type { Audience } from '@/lib/types';
+import { archiveSnapshot, type ArchiveSnapshot } from './archive/archive-receipt';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AUDIENCES: readonly Audience[] = [
   'PUBLIC',
@@ -14,6 +15,7 @@ export interface OwnContentRow {
   authorPage?: { pageId: string; name: string };
   pageUnavailable: boolean;
   canDelete: boolean;
+  archiveTarget?: ArchiveSnapshot;
   createdAt: string;
   audience: Audience;
   edited: boolean;
@@ -85,12 +87,14 @@ export function checkedOwnContent(
     } else if (p.authorId != null && p.authorId !== owner) return null;
     if (pending && (!uuid(p.communityId) || p.authorId !== owner)) return null;
     const pageUnavailable = p.authorId == null && !authorPage;
+    const archiveTarget = !pending ? archiveSnapshot(p, owner, p.id) : null;
     seen.add(p.id.toLowerCase());
     rows.push({
       id: p.id,
       authorPage,
       pageUnavailable,
       canDelete: !pending && !pageUnavailable,
+      ...(archiveTarget ? { archiveTarget } : {}),
       createdAt: p.createdAt,
       audience: p.audience as Audience,
       edited: p.editedAt != null,

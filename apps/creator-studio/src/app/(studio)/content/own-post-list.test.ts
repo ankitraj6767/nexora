@@ -104,3 +104,26 @@ it('native permission refusal distinct from actual empty and transport unknown; 
   expect(await readOwnContent(undefined, false)).toEqual({ status: 'unavailable' });
   expect(api).toHaveBeenCalledTimes(3);
 });
+
+it('archive control requires exact personal published snapshot and never page/community/unknown media', () => {
+  const personal = { ...published, kind: 'TEXT', media: [] };
+  const ok = checkedOwnContent([personal], owner, false)?.[0];
+  expect(ok?.archiveTarget).toMatchObject({
+    postId: id,
+    authorId: owner,
+    audience: 'PRIVATE',
+    archivedAt: null,
+    mediaIds: [],
+  });
+  expect(
+    checkedOwnContent([{ ...personal, communityId: page }], owner, false)?.[0]?.archiveTarget,
+  ).toBeUndefined();
+  expect(
+    checkedOwnContent(
+      [{ ...personal, authorId: null, authorPage: { pageId: page, name: 'Synthetic page' } }],
+      owner,
+      false,
+    )?.[0]?.archiveTarget,
+  ).toBeUndefined();
+  expect(checkedOwnContent([published], owner, false)?.[0]?.archiveTarget).toBeUndefined();
+});

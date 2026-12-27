@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { compactCount } from '@/lib/format';
 
 import { PostActions } from './PostActions';
+import { ArchiveControls } from './archive/ArchiveControls';
+import type { ArchiveSnapshot } from './archive/archive-receipt';
 
 const AUDIENCE_LABEL: Record<string, string> = {
   PUBLIC: 'Public',
@@ -21,6 +23,7 @@ export type PostRowData = {
   authorPage?: { pageId: string; name: string };
   pageUnavailable?: boolean;
   canDelete?: boolean;
+  archiveTarget?: ArchiveSnapshot;
   createdLabel: string;
   audience: string;
   edited: boolean;
@@ -37,6 +40,18 @@ export function CreatorPostRow({
   pending?: boolean;
 }) {
   const [deleted, setDeleted] = useState(false);
+  const [archived, setArchived] = useState(false);
+  if (archived)
+    return (
+      <article className="nx-card p-16 space-y-8">
+        <p role="status" className="text-sm text-success">
+          Post is archived.
+        </p>
+        <Link href="/content/archive" prefetch={false} className="nx-btn-secondary">
+          View archived posts
+        </Link>
+      </article>
+    );
   if (deleted)
     return (
       <article className="nx-card p-16 space-y-8">
@@ -113,6 +128,13 @@ export function CreatorPostRow({
             <Link href={`/content/${post.id}`} className="nx-btn-ghost px-8 text-xs">
               Insights
             </Link>
+            {post.archiveTarget ? (
+              <ArchiveControls
+                target={post.archiveTarget}
+                verb="archive"
+                onChanged={() => setArchived(true)}
+              />
+            ) : null}
             {post.canDelete ? (
               <PostActions
                 postId={post.id}

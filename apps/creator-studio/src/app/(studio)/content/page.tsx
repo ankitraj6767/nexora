@@ -153,6 +153,7 @@ function PostRow({ post, pending = false }: { post: OwnContentRow; pending?: boo
         authorPage: post.authorPage,
         pageUnavailable: post.pageUnavailable,
         canDelete: post.canDelete,
+        archiveTarget: post.archiveTarget,
         createdLabel: relativeTime(post.createdAt),
         audience: post.audience,
         edited: post.edited,
