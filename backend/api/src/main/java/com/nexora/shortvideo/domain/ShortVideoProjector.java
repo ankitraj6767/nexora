@@ -5,6 +5,7 @@ import com.nexora.media.api.MediaView;
 import com.nexora.platform.security.NexoraPrincipal;
 import com.nexora.posts.api.PostFeedHydration;
 import com.nexora.posts.api.PostView;
+import com.nexora.privacy.api.Audience;
 import com.nexora.profiles.api.ProfileSummaries;
 import com.nexora.profiles.api.ProfileSummary;
 import com.nexora.shortvideo.api.ShortVideoView;
@@ -152,7 +153,8 @@ public class ShortVideoProjector {
                     // The transcoder's measurement once the video is processed; the client's declaration before.
                     !post.media().isEmpty() && post.media().getFirst().durationMs() != null
                             ? post.media().getFirst().durationMs() : item.getDurationMs(),
-                    item.getAudience(),
+                    // The companion's current effective visibility owns the wire audience.
+                    Audience.valueOf(post.audience()),
                     item.getViewCount(),
                     item.getCompletionCount(),
                     post.reactionCount(),

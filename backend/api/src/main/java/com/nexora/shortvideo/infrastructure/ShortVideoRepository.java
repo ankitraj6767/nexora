@@ -106,6 +106,13 @@ public interface ShortVideoRepository extends JpaRepository<ShortVideoEntity, UU
                 : findByAuthorAfter(authorId, before, beforeId, limit);
     }
 
+    /** Serialize the existing publication cap per author, including an empty set of videos. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:shortvideo:publish-author:v1:', CAST(:authorId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockPublicationAuthor(@Param("authorId") UUID authorId);
+
     @Query("SELECT COUNT(v) FROM ShortVideoEntity v "
             + "WHERE v.authorId = :authorId AND v.deletedAt IS NULL AND v.createdAt >= :since")
     long countByAuthorSince(@Param("authorId") UUID authorId, @Param("since") Instant since);

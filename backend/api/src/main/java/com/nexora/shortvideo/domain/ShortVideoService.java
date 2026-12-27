@@ -147,7 +147,6 @@ public class ShortVideoService implements ShortVideoAccess {
     @Transactional
     public ShortVideoView publish(NexoraPrincipal actor, PublishCommand command) {
         UUID authorId = actor.userId();
-        Instant now = clock.instant();
 
         if (command.mediaAssetId() == null) {
             throw NexoraException.validation("mediaAssetId", "REQUIRED",
@@ -163,6 +162,8 @@ public class ShortVideoService implements ShortVideoAccess {
             throw NexoraException.validation("caption", "TOO_LONG",
                     "A caption is at most %d characters.".formatted(ShortVideoEntity.CAPTION_MAX));
         }
+        items.lockPublicationAuthor(authorId);
+        Instant now = clock.instant();
         if (items.countByAuthorSince(authorId, now.minus(Duration.ofDays(1))) >= MAX_PER_DAY) {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
@@ -180,7 +181,7 @@ public class ShortVideoService implements ShortVideoAccess {
                 command.mediaAssetId(), command.coverMediaId(), caption, command.durationMs(),
                 audience, now);
         item.attachPost(postId);
-        items.save(item);
+        item = items.save(item);
 
         log.info("Short video {} published by {} as post {} ({} ms, {})",
                 item.getId(), authorId, postId, command.durationMs(), audience);
@@ -218,6 +219,9 @@ public class ShortVideoService implements ShortVideoAccess {
             throw NexoraException.validation("mediaAssetId", "NOT_CLAIMABLE",
                     "That upload isn't available. Upload the video again before publishing.");
         }
+        // The companion's effective audience may have been narrowed by the author's visibility ceiling.
+        // Keep the creation-time candidate mirror and the returned view consistent with that authority.
+        item.syncAudience(view.audience());
         return view;
     }
 
