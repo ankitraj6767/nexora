@@ -1,8 +1,13 @@
 'use server';
 
-import { redirect } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
-import type { PageView } from '@/lib/types';
+import type { PageView, ProfileView } from '@/lib/types';
+import {
+  canonicalPageCreate,
+  exactPageCreateReceipt,
+  pageCreateId,
+  type PageCreateDraft,
+} from '@/lib/page-create-receipt';
 import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
 import { exactPageFollowReceipt, type PageFollowReceipt } from '@/lib/page-follow-receipt';
 
@@ -69,45 +74,58 @@ export async function unfollowPage(
   return setPageFollowing(pageId, viewerId, false);
 }
 
-/** A field-error map keyed by input name, plus an optional top-level message. */
+/** Only a returned exact native DRAFT201 receipt is permission to navigate to this page. */
 export interface CreatePageState {
+  ok: boolean;
+  pageId?: string;
   error?: string;
+  code?: string;
   fieldErrors?: Record<string, string>;
 }
-
-/** Reads a text field safely: a non-string entry (e.g. a file part) is treated as absent, not coerced. */
-function field(formData: FormData, name: string): string {
-  const value = formData.get(name);
-  return typeof value === 'string' ? value.trim() : '';
-}
-
+const CREATE_SCOPE = { ok: false, code: 'PAGE_CREATE_SCOPE_CHANGED' } as const;
+const CREATE_UNKNOWN = { ok: false, code: 'PAGE_CREATE_UNCONFIRMED' } as const;
 export async function createPage(
-  _previous: CreatePageState,
-  formData: FormData,
+  viewerId: string,
+  draft: PageCreateDraft,
 ): Promise<CreatePageState> {
-  const slug = field(formData, 'slug');
-  const name = field(formData, 'name');
-  const category = field(formData, 'category');
-  const description = field(formData, 'description');
-
-  const fieldErrors: Record<string, string> = {};
-  if (slug.length < 3) fieldErrors.slug = 'A slug needs at least 3 characters.';
-  if (!name) fieldErrors.name = 'Give the page a name.';
-  if (!category) fieldErrors.category = 'Choose a category.';
-  if (Object.keys(fieldErrors).length > 0) return { fieldErrors };
-
-  let created: PageView;
+  if (!pageCreateId(viewerId)) return CREATE_SCOPE;
+  const body = canonicalPageCreate(draft);
+  if (!body) return { ok: false, code: 'PAGE_CREATE_INVALID' };
   try {
-    created = await api<PageView>('/api/v1/pages', {
-      method: 'POST',
-      body: { slug, name, category, ...(description ? { description } : {}) },
+    const viewer = await api<ProfileView>('/api/v1/users/me', {
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
     });
+    if (viewer?.userId !== viewerId) return CREATE_SCOPE;
+  } catch {
+    return CREATE_SCOPE;
+  }
+  try {
+    const page = await api<PageView>('/api/v1/pages', {
+      method: 'POST',
+      body,
+      expectedStatus: 201,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    return exactPageCreateReceipt(page, viewerId, body)
+      ? { ok: true, pageId: page.id }
+      : CREATE_UNKNOWN;
   } catch (error) {
     if (error instanceof ApiError) {
-      return { error: error.message };
+      if (error.status === 401) return CREATE_SCOPE;
+      if (error.status === 409 && error.code === 'SLUG_TAKEN')
+        return { ok: false, code: error.code, fieldErrors: { slug: error.message } };
+      if ([400, 403, 422, 429].includes(error.status)) {
+        const fields: Record<string, string> = {};
+        for (const key of ['slug', 'name', 'category', 'description']) {
+          const message = error.fieldMessage(key);
+          if (message) fields[key] = message;
+        }
+        return { ok: false, error: error.message, code: error.code, fieldErrors: fields };
+      }
     }
-    return { error: 'We could not create the page. Try again.' };
+    return CREATE_UNKNOWN;
   }
-
-  redirect(`/pages/${created.id}`);
 }

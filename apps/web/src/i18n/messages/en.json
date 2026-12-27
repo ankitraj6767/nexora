@@ -3205,6 +3205,16 @@
     "attendeesSeeAll": "See everyone who answered"
   },
   "pages": {
+    "managed": {
+      "title": "Pages you manage",
+      "bounded": "A current, limited view of up to 50 pages where you have a role. It may not include every page you manage.",
+      "draft": "Draft",
+      "published": "Published",
+      "unpublished": "Unpublished",
+      "empty": "No managed pages were returned in this view.",
+      "denied": "Your current account cannot access this managed page view.",
+      "unavailable": "We couldn’t load your current managed pages."
+    },
     "followUnconfirmed": "We couldn’t confirm your current follow status. Review the page before trying again.",
     "reviewPage": "Review the page (opens in a new tab)",
     "timelineUnpublished": "Posts are shown here when this page is published.",
@@ -3225,6 +3235,11 @@
     },
     "actionError": "That did not work.",
     "form": {
+      "invalidDraft": "Check the page name, address, category and description. Names allow 1–120 characters, addresses 3–60, categories up to 48, and descriptions up to 2,000.",
+      "createUnconfirmed": "We couldn’t confirm whether your draft page was created. Your details are still here. Review the managed pages before trying again.",
+      "reviewManaged": "Review your managed pages (opens in a new tab)",
+      "draftCreated": "Your draft page was created. It is not published yet.",
+      "openDraft": "Open the draft page",
       "name": "Page name",
       "address": "Address",
       "addressHint": "Lowercase letters, numbers and hyphens. This is how people link to your page and cannot be changed later.",

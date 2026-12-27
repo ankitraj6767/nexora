@@ -55,6 +55,9 @@ export default async function PagesDiscoverPage({
           <Link href="/pages/directory/following" prefetch={false} className="nx-btn-secondary">
             {t('pages.followingDirectory.title')}
           </Link>
+          <Link href="/pages/managed" prefetch={false} className="nx-btn-secondary">
+            {t('pages.managed.title')}
+          </Link>
           <Link href="/pages/new" className="nx-btn-primary">
             {t('pages.createPage')}
           </Link>
