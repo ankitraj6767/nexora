@@ -275,7 +275,12 @@ export default async function ContentPage({
             title="Browse content"
             description="Posts, comments, short videos, stories, pages and groups, newest first, in every audience and state. Metadata only: open a row to read it."
           >
-            <ContentBrowser initialType={browse.type} initialFilters={browse.filters} />
+            <ContentBrowser
+              key={JSON.stringify([browse.type, browse.filters, browse.problem])}
+              initialType={browse.type}
+              initialFilters={browse.filters}
+              initialUrlProblem={browse.problem}
+            />
           </Panel>
         </>
       )}

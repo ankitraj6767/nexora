@@ -213,7 +213,7 @@ describe('URL state', () => {
       expect(['targetType', 'targetId', 'cursor']).not.toContain(name);
     }
   });
-  it('falls back to the first tab and drops values the form could not have produced', () => {
+  it('uses an editable first-tab fallback but blocks invalid URL filters until explicit reset', () => {
     expect(
       browseFromParams({
         browse: 'MESSAGE',
@@ -224,15 +224,20 @@ describe('URL state', () => {
         to: 'tomorrow',
         author: 'x'.repeat(65),
       }),
-    ).toEqual({ type: 'POST', filters: EMPTY_FILTERS });
+    ).toEqual({
+      type: 'POST',
+      filters: EMPTY_FILTERS,
+      problem: 'This URL contains invalid browse filters. Reset them explicitly before browsing.',
+    });
   });
   it('drops a state from another type but keeps a malformed author id for the form to flag', () => {
-    const { type, filters } = browseFromParams({
+    const { type, filters, problem } = browseFromParams({
       browse: 'STORY',
       state: 'PUBLISHED',
       author: 'sam',
     });
     expect(type).toBe('STORY');
+    expect(problem).toContain('Reset them explicitly');
     expect(filters.state).toBe('');
     expect(filters.authorId).toBe('sam');
     expect(browseQuery(type, filters, null)).toMatchObject({ field: 'authorId' });

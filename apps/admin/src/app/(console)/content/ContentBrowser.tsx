@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { ActionResult } from '@/lib/action-result';
 import {
   BROWSE_STATES,
@@ -36,7 +36,7 @@ type FieldName = keyof BrowseFilters | 'type' | 'justification';
  * `GET /moderation/content/{type}` carries the lookup's permission and justification header and writes a
  * `moderation.content.listed` audit row per page. So nothing loads until the reviewer has written a reason
  * and pressed "Browse"; the reason stays in this component's state (never the URL) and is sent with each
- * later page. Once browsing has started, switching tab reloads with the same reason — also audited.
+ * explicit later page. Switching tabs retires the previous results and requires a new Browse action.
  *
  * <h2>Rows are metadata</h2>
  * The server sends no body, caption or name. "Open" goes to the lookup on this page, which reads the
@@ -56,10 +56,12 @@ type FieldName = keyof BrowseFilters | 'type' | 'justification';
 export function ContentBrowser({
   initialType = 'POST',
   initialFilters = EMPTY_FILTERS,
+  initialUrlProblem,
 }: {
   /** From the URL (`browseFromParams`), so a reload, Back from a row or a shared link restores the form. */
   initialType?: BrowseType;
   initialFilters?: BrowseFilters;
+  initialUrlProblem?: string;
 }) {
   const [type, setType] = useState<BrowseType>(initialType);
   const [draft, setDraft] = useState<BrowseFilters>(initialFilters);
@@ -71,7 +73,15 @@ export function ContentBrowser({
   const [failure, setFailure] = useState<ActionResult | null>(null);
   const [problem, setProblem] = useState<{ message: string; field: FieldName } | null>(null);
   const [pending, setPending] = useState(false);
-  const [started, setStarted] = useState(false);
+  const [urlProblem, setUrlProblem] = useState(initialUrlProblem);
+  const inFlight = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const tabs = useRef<(HTMLButtonElement | null)[]>([]);
   const reasonLength = justification.trim().length;
 
@@ -90,9 +100,7 @@ export function ContentBrowser({
     cursor: string | null,
     nextHistory: (string | null)[],
   ) {
-    if (pending) {
-      return;
-    }
+    if (inFlight.current || urlProblem || !mounted.current) return;
     const reason = foldJustification(justification);
     if ('error' in reason) {
       setProblem({ message: reason.error, field: 'justification' });
@@ -105,25 +113,48 @@ export function ContentBrowser({
     }
     setProblem(null);
     setFailure(null);
+    setApplied(filters);
+    inFlight.current = true;
     setPending(true);
+    // Retire previous rows during a fresh native read; a refusal cannot leave stale evidence controls.
+    setPage(null);
     void browseContent(nextType, filters, cursor, justification)
       .then((outcome) => {
-        if (outcome.page) {
+        if (!mounted.current) return;
+        if (
+          outcome.page &&
+          (outcome.page.nextCursor === null || !nextHistory.includes(outcome.page.nextCursor))
+        ) {
           setPage(outcome.page);
           setHistory(nextHistory);
           setApplied(filters);
-          setStarted(true);
           syncUrl(nextType, filters);
         } else {
-          setFailure(outcome);
+          setFailure(
+            outcome.page
+              ? {
+                  error:
+                    'The server returned a repeated continuation. Start again before browsing further.',
+                }
+              : outcome,
+          );
+          setHistory(nextHistory);
         }
       })
-      .catch(() => setFailure({ error: 'We could not reach the API. Try again.' }))
-      .finally(() => setPending(false));
+      .catch(() => {
+        if (!mounted.current) return;
+        setFailure({ error: 'We could not reach the API. Try again.' });
+        setHistory(nextHistory);
+      })
+      .finally(() => {
+        inFlight.current = false;
+        if (!mounted.current) return;
+        setPending(false);
+      });
   }
 
   function selectType(next: BrowseType) {
-    if (next === type) {
+    if (next === type || inFlight.current) {
       return;
     }
     // States differ per type, so the state filter is dropped; the rest carry over.
@@ -135,9 +166,6 @@ export function ContentBrowser({
     setHistory([]);
     setFailure(null);
     setProblem(null);
-    if (started && !('error' in foldJustification(justification))) {
-      load(next, filters, null, [null]);
-    }
   }
 
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -171,8 +199,17 @@ export function ContentBrowser({
   const invalid = (field: FieldName) => problem?.field === field;
   const describedBy = (field: FieldName, hint?: string) =>
     [hint, invalid(field) ? 'browse-problem' : undefined].filter(Boolean).join(' ') || undefined;
-  const set = (field: keyof BrowseFilters) => (value: string) =>
+  function retireResults() {
+    setPage(null);
+    setHistory([]);
+    setFailure(null);
+    setProblem(null);
+  }
+  const set = (field: keyof BrowseFilters) => (value: string) => {
+    if (inFlight.current) return;
     setDraft((current) => ({ ...current, [field]: value }));
+    retireResults();
+  };
 
   return (
     <div>
@@ -198,6 +235,7 @@ export function ContentBrowser({
                 ? 'border-accent font-semibold text-text'
                 : 'border-transparent text-text-muted hover:text-text'
             }`}
+            disabled={pending}
             onClick={() => selectType(value)}
             onKeyDown={(event) => onTabKey(event, index)}
           >
@@ -219,122 +257,147 @@ export function ContentBrowser({
             Needs <code>{browsePermissionFor(type)}</code>. Each page is recorded in the audit trail
             with your reason. Rows show metadata only; open a row to read it.
           </p>
-          <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-3">
-            <div>
-              <label htmlFor="browse-state" className="nx-label">
-                State
-              </label>
-              <select
-                id="browse-state"
-                className="nx-input"
-                value={draft.state}
-                onChange={(event) => set('state')(event.target.value)}
-                aria-invalid={invalid('state')}
-                aria-describedby={describedBy('state')}
-              >
-                <option value="">Any state</option>
-                {BROWSE_STATES[type].map((state) => (
-                  <option key={state} value={state}>
-                    {humanise(state)}
-                  </option>
-                ))}
-              </select>
+          <fieldset disabled={pending} className="space-y-12">
+            <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label htmlFor="browse-state" className="nx-label">
+                  State
+                </label>
+                <select
+                  id="browse-state"
+                  className="nx-input"
+                  value={draft.state}
+                  onChange={(event) => set('state')(event.target.value)}
+                  aria-invalid={invalid('state')}
+                  aria-describedby={describedBy('state')}
+                >
+                  <option value="">Any state</option>
+                  {BROWSE_STATES[type].map((state) => (
+                    <option key={state} value={state}>
+                      {humanise(state)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="browse-open-case" className="nx-label">
+                  Open case
+                </label>
+                <select
+                  id="browse-open-case"
+                  className="nx-input"
+                  value={draft.openCase}
+                  onChange={(event) => set('openCase')(event.target.value)}
+                >
+                  <option value="">Either</option>
+                  <option value="yes">Has an open case</option>
+                  <option value="no">No open case</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="browse-labelled" className="nx-label">
+                  Safety label
+                </label>
+                <select
+                  id="browse-labelled"
+                  className="nx-input"
+                  value={draft.labelled}
+                  onChange={(event) => set('labelled')(event.target.value)}
+                >
+                  <option value="">Either</option>
+                  <option value="yes">Labelled</option>
+                  <option value="no">Not labelled</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="browse-author" className="nx-label">
+                  {type === 'PAGE' || type === 'COMMUNITY' ? 'Owner id' : 'Author id'}
+                </label>
+                <input
+                  id="browse-author"
+                  className="nx-input font-mono"
+                  value={draft.authorId}
+                  onChange={(event) => set('authorId')(event.target.value)}
+                  aria-invalid={invalid('authorId')}
+                  aria-describedby={describedBy('authorId')}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </div>
+              <div>
+                <label htmlFor="browse-from" className="nx-label">
+                  Created from (UTC)
+                </label>
+                <input
+                  id="browse-from"
+                  type="date"
+                  className="nx-input"
+                  value={draft.from}
+                  onChange={(event) => set('from')(event.target.value)}
+                  aria-invalid={invalid('from')}
+                  aria-describedby={describedBy('from')}
+                />
+              </div>
+              <div>
+                <label htmlFor="browse-to" className="nx-label">
+                  Created to (UTC, inclusive)
+                </label>
+                <input
+                  id="browse-to"
+                  type="date"
+                  className="nx-input"
+                  value={draft.to}
+                  onChange={(event) => set('to')(event.target.value)}
+                  aria-invalid={invalid('to')}
+                  aria-describedby={describedBy('to')}
+                />
+              </div>
             </div>
             <div>
-              <label htmlFor="browse-open-case" className="nx-label">
-                Open case
+              <label htmlFor="browse-justification" className="nx-label">
+                Why you are browsing (at least {JUSTIFICATION_MIN} characters)
               </label>
-              <select
-                id="browse-open-case"
+              <textarea
+                id="browse-justification"
                 className="nx-input"
-                value={draft.openCase}
-                onChange={(event) => set('openCase')(event.target.value)}
-              >
-                <option value="">Either</option>
-                <option value="yes">Has an open case</option>
-                <option value="no">No open case</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="browse-labelled" className="nx-label">
-                Safety label
-              </label>
-              <select
-                id="browse-labelled"
-                className="nx-input"
-                value={draft.labelled}
-                onChange={(event) => set('labelled')(event.target.value)}
-              >
-                <option value="">Either</option>
-                <option value="yes">Labelled</option>
-                <option value="no">Not labelled</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="browse-author" className="nx-label">
-                {type === 'PAGE' || type === 'COMMUNITY' ? 'Owner id' : 'Author id'}
-              </label>
-              <input
-                id="browse-author"
-                className="nx-input font-mono"
-                value={draft.authorId}
-                onChange={(event) => set('authorId')(event.target.value)}
-                aria-invalid={invalid('authorId')}
-                aria-describedby={describedBy('authorId')}
-                autoComplete="off"
-                spellCheck={false}
+                rows={2}
+                maxLength={REASON_MAX}
+                value={justification}
+                onChange={(event) => {
+                  if (!inFlight.current) {
+                    setJustification(event.target.value);
+                    retireResults();
+                  }
+                }}
+                placeholder="Ticket or sweep reference and what you are looking for"
+                aria-invalid={invalid('justification')}
+                aria-describedby={describedBy('justification', 'browse-justification-hint')}
               />
+              <p id="browse-justification-hint" className="mt-4 text-xs text-text-subtle">
+                {reasonLength < JUSTIFICATION_MIN
+                  ? `${JUSTIFICATION_MIN - reasonLength} more character(s) needed.`
+                  : 'Sent with every page as the request’s justification and stored on its audit row.'}
+              </p>
             </div>
-            <div>
-              <label htmlFor="browse-from" className="nx-label">
-                Created from (UTC)
-              </label>
-              <input
-                id="browse-from"
-                type="date"
-                className="nx-input"
-                value={draft.from}
-                onChange={(event) => set('from')(event.target.value)}
-                aria-invalid={invalid('from')}
-                aria-describedby={describedBy('from')}
-              />
+          </fieldset>
+          {urlProblem ? (
+            <div role="alert" className="space-y-8 text-sm text-danger">
+              <p>{urlProblem}</p>
+              <button
+                type="button"
+                className="nx-btn-secondary"
+                disabled={pending}
+                onClick={() => {
+                  setUrlProblem(undefined);
+                  setDraft(EMPTY_FILTERS);
+                  retireResults();
+                  syncUrl(type, EMPTY_FILTERS);
+                }}
+              >
+                Reset invalid browse filters
+              </button>
             </div>
-            <div>
-              <label htmlFor="browse-to" className="nx-label">
-                Created to (UTC, inclusive)
-              </label>
-              <input
-                id="browse-to"
-                type="date"
-                className="nx-input"
-                value={draft.to}
-                onChange={(event) => set('to')(event.target.value)}
-                aria-invalid={invalid('to')}
-                aria-describedby={describedBy('to')}
-              />
-            </div>
-          </div>
-          <div>
-            <label htmlFor="browse-justification" className="nx-label">
-              Why you are browsing (at least {JUSTIFICATION_MIN} characters)
-            </label>
-            <textarea
-              id="browse-justification"
-              className="nx-input"
-              rows={2}
-              maxLength={REASON_MAX}
-              value={justification}
-              onChange={(event) => setJustification(event.target.value)}
-              placeholder="Ticket or sweep reference and what you are looking for"
-              aria-invalid={invalid('justification')}
-              aria-describedby={describedBy('justification', 'browse-justification-hint')}
-            />
-            <p id="browse-justification-hint" className="mt-4 text-xs text-text-subtle">
-              {reasonLength < JUSTIFICATION_MIN
-                ? `${JUSTIFICATION_MIN - reasonLength} more character(s) needed.`
-                : 'Sent with every page as the request’s justification and stored on its audit row.'}
-            </p>
-          </div>
+          ) : null}
           {problem ? (
             <p id="browse-problem" role="alert" className="text-sm text-danger">
               {problem.message}
@@ -344,7 +407,7 @@ export function ContentBrowser({
             <button
               type="submit"
               className="nx-btn-secondary"
-              disabled={reasonLength < JUSTIFICATION_MIN || pending}
+              disabled={reasonLength < JUSTIFICATION_MIN || pending || Boolean(urlProblem)}
             >
               {pending ? 'Loading…' : `Browse ${browseTypeLabel(type).toLowerCase()} and record`}
             </button>
@@ -352,7 +415,10 @@ export function ContentBrowser({
               <button
                 type="button"
                 className="nx-btn-ghost"
-                onClick={() => setDraft(EMPTY_FILTERS)}
+                onClick={() => {
+                  setDraft(EMPTY_FILTERS);
+                  retireResults();
+                }}
                 disabled={pending}
               >
                 Clear filters
@@ -361,7 +427,7 @@ export function ContentBrowser({
           </div>
         </form>
 
-        {/* The first load's skeleton announces itself; later loads keep the rows and announce here. */}
+        {/* Each new read retires the preceding rows before another native receipt can be rendered. */}
         <div aria-live="polite" className="sr-only">
           {pending ? (page ? 'Loading' : '') : page ? `${page.items.length} row(s) shown` : ''}
         </div>
@@ -382,7 +448,7 @@ export function ContentBrowser({
                 disabled={pending}
                 onClick={() => {
                   const cursor = history.at(-1) ?? null;
-                  load(type, page ? applied : draft, cursor, history.length ? history : [null]);
+                  load(type, applied, cursor, history.length ? history : [null]);
                 }}
               >
                 Try again
@@ -560,6 +626,7 @@ function BrowseRow({ row }: { row: ContentBrowseRow }) {
         {row.ownerId ? (
           <Link
             href={`/users/${encodeURIComponent(row.ownerId)}`}
+            prefetch={false}
             className={link}
             title={row.ownerId}
           >
@@ -585,7 +652,7 @@ function BrowseRow({ row }: { row: ContentBrowseRow }) {
       <td className="nx-num text-xs">{row.reportCount}</td>
       <td className="text-xs">
         {row.openCase ? (
-          <Link href={caseHref(row)} className={link} title={row.openCase.caseId}>
+          <Link href={caseHref(row)} prefetch={false} className={link} title={row.openCase.caseId}>
             <span className={severityPill(row.openCase.severity)}>S{row.openCase.severity}</span>{' '}
             {humanise(row.openCase.status)}
             <span className="sr-only"> case {shortId(row.openCase.caseId)}</span>
@@ -593,6 +660,7 @@ function BrowseRow({ row }: { row: ContentBrowseRow }) {
         ) : caseable ? (
           <Link
             href={caseHref(row)}
+            prefetch={false}
             className={link}
             aria-label={`Open a case on this ${typeName}${
               row.caseTarget.type !== row.targetType ? ' (on its companion post)' : ''
@@ -607,6 +675,7 @@ function BrowseRow({ row }: { row: ContentBrowseRow }) {
       <td className="text-xs">
         <Link
           href={lookupHref(row)}
+          prefetch={false}
           className={link}
           aria-label={`Open ${typeName} ${shortId(row.targetId)} in the content lookup`}
         >

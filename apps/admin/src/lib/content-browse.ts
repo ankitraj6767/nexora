@@ -52,6 +52,31 @@ export interface BrowseFilters {
   to: string;
 }
 
+export function checkedBrowseFilters(raw: unknown): BrowseFilters | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const tri = (v: unknown): v is TriState => v === '' || v === 'yes' || v === 'no';
+  if (
+    typeof r.state !== 'string' ||
+    !tri(r.openCase) ||
+    !tri(r.labelled) ||
+    typeof r.authorId !== 'string' ||
+    typeof r.from !== 'string' ||
+    typeof r.to !== 'string'
+  )
+    return null;
+  return {
+    state: r.state,
+    openCase: r.openCase,
+    labelled: r.labelled,
+    authorId: r.authorId,
+    from: r.from,
+    to: r.to,
+  };
+}
+export function validBrowseCursor(raw: unknown): raw is string {
+  return typeof raw === 'string' && /^[A-Za-z0-9_-]{1,2048}$/.test(raw);
+}
 export const EMPTY_FILTERS: BrowseFilters = {
   state: '',
   openCase: '',
@@ -155,6 +180,16 @@ export function browseQuery(
     return { error: 'Choose a content type to browse.', field: 'type' };
   }
   const search = new URLSearchParams();
+  if (!checkedBrowseFilters(filters))
+    return {
+      error: 'The selected filters are invalid. Review them before browsing.',
+      field: 'type',
+    };
+  if (cursor && !validBrowseCursor(cursor))
+    return {
+      error: 'The selected page cursor is invalid. Start again with the first page.',
+      field: 'type',
+    };
   if (filters.state !== '') {
     if (!BROWSE_STATES[type].includes(filters.state)) {
       return { error: 'Choose a state from the list for this type.', field: 'state' };
@@ -207,6 +242,7 @@ export function browseQuery(
  * else before the request leaves, which would surface as "could not reach the API".
  */
 export function foldJustification(raw: string): { value: string } | { error: string } {
+  if (typeof raw !== 'string') return { error: 'Write a valid justification before browsing.' };
   const folded = raw.replace(/\s+/g, ' ').trim();
   if (folded.length < JUSTIFICATION_MIN) {
     return {
@@ -268,18 +304,35 @@ function triOf(value: string | undefined): TriState {
 
 /**
  * The tab and filters a URL asks for, keeping only values the form could have produced: an unknown type
- * is the first tab, a state from another type is dropped, an impossible date is dropped. The author id is
- * kept as typed (up to a UUID's length and a little) so the form can say what is wrong with it.
+ * is shown using the first tab as an editable fallback, but any discarded invalid value blocks browsing
+ * until the reviewer explicitly resets the filters. Invalid typed author IDs are retained for validation.
  */
 export function browseFromParams(params: Record<string, string | undefined>): {
   type: BrowseType;
   filters: BrowseFilters;
+  problem?: string;
 } {
   const rawType = params[BROWSE_PARAMS.type];
   const type: BrowseType = isBrowseType(rawType) ? rawType : 'POST';
   const state = params[BROWSE_PARAMS.state] ?? '';
   const author = (params[BROWSE_PARAMS.authorId] ?? '').trim();
+  const invalid =
+    (rawType !== undefined && !isBrowseType(rawType)) ||
+    (state !== '' && !BROWSE_STATES[type].includes(state)) ||
+    [params[BROWSE_PARAMS.openCase], params[BROWSE_PARAMS.labelled]].some(
+      (v) => v !== undefined && v !== '' && v !== 'yes' && v !== 'no',
+    ) ||
+    [params[BROWSE_PARAMS.from], params[BROWSE_PARAMS.to]].some(
+      (v) => v !== undefined && v !== '' && isoDate(v) === null,
+    ) ||
+    author.length > AUTHOR_PARAM_MAX;
   return {
+    ...(invalid
+      ? {
+          problem:
+            'This URL contains invalid browse filters. Reset them explicitly before browsing.',
+        }
+      : {}),
     type,
     filters: {
       state: BROWSE_STATES[type].includes(state) ? state : '',

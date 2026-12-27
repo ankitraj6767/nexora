@@ -4,13 +4,15 @@ import { api } from '@/lib/api';
 import { describeFailure, type ActionResult } from '@/lib/action-result';
 import {
   browsePermissionFor,
+  checkedBrowseFilters,
+  validBrowseCursor,
   browseQuery,
   foldJustification,
   isBrowseType,
   type BrowseFilters,
   type ContentBrowsePage,
-  type TriState,
 } from '@/lib/content-browse';
+import { checkedContentBrowsePage } from './browse-receipt';
 
 /**
  * One page of the staff content browser, `GET /api/v1/moderation/content/{type}` with
@@ -34,30 +36,28 @@ export async function browseContent(
   if ('error' in reason) {
     return { error: reason.error };
   }
-  const tri = (value: unknown): TriState => (value === 'yes' || value === 'no' ? value : '');
-  const text = (value: unknown): string => (typeof value === 'string' ? value : '');
-  const checked: BrowseFilters = {
-    state: text(filters?.state),
-    openCase: tri(filters?.openCase),
-    labelled: tri(filters?.labelled),
-    authorId: text(filters?.authorId),
-    from: text(filters?.from),
-    to: text(filters?.to),
-  };
-  const built = browseQuery(
-    type,
-    checked,
-    typeof cursor === 'string' && cursor !== '' ? cursor : null,
-  );
+  const checked = checkedBrowseFilters(filters);
+  if (!checked || (cursor !== null && !validBrowseCursor(cursor))) {
+    return {
+      error: 'The selected filters or page cursor are invalid. Review them before browsing.',
+    };
+  }
+  const built = browseQuery(type, checked, cursor);
   if ('error' in built) {
     return { error: built.error };
   }
   try {
-    const page = await api<ContentBrowsePage>(
+    const raw = await api<unknown>(
       `/api/v1/moderation/content/${encodeURIComponent(type)}?${built.query}`,
-      { justification: reason.value },
+      { justification: reason.value, expectedStatus: 200, cache: 'no-store' },
     );
-    return { page };
+    const page = checkedContentBrowsePage(raw, type, checked, cursor);
+    return page
+      ? { page }
+      : {
+          error:
+            'The server returned an unconfirmed content page. Start again before browsing further.',
+        };
   } catch (error) {
     return describeFailure(error, browsePermissionFor(type));
   }
