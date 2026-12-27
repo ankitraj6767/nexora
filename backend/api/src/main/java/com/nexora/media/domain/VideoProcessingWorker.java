@@ -262,7 +262,7 @@ public class VideoProcessingWorker {
                 variants.save(new MediaVariantEntity(Uuid7.generate(), job.assetId(),
                         MediaVariantEntity.Variant.valueOf("HLS_" + rung.rung().height()), entry.playlistKey(),
                         HlsService.PLAYLIST_TYPE, rung.bytes(), rung.width(), rung.height(),
-                        rung.rung().videoKbps(), now));
+                        rung.rung().videoKbps(), rung.codecs(), now));
             }
             asset.recordScan(result.verdict(), now);
             asset.recordProbe(result.probe().width(), result.probe().height(), result.probe().durationMs(),

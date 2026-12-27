@@ -159,8 +159,12 @@ public class HlsService {
         for (MediaVariantEntity rung : rungs) {
             int kbps = (rung.getBitrateKbps() == null ? 1000 : rung.getBitrateKbps()) + VideoTranscoder.AUDIO_KBPS;
             out.append("#EXT-X-STREAM-INF:BANDWIDTH=").append(kbps * 1000L)
-                    .append(",RESOLUTION=").append(rung.getWidth()).append('x').append(rung.getHeight())
-                    .append(",CODECS=\"avc1.4d401f,mp4a.40.2\"");
+                    .append(",RESOLUTION=").append(rung.getWidth()).append('x').append(rung.getHeight());
+            // Older renditions did not persist this metadata. CODECS is optional; omitting an
+            // unknown value is safer than advertising a level or audio stream that is not present.
+            if (HlsCodecs.verified(rung.getHlsCodecs())) {
+                out.append(",CODECS=\"").append(rung.getHlsCodecs()).append('"');
+            }
             if (!tracks.isEmpty()) {
                 out.append(",SUBTITLES=\"").append(SUBTITLES_GROUP).append('"');
             }

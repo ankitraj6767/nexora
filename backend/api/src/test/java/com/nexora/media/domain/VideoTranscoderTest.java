@@ -102,6 +102,50 @@ class VideoTranscoderTest {
     }
 
     @Test
+    void generatedSilentAndSilentAacLaddersReportActualCodecLevels(@TempDir Path dir) throws Exception {
+        assumeTrue(transcoder.available(), "ffmpeg with libx264/aac is not installed");
+        for (boolean audio : new boolean[]{false, true}) {
+            int width = audio ? 1920 : 854;
+            int height = audio ? 1080 : 480;
+            Path clip = dir.resolve(audio ? "silent-aac.mp4" : "video-only.mp4");
+            var make = new java.util.ArrayList<>(List.of(FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "testsrc=size=" + width + "x" + height + ":rate=24:duration=1"));
+            if (audio) make.addAll(List.of("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest"));
+            make.addAll(List.of("-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p"));
+            make.addAll(audio ? List.of("-c:a", "aac") : List.of("-an"));
+            make.add(clip.toString());
+            VideoTranscoder.run(make, Duration.ofMinutes(1));
+            var probe = transcoder.probe(clip, "video/mp4");
+            assertThat(probe.hasAudio()).isEqualTo(audio);
+            var rungs = transcoder.encodeLadder(clip, "video/mp4", probe,
+                    dir.resolve(audio ? "audio-out" : "video-out"));
+            assertThat(rungs).hasSize(audio ? 4 : 2);
+            for (var rung : rungs) {
+                String inspected = VideoTranscoder.run(List.of(FFPROBE, "-v", "error", "-protocol_whitelist", "file",
+                        "-f", "mpegts", "-show_streams", "-print_format", "json",
+                        rung.directory().resolve("seg_0000.ts").toString()), Duration.ofSeconds(15));
+                var streams = new com.fasterxml.jackson.databind.ObjectMapper().readTree(inspected).path("streams");
+                int level = -1;
+                int countAudio = 0;
+                for (var stream : streams) {
+                    if ("video".equals(stream.path("codec_type").asText())) {
+                        assertThat(stream.path("profile").asText()).isEqualTo("Main");
+                        level = stream.path("level").asInt(-1);
+                    } else if ("audio".equals(stream.path("codec_type").asText())) {
+                        assertThat(stream.path("codec_name").asText()).isEqualTo("aac");
+                        assertThat(stream.path("profile").asText()).isEqualTo("LC");
+                        countAudio++;
+                    }
+                }
+                assertThat(level).isPositive();
+                assertThat(countAudio).isEqualTo(audio ? 1 : 0);
+                assertThat(rung.codecs()).matches("avc1\\.4d[0-9a-f]{2}" + String.format("%02x", level)
+                        + (audio ? ",mp4a\\.40\\.2" : ""));
+            }
+        }
+    }
+
+    @Test
     void somethingThatIsNotAVideoIsRejectedNotRetried(@TempDir Path dir) throws Exception {
         assumeTrue(transcoder.available(), "ffmpeg with libx264/aac is not installed");
         Path fake = dir.resolve("fake.mp4");

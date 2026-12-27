@@ -34,7 +34,7 @@ import java.util.stream.Stream;
  * In production this should additionally run in a sandboxed task with no credentials (see DEPLOYMENT.md).
  *
  * <h2>Output</h2>
- * Every rung is re-encoded — H.264 Main, AAC stereo, metadata and chapters dropped — so nothing the uploader put in
+ * Every rung is re-encoded — H.264 Main, AAC stereo when present, metadata and chapters dropped — so nothing the uploader put in
  * the container (location tags, a second hidden stream) survives into what viewers download.
  */
 @Component
@@ -59,7 +59,7 @@ public class VideoTranscoder {
     }
 
     /** One encoded rung: its playlist and segments on disk. */
-    public record EncodedRung(Rung rung, int width, int height, Path directory, Path playlist, long bytes) {
+    public record EncodedRung(Rung rung, int width, int height, Path directory, Path playlist, long bytes, String codecs) {
     }
 
     /** A policy refusal of this particular file (terminal), as opposed to a failure of ours (retryable). */
@@ -239,9 +239,26 @@ public class VideoTranscoder {
                 throw new IllegalStateException("ffmpeg failed on the " + rung.height() + "p rung: "
                         + e.getMessage(), e);
             }
-            encoded.add(new EncodedRung(rung, size[0], size[1], directory, playlist, directoryBytes(directory)));
+            String codecs = inspectEncodedCodecs(directory.resolve("seg_0000.ts"), probe.hasAudio());
+            encoded.add(new EncodedRung(rung, size[0], size[1], directory, playlist, directoryBytes(directory), codecs));
         }
         return encoded;
+    }
+
+    /** Inspect the generated fixed-layout TS, never the client's input metadata or a remote URI. */
+    private String inspectEncodedCodecs(Path firstSegment, boolean expectedAudio) {
+        try {
+            String output = run(List.of(properties.ffprobePath(), "-v", "error", "-protocol_whitelist", "file",
+                    "-f", "mpegts", "-show_streams", "-show_entries",
+                    "stream=codec_type,codec_name,profile,extradata", "-show_data", "-print_format", "json",
+                    firstSegment.toString()), Duration.ofSeconds(15));
+            String codecs = HlsCodecs.fromProbe(JSON.readTree(output), expectedAudio);
+            if (codecs != null) return codecs;
+        } catch (IOException | RuntimeException e) {
+            // The optional manifest attribute must be omitted when we cannot prove the format.
+        }
+        log.warn("Encoded HLS codec metadata could not be verified; manifest CODECS will be omitted");
+        return null;
     }
 
     /** A JPEG still from early in the video, sized like the largest rung, for display before playback. */

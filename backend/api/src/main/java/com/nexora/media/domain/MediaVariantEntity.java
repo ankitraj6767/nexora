@@ -87,6 +87,9 @@ public class MediaVariantEntity {
     @Column(name = "bitrate_kbps")
     private Integer bitrateKbps;
 
+    @Column(name = "hls_codecs", length = 32)
+    private String hlsCodecs;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -113,6 +116,20 @@ public class MediaVariantEntity {
                               Integer bitrateKbps, Instant now) {
         this(id, assetId, variant, storageKey, contentType, byteSize, width, height, now);
         this.bitrateKbps = bitrateKbps;
+    }
+
+    public MediaVariantEntity(UUID id, UUID assetId, Variant variant, String storageKey,
+                              String contentType, Long byteSize, Integer width, Integer height,
+                              Integer bitrateKbps, String hlsCodecs, Instant now) {
+        this(id, assetId, variant, storageKey, contentType, byteSize, width, height, bitrateKbps, now);
+        if (hlsCodecs != null && (!variant.isHls() || !HlsCodecs.verified(hlsCodecs))) {
+            throw new IllegalArgumentException("Invalid HLS codec metadata");
+        }
+        this.hlsCodecs = hlsCodecs;
+    }
+
+    public String getHlsCodecs() {
+        return hlsCodecs;
     }
 
     public UUID getId() {
