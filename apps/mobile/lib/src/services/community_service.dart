@@ -66,6 +66,97 @@ class CommunityService {
     );
   }
 
+  /// Current signed-in community browsing. The public generic readers remain
+  /// available to their existing callers; this private app projection never
+  /// falls back to an anonymous request or caches another owner's membership.
+  Future<CursorPage<Community>> browseExact(
+    String owner, {
+    required bool mine,
+    String? cursor,
+    int limit = 30,
+  }) async {
+    if (owner.isEmpty ||
+        limit < 1 ||
+        limit > 50 ||
+        (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid community browse window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities${mine ? '/mine' : ''}?limit=$limit${cursor == null ? '' : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null) {
+      throw const FormatException('Unconfirmed community browse page');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid community continuation');
+    }
+    return CursorPage(
+      items: _browseRows(raw['items'] as List, owner, mine: mine),
+      nextCursor: next as String?,
+    );
+  }
+
+  /// Actual current search has a bounded bare array, not a cursor envelope.
+  Future<CursorPage<Community>> browseSearchExact(
+    String owner,
+    String query, {
+    int limit = 30,
+  }) async {
+    final q = query.trim();
+    if (owner.isEmpty || q.length < 2 || limit < 1 || limit > 50) {
+      throw const FormatException('Invalid community search');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/search?q=${Uri.encodeQueryComponent(q)}&limit=$limit',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed community search results');
+    }
+    return CursorPage(items: _browseRows(raw, owner, mine: false));
+  }
+
+  static List<Community> _browseRows(
+    List raw,
+    String owner, {
+    required bool mine,
+  }) {
+    final rows = <Community>[], ids = <String>{};
+    for (final item in raw) {
+      if (item is! Map<String, dynamic> ||
+          item['id'] is! String ||
+          !_ruleUuid.hasMatch(item['id'] as String) ||
+          !ids.add(item['id'] as String)) {
+        throw const FormatException('Unconfirmed community browse row');
+      }
+      final row = _communityReceipt(item, item['id'] as String);
+      if (row.isOwner != (row.ownerId == owner) ||
+          (mine &&
+              (!row.isMember ||
+                  !row.canRead ||
+                  row.viewerBanned ||
+                  row.viewerRequestPending)) ||
+          (!mine && (row.visibility == 'PRIVATE' || row.quarantined))) {
+        throw const FormatException('Unconfirmed community browse standing');
+      }
+      rows.add(row);
+    }
+    return List.unmodifiable(rows);
+  }
+
   Future<CursorPage<Community>> search(
     String query, {
     String? cursor,

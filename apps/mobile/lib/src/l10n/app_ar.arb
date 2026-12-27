@@ -538,9 +538,9 @@
   "communityListEmptyTitle": "لا مجتمعات بعد",
   "communityListNoMatchesTitle": "لا نتائج مطابقة",
   "communityListEmptyBody": "ستظهر هنا المجتمعات التي ينشئها الناس.",
-  "communityListNoMatchesBody": "جرّب بحثًا مختلفًا.",
-  "communityListMineEmptyTitle": "لست في أي مجتمع",
-  "communityListMineEmptyBody": "انضم إلى مجتمع من «استكشاف»، أو أنشئ مجتمعك الخاص.",
+  "communityListNoMatchesBody": "لم تُرجع مجتمعات متطابقة متاحة لهذا البحث.",
+  "communityListMineEmptyTitle": "لا توجد مجتمعات منضم إليها متاحة",
+  "communityListMineEmptyBody": "لم تُرجع مجتمعات منضم إليها في هذا العرض.",
   "communityListMemberCount": "{count, plural, =1{عضو واحد} =2{عضوان} few{{formatted} أعضاء} many{{formatted} عضوًا} other{{formatted} عضو}}",
   "communityListRoleMember": "عضو",
   "communityDetailRequestSent": "أُرسل الطلب. سيراجعه أحد المشرفين.",
@@ -2363,5 +2363,9 @@
   "communityCreateCurrentUnknown": "تعذر تأكيد المجتمع الذي تملكه حاليًا. لا يثبت ذلك فشل الإنشاء. احتفظ بالمسودة للمراجعة.",
   "communityMembersLoadMore": "تحميل المزيد من الأعضاء",
   "communityMembersNeutral": "عضو",
-  "communityMembersRoleChangeConfirm": "هل تريد تغيير دور {name}؟"
+  "communityMembersRoleChangeConfirm": "هل تريد تغيير دور {name}؟",
+  "communityListSearchMoreTitle": "أدخل حرفين على الأقل",
+  "communityListSearchMoreBody": "ابحث باسم المجتمع أو عنوانه.",
+  "communityListBoundedWindow": "نعرض النتائج المتوفرة حاليًا، وليس السجل الكامل.",
+  "communityListLoadMore": "تحميل المزيد من المجتمعات"
 }

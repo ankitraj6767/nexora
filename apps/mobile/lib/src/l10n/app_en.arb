@@ -889,9 +889,9 @@
   "communityListEmptyTitle": "No communities yet",
   "communityListNoMatchesTitle": "No matches",
   "communityListEmptyBody": "Communities people create will show up here.",
-  "communityListNoMatchesBody": "Try a different search.",
-  "communityListMineEmptyTitle": "Not in any communities",
-  "communityListMineEmptyBody": "Join one from Discover, or create your own.",
+  "communityListNoMatchesBody": "No available matching communities were returned for this search.",
+  "communityListMineEmptyTitle": "No available joined communities",
+  "communityListMineEmptyBody": "No joined communities were returned in this view.",
   "communityListMemberCount": "{count, plural, =1{{formatted} member} other{{formatted} members}}",
   "@communityListMemberCount": {
     "placeholders": {
@@ -4454,5 +4454,9 @@
   "communityMembersLoadMore": "Load more members",
   "communityMembersNeutral": "Member",
   "communityMembersRoleChangeConfirm": "Change the role of {name}?",
-  "@communityMembersRoleChangeConfirm": {"placeholders": {"name": {"type": "String"}}}
+  "@communityMembersRoleChangeConfirm": {"placeholders": {"name": {"type": "String"}}},
+  "communityListSearchMoreTitle": "Enter at least two characters",
+  "communityListSearchMoreBody": "Search by community name or address.",
+  "communityListBoundedWindow": "Showing currently available results, not a complete history.",
+  "communityListLoadMore": "Load more communities"
 }

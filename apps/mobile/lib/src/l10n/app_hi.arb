@@ -539,9 +539,9 @@
   "communityListEmptyTitle": "अभी कोई कम्युनिटी नहीं",
   "communityListNoMatchesTitle": "कुछ नहीं मिला",
   "communityListEmptyBody": "लोग जो कम्युनिटी बनाएंगे, वे यहां दिखेंगी।",
-  "communityListNoMatchesBody": "कुछ और खोजकर देखें।",
-  "communityListMineEmptyTitle": "आप किसी कम्युनिटी में नहीं हैं",
-  "communityListMineEmptyBody": "डिस्कवर से किसी में जुड़ें, या अपनी खुद की बनाएं।",
+  "communityListNoMatchesBody": "इस खोज में मेल खाते उपलब्ध समुदाय नहीं मिले।",
+  "communityListMineEmptyTitle": "उपलब्ध जुड़े समुदाय नहीं हैं",
+  "communityListMineEmptyBody": "इस दृश्य में कोई जुड़ा हुआ समुदाय नहीं मिला।",
   "communityListMemberCount": "{count, plural, =1{{formatted} मेंबर} other{{formatted} मेंबर}}",
   "communityListRoleMember": "मेंबर",
   "communityDetailRequestSent": "अनुरोध भेज दिया। कोई मॉडरेटर इसकी समीक्षा करेगा।",
@@ -2364,5 +2364,9 @@
   "communityCreateCurrentUnknown": "मौजूदा स्वामित्व वाले समुदाय की पुष्टि नहीं हो सकी। इससे यह साबित नहीं होता कि निर्माण विफल हुआ। समीक्षा के लिए ड्राफ्ट रखें।",
   "communityMembersLoadMore": "और सदस्य लोड करें",
   "communityMembersNeutral": "सदस्य",
-  "communityMembersRoleChangeConfirm": "{name} की भूमिका बदलें?"
+  "communityMembersRoleChangeConfirm": "{name} की भूमिका बदलें?",
+  "communityListSearchMoreTitle": "कम से कम दो अक्षर लिखें",
+  "communityListSearchMoreBody": "समुदाय के नाम या पते से खोजें।",
+  "communityListBoundedWindow": "मौजूदा उपलब्ध परिणाम दिखाए जा रहे हैं, पूरा इतिहास नहीं।",
+  "communityListLoadMore": "और समुदाय लोड करें"
 }
