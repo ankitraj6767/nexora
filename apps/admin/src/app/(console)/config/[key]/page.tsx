@@ -2,15 +2,16 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { shortId, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { ConfigHistoryEntry, Page, RuntimeSetting } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure } from '../../Panel';
+import { queryOf } from '@/lib/read';
+import { CONFIG_KEY } from '../config-receipt';
+import { selectedCursor, readSelectedSetting, readSettingHistory } from './config-detail-read';
+import { Empty, Panel, ReadFailure } from '../../Panel';
 import { ConfigEditor } from '../ConfigEditor';
 
 export const metadata: Metadata = { title: 'Setting history' };
 
 /**
- * One setting and every change to it, newest first — including reverts, which have no new value.
+ * One setting and its bounded history, newest first — including reverts, which have no new value.
  *
  * The history is where the written reasons live, so "who raised the upload limit, and why" is answerable
  * without the audit search (which needs a different permission).
@@ -22,16 +23,25 @@ export default async function SettingPage({
   params: Promise<{ key: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { key: rawKey } = await params;
-  const key = decodeURIComponent(rawKey);
-  const cursor = param((await searchParams).cursor);
+  const { key } = await params;
+  // Route parameters are already decoded by Next. Never decode again or broaden an invalid key.
+  if (!CONFIG_KEY.test(key))
+    return (
+      <>
+        <h1 className="text-xl">Setting history</h1>
+        <p role="alert" className="mb-16 text-sm text-danger">
+          The selected setting key is invalid. No setting was requested.
+        </p>
+        <Link href="/config" prefetch={false} className="nx-btn-ghost">
+          All settings
+        </Link>
+      </>
+    );
+  const cursor = selectedCursor((await searchParams).cursor);
   const encoded = encodeURIComponent(key);
-
   const [setting, history] = await Promise.all([
-    read<RuntimeSetting>(`/api/v1/admin/config/${encoded}`),
-    read<Page<ConfigHistoryEntry>>(
-      `/api/v1/admin/config/${encoded}/history${queryOf({ cursor, limit: '50' })}`,
-    ),
+    readSelectedSetting(key),
+    readSettingHistory(key, cursor),
   ]);
   if (setting.status === 'not-found') {
     notFound();
@@ -43,7 +53,7 @@ export default async function SettingPage({
         <h1 className="text-xl">
           <code>{key}</code>
         </h1>
-        <Link href="/config" className="nx-btn-ghost ml-auto">
+        <Link href="/config" prefetch={false} className="nx-btn-ghost ml-auto">
           All settings
         </Link>
       </div>
@@ -79,9 +89,7 @@ export default async function SettingPage({
         {history.status !== 'ok' ? (
           <ReadFailure result={history} permission="config:read" />
         ) : history.data.items.length === 0 ? (
-          <Empty hint="The default has applied since this setting was introduced.">
-            Never changed.
-          </Empty>
+          <Empty>No changes were returned on this history page.</Empty>
         ) : (
           <>
             <div className="overflow-x-auto">
@@ -115,13 +123,29 @@ export default async function SettingPage({
                 </tbody>
               </table>
             </div>
-            <CursorPager
-              path={`/config/${encoded}`}
-              params={{ cursor }}
-              nextCursor={history.data.nextCursor}
-            />
           </>
         )}
+        {cursor !== undefined || (history.status === 'ok' && history.data.nextCursor) ? (
+          <nav
+            aria-label="History pagination"
+            className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+          >
+            {cursor !== undefined ? (
+              <Link href={`/config/${encoded}`} prefetch={false} className="nx-btn-ghost">
+                Back to the first page
+              </Link>
+            ) : null}
+            {history.status === 'ok' && history.data.nextCursor ? (
+              <Link
+                href={`/config/${encoded}${queryOf({ cursor: history.data.nextCursor })}`}
+                prefetch={false}
+                className="nx-btn-secondary ml-auto"
+              >
+                Next page
+              </Link>
+            ) : null}
+          </nav>
+        ) : null}
       </Panel>
     </>
   );
