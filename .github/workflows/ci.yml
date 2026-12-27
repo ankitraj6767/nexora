@@ -1851,6 +1851,188 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  # Independent delivery fixture: real SMTP and local FCM/APNs stand-ins only.
+  # Reuse the verified executable JAR from this same workflow, with no external
+  # provider credentials, feature activation, or changes to the OAuth/log lane.
+  delivery:
+    name: Synthetic SMTP and push delivery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [static, browser-api-package]
+    permissions:
+      contents: read
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexora
+          POSTGRES_PASSWORD: nexora_ci_only
+          POSTGRES_DB: nexora
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexora -d nexora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
+      SPRING_DATASOURCE_USERNAME: nexora
+      SPRING_DATASOURCE_PASSWORD: nexora_ci_only
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+      NEXORA_PG_HOST: localhost
+      NEXORA_PG_PORT: '5432'
+      NEXORA_PG_USER: nexora
+      NEXORA_PG_DB: nexora
+      NEXORA_PG_PASSWORD: nexora_ci_only
+      NEXORA_PG_MODE: direct
+      NEXORA_REDIS_HOST: localhost
+      NEXORA_REDIS_PORT: '6379'
+      NEXORA_MAILPIT_URL: http://127.0.0.1:8025
+      NEXORA_MOCK_PUSH_URL: http://127.0.0.1:18090
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+
+      - name: Install direct PostgreSQL and Redis clients
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client redis-tools
+
+      - name: Verify job-owned loopback services
+        env:
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
+          NEXORA_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_ACTIONS:-}" == true && "${CI:-}" == true ]]
+          [[ "$NEXORA_PG_CONTAINER" =~ ^[a-f0-9]{64}$ &&
+             "$NEXORA_REDIS_CONTAINER" =~ ^[a-f0-9]{64}$ &&
+             "$NEXORA_PG_CONTAINER" != "$NEXORA_REDIS_CONTAINER" ]]
+          [[ "$(docker port "$NEXORA_PG_CONTAINER" 5432/tcp)" == 127.0.0.1:5432 ]]
+          [[ "$(docker port "$NEXORA_REDIS_CONTAINER" 6379/tcp)" == 127.0.0.1:6379 ]]
+          [[ "$(PGPASSWORD="$NEXORA_PG_PASSWORD" PGCONNECT_TIMEOUT=3 psql             -X -h 127.0.0.1 -p 5432 -U "$NEXORA_PG_USER" -d "$NEXORA_PG_DB"             -v ON_ERROR_STOP=1 -Atqc 'select 1')" == 1 ]]
+          [[ "$(redis-cli -h 127.0.0.1 -p 6379 PING)" == PONG ]]
+          echo "Verified dedicated delivery job services"
+
+      - name: Validate the same-run browser API package selection
+        env:
+          BROWSER_API_ARTIFACT_ID: ${{ needs.browser-api-package.outputs.artifact-id }}
+          BROWSER_API_SOURCE: ${{ needs.browser-api-package.outputs.source-sha }}
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          if [[ ! "$BROWSER_API_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ||
+                ! "$BROWSER_API_SOURCE" =~ ^[0-9a-f]{40}$ ||
+                "$BROWSER_API_SOURCE" != "$GITHUB_SHA" ||
+                "$BROWSER_API_SOURCE" != "$sha" ||
+                ! "$BROWSER_API_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::missing or mismatched same-run delivery API package metadata"
+            exit 1
+          fi
+
+      - name: Download the exact API package from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.browser-api-package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/nexora-delivery-api
+          merge-multiple: true
+
+      - name: Run the strict isolated SMTP and mock push assertions
+        timeout-minutes: 12
+        env:
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          jar="$RUNNER_TEMP/nexora-delivery-api/nexora-api.jar"
+          if [[ ! -f "$jar" || -L "$jar" || ! -s "$jar" ]] ||
+             ! printf '%s  %s\n' "$BROWSER_API_SHA256" "$jar" | sha256sum --check --status; then
+            echo "::error::missing or mismatched same-run delivery API JAR"
+            exit 1
+          fi
+
+          scratch="$(mktemp -d "$RUNNER_TEMP/nexora-delivery-lane.XXXXXXXX")"
+          fixture_pid=''
+          cleanup() {
+            if [[ -n "$fixture_pid" ]]; then
+              kill "$fixture_pid" 2>/dev/null || true
+              wait "$fixture_pid" 2>/dev/null || true
+            fi
+            if [[ -f "$scratch/mailpit.cid" ]]; then
+              cid="$(cat "$scratch/mailpit.cid")"
+              if [[ "$cid" =~ ^[a-f0-9]{64}$ ]]; then
+                docker rm --force "$cid" >/dev/null 2>&1 || true
+              fi
+            fi
+            rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          # Immutable linux/amd64 image manifest for the repository's Mailpit
+          # v1.21 release (1.21.8). No relay, public binding, or raw mail log.
+          docker run --detach --rm --log-driver none --cidfile "$scratch/mailpit.cid" \
+            --publish 127.0.0.1:1025:1025 --publish 127.0.0.1:8025:8025 \
+            axllent/mailpit@sha256:b68fac5c01d90c31cd2dcabed60bec3ca0c9680dadac87c527c6a43c85e5b814 \
+            --smtp-allowed-recipients '^[^@]+@nexora\.test$' --smtp-disable-rdns >/dev/null
+          mail_ready=0
+          for i in $(seq 1 30); do
+            if curl --noproxy '*' --fail --silent --max-time 2 \
+                "$NEXORA_MAILPIT_URL/api/v1/messages" >/dev/null; then
+              mail_ready=1
+              break
+            fi
+            sleep 1
+          done
+          [[ "$mail_ready" == 1 ]] || { echo "::error::synthetic Mailpit not ready"; exit 1; }
+
+          bash scripts/ci-start-delivery-api.sh java -jar "$jar" \
+            >"$scratch/boot.log" 2>&1 &
+          fixture_pid=$!
+          api_ready=0
+          for i in $(seq 1 90); do
+            if ! kill -0 "$fixture_pid" 2>/dev/null; then
+              echo "::error::synthetic delivery API exited before readiness"
+              exit 1
+            fi
+            code="$(curl --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' \
+              --max-time 3 http://127.0.0.1:8080/actuator/health || true)"
+            if [[ "$code" == 200 ]]; then
+              api_ready=1
+              break
+            fi
+            sleep 1
+          done
+          [[ "$api_ready" == 1 ]] || { echo "::error::synthetic delivery API not ready"; exit 1; }
+          grep -aq 'Authorization coverage verified' "$scratch/boot.log"
+          bash scripts/smoke-delivery.sh http://127.0.0.1:8080 "$scratch/boot.log"
+          if grep -aq 'Unhandled exception' "$scratch/boot.log"; then
+            echo "::error::synthetic delivery API logged unhandled exceptions"
+            exit 1
+          fi
+
   browser-projects:
     name: Browser end-to-end (${{ matrix.project }})
     runs-on: ubuntu-latest
