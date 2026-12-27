@@ -884,11 +884,15 @@ public class EventService implements EventAccess {
      */
     @Transactional
     public EventView addCohost(NexoraPrincipal actor, UUID eventId, UUID userId) {
+        boolean locked = !events.lockCohostMutation(eventId, actor.userId(), false).isEmpty();
         EventEntity event = events.findAnyById(eventId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
         gate.enforce(actor, event);
         if (!event.getHostId().equals(actor.userId())) {
             throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
+        if (!locked) {
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
         }
         if (userId == null || userId.equals(event.getHostId())) {
             throw new NexoraException(ErrorCode.UNPROCESSABLE);
@@ -915,12 +919,22 @@ public class EventService implements EventAccess {
     /** Removes a co-host. Host only, or the co-host removing themselves. */
     @Transactional
     public EventView removeCohost(NexoraPrincipal actor, UUID eventId, UUID userId) {
+        boolean selfRemoval = actor.userId().equals(userId);
+        boolean locked = !events.lockCohostMutation(eventId, actor.userId(), selfRemoval).isEmpty();
         EventEntity event = events.findAnyById(eventId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND));
         gate.enforce(actor, event);
         boolean isHost = event.getHostId().equals(actor.userId());
-        if (!isHost && !actor.userId().equals(userId)) {
+        if (!isHost && !selfRemoval) {
             throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
+        if (!locked) {
+            // A visible non-cohost stepping down remains a no-op. Never delete a role that appeared
+            // concurrently when we did not acquire the scoped event lock.
+            if (isHost || cohosts.isCohost(eventId, actor.userId())) {
+                throw NexoraException.conflict(ErrorCode.CONFLICT);
+            }
+            return projector.project(actor, event);
         }
         cohosts.find(eventId, userId).ifPresent(cohosts::delete);
         return projector.project(actor, event);

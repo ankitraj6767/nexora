@@ -29,6 +29,16 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
     @Query("SELECT e FROM EventEntity e WHERE e.id = :id")
     Optional<EventEntity> findAnyById(@Param("id") UUID id);
 
+    /** Serialize host/cohost mutations before loading the event. The lock is compatible with attendee FK key shares. */
+    @Query(value = """
+            SELECT e.id FROM events_event e
+             WHERE e.id = :id AND (e.host_id = :actorId OR (:allowSelf AND EXISTS (
+                 SELECT 1 FROM events_cohost c WHERE c.event_id = e.id AND c.user_id = :actorId)))
+               FOR NO KEY UPDATE OF e
+            """, nativeQuery = true)
+    List<UUID> lockCohostMutation(@Param("id") UUID id, @Param("actorId") UUID actorId,
+                                  @Param("allowSelf") boolean allowSelf);
+
     @Query("SELECT e FROM EventEntity e WHERE e.id IN :ids")
     List<EventEntity> findAllByIdIn(@Param("ids") Collection<UUID> ids);
 
