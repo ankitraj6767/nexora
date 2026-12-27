@@ -1,26 +1,10 @@
 import type { Metadata } from 'next';
 import { humanise, timestamp } from '@/lib/format';
-import { param, read } from '@/lib/read';
+import Link from 'next/link';
+import { policyVersion, readPolicy } from './policy-read';
 import { Empty, Panel, ReadFailure } from '../Panel';
 
 export const metadata: Metadata = { title: 'Moderation policy' };
-
-interface ReasonRule {
-  reason: string;
-  severity: number;
-  slaMinutes: number;
-  autoAction?: string;
-  escalation?: string;
-  queue: string;
-}
-
-interface PolicyView {
-  version: number;
-  effectiveFrom: string;
-  effectiveTo?: string;
-  reasons: ReasonRule[];
-  triageWeights: Record<string, number>;
-}
 
 function sla(minutes: number): string {
   if (minutes < 60) return `${minutes} min`;
@@ -42,19 +26,31 @@ export default async function PolicyPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const raw = await searchParams;
-  const versionInput = param(raw.version);
-  const version = versionInput && /^\d{1,6}$/.test(versionInput) ? versionInput : undefined;
-  const policy = await read<PolicyView>(
-    `/api/v1/moderation/policy${version ? `?version=${version}` : ''}`,
-  );
+  const version = policyVersion((await searchParams).version);
+  if (version === null)
+    return (
+      <>
+        <h1 className="mb-4 text-xl">Moderation policy</h1>
+        <p role="alert" className="mb-16 text-sm text-danger">
+          The selected policy version is invalid. No policy was requested.
+        </p>
+        <Link
+          href="/policy"
+          prefetch={false}
+          className="nx-focusable rounded-sm text-accent-text underline"
+        >
+          Review the current policy
+        </Link>
+      </>
+    );
+  const policy = await readPolicy(version);
 
   return (
     <>
       <h1 className="mb-4 text-xl">Moderation policy</h1>
       <p className="mb-16 max-w-prose text-sm text-text-muted">
-        Severity, response time and routing for each report reason. Decisions cite the version in
-        force when the content was posted.
+        Severity, response time and routing for each report reason. Decisions use the policy version
+        recorded for the case.
       </p>
 
       <Panel title="Version" description="Leave empty for the version in force now.">
@@ -68,7 +64,7 @@ export default async function PolicyPage({
               name="version"
               inputMode="numeric"
               className="nx-input w-[140px]"
-              defaultValue={version ?? ''}
+              defaultValue={version === undefined ? '' : String(version)}
             />
           </div>
           <button type="submit" className="nx-btn-secondary">
@@ -88,11 +84,11 @@ export default async function PolicyPage({
       ) : (
         <>
           <Panel
-            title={`Version ${policy.data.version}`}
-            description={`In force from ${timestamp(policy.data.effectiveFrom)}${
+            title={`${version === undefined ? 'Current policy · ' : ''}Version ${policy.data.version}`}
+            description={`Effective from ${timestamp(policy.data.effectiveFrom)}${
               policy.data.effectiveTo
                 ? ` until ${timestamp(policy.data.effectiveTo)}`
-                : ', and still current'
+                : ', with no end date recorded'
             }.`}
           >
             <table className="w-full text-sm">
