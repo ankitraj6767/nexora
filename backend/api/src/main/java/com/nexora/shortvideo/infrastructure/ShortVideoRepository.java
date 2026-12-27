@@ -135,6 +135,21 @@ public interface ShortVideoRepository extends JpaRepository<ShortVideoEntity, UU
             + "WHERE v.authorId = :authorId AND v.deletedAt IS NULL AND v.createdAt >= :since")
     long countByAuthorSince(@Param("authorId") UUID authorId, @Param("since") Instant since);
 
+    /** Current committed count before this transaction advances it, under the live item's row lock. */
+    @Query(value = """
+            SELECT view_count FROM shortvideo_item WHERE id = :itemId AND deleted_at IS NULL FOR NO KEY UPDATE
+            """, nativeQuery = true)
+    Optional<Long> lockLiveViewCount(@Param("itemId") UUID itemId);
+
+    /** Only the author's exact still-live row is retired; don't write stale counters or audience back. */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+            UPDATE shortvideo_item SET deleted_at = :now
+             WHERE id = :itemId AND author_id = :authorId AND deleted_at IS NULL
+            """, nativeQuery = true)
+    int markDeletedByOwner(@Param("itemId") UUID itemId, @Param("authorId") UUID authorId,
+                           @Param("now") Instant now);
+
     /**
      * Advances the three denormalised counters in one statement.
      *

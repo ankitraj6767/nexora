@@ -21,6 +21,13 @@ import java.util.UUID;
 @Repository
 public interface WatchEventRepository extends JpaRepository<WatchEventEntity, UUID> {
 
+    /** Serialize the same viewer's ordinary retry and resume writes for one reel. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(
+                concat('nexora:shortvideo:watch-viewer:v1:', CAST(:itemId AS text), ':', CAST(:viewerId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockViewer(@Param("itemId") UUID itemId, @Param("viewerId") UUID viewerId);
+
     /**
      * Whether this viewer has already reported this event for this item recently.
      *

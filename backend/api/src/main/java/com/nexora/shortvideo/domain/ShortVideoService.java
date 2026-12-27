@@ -340,6 +340,7 @@ public class ShortVideoService implements ShortVideoAccess {
     @Transactional
     public int recordWatch(NexoraPrincipal viewer, UUID itemId, List<WatchCommand> batch,
                            Integer positionMs) {
+        watchEvents.lockViewer(itemId, viewer.userId());
         ShortVideoEntity item = items.findAnyById(itemId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
         visibility.enforce(viewer, item);
@@ -389,8 +390,10 @@ public class ShortVideoService implements ShortVideoAccess {
         }
 
         if (starts > 0 || completions > 0 || replays > 0) {
+            long before = items.lockLiveViewCount(itemId)
+                    .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
             items.advanceCounters(itemId, starts, completions, replays);
-            raiseMilestoneIfCrossed(item, starts, now);
+            raiseMilestoneIfCrossed(item, before, starts, now);
         }
 
         if (positionMs != null) {
@@ -405,13 +408,10 @@ public class ShortVideoService implements ShortVideoAccess {
     /**
      * Publishes a milestone event when the view count crosses a threshold.
      *
-     * <p>Compares the pre-increment count against the post-increment count so the event fires exactly once per
-     * threshold, even when a batch carries several starts. The entity's in-memory count is pre-increment because
-     * {@link ShortVideoRepository#advanceCounters} is a native update — which is why the arithmetic is done here
-     * rather than by re-reading the row.
+     * <p>The pre-increment count comes from a fresh scalar read under the item's row lock, not the earlier
+     * authorization snapshot. Concurrent legitimate starts therefore cross a threshold exactly once.
      */
-    private void raiseMilestoneIfCrossed(ShortVideoEntity item, long starts, Instant now) {
-        long before = item.getViewCount();
+    private void raiseMilestoneIfCrossed(ShortVideoEntity item, long before, long starts, Instant now) {
         long after = before + starts;
         for (long milestone : MILESTONES) {
             if (before < milestone && after >= milestone) {
@@ -440,8 +440,9 @@ public class ShortVideoService implements ShortVideoAccess {
         if (item.isDeleted()) {
             return;
         }
-        item.softDelete(clock.instant());
-        items.save(item);
+        if (items.markDeletedByOwner(itemId, actor.userId(), clock.instant()) == 0) {
+            return;
+        }
         posts.deleteCompanion(actor, item.getPostId());
         log.info("Short video {} deleted by its author {}", itemId, actor.userId());
     }
