@@ -1,8 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { shortId, timestamp } from '@/lib/format';
-import { read } from '@/lib/read';
-import type { TransparencyReport } from '@/lib/types';
+import { readSelectedReport } from './detail-read';
 import { Panel, ReadFailure } from '../../Panel';
 import { PublishReport } from '../PublishReport';
 import { ReportBody } from '../ReportBody';
@@ -23,9 +22,7 @@ export default async function TransparencyReportPage({
   params: Promise<{ reportId: string }>;
 }) {
   const { reportId } = await params;
-  const result = await read<TransparencyReport>(
-    `/api/v1/admin/transparency-reports/${encodeURIComponent(reportId)}`,
-  );
+  const result = await readSelectedReport(reportId);
   if (result.status === 'not-found') {
     notFound();
   }
