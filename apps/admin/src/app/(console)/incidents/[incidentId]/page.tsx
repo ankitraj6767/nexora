@@ -2,8 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { humanise, shortId, timestamp } from '@/lib/format';
-import { read } from '@/lib/read';
-import type { Incident } from '@/lib/types';
+import { readSelectedIncident } from './detail-read';
 import { Panel, ReadFailure } from '../../Panel';
 import { IncidentForm } from '../IncidentForm';
 import { duration, severityPill, statusPill } from '../display';
@@ -22,7 +21,7 @@ export default async function IncidentPage({
   params: Promise<{ incidentId: string }>;
 }) {
   const { incidentId } = await params;
-  const result = await read<Incident>(`/api/v1/admin/incidents/${encodeURIComponent(incidentId)}`);
+  const result = await readSelectedIncident(incidentId);
   if (result.status === 'not-found') {
     notFound();
   }
@@ -40,7 +39,7 @@ export default async function IncidentPage({
         <h1 className="text-xl">{item.title}</h1>
         <span className={severityPill(item.severity)}>{item.severity}</span>
         <span className={statusPill(item.status)}>{humanise(item.status)}</span>
-        <Link href="/incidents" className="nx-btn-ghost ml-auto">
+        <Link href="/incidents" prefetch={false} className="nx-btn-ghost ml-auto">
           All incidents
         </Link>
       </div>
