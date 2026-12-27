@@ -1067,6 +1067,82 @@ class PostService {
   }
 
   /// The moderation queue for a community: posts held for approval.
+  Future<List<Post>> communityPendingExact(
+    String communityId, {
+    int limit = 25,
+  }) async {
+    if (limit < 1 || limit > 50) {
+      throw const FormatException('Invalid review queue limit');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending?limit=$limit',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeDiscussionJson(h),
+    );
+    if (!complete || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed community post review queue');
+    }
+    final posts = <Post>[], ids = <String>{};
+    for (final row in raw) {
+      if (row is! Map<String, dynamic> ||
+          row['communityId'] != communityId ||
+          row['id'] is! String ||
+          !_pendingQueueId.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['state'] != 'PENDING_APPROVAL' ||
+          row['pendingApproval'] != true ||
+          row['authorPage'] != null ||
+          row['authorId'] is! String ||
+          !_pendingQueueId.hasMatch(row['authorId'] as String) ||
+          row['isOwn'] is! bool ||
+          row['createdAt'] is! String ||
+          DateTime.tryParse(row['createdAt'] as String)?.isUtc != true ||
+          (row['body'] != null && row['body'] is! String) ||
+          row['media'] is! List ||
+          (row['media'] as List).any(
+            (asset) => asset is! Map<String, dynamic>,
+          ) ||
+          !const {
+            'PUBLIC',
+            'FOLLOWERS',
+            'FRIENDS',
+            'CLOSE_FRIENDS',
+            'PRIVATE',
+            'CUSTOM',
+          }.contains(row['audience']) ||
+          !const {'POST', 'REPOST', 'QUOTE'}.contains(row['kind']) ||
+          const [
+            'reactionCount',
+            'commentCount',
+            'shareCount',
+          ].any((k) => row[k] is! int || (row[k] as int) < 0) ||
+          const [
+            'viewerBookmarked',
+            'canReply',
+            'allowReshare',
+          ].any((k) => row[k] is! bool)) {
+        throw const FormatException('Unconfirmed community post review row');
+      }
+      posts.add(Post.fromJson(row));
+    }
+    return List.unmodifiable(posts);
+  }
+
+  Future<void> decideCommunityPostExact(
+    String communityId,
+    String postId, {
+    required bool approve,
+  }) async {
+    if (!_pendingQueueId.hasMatch(postId) ||
+        communityId.isEmpty ||
+        !await _api.postExactSessionNoContent(
+          '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending/${Uri.encodeComponent(postId)}/${approve ? 'approve' : 'reject'}',
+        )) {
+      throw const FormatException('Unconfirmed community post review decision');
+    }
+  }
+
   Future<List<Post>> communityPending(String communityId, {int limit = 30}) =>
       _list(
         '/api/v1/posts/community/${Uri.encodeComponent(communityId)}/pending',

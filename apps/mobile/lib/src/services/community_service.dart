@@ -860,6 +860,217 @@ class CommunityService {
 
   // ----------------------------------------------------------- join requests
 
+  Future<CursorPage<CommunityJoinRequest>> joinRequestsExact(
+    String communityId, {
+    String? cursor,
+    int limit = 30,
+  }) async {
+    if (limit < 1 || limit > 50 || (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid join request window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests?limit=$limit${cursor == null ? '' : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit ||
+        !raw.containsKey('nextCursor') ||
+        raw['totalCount'] is! int ||
+        (raw['totalCount'] as int) < 0) {
+      throw const FormatException('Unconfirmed join request page');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid join request continuation');
+    }
+    final rows = <CommunityJoinRequest>[], ids = <String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          !_ruleUuid.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['communityId'] != communityId ||
+          row['userId'] is! String ||
+          !_ruleUuid.hasMatch(row['userId'] as String) ||
+          row['state'] != 'PENDING' ||
+          row['decidedAt'] != null ||
+          row['decidedBy'] != null ||
+          row['createdAt'] is! String ||
+          DateTime.tryParse(row['createdAt'] as String)?.isUtc != true ||
+          const [
+            'handle',
+            'displayName',
+            'message',
+          ].any((key) => row[key] != null && row[key] is! String)) {
+        throw const FormatException('Unconfirmed join request row');
+      }
+      rows.add(
+        CommunityJoinRequest(
+          requestId: row['id'] as String,
+          userId: row['userId'] as String,
+          communityId: communityId,
+          handle: row['handle'] as String?,
+          displayName: row['displayName'] as String?,
+          message: row['message'] as String?,
+          createdAt: DateTime.parse(row['createdAt'] as String),
+        ),
+      );
+    }
+    return CursorPage(
+      items: List.unmodifiable(rows),
+      nextCursor: next as String?,
+    );
+  }
+
+  Future<void> decideJoinRequestExact(
+    String communityId,
+    String requestId, {
+    required bool approve,
+  }) async {
+    if (!_ruleUuid.hasMatch(requestId) ||
+        communityId.isEmpty ||
+        !await _api.postExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/join-requests/${Uri.encodeComponent(requestId)}/${approve ? 'approve' : 'deny'}',
+        )) {
+      throw const FormatException('Unconfirmed join request decision');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> bansExact(
+    String communityId, {
+    int limit = 30,
+  }) async {
+    if (limit < 1 || limit > 50) {
+      throw const FormatException('Invalid ban window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans?limit=$limit',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed community bans');
+    }
+    final rows = <Map<String, dynamic>>[], seen = <String>{};
+    for (final row in raw) {
+      if (row is! Map<String, dynamic> ||
+          row['userId'] is! String ||
+          !_ruleUuid.hasMatch(row['userId'] as String) ||
+          !seen.add(row['userId'] as String) ||
+          row['active'] is! bool ||
+          (row['active'] == false && row['expiresAt'] == null) ||
+          row['bannedBy'] is! String ||
+          !_ruleUuid.hasMatch(row['bannedBy'] as String) ||
+          row['createdAt'] is! String ||
+          DateTime.tryParse(row['createdAt'] as String)?.isUtc != true ||
+          (row['expiresAt'] != null &&
+              (row['expiresAt'] is! String ||
+                  DateTime.tryParse(row['expiresAt'] as String)?.isUtc !=
+                      true)) ||
+          (row['reason'] != null && row['reason'] is! String)) {
+        throw const FormatException('Unconfirmed community ban row');
+      }
+      rows.add(
+        Map.unmodifiable({
+          'userId': row['userId'],
+          'active': row['active'],
+          'reason': row['reason'],
+          'expiresAt': row['expiresAt'],
+          'createdAt': row['createdAt'],
+        }),
+      );
+    }
+    return List.unmodifiable(rows);
+  }
+
+  Future<void> unbanExact(String communityId, String userId) async {
+    if (communityId.isEmpty ||
+        !_ruleUuid.hasMatch(userId) ||
+        !await _api.deleteExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}/bans/${Uri.encodeComponent(userId)}',
+          requireEmptyBody: true,
+        )) {
+      throw const FormatException('Unconfirmed community ban removal');
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> moderationLogExact(
+    String communityId, {
+    int limit = 50,
+  }) async {
+    if (limit < 1 || limit > 50) {
+      throw const FormatException('Invalid moderation log window');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(communityId)}/moderation-log?limit=$limit',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeCommunityJson(h),
+    );
+    if (!complete || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed community moderation history');
+    }
+    const actions = {
+      'MEMBER_REMOVED',
+      'MEMBER_BANNED',
+      'MEMBER_UNBANNED',
+      'ROLE_ASSIGNED',
+      'JOIN_REQUEST_APPROVED',
+      'JOIN_REQUEST_DENIED',
+      'RULE_ADDED',
+      'RULE_UPDATED',
+      'RULE_REMOVED',
+      'ANNOUNCEMENT_POSTED',
+      'ANNOUNCEMENT_REMOVED',
+      'SETTINGS_UPDATED',
+      'OWNERSHIP_TRANSFERRED',
+      'POST_PINNED',
+      'POST_UNPINNED',
+      'POST_REMOVED',
+    };
+    final rows = <Map<String, dynamic>>[], seen = <String>{};
+    for (final row in raw) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          !_ruleUuid.hasMatch(row['id'] as String) ||
+          !seen.add(row['id'] as String) ||
+          !actions.contains(row['action']) ||
+          row['actorId'] is! String ||
+          !_ruleUuid.hasMatch(row['actorId'] as String) ||
+          (row['targetType'] != null &&
+              !const {
+                'MEMBER',
+                'JOIN_REQUEST',
+                'RULE',
+                'ANNOUNCEMENT',
+                'COMMUNITY',
+                'POST',
+              }.contains(row['targetType'])) ||
+          (row['targetId'] != null &&
+              (row['targetId'] is! String ||
+                  !_ruleUuid.hasMatch(row['targetId'] as String))) ||
+          row['createdAt'] is! String ||
+          DateTime.tryParse(row['createdAt'] as String)?.isUtc != true ||
+          (row['reason'] != null && row['reason'] is! String)) {
+        throw const FormatException('Unconfirmed community moderation record');
+      }
+      rows.add(
+        Map.unmodifiable({
+          'action': row['action'],
+          'createdAt': row['createdAt'],
+          'reason': row['reason'],
+        }),
+      );
+    }
+    return List.unmodifiable(rows);
+  }
+
   Future<List<CommunityJoinRequest>> joinRequests(
     String communityId, {
     int limit = 30,
