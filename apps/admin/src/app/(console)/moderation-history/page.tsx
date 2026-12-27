@@ -2,18 +2,13 @@ import type { Metadata } from 'next';
 import { quarantineProvenance } from '@/lib/decision-provenance';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { apiOrForbidden } from '@/lib/api';
 import { humanise, shortId, timestamp } from '@/lib/format';
 import { param, queryOf, read } from '@/lib/read';
-import { isUuid } from '@/lib/validate';
-import {
-  DECISION_ACTIONS,
-  type AuditEntry,
-  type DecisionView,
-  type Page,
-  type ProfileView,
-} from '@/lib/types';
-import { CursorPager, Empty, ErrorState, Panel, ReadFailure } from '../Panel';
+import { isUuid, isoDate } from '@/lib/validate';
+import type { AuditEntry, DecisionView } from '@/lib/types';
+import { Empty, ErrorState, Panel, ReadFailure } from '../Panel';
+import { readAccountSelf } from '../users/[userId]/account-detail-read';
+import { HISTORY_ACTIONS, readDecisionHistory } from './decision-history-read';
 
 export const metadata: Metadata = { title: 'Moderation history' };
 
@@ -32,12 +27,10 @@ const AUDIT_ACTIONS = [
 ] as const;
 
 const AUDIT_PAGE_SIZE = 50;
-const DECISIONS_PAGE_SIZE = 50;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A `YYYY-MM-DD` as the start of that UTC day, or undefined when it is not one. */
 function startOfDay(value: string | undefined): string | undefined {
-  if (!value || !DATE.test(value)) {
+  if (!value || isoDate(value) === null) {
     return undefined;
   }
   const date = new Date(`${value}T00:00:00Z`);
@@ -99,7 +92,7 @@ export default async function ModerationHistoryPage({
   const before = param(raw.before);
 
   const errors: string[] = [];
-  if (action && !(DECISION_ACTIONS as readonly string[]).includes(action)) {
+  if (action && !(HISTORY_ACTIONS as readonly string[]).includes(action)) {
     errors.push('That is not a decision action.');
   }
   if (actorIdInput && !isUuid(actorIdInput)) {
@@ -112,26 +105,30 @@ export default async function ModerationHistoryPage({
     errors.push('Dates are YYYY-MM-DD.');
   }
 
-  const me = mine ? await apiOrForbidden<ProfileView>('/api/v1/users/me') : null;
-  if (mine && !me?.userId) {
+  if (
+    sinceDate &&
+    untilDate &&
+    startOfDay(sinceDate) &&
+    startOfDay(untilDate) &&
+    sinceDate > untilDate
+  )
+    errors.push('Until must be on or after Since.');
+  const me = mine ? await readAccountSelf() : null;
+  if (mine && me?.status !== 'ok') {
     errors.push('Your own account id could not be read, so “only decisions I made” cannot apply.');
   }
-  const actorId = mine ? me?.userId : actorIdInput;
+  const actorId = mine ? (me?.status === 'ok' ? me.data : undefined) : actorIdInput;
+  const selectedFilters = {
+    action,
+    actorId,
+    subjectUserId,
+    since: startOfDay(sinceDate),
+    until: endOfDay(untilDate),
+    ownActor: mine ? actorId : undefined,
+  };
 
   const [decisions, entries] = await Promise.all([
-    errors.length > 0
-      ? null
-      : read<Page<DecisionView>>(
-          `/api/v1/moderation/decisions${queryOf({
-            action,
-            actorId,
-            subjectUserId,
-            since: startOfDay(sinceDate),
-            until: endOfDay(untilDate),
-            cursor,
-            limit: String(DECISIONS_PAGE_SIZE),
-          })}`,
-        ),
+    errors.length > 0 ? null : readDecisionHistory(selectedFilters, cursor),
     read<AuditEntry[]>(
       `/api/v1/admin/audit${queryOf({
         action: auditAction,
@@ -207,7 +204,7 @@ export default async function ModerationHistoryPage({
             </label>
             <select id="action" name="action" className="nx-input" defaultValue={action ?? ''}>
               <option value="">Any</option>
-              {DECISION_ACTIONS.map((value) => (
+              {HISTORY_ACTIONS.map((value) => (
                 <option key={value} value={value}>
                   {humanise(value)}
                 </option>
@@ -287,109 +284,126 @@ export default async function ModerationHistoryPage({
         {decisions === null ? (
           <ErrorState message={errors.join(' ')} />
         ) : decisions.status !== 'ok' ? (
-          <ReadFailure result={decisions} permission="moderation:case:read" />
-        ) : decisions.data.items.length === 0 ? (
-          <Empty hint="Decisions in specialist queues your roles do not admit, or in categories you have opted out of, are excluded by the server.">
-            No decisions match.
-          </Empty>
+          <>
+            <ReadFailure
+              result={decisions}
+              permission="moderation:case:read"
+              notFound="The requested decision page is unavailable."
+            />
+            {cursor && decisions.status !== 'forbidden' ? (
+              <DecisionPager
+                params={{ ...decisionParams, ...auditParams, before }}
+                cursor={cursor}
+                nextCursor={null}
+              />
+            ) : null}
+          </>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="nx-table">
-                <caption className="sr-only">Decisions</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">When</th>
-                    <th scope="col">Action</th>
-                    <th scope="col">Case</th>
-                    <th scope="col">Reason and rule</th>
-                    <th scope="col">Subject</th>
-                    <th scope="col">Decided by</th>
-                    <th scope="col">Appeal</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {decisions.data.items.map((decision) => {
-                    const provenance = quarantineProvenance(decision);
-                    return (
-                      <tr key={decision.decisionId}>
-                        <td className="text-xs">{timestamp(decision.createdAt)}</td>
-                        <td>
-                          {humanise(decision.action)}
-                          <span className="mt-2 flex flex-wrap gap-4">
-                            {decision.reversed ? (
-                              <span
-                                className="nx-pill-neutral"
-                                title={
-                                  decision.reversedAt ? timestamp(decision.reversedAt) : undefined
-                                }
-                              >
-                                reversed
-                              </span>
-                            ) : null}
-                            {provenance ? (
-                              <span className={provenance.className}>{provenance.label}</span>
-                            ) : decision.requiresConfirmation ? (
-                              decision.confirmed ? (
-                                <span className="nx-pill-success">confirmed</span>
-                              ) : (
-                                <span className="nx-pill-warning">awaiting second approver</span>
-                              )
-                            ) : null}
-                          </span>
-                        </td>
-                        <td>
-                          <Link
-                            href={`/cases/${decision.caseId}`}
-                            className={link}
-                            title={decision.caseId}
-                          >
-                            {shortId(decision.caseId)}
-                          </Link>
-                        </td>
-                        <td className="text-xs">
-                          {humanise(decision.caseReason)}
-                          <span className="block text-text-subtle">
-                            {decision.policyRule} · policy v{decision.policyVersion}
-                          </span>
-                        </td>
-                        <td>
-                          {decision.subjectUserId ? (
-                            <Link
-                              href={`/users/${decision.subjectUserId}`}
-                              className={link}
-                              title={decision.subjectUserId}
-                            >
-                              {shortId(decision.subjectUserId)}
-                            </Link>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td>
-                          <DecidedBy decision={decision} canSeeDeciders={canSeeDeciders} />
-                        </td>
-                        <td className="text-xs">
-                          {decision.appeal ? (
-                            <span title={decision.appeal.appealId}>
-                              {humanise(decision.appeal.status)}
-                              {decision.appeal.outcome
-                                ? ` · ${humanise(decision.appeal.outcome).toLowerCase()}`
-                                : ''}
+            {decisions.data.items.length === 0 ? (
+              <Empty hint="Decisions outside your current reviewer scope are excluded by the server.">
+                No decisions available to you on this page.
+              </Empty>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="nx-table">
+                  <caption className="sr-only">Decisions</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">When</th>
+                      <th scope="col">Action</th>
+                      <th scope="col">Case</th>
+                      <th scope="col">Reason and rule</th>
+                      <th scope="col">Subject</th>
+                      <th scope="col">Decided by</th>
+                      <th scope="col">Appeal</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {decisions.data.items.map((decision) => {
+                      const provenance = quarantineProvenance(decision);
+                      return (
+                        <tr key={decision.decisionId}>
+                          <td className="text-xs">{timestamp(decision.createdAt)}</td>
+                          <td>
+                            {humanise(decision.action)}
+                            <span className="mt-2 flex flex-wrap gap-4">
+                              {decision.reversed ? (
+                                <span
+                                  className="nx-pill-neutral"
+                                  title={
+                                    decision.reversedAt ? timestamp(decision.reversedAt) : undefined
+                                  }
+                                >
+                                  reversed
+                                </span>
+                              ) : null}
+                              {provenance ? (
+                                <span className={provenance.className}>{provenance.label}</span>
+                              ) : decision.requiresConfirmation ? (
+                                decision.confirmed ? (
+                                  <span className="nx-pill-success">confirmed</span>
+                                ) : (
+                                  <span className="nx-pill-warning">awaiting second approver</span>
+                                )
+                              ) : null}
                             </span>
-                          ) : (
-                            'none'
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <CursorPager
-              path="/moderation-history"
-              params={{ ...decisionParams, ...auditParams, before, cursor }}
+                          </td>
+                          <td>
+                            <Link
+                              href={`/cases/${decision.caseId}`}
+                              prefetch={false}
+                              className={link}
+                              title={decision.caseId}
+                            >
+                              {shortId(decision.caseId)}
+                            </Link>
+                          </td>
+                          <td className="text-xs">
+                            {humanise(decision.caseReason)}
+                            <span className="block text-text-subtle">
+                              {decision.policyRule} · policy v{decision.policyVersion}
+                            </span>
+                          </td>
+                          <td>
+                            {decision.subjectUserId ? (
+                              <Link
+                                href={`/users/${decision.subjectUserId}`}
+                                prefetch={false}
+                                className={link}
+                                title={decision.subjectUserId}
+                              >
+                                {shortId(decision.subjectUserId)}
+                              </Link>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td>
+                            <DecidedBy decision={decision} canSeeDeciders={canSeeDeciders} />
+                          </td>
+                          <td className="text-xs">
+                            {decision.appeal ? (
+                              <span title={decision.appeal.appealId}>
+                                {humanise(decision.appeal.status)}
+                                {decision.appeal.outcome
+                                  ? ` · ${humanise(decision.appeal.outcome).toLowerCase()}`
+                                  : ''}
+                              </span>
+                            ) : (
+                              'none'
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <DecisionPager
+              params={{ ...decisionParams, ...auditParams, before }}
+              cursor={cursor}
               nextCursor={decisions.data.nextCursor}
             />
           </>
@@ -584,7 +598,12 @@ function DecidedBy({
   }
   if (decision.decidedBy) {
     return (
-      <Link href={`/users/${decision.decidedBy}`} className={link} title={decision.decidedBy}>
+      <Link
+        href={`/users/${decision.decidedBy}`}
+        prefetch={false}
+        className={link}
+        title={decision.decidedBy}
+      >
         {shortId(decision.decidedBy)}
       </Link>
     );
@@ -596,5 +615,51 @@ function DecidedBy({
         {canSeeDeciders ? 'not included by the server' : 'another reviewer; needs audit:log:search'}
       </span>
     </span>
+  );
+}
+
+/** Decision list reads are audited. Explicit document GET preserves every current filter and no prefetch. */
+function DecisionPager({
+  params,
+  cursor,
+  nextCursor,
+}: {
+  params: Record<string, string | undefined>;
+  cursor?: string;
+  nextCursor: string | null;
+}) {
+  if (!cursor && !nextCursor) return null;
+  const fields = (
+    <>
+      {Object.entries(params).map(([key, value]) =>
+        key === 'subjectUserId' || value ? (
+          <input key={key} type="hidden" name={key} value={value ?? ''} />
+        ) : null,
+      )}
+    </>
+  );
+  return (
+    <nav
+      aria-label="Decision pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {cursor ? (
+        <form action="/moderation-history" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {nextCursor ? (
+        <form action="/moderation-history" method="get" className="ml-auto">
+          {fields}
+          <input type="hidden" name="cursor" value={nextCursor} />
+          <button type="submit" className="nx-btn-secondary">
+            Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }
