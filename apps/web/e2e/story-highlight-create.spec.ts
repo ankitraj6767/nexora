@@ -89,6 +89,33 @@ test('one exact own highlight create and committed lost create retain draft, rev
     confirmedTitle,
   );
 
+  // Exercise the exact confirmed highlight route without disturbing the original
+  // archive draft or issuing another content mutation. Playback preserves native item order.
+  const play = main.getByRole('link', { name: 'Play', exact: true });
+  await expect(play).toHaveCount(1);
+  const confirmedPath = '/stories/highlights/' + confirmedId;
+  await expect(play).toHaveAttribute('href', confirmedPath);
+  const playback = await context.newPage();
+  try {
+    await playback.goto(confirmedPath);
+    const viewerMain = playback.locator('main#main');
+    await expect(
+      viewerMain.getByRole('heading', { name: confirmedTitle, exact: true }),
+    ).toBeVisible();
+    await expect(viewerMain.getByText(firstText, { exact: true })).toBeVisible();
+    await expect(viewerMain.getByText(secondText, { exact: true })).toHaveCount(0);
+    await expect(viewerMain.getByRole('button', { name: 'Viewers', exact: true })).toBeEnabled();
+    await expect(
+      viewerMain.getByRole('button', { name: 'Delete story', exact: true }),
+    ).toBeEnabled();
+    await viewerMain.getByRole('button', { name: 'Next', exact: true }).click();
+    await expect(viewerMain.getByText(secondText, { exact: true })).toBeVisible();
+    await expect(viewerMain.getByText(firstText, { exact: true })).toHaveCount(0);
+    expect((await detail(confirmedId)).stories.map((row) => row.id)).toEqual([first.id, second.id]);
+  } finally {
+    await playback.close();
+  }
+
   const lostTitle = 'Lost fixture highlight';
   await firstTile.click();
   await expect(firstTile).toHaveAttribute('aria-pressed', 'true');
