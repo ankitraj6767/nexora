@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as format from '@/lib/format';
+import { ownAuthorId } from './post-receipt';
+import { checkedPublishablePages } from './publishable-pages';
 import type { OwnContentRead, OwnContentRow } from './own-post-list';
 import type { PostRowData } from './PostRow';
 type Page = typeof import('./page').default;
@@ -52,6 +54,12 @@ async function render(published: OwnContentRead, pending: OwnContentRead) {
   const readOwnContent = vi.fn((_who: unknown, isPending: boolean) =>
     Promise.resolve(isPending ? pending : published),
   );
+  const readPublishablePages = vi.fn((actor: string | null) => {
+    const pages = checkedPublishablePages({ pages: [] });
+    return Promise.resolve(
+      actor === owner && pages !== null ? { status: 'ready', pages } : { status: 'unavailable' },
+    );
+  });
   const Page = load<Page>('./page.tsx', 'default', {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': link,
@@ -60,9 +68,8 @@ async function render(published: OwnContentRead, pending: OwnContentRead) {
         Promise.resolve(
           path.endsWith('/meta/config')
             ? { postBodyMaxChars: 300, mediaPerPostMax: 10 }
-            : { userId: owner, canSchedulePosts: true },
+            : { userId: owner, isSelf: true, canSchedulePosts: true },
         ),
-      apiOrForbidden: () => Promise.resolve(null),
     },
     '@/lib/format': format,
     '@/lib/engagement-receipt': {
@@ -70,6 +77,8 @@ async function render(published: OwnContentRead, pending: OwnContentRead) {
     },
     '@/components/EngagementPanel': { EngagementPanel: () => null },
     './own-post-list': { readOwnContent },
+    './post-receipt': { ownAuthorId },
+    './publishable-pages': { readPublishablePages },
     './Composer': {
       Composer: ({ maxChars, canSchedule }: { maxChars: number; canSchedule: boolean }) =>
         createElement('p', null, `Composer ${maxChars}, schedule ${canSchedule}`),
@@ -87,7 +96,7 @@ async function render(published: OwnContentRead, pending: OwnContentRead) {
       AccessNotice: ({ what }: { what: string }) => createElement('p', null, `Denied: ${what}`),
     },
   });
-  return { html: renderToStaticMarkup(await Page()), readOwnContent };
+  return { html: renderToStaticMarkup(await Page()), readOwnContent, readPublishablePages };
 }
 it('valid own native empty list renders genuine No posts yet; composer and archive preserved', async () => {
   const result = await render({ status: 'ready', rows: [] }, { status: 'ready', rows: [] });
@@ -96,6 +105,7 @@ it('valid own native empty list renders genuine No posts yet; composer and archi
   expect(result.html).toContain('Archived posts');
   expect(result.readOwnContent).toHaveBeenNthCalledWith(1, owner, false);
   expect(result.readOwnContent).toHaveBeenNthCalledWith(2, owner, true);
+  expect(result.readPublishablePages).toHaveBeenCalledExactlyOnceWith(owner);
 });
 it('published denial, pending uncertainty distinct and never fake no-post empty', async () => {
   const result = await render({ status: 'denied' }, { status: 'unavailable' });

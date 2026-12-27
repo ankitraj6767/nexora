@@ -7,6 +7,8 @@ import ts from 'typescript';
 import { expect, it } from 'vitest';
 import { ApiError } from '@/lib/api';
 import * as format from '@/lib/format';
+import { ownAuthorId } from '../post-receipt';
+import { checkedPublishablePages } from '../publishable-pages';
 
 type Archive = typeof import('./page').default;
 type Content = typeof import('../page').default;
@@ -39,6 +41,13 @@ const next = 'older.synthetic.%+=/;&';
 const archive = '/content/archive';
 const endpoint = '/api/v1/posts/archived';
 const noScope = 'A synthetic gateway sign-in handoff';
+const owner = '00000000-0000-4000-8000-000000000001';
+function publishableFixture(actor: string | null) {
+  const pages = checkedPublishablePages({ pages: [] });
+  return Promise.resolve(
+    actor === owner && pages !== null ? { status: 'ready', pages } : { status: 'unavailable' },
+  );
+}
 
 function path(cursor?: string) {
   const args = new URLSearchParams({ limit: '20' });
@@ -96,19 +105,22 @@ it('offers the existing Content screen an explicit private archive link without 
         readEngagementSeries: () => Promise.resolve({ status: 'denied' }),
       },
       './own-post-list': { readOwnContent: () => Promise.resolve({ status: 'ready', rows: [] }) },
+      './post-receipt': { ownAuthorId },
+      './publishable-pages': {
+        readPublishablePages: (actor: string | null) => {
+          reads.push('/api/v1/creators/me/dashboard?days=1');
+          return publishableFixture(actor);
+        },
+      },
       '@/lib/format': format,
       '@/lib/api': {
         api: (endpoint: string) => {
           reads.push(endpoint);
           return Promise.resolve(
             endpoint.endsWith('/meta/config')
-              ? { postBodyMaxChars: 300 }
-              : { canSchedulePosts: true },
+              ? { postBodyMaxChars: 300, mediaPerPostMax: 10 }
+              : { userId: owner, isSelf: true, canSchedulePosts: true },
           );
-        },
-        apiOrForbidden: (endpoint: string) => {
-          reads.push(endpoint);
-          return Promise.resolve(endpoint.includes('/posts/mine') ? [] : null);
         },
       },
       './Composer': { Composer: () => null },
@@ -274,16 +286,16 @@ it.each([
         },
         '@/lib/engagement-receipt': { readEngagementSeries: () => Promise.resolve(engagement) },
         './own-post-list': { readOwnContent: () => Promise.resolve({ status: 'ready', rows: [] }) },
+        './post-receipt': { ownAuthorId },
+        './publishable-pages': { readPublishablePages: publishableFixture },
         '@/lib/format': format,
         '@/lib/api': {
           api: (path: string) =>
             Promise.resolve(
               path.endsWith('/meta/config')
-                ? { postBodyMaxChars: 300 }
-                : { canSchedulePosts: true },
+                ? { postBodyMaxChars: 300, mediaPerPostMax: 10 }
+                : { userId: owner, isSelf: true, canSchedulePosts: true },
             ),
-          apiOrForbidden: (path: string) =>
-            Promise.resolve(path.includes('/posts/mine') ? [] : null),
         },
         './Composer': { Composer: () => null },
         './PostRow': { CreatorPostRow: () => null },
