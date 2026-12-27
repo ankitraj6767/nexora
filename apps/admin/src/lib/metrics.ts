@@ -26,24 +26,27 @@ export type Aggregate<T> =
   | { status: 'insufficient'; message: string }
   | { status: 'error'; message: string; requestId?: string };
 
-async function aggregate<T>(path: string): Promise<Aggregate<T>> {
+const unconfirmedAggregate = {
+  status: 'error',
+  message: 'The server returned an unconfirmed aggregate. Try again.',
+} as const;
+
+async function aggregate<T>(
+  path: string,
+  parse: (raw: unknown) => T | null,
+): Promise<Aggregate<T>> {
   try {
-    return { status: 'ok', data: await api<T>(path) };
+    const raw = await api<unknown>(path, { expectedStatus: 200, cache: 'no-store' });
+    const data = parse(raw);
+    return data === null ? unconfirmedAggregate : { status: 'ok', data };
   } catch (error) {
     if (error instanceof ApiError) {
-      if (error.isForbidden) {
-        return { status: 'forbidden' };
-      }
-      if (error.code === 'AGGREGATE_MINIMUM_NOT_MET') {
+      if (error.status === 422 && error.code === 'AGGREGATE_MINIMUM_NOT_MET')
         return { status: 'insufficient', message: error.message };
-      }
-      if (error.isUnauthenticated) {
-        // The shell redirects; rendering nothing for this panel is enough.
-        return { status: 'forbidden' };
-      }
+      if (error.isForbidden) return { status: 'forbidden' };
       return { status: 'error', message: error.message, requestId: error.requestId };
     }
-    throw error;
+    return { status: 'error', message: 'We could not reach the API. Try again.' };
   }
 }
 
@@ -196,54 +199,229 @@ export function checkedMetricResponse(
   return { metric, kind: 'PRIMARY', series, counterMetrics };
 }
 
-export async function readMetric(
+export function readMetric(
   metric: string,
   window: MetricWindow,
 ): Promise<Aggregate<MetricResponse>> {
-  const unavailable = {
-    status: 'error',
-    message: 'The server returned an unconfirmed aggregate. Try again.',
-  } as const;
-  if (!PRIMARY_METRICS.has(metric) || !validWindow(window)) return unavailable;
+  if (!PRIMARY_METRICS.has(metric) || !validWindow(window))
+    return Promise.resolve(unconfirmedAggregate);
   const query = new URLSearchParams({ metric, from: window.from, to: window.to });
-  try {
-    const raw = await api<unknown>(`/api/v1/admin/metrics?${query.toString()}`, {
-      expectedStatus: 200,
-      cache: 'no-store',
-    });
-    const data = checkedMetricResponse(raw, metric, window);
-    return data === null ? unavailable : { status: 'ok', data };
-  } catch (error) {
-    if (error instanceof ApiError) {
-      if (error.status === 422 && error.code === 'AGGREGATE_MINIMUM_NOT_MET')
-        return { status: 'insufficient', message: error.message };
-      if (error.isForbidden) return { status: 'forbidden' };
-      return { status: 'error', message: error.message, requestId: error.requestId };
-    }
-    return { status: 'error', message: 'We could not reach the API. Try again.' };
-  }
+  return aggregate(`/api/v1/admin/metrics?${query.toString()}`, (raw) =>
+    checkedMetricResponse(raw, metric, window),
+  );
 }
 
-export function readCohorts(window: {
-  from: string;
-  to: string;
-}): Promise<Aggregate<CohortView[]>> {
+const DAY_MS = 86_400_000;
+const dayDistance = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / DAY_MS;
+const actorSample = (raw: unknown): raw is number =>
+  typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 25 && raw <= 2147483647;
+const cohortOffsets = new Set([1, 7, 30]);
+// Native CohortRow.retentionRate: exact four-decimal HALF_UP, with int32 counts (safe integer arithmetic).
+const retentionRate = (retained: number, size: number) =>
+  Math.floor((retained * 20_000 + size) / (size * 2)) / 10_000;
+const mature = (date: string, offset: number, today: string) => dayDistance(date, today) > offset;
+
+export function checkedCohortRows(
+  raw: unknown,
+  window: MetricWindow,
+  today: string,
+): CohortView[] | null {
+  if (
+    !validWindow(window) ||
+    !utcDate(today) ||
+    !Array.isArray(raw) ||
+    raw.length > (dayDistance(window.from, window.to) + 1) * cohortOffsets.size
+  )
+    return null;
+  const rows: CohortView[] = [];
+  let priorDate = '',
+    priorOffset = 0,
+    priorSize = 0;
+  for (const value of raw as unknown[]) {
+    const row = object(value);
+    if (
+      !row ||
+      !utcDate(row.cohortDate) ||
+      row.cohortDate < window.from ||
+      row.cohortDate > window.to ||
+      row.cohortDate < priorDate ||
+      typeof row.dayOffset !== 'number' ||
+      !cohortOffsets.has(row.dayOffset) ||
+      !mature(row.cohortDate, row.dayOffset, today) ||
+      !actorSample(row.cohortSize) ||
+      typeof row.retained !== 'number' ||
+      !Number.isSafeInteger(row.retained) ||
+      row.retained < 0 ||
+      row.retained > row.cohortSize ||
+      row.retentionRate !== retentionRate(row.retained, row.cohortSize) ||
+      (row.cohortDate === priorDate &&
+        (row.dayOffset <= priorOffset || row.cohortSize !== priorSize))
+    )
+      return null;
+    rows.push({
+      cohortDate: row.cohortDate,
+      dayOffset: row.dayOffset,
+      cohortSize: row.cohortSize,
+      retained: row.retained,
+      retentionRate: row.retentionRate,
+    });
+    priorDate = row.cohortDate;
+    priorOffset = row.dayOffset;
+    priorSize = row.cohortSize;
+  }
+  return rows;
+}
+
+export function readCohorts(window: MetricWindow): Promise<Aggregate<CohortView[]>> {
+  if (!validWindow(window)) return Promise.resolve(unconfirmedAggregate);
   const query = new URLSearchParams({ from: window.from, to: window.to });
-  return aggregate<CohortView[]>(`/api/v1/admin/cohorts?${query.toString()}`);
+  return aggregate(`/api/v1/admin/cohorts?${query.toString()}`, (raw) =>
+    checkedCohortRows(raw, window, trailingWindow(1).to),
+  );
+}
+
+const VOLUME_KEYS = new Set<DashboardSeriesMetric>([
+  'posts_created',
+  'comments_created',
+  'short_videos_created',
+  'messages_sent',
+  'reports_filed',
+  'moderation_decisions',
+  'follows_created',
+  'friendships_created',
+]);
+const COHORT_KEYS = new Map<DashboardSeriesMetric, number>([
+  ['new_registrations', 1],
+  ['retention_d1', 1],
+  ['retention_d7', 7],
+  ['retention_d30', 30],
+]);
+const SHARE_KEYS = new Set<DashboardSeriesMetric>([
+  'activation_rate',
+  'dau_mau_ratio',
+  'feed_composition_followed_share',
+  'feed_composition_follow_share',
+  'feed_composition_friend_share',
+  'feed_composition_community_share',
+  'feed_composition_page_share',
+  'feed_composition_recommendation_share',
+]);
+const DASHBOARD_KEYS = new Set<DashboardSeriesMetric>([
+  'dau',
+  'wau',
+  'mau',
+  'report_rate_per_1k',
+  'feed_ctr',
+  'time_spent_minutes_per_actor',
+  'weighted_video_watch_minutes_per_viewer',
+  'posts_per_dau',
+  'comments_per_dau',
+  'messages_per_dau',
+  ...VOLUME_KEYS,
+  ...COHORT_KEYS.keys(),
+  ...SHARE_KEYS,
+]);
+
+/** The selected native series, preserving withheld days separately from absent rows. */
+export function checkedDashboardSeries(
+  raw: unknown,
+  metric: DashboardSeriesMetric,
+  requestedWindows: readonly MetricWindow[],
+): DashboardSeries | null {
+  const row = object(raw);
+  const cohortOffset = COHORT_KEYS.get(metric);
+  const cohort = cohortOffset !== undefined;
+  const volume = VOLUME_KEYS.has(metric);
+  const source = cohort ? 'analytics_cohort' : 'analytics_daily_metric';
+  if (
+    !DASHBOARD_KEYS.has(metric) ||
+    row?.metric !== metric ||
+    row.source !== source ||
+    !utcDate(row.from) ||
+    !utcDate(row.to) ||
+    !requestedWindows.some((w) => validWindow(w) && w.from === row.from && w.to === row.to) ||
+    !Array.isArray(row.points) ||
+    typeof row.withheldDays !== 'number' ||
+    !Number.isSafeInteger(row.withheldDays) ||
+    row.withheldDays < 0 ||
+    (!cohort && row.withheldDays !== 0) ||
+    !Array.isArray(row.caveats) ||
+    row.caveats.length < 1 ||
+    row.caveats.length > 4 ||
+    row.caveats.some(
+      (v: unknown) => typeof v !== 'string' || v.trim().length === 0 || v.length > 1000,
+    )
+  )
+    return null;
+  const days = dayDistance(row.from, row.to) + 1;
+  const eligible = cohort ? Math.max(0, days - cohortOffset - 1) : days;
+  if (
+    days < 1 ||
+    days > 92 ||
+    row.points.length > eligible ||
+    row.withheldDays > eligible - row.points.length
+  )
+    return null;
+  const points: DashboardSeries['points'] = [];
+  let prior = '';
+  for (const value of row.points as unknown[]) {
+    const point = object(value);
+    if (
+      !point ||
+      !utcDate(point.date) ||
+      point.date < row.from ||
+      point.date > row.to ||
+      point.date <= prior ||
+      typeof point.value !== 'number' ||
+      !Number.isFinite(point.value) ||
+      point.value < 0 ||
+      point.value > Number.MAX_SAFE_INTEGER ||
+      (volume
+        ? point.sampleSize != null || !Number.isSafeInteger(point.value)
+        : !actorSample(point.sampleSize)) ||
+      ((DISTINCT_COUNTS.has(metric) || metric === 'new_registrations') &&
+        point.value !== point.sampleSize) ||
+      (SHARE_KEYS.has(metric) && point.value > 1) ||
+      (metric === 'activation_rate' && !mature(point.date, 7, row.to)) ||
+      (cohort && !mature(point.date, cohortOffset, row.to))
+    )
+      return null;
+    if (cohort && metric !== 'new_registrations') {
+      const size = point.sampleSize as number;
+      if (point.value > 1 || retentionRate(Math.round(point.value * size), size) !== point.value)
+        return null;
+    }
+    points.push({
+      date: point.date,
+      value: point.value,
+      sampleSize: volume ? null : (point.sampleSize as number),
+    });
+    prior = point.date;
+  }
+  return {
+    metric,
+    source,
+    from: row.from,
+    to: row.to,
+    points,
+    withheldDays: row.withheldDays,
+    caveats: row.caveats as string[],
+  };
 }
 
 /**
- * `GET /admin/dashboard/series`: one of the dashboard's daily rollups over the trailing `days` (the server
- * defaults to 30 and caps at 92).
- *
- * Needs `analytics:dashboard:read`; the `retention_*` metrics additionally need
- * `analytics:cohort:read:aggregate`, which the server checks per metric and answers with a `403`. A metric
- * series can still be refused as `AGGREGATE_MINIMUM_NOT_MET`, so every outcome stays distinct here too.
+ * GET /admin/dashboard/series. The native API derives the UTC window at its own request time:
+ * accept exactly one observed request window, including a real UTC midnight crossed during the read.
  */
 export function readDashboardSeries(
   metric: DashboardSeriesMetric,
   days: number,
 ): Promise<Aggregate<DashboardSeries>> {
+  if (!DASHBOARD_KEYS.has(metric) || !Number.isSafeInteger(days) || days < 1 || days > 92)
+    return Promise.resolve(unconfirmedAggregate);
+  const before = trailingWindow(days);
   const query = new URLSearchParams({ metric, days: String(days) });
-  return aggregate<DashboardSeries>(`/api/v1/admin/dashboard/series?${query.toString()}`);
+  return aggregate(`/api/v1/admin/dashboard/series?${query.toString()}`, (raw) =>
+    checkedDashboardSeries(raw, metric, [before, trailingWindow(days)]),
+  );
 }
