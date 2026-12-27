@@ -28,10 +28,10 @@ import '../../widgets/states.dart';
 import '../profile/handle_editor.dart';
 import '../profile/interests.dart';
 import '../settings/content_languages_editor.dart';
-import '../settings/notification_settings_screen.dart';
 import 'onboarding_flow.dart';
 import 'onboarding_communities_step.dart';
 import 'onboarding_people_step.dart';
+import 'onboarding_notifications_step.dart';
 
 /// Onboarding.
 ///
@@ -407,7 +407,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           }
         },
       ),
-      OnboardingStep.notifications => _NotificationsStep(
+      OnboardingStep.notifications => OnboardingNotificationsStep(
+        active: _progress.current == OnboardingStep.notifications && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.notifications,
+        pushConfigured: Environment.pushConfigured,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.notifications, value),
         onNext: _next,
         onSkip: _skip,
       ),
@@ -2246,267 +2255,6 @@ class _PhotoStepState extends State<_PhotoStep> {
                   ? _skip
                   : null,
             ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Notifications: what Nexora will send, the choice of which, and only *then* the OS permission prompt.
-///
-/// The order is the point. A cold iOS prompt at first launch is the one most people refuse, and a refusal
-/// cannot be asked again — so the prompt only appears after the person has read what it is for and tapped
-/// "Turn on", and never on "Not now". The category switches are real preference writes, and the server's
-/// `pushAvailable` decides whether push is mentioned at all.
-class _NotificationsStep extends StatefulWidget {
-  const _NotificationsStep({required this.onNext, required this.onSkip});
-
-  final VoidCallback onNext;
-  final VoidCallback onSkip;
-
-  @override
-  State<_NotificationsStep> createState() => _NotificationsStepState();
-}
-
-/// The categories offered here — the ones people most often want on their lock screen. Everything else
-/// is in Settings → Notifications with its server default.
-const _onboardingCategories = ['MESSAGE', 'REPLY', 'MENTION', 'FOLLOW'];
-
-class _NotificationsStepState extends State<_NotificationsStep> {
-  NotificationPreferences? _preferences;
-  final Map<String, bool> _choices = {};
-  bool _working = false;
-  bool _loaded = false;
-  late final Services _services;
-  late final String? _owner;
-  late final int _session;
-  StreamSubscription<void>? _scopeChanges;
-  bool _retired = false;
-
-  bool get _ownsScope =>
-      !_retired &&
-      _owner != null &&
-      _owner == _services.session.profileCacheOwner &&
-      _session == _services.api.sessionGeneration;
-
-  @override
-  void initState() {
-    super.initState();
-    _services = NexoraScope.of(context);
-    _owner = _services.session.profileCacheOwner;
-    _session = _services.api.sessionGeneration;
-    _services.session.addListener(_retireScope);
-    _scopeChanges = _services.api.credentialEpochChanges.listen(
-      (_) => _retireScope(),
-    );
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _scopeChanges?.cancel();
-    _services.session.removeListener(_retireScope);
-    super.dispose();
-  }
-
-  void _retireScope() {
-    if (!mounted || _retired || _ownsScope) return;
-    _retired = true;
-    setState(() {
-      _preferences = null;
-      _choices.clear();
-      _working = false;
-      _loaded = true;
-    });
-  }
-
-  Future<void> _load() async {
-    if (!_ownsScope) return;
-    try {
-      final preferences = await _services.account
-          .notificationPreferencesForSettings();
-      if (!mounted || !_ownsScope) return;
-      setState(() {
-        _preferences = preferences;
-        for (final category in preferences.categories) {
-          if (_onboardingCategories.contains(category.category)) {
-            _choices[category.category] = category.push || category.inApp;
-          }
-        }
-        _loaded = true;
-      });
-    } catch (_) {
-      // Without preferences the step still explains and can still ask for permission.
-      if (mounted && _ownsScope) setState(() => _loaded = true);
-    }
-  }
-
-  bool get _pushPossible =>
-      Environment.pushConfigured && _preferences?.pushAvailable == true;
-
-  Future<void> _turnOn() async {
-    if (!_ownsScope || _working) return;
-    final l10n = L10n.of(context);
-    final choices = Map<String, bool>.of(_choices);
-    setState(() => _working = true);
-    try {
-      if (_preferences != null && choices.isNotEmpty) {
-        final fresh = await _services.account
-            .notificationPreferencesForSettings();
-        if (!mounted || !_ownsScope) return;
-        final canPromptPush = Environment.pushConfigured && fresh.pushAvailable;
-        final changes = {
-          for (final category in fresh.categories)
-            if (choices.containsKey(category.category))
-              category.category: {
-                'inApp': choices[category.category]!,
-                'push': canPromptPush
-                    ? choices[category.category]!
-                    : category.push,
-                'email': category.email,
-              },
-        };
-        if (changes.isNotEmpty) {
-          final updated = await _services.account.updateNotificationPreferences(
-            categories: changes,
-          );
-          if (!mounted || !_ownsScope) return;
-          final actual = {
-            for (final category in updated.categories)
-              category.category: category,
-          };
-          for (final entry in changes.entries) {
-            final category = actual[entry.key];
-            if (category == null ||
-                category.inApp != entry.value['inApp'] ||
-                category.push != entry.value['push'] ||
-                category.email != entry.value['email']) {
-              throw const FormatException(
-                'Notification preferences unconfirmed.',
-              );
-            }
-          }
-          setState(() => _preferences = updated);
-        } else {
-          setState(() => _preferences = fresh);
-        }
-      }
-    } catch (error) {
-      if (mounted && _ownsScope) {
-        setState(() => _working = false);
-        showMessage(context, describeError(error), isError: true);
-      }
-      return;
-    }
-    if (!mounted || !_ownsScope) return;
-    // Only after a current exact preference receipt and the explicit tap
-    // may this build request optional OS permission.
-    final canPrompt = _pushPossible;
-    final granted = canPrompt
-        ? await _services.push.register(prompt: true)
-        : false;
-    if (!mounted || !_ownsScope) return;
-    setState(() => _working = false);
-    if (canPrompt) {
-      showMessage(
-        context,
-        granted
-            ? l10n.onboardingNotificationsOn
-            : l10n.onboardingNotificationsDeclined,
-      );
-    }
-    widget.onNext();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    return Padding(
-      padding: const EdgeInsets.all(Space.x24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: Space.x16),
-          Text(
-            l10n.onboardingNotificationsTitle,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: Space.x8),
-          Text(
-            _pushPossible
-                ? l10n.onboardingNotificationsBody
-                : l10n.onboardingNotificationsInAppOnly,
-            style: TextStyle(color: colors.textMuted, height: 1.45),
-          ),
-          const SizedBox(height: Space.x16),
-          Expanded(
-            child: !_loaded
-                ? const LoadingState()
-                : ListView(
-                    children: [
-                      for (final entry in _choices.entries)
-                        SwitchListTile(
-                          value: entry.value,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            notificationCategoryLabel(l10n, entry.key),
-                          ),
-                          onChanged: !_ownsScope || _working
-                              ? null
-                              : (value) =>
-                                    setState(() => _choices[entry.key] = value),
-                        ),
-                      if (_pushPossible)
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(
-                            top: Space.x12,
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(
-                                Icons.info_outline,
-                                size: 16,
-                                color: colors.textSubtle,
-                              ),
-                              const SizedBox(width: Space.x8),
-                              Expanded(
-                                child: Text(
-                                  l10n.onboardingNotificationsPromptNext(
-                                    Brand.name,
-                                  ),
-                                  style: TextStyle(
-                                    color: colors.textSubtle,
-                                    fontSize: 12,
-                                    height: 1.4,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-          ),
-          FilledButton(
-            onPressed: !_ownsScope || _working ? null : _turnOn,
-            child: _working
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : Text(
-                    _pushPossible
-                        ? l10n.onboardingNotificationsTurnOn
-                        : l10n.actionNext,
-                  ),
-          ),
-          _NotNow(onPressed: !_ownsScope || _working ? null : widget.onSkip),
         ],
       ),
     );

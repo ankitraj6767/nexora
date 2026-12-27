@@ -622,9 +622,12 @@ class AccountService {
     var hasContentRange = false;
     final json = await _api.readExactSession(
       '/api/v1/users/me/notification-preferences',
+      fresh: true,
       onHeaders: (headers) {
         contentType = headers['content-type'];
-        hasContentRange = headers.containsKey('content-range');
+        hasContentRange =
+            headers.containsKey('content-range') ||
+            headers.containsKey('x-next-cursor');
       },
     );
     return NotificationPreferences.fromSettingsRead(
@@ -720,7 +723,9 @@ class AccountService {
       },
       onHeaders: (headers) {
         contentType = headers['content-type'];
-        hasContentRange = headers.containsKey('content-range');
+        hasContentRange =
+            headers.containsKey('content-range') ||
+            headers.containsKey('x-next-cursor');
       },
     );
     return NotificationPreferences.fromSettingsRead(

@@ -1645,10 +1645,10 @@
   "onboardingPhotoSet": "प्रोफ़ाइल फ़ोटो लग गई",
   "onboardingNotificationsBody": "जब कोई आपको मैसेज करे, जवाब दे, मेंशन करे या फ़ॉलो करे, तो हम आपको बता सकते हैं। जो चाहिए वह चुनें — सेटिंग्स में इसे कभी भी बदल सकते हैं।",
   "onboardingNotificationsInAppOnly": "चुनें कि आपकी एक्टिविटी में क्या दिखे। ऐप के इस वर्ज़न में पुश नोटिफ़िकेशन उपलब्ध नहीं हैं।",
-  "onboardingNotificationsPromptNext": "\"चालू करें\" पर टैप करने के बाद आपका फ़ोन पूछेगा कि क्या {productName} नोटिफ़िकेशन भेज सकता है।",
+  "onboardingNotificationsPromptNext": "“चालू करें” पर टैप करने के बाद आपका फ़ोन पूछ सकता है कि क्या {productName} नोटिफ़िकेशन भेज सकता है।",
   "onboardingNotificationsTurnOn": "चालू करें",
-  "onboardingNotificationsOn": "नोटिफ़िकेशन चालू हैं",
-  "onboardingNotificationsDeclined": "नोटिफ़िकेशन बंद हैं। आप बाद में अपने फ़ोन की सेटिंग्स में इन्हें चालू कर सकते हैं।",
+  "onboardingNotificationsOn": "इस डिवाइस पर पुश नोटिफ़िकेशन सेट हो गए हैं।",
+  "onboardingNotificationsDeclined": "पुश नोटिफ़िकेशन सेट होने की पुष्टि नहीं हुई। आप बाद में सेटिंग्स में नोटिफ़िकेशन की समीक्षा कर सकते हैं।",
   "profileRemoveCloseFriend": "करीबी दोस्तों से हटाएँ",
   "profileAddCloseFriend": "करीबी दोस्तों में जोड़ें",
   "profileRestrict": "सीमित करें",
@@ -2442,5 +2442,10 @@
   "interestsReviewChanged": "आपकी मौजूदा रुचियाँ बदल गई हैं या उनकी जाँच नहीं हो सकी। फिर से संपादन करने से पहले मौजूदा विकल्प देखें।",
   "interestsReviewUnknown": "आपकी अनुरोधित रुचियों की पुष्टि नहीं हुई है। मौजूदा विकल्प देखें; कोई अनुरोध अपने आप दोहराया नहीं जाता।",
   "interestsReviewRetained": "आपके पुष्ट मौजूदा विकल्पों में कुछ रुचियाँ अभी भी हैं। फिर से बदलने से पहले उनकी समीक्षा करें।",
-  "interestsReviewCurrent": "मौजूदा रुचियों की समीक्षा करें"
+  "interestsReviewCurrent": "मौजूदा रुचियों की समीक्षा करें",
+  "onboardingNotificationsReviewChanged": "आपके मौजूदा नोटिफ़िकेशन विकल्प बदल गए हैं या उनकी जाँच नहीं हो सकी। आगे बढ़ने से पहले उनकी समीक्षा करें।",
+  "onboardingNotificationsReviewUnknown": "आपके अनुरोधित नोटिफ़िकेशन विकल्पों की पुष्टि नहीं हुई है। मौजूदा मान देखें; कोई अनुरोध अपने आप दोहराया नहीं जाता।",
+  "onboardingNotificationsReviewCurrent": "मौजूदा नोटिफ़िकेशन विकल्पों की समीक्षा करें",
+  "onboardingNotificationsUnavailable": "यहाँ नोटिफ़िकेशन के विकल्प उपलब्ध नहीं हैं",
+  "onboardingNotificationsChooseLater": "आप इस चरण को छोड़कर बाद में नोटिफ़िकेशन सेटिंग्स देख सकते हैं।"
 }

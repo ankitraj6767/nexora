@@ -1644,10 +1644,10 @@
   "onboardingPhotoSet": "تم تعيين صورة الملف الشخصي",
   "onboardingNotificationsBody": "يمكننا إعلامك عندما يراسلك أحد أو يرد عليك أو يشير إليك أو يتابعك. اختر ما تريد — يمكنك تغيير ذلك في أي وقت من الإعدادات.",
   "onboardingNotificationsInAppOnly": "اختر ما يظهر في النشاط. الإشعارات الفورية غير متاحة في هذا الإصدار من التطبيق.",
-  "onboardingNotificationsPromptNext": "بعد النقر على «تفعيل»، سيسألك هاتفك عمّا إذا كان مسموحًا لـ {productName} بإرسال الإشعارات.",
+  "onboardingNotificationsPromptNext": "بعد النقر على «تفعيل»، قد يسألك هاتفك عمّا إذا كان مسموحًا لـ {productName} بإرسال الإشعارات.",
   "onboardingNotificationsTurnOn": "تفعيل",
-  "onboardingNotificationsOn": "الإشعارات مفعّلة",
-  "onboardingNotificationsDeclined": "الإشعارات متوقفة. يمكنك تفعيلها لاحقًا من إعدادات هاتفك.",
+  "onboardingNotificationsOn": "تم إعداد الإشعارات الفورية على هذا الجهاز.",
+  "onboardingNotificationsDeclined": "تعذّر تأكيد إعداد الإشعارات الفورية. يمكنك مراجعة الإشعارات لاحقًا في الإعدادات.",
   "profileRemoveCloseFriend": "إزالة من المقرّبين",
   "profileAddCloseFriend": "إضافة إلى المقرّبين",
   "profileRestrict": "تقييد",
@@ -2441,5 +2441,10 @@
   "interestsReviewChanged": "تغيّرت اهتماماتك الحالية أو تعذّر التحقق منها. راجع الاختيارات الحالية قبل التعديل مجددًا.",
   "interestsReviewUnknown": "لم تُؤكَّد الاهتمامات المطلوبة. راجع الاختيارات الحالية؛ لن يتكرر أي طلب تلقائيًا.",
   "interestsReviewRetained": "لا تزال بعض الاهتمامات ضمن اختياراتك الحالية المؤكدة. راجعها قبل إجراء تغيير آخر.",
-  "interestsReviewCurrent": "مراجعة الاهتمامات الحالية"
+  "interestsReviewCurrent": "مراجعة الاهتمامات الحالية",
+  "onboardingNotificationsReviewChanged": "تغيّرت خيارات الإشعارات الحالية أو تعذّر التحقق منها. راجعها قبل المتابعة.",
+  "onboardingNotificationsReviewUnknown": "لم تُؤكَّد خيارات الإشعارات المطلوبة. راجع القيم الحالية؛ لن يتكرر أي طلب تلقائيًا.",
+  "onboardingNotificationsReviewCurrent": "مراجعة خيارات الإشعارات الحالية",
+  "onboardingNotificationsUnavailable": "لا تتوفر خيارات إشعارات هنا",
+  "onboardingNotificationsChooseLater": "يمكنك تخطي هذه الخطوة ومراجعة إعدادات الإشعارات لاحقًا."
 }

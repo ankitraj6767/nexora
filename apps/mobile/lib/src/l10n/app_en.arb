@@ -3030,7 +3030,7 @@
   "onboardingPhotoSet": "Profile photo set",
   "onboardingNotificationsBody": "We can tell you when someone messages you, replies, mentions you or follows you. Pick what you want — you can change it any time in Settings.",
   "onboardingNotificationsInAppOnly": "Choose what shows up in your Activity. Push notifications aren’t available in this version of the app.",
-  "onboardingNotificationsPromptNext": "After you tap Turn on, your phone will ask whether {productName} may send notifications.",
+  "onboardingNotificationsPromptNext": "After you tap Turn on, your phone may ask whether {productName} may send notifications.",
   "@onboardingNotificationsPromptNext": {
     "placeholders": {
       "productName": {
@@ -3039,8 +3039,8 @@
     }
   },
   "onboardingNotificationsTurnOn": "Turn on",
-  "onboardingNotificationsOn": "Notifications are on",
-  "onboardingNotificationsDeclined": "Notifications are off. You can turn them on later in your phone’s settings.",
+  "onboardingNotificationsOn": "Push notifications are set up on this device.",
+  "onboardingNotificationsDeclined": "Push setup could not be confirmed. You can review notifications later in Settings.",
   "profileRemoveCloseFriend": "Remove from close friends",
   "profileAddCloseFriend": "Add to close friends",
   "profileRestrict": "Restrict",
@@ -4534,5 +4534,10 @@
   "interestsReviewChanged": "Your current interests changed or could not be checked. Review the current choices before editing again.",
   "interestsReviewUnknown": "Your requested interests are unconfirmed. Review the current choices; no request is automatically repeated.",
   "interestsReviewRetained": "Some interests remain in your confirmed current choices. Review them before making another change.",
-  "interestsReviewCurrent": "Review current interests"
+  "interestsReviewCurrent": "Review current interests",
+  "onboardingNotificationsReviewChanged": "Your current notification choices changed or could not be checked. Review them before continuing.",
+  "onboardingNotificationsReviewUnknown": "Your requested notification choices are unconfirmed. Review the current values; no request is automatically repeated.",
+  "onboardingNotificationsReviewCurrent": "Review current notification choices",
+  "onboardingNotificationsUnavailable": "No notification choices available here",
+  "onboardingNotificationsChooseLater": "You can skip this step and review notification settings later."
 }
