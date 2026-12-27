@@ -8,6 +8,8 @@ import { checkedPost, checkedInsights, checkedReactions, postIdentity } from './
 import type { PostInsights, ReactionState } from '@/lib/types';
 import { PostComments } from './PostComments';
 import { PostMediaPreview } from '@/components/PostMediaPreview';
+import { captionForPost } from './published-caption-read';
+import { PublishedCaptionEditor } from './PublishedCaptionEditor';
 
 export const metadata: Metadata = { title: 'Post insights' };
 
@@ -46,8 +48,10 @@ export default async function PostInsightsPage({
   const read = { expectedStatus: 200, cache: 'no-store' as const };
 
   let post: ReturnType<typeof checkedPost>;
+  let rawPost: unknown;
   try {
-    post = checkedPost(await api<unknown>(`/api/v1/posts/${encoded}`, read), postId);
+    rawPost = await api<unknown>(`/api/v1/posts/${encoded}`, read);
+    post = checkedPost(rawPost, postId);
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
       notFound();
@@ -92,6 +96,7 @@ export default async function PostInsightsPage({
     reactions = null;
   }
 
+  const caption = await captionForPost(rawPost, postId);
   const breakdown = reactions?.breakdown ?? {};
   const entries = Object.entries(breakdown).sort((a, b) => b[1] - a[1]);
   const reactionTotal = reactions?.total ?? 0;
@@ -110,9 +115,13 @@ export default async function PostInsightsPage({
       />
 
       <article className="nx-card mb-24 p-16">
-        <p className="whitespace-pre-wrap break-words text-base text-text">
-          {post.body ?? <span className="text-text-subtle">(no caption)</span>}
-        </p>
+        {caption ? (
+          <PublishedCaptionEditor key={caption.authorId + ':' + caption.postId} initial={caption} />
+        ) : (
+          <p className="whitespace-pre-wrap break-words text-base text-text">
+            {post.body ?? <span className="text-text-subtle">(no caption)</span>}
+          </p>
+        )}
         <PostMediaPreview media={post.attachments} />
       </article>
 

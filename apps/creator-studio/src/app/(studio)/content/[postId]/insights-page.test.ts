@@ -8,6 +8,8 @@ import { expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api';
 import * as receipts from './insights-receipt';
 import * as formats from '@/lib/format';
+import * as captionReceipt from './published-caption-receipt';
+import * as postReceipt from '../post-receipt';
 import type { PostMediaRead } from '@/lib/post-media-preview';
 type Page = typeof import('./page').default;
 type Comments = typeof import('./PostComments').PostComments;
@@ -105,9 +107,23 @@ async function renderPost(values: unknown[]) {
     if (v instanceof Error) api.mockRejectedValueOnce(v);
     else api.mockResolvedValueOnce(v);
   }
+  const captionForPost = load<typeof import('./published-caption-read').captionForPost>(
+    './published-caption-read.ts',
+    'captionForPost',
+    {
+      '@/lib/api': { api },
+      '../post-receipt': postReceipt,
+      './published-caption-receipt': captionReceipt,
+    },
+  );
   const Page = load<Page>('./page.tsx', 'default', {
     ...base(api),
     './PostComments': { PostComments: () => createElement('p', null, 'Synthetic comments panel') },
+    './published-caption-read': { captionForPost },
+    './PublishedCaptionEditor': {
+      PublishedCaptionEditor: ({ initial }: { initial: captionReceipt.PublishedCaption }) =>
+        createElement('p', null, 'Synthetic caption editor: ' + initial.body),
+    },
     '@/components/PostMediaPreview': {
       PostMediaPreview: ({ media }: { media: PostMediaRead }) =>
         createElement(
@@ -270,4 +286,33 @@ it('authorized GIF-only published and held rows do not render fake muted/empty t
   expect(result.html).toContain('Held controlunavailable');
   expect(result.html).toContain('GIF preview unavailable');
   expect(result.html).not.toContain('Collapsed by your muted words.');
+});
+
+it('only exact current personal published owner within native edit window mounts caption editor', async () => {
+  const createdAt = new Date(Date.now() - 1000).toISOString();
+  const owned = {
+    ...post,
+    createdAt,
+    isOwn: true,
+    authorId: other,
+    state: 'PUBLISHED',
+    pendingApproval: false,
+    kind: 'TEXT',
+    media: [],
+  };
+  const r = await renderPost([
+    owned,
+    insights,
+    { total: 0, breakdown: {} },
+    { userId: other, isSelf: true },
+    { postBodyMaxChars: 5000, postEditWindowSeconds: 3600 },
+  ]);
+  expect(r.html).toContain('Synthetic caption editor: Synthetic caption');
+  const foreign = await renderPost([
+    { ...owned, isOwn: false },
+    insights,
+    { total: 0, breakdown: {} },
+  ]);
+  expect(foreign.html).not.toContain('Synthetic caption editor');
+  expect(foreign.api).toHaveBeenCalledTimes(3);
 });
