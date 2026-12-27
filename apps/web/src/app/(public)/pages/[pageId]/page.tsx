@@ -14,7 +14,11 @@ import { getT } from '@/i18n/server';
 import { JsonLd } from '@/app/JsonLd';
 import { Avatar } from '@/app/(app)/Avatar';
 import { PostCard } from '@/app/(app)/PostCard';
-import { FollowPageButton } from '@/app/(app)/pages/FollowPageButton';
+import {
+  FollowPageButton,
+  PageFollowerCount,
+  PageFollowScope,
+} from '@/app/(app)/pages/FollowPageButton';
 import { PAGE_CTA_LABELS, ctaHref, mailtoHref, telHref } from '@/lib/page-contact';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -132,102 +136,116 @@ export default async function PageDetail({
   return (
     <div className="space-y-16">
       {structured ? <JsonLd data={structured} /> : null}
-      <article className="nx-card overflow-hidden">
-        {/* Cover strip: a tinted band, since a page's cover has no rendition on this read. */}
-        <div className="h-32 bg-accent-subtle" aria-hidden="true" />
+      <PageFollowScope
+        key={JSON.stringify([
+          page.id,
+          viewer.kind === 'signed-in' ? viewer.me.userId : null,
+          isRoleHolder,
+        ])}
+        pageId={page.id}
+        viewerId={viewer.kind === 'signed-in' ? viewer.me.userId : undefined}
+        following={page.viewerFollows}
+        followerCount={page.followerCount}
+      >
+        <article className="nx-card overflow-hidden">
+          {/* Cover strip: a tinted band, since a page's cover has no rendition on this read. */}
+          <div className="h-32 bg-accent-subtle" aria-hidden="true" />
 
-        <div className="p-16">
-          <div className="flex items-start justify-between gap-12">
-            <div className="flex min-w-0 items-center gap-12">
-              <Avatar displayName={page.name} size="lg" />
-              <div className="min-w-0">
-                <h1 className="flex items-center gap-6 text-xl">
-                  {page.name}
-                  {page.verified ? (
-                    <span className="text-accent" title={t('common.verifiedPage')}>
-                      <span aria-hidden="true">✓</span>
-                      <span className="sr-only">{t('common.verifiedPage')}</span>
-                    </span>
-                  ) : null}
-                </h1>
-                <p className="text-sm text-text-muted">
-                  {page.category} ·{' '}
-                  <span>{t('common.followers', { count: page.followerCount })}</span>
-                </p>
+          <div className="p-16">
+            <div className="flex items-start justify-between gap-12">
+              <div className="flex min-w-0 items-center gap-12">
+                <Avatar displayName={page.name} size="lg" />
+                <div className="min-w-0">
+                  <h1 className="flex items-center gap-6 text-xl">
+                    {page.name}
+                    {page.verified ? (
+                      <span className="text-accent" title={t('common.verifiedPage')}>
+                        <span aria-hidden="true">✓</span>
+                        <span className="sr-only">{t('common.verifiedPage')}</span>
+                      </span>
+                    ) : null}
+                  </h1>
+                  <p className="text-sm text-text-muted">
+                    {page.category}
+                    <PageFollowerCount />
+                  </p>
+                </div>
               </div>
+
+              {anonymous ? (
+                <Link href="/login" className="nx-btn-secondary">
+                  {t('public.signInToFollow')}
+                </Link>
+              ) : isRoleHolder ? (
+                <span className="nx-btn-secondary pointer-events-none">{t('pages.youManage')}</span>
+              ) : (
+                <FollowPageButton />
+              )}
             </div>
 
-            {anonymous ? (
-              <Link href="/login" className="nx-btn-secondary">
-                {t('public.signInToFollow')}
-              </Link>
-            ) : isRoleHolder ? (
-              <span className="nx-btn-secondary pointer-events-none">{t('pages.youManage')}</span>
-            ) : (
-              <FollowPageButton pageId={page.id} following={page.viewerFollows} />
-            )}
-          </div>
-
-          {page.description ? (
-            <p className="mt-16 whitespace-pre-wrap text-sm text-text">{page.description}</p>
-          ) : null}
-          {/*
+            {page.description ? (
+              <p className="mt-16 whitespace-pre-wrap text-sm text-text">{page.description}</p>
+            ) : null}
+            {/*
             The call to action, as a real link. External targets open in a new tab without handing the page a
             referrer or an opener, and nofollow because the destination is the page owner's claim, not ours.
           */}
-          {cta ? (
-            <div className="mt-16">
-              <a
-                href={cta.href}
-                className="nx-btn-primary"
-                {...(cta.external
-                  ? {
-                      target: '_blank',
-                      rel: 'noopener noreferrer nofollow',
-                      'aria-label': t('pages.ctaOpensNewTab', {
-                        label: t(PAGE_CTA_LABELS[cta.type]),
-                      }),
-                    }
-                  : {})}
-              >
-                {t(PAGE_CTA_LABELS[cta.type])}
-              </a>
-            </div>
-          ) : null}
+            {cta ? (
+              <div className="mt-16">
+                <a
+                  href={cta.href}
+                  className="nx-btn-primary"
+                  {...(cta.external
+                    ? {
+                        target: '_blank',
+                        rel: 'noopener noreferrer nofollow',
+                        'aria-label': t('pages.ctaOpensNewTab', {
+                          label: t(PAGE_CTA_LABELS[cta.type]),
+                        }),
+                      }
+                    : {})}
+                >
+                  {t(PAGE_CTA_LABELS[cta.type])}
+                </a>
+              </div>
+            ) : null}
 
-          <dl className="mt-16 grid gap-8 text-sm sm:grid-cols-2">
-            <div>
-              <dt className="text-text-subtle">{t('pages.onBrandSince', { brand: brand.name })}</dt>
-              <dd>{absoluteTime(page.createdAt)}</dd>
-            </div>
-          </dl>
+            <dl className="mt-16 grid gap-8 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-text-subtle">
+                  {t('pages.onBrandSince', { brand: brand.name })}
+                </dt>
+                <dd>{absoluteTime(page.createdAt)}</dd>
+              </div>
+            </dl>
 
-          {isRoleHolder ? (
-            <>
-              {/* Only the tools this role can use: settings and roles are admin-only, insights any role. */}
-              <nav
-                aria-label={t('pages.manage.nav')}
-                className="mt-16 flex flex-wrap gap-8 border-t border-border pt-16"
-              >
-                {isAdmin ? (
-                  <Link href={`/pages/${page.id}/edit`} className="nx-btn-ghost px-12 text-xs">
-                    {t('pages.manage.edit')}
+            {isRoleHolder ? (
+              <>
+                {/* Only the tools this role can use: settings and roles are admin-only, insights any role. */}
+                <nav
+                  aria-label={t('pages.manage.nav')}
+                  className="mt-16 flex flex-wrap gap-8 border-t border-border pt-16"
+                >
+                  {isAdmin ? (
+                    <Link href={`/pages/${page.id}/edit`} className="nx-btn-ghost px-12 text-xs">
+                      {t('pages.manage.edit')}
+                    </Link>
+                  ) : null}
+                  {isAdmin ? (
+                    <Link href={`/pages/${page.id}/roles`} className="nx-btn-ghost px-12 text-xs">
+                      {t('pages.manage.roles')}
+                    </Link>
+                  ) : null}
+                  <Link href={`/pages/${page.id}/insights`} className="nx-btn-ghost px-12 text-xs">
+                    {t('pages.manage.insights')}
                   </Link>
-                ) : null}
-                {isAdmin ? (
-                  <Link href={`/pages/${page.id}/roles`} className="nx-btn-ghost px-12 text-xs">
-                    {t('pages.manage.roles')}
-                  </Link>
-                ) : null}
-                <Link href={`/pages/${page.id}/insights`} className="nx-btn-ghost px-12 text-xs">
-                  {t('pages.manage.insights')}
-                </Link>
-              </nav>
-              <p className="mt-8 text-xs text-text-muted">{t('pages.studioNote')}</p>
-            </>
-          ) : null}
-        </div>
-      </article>
+                </nav>
+                <p className="mt-8 text-xs text-text-muted">{t('pages.studioNote')}</p>
+              </>
+            ) : null}
+          </div>
+        </article>
+      </PageFollowScope>
       {hasContact ? (
         <section aria-labelledby="page-contact" className="nx-card p-16">
           <h2 id="page-contact" className="text-base font-semibold text-text">

@@ -1,9 +1,10 @@
 'use server';
 
 import { redirect } from 'next/navigation';
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import type { PageView } from '@/lib/types';
+import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
+import { exactPageFollowReceipt, type PageFollowReceipt } from '@/lib/page-follow-receipt';
 
 /**
  * Page follow/unfollow and creation.
@@ -18,34 +19,54 @@ export interface ActionResult {
   code?: string;
 }
 
-export async function followPage(pageId: string): Promise<ActionResult> {
+const PAGE_FOLLOW_SCOPE = { ok: false, code: 'PAGE_FOLLOW_SCOPE_CHANGED' } as const;
+const PAGE_FOLLOW_UNKNOWN = { ok: false, code: 'PAGE_FOLLOW_UNCONFIRMED' } as const;
+async function setPageFollowing(
+  pageId: string,
+  viewerId: string,
+  desired: boolean,
+): Promise<ActionResult & { receipt?: PageFollowReceipt }> {
+  if (!(await verifyCurrentPostOwner(pageId, viewerId))) return PAGE_FOLLOW_SCOPE;
+  const path = `/api/v1/pages/${encodeURIComponent(pageId)}`;
   try {
-    await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}/followers`, {
-      method: 'POST',
+    const current = await api<PageView>(path, {
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
     });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false, error: 'We could not follow that page. Try again.' };
+    if (!exactPageFollowReceipt(current, pageId)) return PAGE_FOLLOW_SCOPE;
+  } catch {
+    return PAGE_FOLLOW_SCOPE;
   }
-  revalidatePath(`/pages/${pageId}`);
-  return { ok: true };
+  try {
+    // The actual plural route supports idempotent desired state, but ambiguous receipts are never replayed.
+    const page = await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}/followers`, {
+      method: desired ? 'POST' : 'DELETE',
+      expectedStatus: 200,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    const receipt = exactPageFollowReceipt(page, pageId, desired);
+    return receipt ? { ok: true, receipt } : PAGE_FOLLOW_UNKNOWN;
+  } catch (error) {
+    if (error instanceof ApiError && [401, 403, 404].includes(error.status))
+      return PAGE_FOLLOW_SCOPE;
+    if (error instanceof ApiError && [400, 422, 429].includes(error.status))
+      return { ok: false, error: error.message, code: error.code };
+    return PAGE_FOLLOW_UNKNOWN;
+  }
 }
-
-export async function unfollowPage(pageId: string): Promise<ActionResult> {
-  try {
-    await api<PageView>(`/api/v1/pages/${encodeURIComponent(pageId)}/followers`, {
-      method: 'DELETE',
-    });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false, error: 'We could not unfollow that page. Try again.' };
-  }
-  revalidatePath(`/pages/${pageId}`);
-  return { ok: true };
+export async function followPage(
+  pageId: string,
+  viewerId: string,
+): Promise<ActionResult & { receipt?: PageFollowReceipt }> {
+  return setPageFollowing(pageId, viewerId, true);
+}
+export async function unfollowPage(
+  pageId: string,
+  viewerId: string,
+): Promise<ActionResult & { receipt?: PageFollowReceipt }> {
+  return setPageFollowing(pageId, viewerId, false);
 }
 
 /** A field-error map keyed by input name, plus an optional top-level message. */

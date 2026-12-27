@@ -3205,6 +3205,8 @@
     "attendeesSeeAll": "See everyone who answered"
   },
   "pages": {
+    "followUnconfirmed": "We couldn’t confirm your current follow status. Review the page before trying again.",
+    "reviewPage": "Review the page (opens in a new tab)",
     "timelineUnpublished": "Posts are shown here when this page is published.",
     "timelineInvalidCursor": "This older page link is no longer valid. Open the latest posts.",
     "timelineUnavailable": "We couldn’t load this page’s posts right now.",
