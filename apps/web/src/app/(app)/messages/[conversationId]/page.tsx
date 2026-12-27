@@ -385,6 +385,14 @@ export default async function ConversationPage({
             maxAttachments={meta?.attachments?.maxPerMessage}
             gifSearch={meta?.capabilities?.gifSearch ?? false}
             gifProvider={meta?.gifProvider ?? null}
+            document={
+              meta?.attachments
+                ? {
+                    allowedTypes: meta.attachments.allowedDocumentTypes,
+                    maxBytes: meta.attachments.maxDocumentBytes,
+                  }
+                : undefined
+            }
             voice={
               meta?.attachments
                 ? {

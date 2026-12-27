@@ -1,6 +1,8 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import type { MediaView } from '@/lib/types';
+import { documentOriginal } from '@/lib/message-document-receipt';
 import { useT } from '@/i18n/client';
 import { PostMedia } from '../../PostMedia';
 
@@ -19,13 +21,22 @@ import { PostMedia } from '../../PostMedia';
 export function MessageMedia({ media, own }: { media: MediaView[]; own: boolean }) {
   const t = useT();
   const single = media.length === 1 ? media[0] : undefined;
+  const [loopback, setLoopback] = useState(false);
+  useEffect(() => {
+    setLoopback(['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname));
+  }, []);
 
   if (single && (single.kind === 'AUDIO' || single.kind === 'DOCUMENT')) {
     const original =
-      single.renditions?.find((rendition) => rendition.variant === 'ORIGINAL') ??
-      single.renditions?.[0];
+      single.kind === 'DOCUMENT'
+        ? documentOriginal(single, loopback)
+        : (single.renditions?.find((rendition) => rendition.variant === 'ORIGINAL') ??
+          single.renditions?.[0]);
     const ready = single.status === 'READY' && original;
-    const failed = single.status === 'FAILED' || single.status === 'REJECTED';
+    const failed =
+      single.status === 'FAILED' ||
+      single.status === 'REJECTED' ||
+      (single.kind === 'DOCUMENT' && single.status === 'READY' && !original);
 
     if (!ready) {
       return (

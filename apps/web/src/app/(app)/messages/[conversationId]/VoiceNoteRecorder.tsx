@@ -64,6 +64,7 @@ export function VoiceNoteRecorder({
   maxBytes,
   disabled,
   onSent,
+  onActiveChange,
 }: {
   viewerId: string;
   conversationId: string;
@@ -72,11 +73,17 @@ export function VoiceNoteRecorder({
   maxBytes: number;
   disabled: boolean;
   onSent: () => void;
+  onActiveChange?: (active: boolean) => void;
 }) {
   const t = useT();
   const { track } = useAnalytics();
   const [type, setType] = useState<{ recorder: string; base: string } | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
+  // The document picker remains unavailable while a voice recording/send is active; no change to voice receipts.
+  useEffect(() => {
+    onActiveChange?.(phase !== 'idle');
+  }, [phase, onActiveChange]);
+  useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
   const [replayAvailable, setReplayAvailable] = useState(false);
   const replayRetired = useRef(false);
   const capabilityRead = useRef(0);

@@ -12,6 +12,7 @@ type Props = {
   value?: string;
   onChange?: (event: { currentTarget: { value: string } }) => void;
   onClick?: () => void;
+  onActiveChange?: (active: boolean) => void;
   onSubmit?: (event: { preventDefault: () => void }) => void;
 };
 function nodes(node: ReactNode): ReactElement<Props>[] {
@@ -52,6 +53,7 @@ function mount() {
   const refresh = vi.fn();
   const track = vi.fn();
   const placeholder = () => null;
+  const documentPlaceholder = () => null;
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -99,6 +101,7 @@ function mount() {
     '../../media-actions': { setMediaAltText: vi.fn() },
     '@/lib/upload-client': { ACCEPTED_IMAGE_TYPES: ['image/png'] },
     './VoiceNoteRecorder': { VoiceNoteRecorder: placeholder },
+    './DocumentAttachment': { DocumentAttachment: documentPlaceholder },
     './ConfirmedMessageProjection': {
       useConfirmedMessageProjection: () => ({ accept: () => false }),
     },
@@ -119,13 +122,20 @@ function mount() {
   });
   function render() {
     cursor = 0;
-    const tree = nodes(exports.MessageComposer({ viewerId: 'viewer', conversationId: 'chat' }));
+    const tree = nodes(
+      exports.MessageComposer({
+        viewerId: 'viewer',
+        conversationId: 'chat',
+        document: { allowedTypes: ['text/plain'], maxBytes: 1024 },
+      }),
+    );
     const body = tree.find((item) => item.type === 'textarea')?.props;
     const button = (label: string) =>
       tree.find((item) => item.type === 'button' && item.props.children === label)?.props;
     return {
       body,
       button,
+      document: tree.find((item) => item.type === documentPlaceholder)?.props,
       fill: (value: string) => body?.onChange?.({ currentTarget: { value } }),
       submit: () =>
         tree.find((item) => item.type === 'form')?.props.onSubmit?.({ preventDefault: vi.fn() }),
@@ -220,4 +230,19 @@ it('a failed read releases only its own operation and keeps an immutable reviewa
   expect(f.render().button('common.send')?.disabled).toBe(true);
   expect(f.sendMessage).toHaveBeenCalledTimes(1);
   expect(f.retryKeyedMessage).not.toHaveBeenCalled();
+});
+
+it('selected document synchronously locks other send actions without losing the text draft', async () => {
+  const f = mount();
+  f.render().fill('unrelated draft');
+  f.render().document?.onActiveChange?.(true);
+  expect(f.render().button('common.send')?.disabled).toBe(true);
+  f.render().submit();
+  await settle();
+  expect(f.sendMessage).not.toHaveBeenCalled();
+  expect(f.render().body?.value).toBe('unrelated draft');
+  f.render().document?.onActiveChange?.(false);
+  expect(f.render().button('common.send')?.disabled).toBe(false);
+  expect(f.render().body?.value).toBe('unrelated draft');
+  expect(f.sendMessage).not.toHaveBeenCalled();
 });
