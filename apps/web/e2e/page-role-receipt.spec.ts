@@ -33,6 +33,16 @@ test('current visible page role receipt and lost removal retire roster until exp
     userId: ownerId,
     role: 'ADMIN',
   });
+  // The assignment response can carry JVM nanoseconds before PostgreSQL rounds the
+  // persisted timestamp to microseconds. Compare the exact durable row on both reads.
+  const initialPersisted = await apiAs<PageMemberView[]>(token, 'GET', route);
+  const initialMember = initialPersisted.find((row) => row.userId === memberId);
+  expect(initialMember).toMatchObject({ userId: memberId, role: 'EDITOR' });
+  expect(initialMember?.since).toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
+  expect(initialPersisted.find((row) => row.userId === ownerId)).toMatchObject({
+    userId: ownerId,
+    role: 'ADMIN',
+  });
   await signIn(page, account);
   await page.goto(href);
   const main = page.locator('main#main'),
@@ -57,7 +67,7 @@ test('current visible page role receipt and lost removal retire roster until exp
   expect(updated.find((r) => r.userId === memberId)).toMatchObject({
     userId: memberId,
     role: 'ANALYST',
-    since: initial.find((r) => r.userId === memberId)?.since,
+    since: initialMember?.since,
   });
   const fresh = page.waitForResponse(
     (response) =>
