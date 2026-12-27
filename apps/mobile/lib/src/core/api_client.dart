@@ -91,10 +91,20 @@ class NexoraApiClient {
   Future<void> restore() async {
     final generation = ++_sessionGeneration;
     await _tokenWrites;
-    final tokens = await _tokenStore.read();
-    if (generation != _sessionGeneration) return;
-    _tokens = tokens;
-    _advanceCredentialEpoch();
+    try {
+      final tokens = await _tokenStore.read();
+      if (generation != _sessionGeneration) return;
+      _tokens = tokens;
+      _advanceCredentialEpoch();
+    } catch (_) {
+      if (generation == _sessionGeneration) {
+        // No trustworthy read: retire only in-memory credentials. Never erase
+        // persisted session material or pretend the store was empty.
+        _tokens = null;
+        _advanceCredentialEpoch();
+      }
+      rethrow;
+    }
   }
 
   /// Adopts a fresh token pair and persists it.
@@ -258,7 +268,11 @@ class NexoraApiClient {
     final epoch = _credentialEpoch;
     if (!hasSession) return null;
     final result = await _send(
-      'DELETE', path, expectedStatus: 200, retrying: true, exactSession: true,
+      'DELETE',
+      path,
+      expectedStatus: 200,
+      retrying: true,
+      exactSession: true,
       onHeaders: onHeaders,
     );
     return hasSession && epoch == _credentialEpoch ? result : null;
@@ -268,20 +282,34 @@ class NexoraApiClient {
   Future<bool> postExactSessionNoContent(String path, {Object? body}) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return false;
-    await _send('POST', path, body: body, expectedStatus: 204,
-        retrying: true, exactSession: true, requireEmptySuccess: true);
+    await _send(
+      'POST',
+      path,
+      body: body,
+      expectedStatus: 204,
+      retrying: true,
+      exactSession: true,
+      requireEmptySuccess: true,
+    );
     return hasSession && epoch == _credentialEpoch;
   }
 
   /// One private DELETE with an exact no-content receipt, without redirect or auth replay.
-  Future<bool> deleteExactSessionNoContent(String path, {
+  Future<bool> deleteExactSessionNoContent(
+    String path, {
     Map<String, Object?>? query,
     bool requireEmptyBody = false,
   }) async {
     final epoch = _credentialEpoch;
     if (!hasSession) return false;
-    await _send('DELETE', _withQuery(path, query), expectedStatus: 204, retrying: true,
-        exactSession: true, requireEmptySuccess: requireEmptyBody);
+    await _send(
+      'DELETE',
+      _withQuery(path, query),
+      expectedStatus: 204,
+      retrying: true,
+      exactSession: true,
+      requireEmptySuccess: requireEmptyBody,
+    );
     return hasSession && epoch == _credentialEpoch;
   }
 
@@ -586,7 +614,8 @@ class NexoraApiClient {
       // A different request might already have rotated this session's token
       // while this 401 was in flight. Only reuse refreshed credentials within
       // the original session, never credentials adopted by a different user.
-      final refreshed = access != _tokens?.accessToken || await _refresh(generation);
+      final refreshed =
+          access != _tokens?.accessToken || await _refresh(generation);
       if (refreshed && !retired()) {
         return _send(
           method,
@@ -613,11 +642,16 @@ class NexoraApiClient {
           message: 'Request outcome could not be confirmed.',
         );
       }
-      if (requireEmptySuccess && (response.bodyBytes.isNotEmpty ||
-          response.headers.containsKey('content-range') ||
-          (response.headers['content-length'] != null && response.headers['content-length'] != '0'))) {
-        throw ApiException(status: response.statusCode, code: 'UNCONFIRMED',
-            message: 'Request outcome could not be confirmed.');
+      if (requireEmptySuccess &&
+          (response.bodyBytes.isNotEmpty ||
+              response.headers.containsKey('content-range') ||
+              (response.headers['content-length'] != null &&
+                  response.headers['content-length'] != '0'))) {
+        throw ApiException(
+          status: response.statusCode,
+          code: 'UNCONFIRMED',
+          message: 'Request outcome could not be confirmed.',
+        );
       }
       onHeaders?.call(response.headers);
       if (response.statusCode == 204 || response.body.isEmpty) return null;
@@ -645,7 +679,9 @@ class NexoraApiClient {
     try {
       while (true) {
         final remaining = const Duration(seconds: 20) - reading.elapsed;
-        if (remaining <= Duration.zero) throw TimeoutException('Exact response timed out');
+        if (remaining <= Duration.zero) {
+          throw TimeoutException('Exact response timed out');
+        }
         if (!await chunks.moveNext().timeout(remaining)) break;
         final chunk = chunks.current;
         if (chunk.length > maxBytes - buffer.length) {
@@ -704,7 +740,8 @@ class NexoraApiClient {
   static ApiException _retiredSessionError() => ApiException(
     status: 409,
     code: 'SESSION_SCOPE_RETIRED',
-    message: 'The signed-in session changed. Try again from the current account.',
+    message:
+        'The signed-in session changed. Try again from the current account.',
   );
 
   /// Refresh, guarded against concurrency within one session. An abandoned
@@ -754,7 +791,9 @@ class NexoraApiClient {
           refresh.isEmpty) {
         return false;
       }
-      await _replaceTokens(TokenPair(accessToken: access, refreshToken: refresh));
+      await _replaceTokens(
+        TokenPair(accessToken: access, refreshToken: refresh),
+      );
       return generation == _sessionGeneration;
     } on TimeoutException {
       // A network failure is not a revoked session. Leave the tokens in place.

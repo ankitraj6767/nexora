@@ -4413,5 +4413,7 @@
   "commentEditUnconfirmed": "The edit could not be confirmed. Review the current thread before editing again.",
   "pollReviewRequired": "The current vote could not be confirmed. Refresh the poll before voting again.",
   "pollClosedRefresh": "Voting has ended. Refresh to see the final results.",
-  "pollRefreshCurrent": "Refresh poll"
+  "pollRefreshCurrent": "Refresh poll",
+  "splashStorageUnavailableTitle": "Secure storage unavailable",
+  "splashStorageUnavailableBody": "Saved sign-in could not be checked securely. The app has not erased your session. Unlock your device and try again."
 }

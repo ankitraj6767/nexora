@@ -111,7 +111,8 @@ GoRouter buildRouter(Services services) {
       final location = state.matchedLocation;
       // `/welcome` counts as an auth route: it is where a signed-out person lands, and it must be left for
       // the feed the moment a session appears.
-      final isAuthRoute = location == '/welcome' ||
+      final isAuthRoute =
+          location == '/welcome' ||
           location.startsWith('/login') ||
           location.startsWith('/register') ||
           location.startsWith('/verify') ||
@@ -130,6 +131,10 @@ GoRouter buildRouter(Services services) {
           // Still validating a restored session. Hold on the splash rather than flashing sign-in, which
           // is what a user with a valid session would otherwise see on every cold start.
           return location == '/splash' ? null : '/splash';
+        case AuthStatus.storageUnavailable:
+          return location == '/storage-unavailable'
+              ? null
+              : '/storage-unavailable';
         case AuthStatus.unreachable:
           return location == '/unreachable' ? null : '/unreachable';
         case AuthStatus.signedOut:
@@ -138,23 +143,43 @@ GoRouter buildRouter(Services services) {
           // Anyone already inside the auth flow — a reset link, a verify link — stays where they are.
           return isAuthRoute || isJoin || isRecover ? null : '/welcome';
         case AuthStatus.signedIn:
-          if (isAuthRoute || location == '/splash' || location == '/unreachable') {
+          if (isAuthRoute ||
+              location == '/splash' ||
+              location == '/unreachable' ||
+              location == '/storage-unavailable') {
             return services.session.needsOnboarding ? '/onboarding' : '/feed';
           }
           return null;
       }
     },
     routes: [
-      GoRoute(path: '/splash', builder: (context, state) => const SplashScreen()),
-      GoRoute(path: '/unreachable', builder: (context, state) => const UnreachableScreen()),
+      GoRoute(
+        path: '/splash',
+        builder: (context, state) => const SplashScreen(),
+      ),
+      GoRoute(
+        path: '/storage-unavailable',
+        builder: (context, state) => const StorageUnavailableScreen(),
+      ),
+      GoRoute(
+        path: '/unreachable',
+        builder: (context, state) => const UnreachableScreen(),
+      ),
 
       // ------------------------------------------------------------------ auth
-      GoRoute(path: '/welcome', builder: (context, state) => const WelcomeScreen()),
+      GoRoute(
+        path: '/welcome',
+        builder: (context, state) => const WelcomeScreen(),
+      ),
       GoRoute(path: '/login', builder: (context, state) => const LoginScreen()),
-      GoRoute(path: '/login/phone', builder: (context, state) => const PhoneSignInScreen()),
+      GoRoute(
+        path: '/login/phone',
+        builder: (context, state) => const PhoneSignInScreen(),
+      ),
       GoRoute(
         path: '/oauth/signup',
-        builder: (context, state) => OAuthSignupScreen(signup: state.extra as OAuthSignup?),
+        builder: (context, state) =>
+            OAuthSignupScreen(signup: state.extra as OAuthSignup?),
       ),
       GoRoute(
         path: '/register',
@@ -169,13 +194,18 @@ GoRouter buildRouter(Services services) {
       ),
       GoRoute(
         path: '/join/:token',
-        builder: (context, state) => JoinScreen(token: state.pathParameters['token']!),
+        builder: (context, state) =>
+            JoinScreen(token: state.pathParameters['token']!),
       ),
       GoRoute(
         path: '/verify',
-        builder: (context, state) => VerifyScreen(email: state.uri.queryParameters['email']),
+        builder: (context, state) =>
+            VerifyScreen(email: state.uri.queryParameters['email']),
       ),
-      GoRoute(path: '/forgot-password', builder: (context, state) => const ForgotPasswordScreen()),
+      GoRoute(
+        path: '/forgot-password',
+        builder: (context, state) => const ForgotPasswordScreen(),
+      ),
       GoRoute(
         path: '/reset-password',
         // `?token=` from the reset email's deep link; `?phone=` from the forgot-password screen after a
@@ -187,31 +217,58 @@ GoRouter buildRouter(Services services) {
       ),
 
       // ------------------------------------------------------------ onboarding
-      GoRoute(path: '/onboarding', builder: (context, state) => const OnboardingScreen()),
+      GoRoute(
+        path: '/onboarding',
+        builder: (context, state) => const OnboardingScreen(),
+      ),
 
       // ----------------------------------------------------------------- shell
       StatefulShellRoute.indexedStack(
-        builder: (context, state, navigationShell) => HomeShell(navigationShell: navigationShell),
+        builder: (context, state, navigationShell) =>
+            HomeShell(navigationShell: navigationShell),
         branches: [
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/feed', builder: (context, state) => const FeedScreen()),
-          ]),
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/discover', builder: (context, state) => const DiscoverScreen()),
-          ]),
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/messages', builder: (context, state) => const MessagesScreen()),
-          ]),
-          StatefulShellBranch(routes: [
-            GoRoute(path: '/me', builder: (context, state) => const ProfileScreen()),
-          ]),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/feed',
+                builder: (context, state) => const FeedScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/discover',
+                builder: (context, state) => const DiscoverScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/messages',
+                builder: (context, state) => const MessagesScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/me',
+                builder: (context, state) => const ProfileScreen(),
+              ),
+            ],
+          ),
         ],
       ),
 
       // ---------------------------------------------------------- notifications
       // Out of the shell since notifications moved to Home's bell. Still a real URL, because a tapped push
       // with an unplaceable path opens here (pushTargetRoute), and still pushed with a back button.
-      GoRoute(path: '/activity', builder: (context, state) => const NotificationsScreen()),
+      GoRoute(
+        path: '/activity',
+        builder: (context, state) => const NotificationsScreen(),
+      ),
       // ------------------------------------------------------------------ media
       // A dedicated route so the viewer is reachable from any surface — posts, messages, a deep link —
       // on the root navigator, above the tab bar. `extra` carries already-loaded assets (and the hero tags
@@ -227,7 +284,9 @@ GoRouter buildRouter(Services services) {
         parentNavigatorKey: rootNavigatorKey,
         builder: (context, state) {
           final extra = state.extra;
-          final options = extra is Map<String, dynamic> ? extra : const <String, dynamic>{};
+          final options = extra is Map<String, dynamic>
+              ? extra
+              : const <String, dynamic>{};
           return ComposerScreen(
             quotePostId: options['quotePostId'] as String?,
             communityId: options['communityId'] as String?,
@@ -235,7 +294,8 @@ GoRouter buildRouter(Services services) {
             // Also read from the query string, not just from `extra`. `extra` does not survive a deep link
             // or a process restart, and "post as this page" is reached by a push from the page screen — so
             // the query form is what makes that push replayable.
-            authorPageId: options['authorPageId'] as String? ??
+            authorPageId:
+                options['authorPageId'] as String? ??
                 state.uri.queryParameters['pageId'],
             authorPageName: options['authorPageName'] as String?,
           );
@@ -245,17 +305,25 @@ GoRouter buildRouter(Services services) {
       // ------------------------------------------------------------------ posts
       GoRoute(
         path: '/p/:postId',
-        builder: (context, state) => PostDetailScreen(postId: state.pathParameters['postId']!),
+        builder: (context, state) =>
+            PostDetailScreen(postId: state.pathParameters['postId']!),
       ),
       GoRoute(path: '/saved', builder: (context, state) => const SavedScreen()),
       // The author's own queue of scheduled posts.
-      GoRoute(path: '/posts/scheduled', builder: (context, state) => const ScheduledPostsScreen()),
-      GoRoute(path: '/posts/archived', builder: (context, state) => const ArchivedPostsScreen()),
+      GoRoute(
+        path: '/posts/scheduled',
+        builder: (context, state) => const ScheduledPostsScreen(),
+      ),
+      GoRoute(
+        path: '/posts/archived',
+        builder: (context, state) => const ArchivedPostsScreen(),
+      ),
 
       // --------------------------------------------------------------- profiles
       GoRoute(
         path: '/u/:handle',
-        builder: (context, state) => ProfileScreen(handle: state.pathParameters['handle']),
+        builder: (context, state) =>
+            ProfileScreen(handle: state.pathParameters['handle']),
         routes: [
           GoRoute(
             path: 'followers',
@@ -280,17 +348,25 @@ GoRouter buildRouter(Services services) {
           ),
         ],
       ),
-      GoRoute(path: '/profile/edit', builder: (context, state) => const EditProfileScreen()),
-      GoRoute(path: '/requests', builder: (context, state) => const RequestsScreen()),
+      GoRoute(
+        path: '/profile/edit',
+        builder: (context, state) => const EditProfileScreen(),
+      ),
+      GoRoute(
+        path: '/requests',
+        builder: (context, state) => const RequestsScreen(),
+      ),
 
       // ----------------------------------------------------------------- search
       GoRoute(
         path: '/search',
-        builder: (context, state) => SearchScreen(initialQuery: state.uri.queryParameters['q']),
+        builder: (context, state) =>
+            SearchScreen(initialQuery: state.uri.queryParameters['q']),
       ),
       GoRoute(
         path: '/tags/:tag',
-        builder: (context, state) => HashtagScreen(tag: state.pathParameters['tag']!),
+        builder: (context, state) =>
+            HashtagScreen(tag: state.pathParameters['tag']!),
       ),
 
       // --------------------------------------------------------------- messaging
@@ -309,18 +385,21 @@ GoRouter buildRouter(Services services) {
       ),
       GoRoute(
         path: '/messages/:conversationId',
-        builder: (context, state) =>
-            ConversationScreen(conversationId: state.pathParameters['conversationId']!),
+        builder: (context, state) => ConversationScreen(
+          conversationId: state.pathParameters['conversationId']!,
+        ),
         routes: [
           GoRoute(
             path: 'details',
-            builder: (context, state) =>
-                GroupDetailsScreen(conversationId: state.pathParameters['conversationId']!),
+            builder: (context, state) => GroupDetailsScreen(
+              conversationId: state.pathParameters['conversationId']!,
+            ),
             routes: [
               GoRoute(
                 path: 'add',
-                builder: (context, state) =>
-                    NewConversationScreen(addToConversationId: state.pathParameters['conversationId']!),
+                builder: (context, state) => NewConversationScreen(
+                  addToConversationId: state.pathParameters['conversationId']!,
+                ),
               ),
             ],
           ),
@@ -328,31 +407,52 @@ GoRouter buildRouter(Services services) {
       ),
 
       // ---------------------------------------------------------------- stories
-      GoRoute(path: '/stories', builder: (context, state) => const StoriesScreen()),
-      GoRoute(path: '/stories/new', builder: (context, state) => const StoryCreateScreen()),
+      GoRoute(
+        path: '/stories',
+        builder: (context, state) => const StoriesScreen(),
+      ),
+      GoRoute(
+        path: '/stories/new',
+        builder: (context, state) => const StoryCreateScreen(),
+      ),
       // Literal paths before `/stories/:userId`, which would otherwise swallow them.
-      GoRoute(path: '/stories/archive', builder: (context, state) => const StoryArchiveScreen()),
+      GoRoute(
+        path: '/stories/archive',
+        builder: (context, state) => const StoryArchiveScreen(),
+      ),
       GoRoute(
         path: '/stories/highlights/:highlightId',
-        builder: (context, state) =>
-            StoryViewerScreen.highlight(highlightId: state.pathParameters['highlightId']!),
+        builder: (context, state) => StoryViewerScreen.highlight(
+          highlightId: state.pathParameters['highlightId']!,
+        ),
       ),
       GoRoute(
         path: '/stories/view/:storyId',
-        builder: (context, state) => StoryViewerScreen.single(storyId: state.pathParameters['storyId']!),
+        builder: (context, state) =>
+            StoryViewerScreen.single(storyId: state.pathParameters['storyId']!),
       ),
       GoRoute(
         path: '/stories/:userId',
-        builder: (context, state) => StoryViewerScreen(userId: state.pathParameters['userId']!),
+        builder: (context, state) =>
+            StoryViewerScreen(userId: state.pathParameters['userId']!),
       ),
 
       // ------------------------------------------------------------------ reels
       GoRoute(path: '/reels', builder: (context, state) => const ReelsScreen()),
-      GoRoute(path: '/reels/new', builder: (context, state) => const ReelCreateScreen()),
+      GoRoute(
+        path: '/reels/new',
+        builder: (context, state) => const ReelCreateScreen(),
+      ),
 
       // ------------------------------------------------------------ communities
-      GoRoute(path: '/communities', builder: (context, state) => const CommunitiesScreen()),
-      GoRoute(path: '/communities/new', builder: (context, state) => const CommunityCreateScreen()),
+      GoRoute(
+        path: '/communities',
+        builder: (context, state) => const CommunitiesScreen(),
+      ),
+      GoRoute(
+        path: '/communities/new',
+        builder: (context, state) => const CommunityCreateScreen(),
+      ),
       GoRoute(
         path: '/communities/pending',
         builder: (context, state) => const PendingCommunityPostsScreen(),
@@ -363,35 +463,49 @@ GoRouter buildRouter(Services services) {
       ),
       GoRoute(
         path: '/c/:communityId',
-        builder: (context, state) =>
-            CommunityDetailScreen(communityId: state.pathParameters['communityId']!),
+        builder: (context, state) => CommunityDetailScreen(
+          communityId: state.pathParameters['communityId']!,
+        ),
         routes: [
           GoRoute(
             path: 'members',
-            builder: (context, state) =>
-                CommunityMembersScreen(communityId: state.pathParameters['communityId']!),
+            builder: (context, state) => CommunityMembersScreen(
+              communityId: state.pathParameters['communityId']!,
+            ),
           ),
           GoRoute(
             path: 'moderation',
-            builder: (context, state) =>
-                CommunityModerationScreen(communityId: state.pathParameters['communityId']!),
+            builder: (context, state) => CommunityModerationScreen(
+              communityId: state.pathParameters['communityId']!,
+            ),
           ),
           GoRoute(
             path: 'settings',
-            builder: (context, state) =>
-                CommunitySettingsScreen(communityId: state.pathParameters['communityId']!),
+            builder: (context, state) => CommunitySettingsScreen(
+              communityId: state.pathParameters['communityId']!,
+            ),
           ),
         ],
       ),
 
       // ----------------------------------------------------------------- events
-      GoRoute(path: '/events', builder: (context, state) => EventsScreen(initialTab:state.uri.queryParameters['tab']=='mine'?1:0)),
+      GoRoute(
+        path: '/events',
+        builder: (context, state) => EventsScreen(
+          initialTab: state.uri.queryParameters['tab'] == 'mine' ? 1 : 0,
+        ),
+      ),
       // The current community identity and membership are fetched from the selected path/query, not route extras.
       GoRoute(
         path: '/events/new',
         builder: (context, state) {
-          final community=state.uri.queryParameters['community'];
-          return EventCreateScreen(key:ValueKey(community),communityId:community==null||community.isEmpty?null:community);
+          final community = state.uri.queryParameters['community'];
+          return EventCreateScreen(
+            key: ValueKey(community),
+            communityId: community == null || community.isEmpty
+                ? null
+                : community,
+          );
         },
       ),
       GoRoute(
@@ -410,17 +524,24 @@ GoRouter buildRouter(Services services) {
           // Exact selected path ID is authoritative; the editor revalidates current manager standing.
           GoRoute(
             path: 'edit',
-            builder: (context, state) => EventEditLoader(key:ValueKey(state.pathParameters['eventId']),eventId:state.pathParameters['eventId']!),
+            builder: (context, state) => EventEditLoader(
+              key: ValueKey(state.pathParameters['eventId']),
+              eventId: state.pathParameters['eventId']!,
+            ),
           ),
         ],
       ),
 
       // ------------------------------------------------------------------ pages
       GoRoute(path: '/pages', builder: (context, state) => const PagesScreen()),
-      GoRoute(path: '/pages/new', builder: (context, state) => const PageCreateScreen()),
+      GoRoute(
+        path: '/pages/new',
+        builder: (context, state) => const PageCreateScreen(),
+      ),
       GoRoute(
         path: '/pages/:pageId',
-        builder: (context, state) => PageDetailScreen(pageId: state.pathParameters['pageId']!),
+        builder: (context, state) =>
+            PageDetailScreen(pageId: state.pathParameters['pageId']!),
         routes: [
           GoRoute(
             path: 'insights',
@@ -429,7 +550,8 @@ GoRouter buildRouter(Services services) {
           ),
           GoRoute(
             path: 'roles',
-            builder: (context, state) => PageRolesScreen(pageId: state.pathParameters['pageId']!),
+            builder: (context, state) =>
+                PageRolesScreen(pageId: state.pathParameters['pageId']!),
           ),
         ],
       ),
@@ -439,46 +561,101 @@ GoRouter buildRouter(Services services) {
         path: '/settings',
         builder: (context, state) => const SettingsScreen(),
         routes: [
-          GoRoute(path: 'privacy', builder: (context, state) => const PrivacySettingsScreen()),
-          GoRoute(path: 'security', builder: (context, state) => const SecurityScreen()),
-          GoRoute(path: 'sessions', builder: (context, state) => const SessionsScreen()),
-          GoRoute(path: 'standing', builder: (context, state) => const StandingScreen()),
+          GoRoute(
+            path: 'privacy',
+            builder: (context, state) => const PrivacySettingsScreen(),
+          ),
+          GoRoute(
+            path: 'security',
+            builder: (context, state) => const SecurityScreen(),
+          ),
+          GoRoute(
+            path: 'sessions',
+            builder: (context, state) => const SessionsScreen(),
+          ),
+          GoRoute(
+            path: 'standing',
+            builder: (context, state) => const StandingScreen(),
+          ),
           GoRoute(
             path: 'notifications',
             builder: (context, state) => const NotificationSettingsScreen(),
           ),
-          GoRoute(path: 'appearance', builder: (context, state) => const AppearanceScreen()),
-          GoRoute(path: 'accessibility', builder: (context, state) => const AccessibilityScreen()),
-          GoRoute(path: 'data-saver', builder: (context, state) => const DataSaverScreen()),
-          GoRoute(path: 'blocked', builder: (context, state) => const BlockedScreen()),
+          GoRoute(
+            path: 'appearance',
+            builder: (context, state) => const AppearanceScreen(),
+          ),
+          GoRoute(
+            path: 'accessibility',
+            builder: (context, state) => const AccessibilityScreen(),
+          ),
+          GoRoute(
+            path: 'data-saver',
+            builder: (context, state) => const DataSaverScreen(),
+          ),
+          GoRoute(
+            path: 'blocked',
+            builder: (context, state) => const BlockedScreen(),
+          ),
           GoRoute(
             path: 'muted',
-            builder: (context, state) => const OwnListScreen(kind: OwnListKind.muted),
+            builder: (context, state) =>
+                const OwnListScreen(kind: OwnListKind.muted),
           ),
           GoRoute(
             path: 'restricted',
-            builder: (context, state) => const OwnListScreen(kind: OwnListKind.restricted),
+            builder: (context, state) =>
+                const OwnListScreen(kind: OwnListKind.restricted),
           ),
           GoRoute(
             path: 'close-friends',
-            builder: (context, state) => const OwnListScreen(kind: OwnListKind.closeFriends),
+            builder: (context, state) =>
+                const OwnListScreen(kind: OwnListKind.closeFriends),
           ),
-          GoRoute(path: 'muted-words', builder: (context, state) => const MutedWordsScreen()),
+          GoRoute(
+            path: 'muted-words',
+            builder: (context, state) => const MutedWordsScreen(),
+          ),
           GoRoute(
             path: 'interaction-limits',
             builder: (context, state) => const InteractionLimitsScreen(),
           ),
-          GoRoute(path: 'invites', builder: (context, state) => const InvitesScreen()),
-          GoRoute(path: 'data', builder: (context, state) => const AccountDataScreen()),
-          GoRoute(path: 'delete', builder: (context, state) => const DeleteAccountScreen()),
-          GoRoute(path: 'about', builder: (context, state) => const AboutScreen()),
-          GoRoute(path: 'interests', builder: (context, state) => const InterestsScreen()),
-          GoRoute(path: 'username', builder: (context, state) => const HandleScreen()),
-          GoRoute(path: 'language', builder: (context, state) => const LanguageRegionScreen()),
-          GoRoute(path: 'account', builder: (context, state) => const AccountScreen()),
+          GoRoute(
+            path: 'invites',
+            builder: (context, state) => const InvitesScreen(),
+          ),
+          GoRoute(
+            path: 'data',
+            builder: (context, state) => const AccountDataScreen(),
+          ),
+          GoRoute(
+            path: 'delete',
+            builder: (context, state) => const DeleteAccountScreen(),
+          ),
+          GoRoute(
+            path: 'about',
+            builder: (context, state) => const AboutScreen(),
+          ),
+          GoRoute(
+            path: 'interests',
+            builder: (context, state) => const InterestsScreen(),
+          ),
+          GoRoute(
+            path: 'username',
+            builder: (context, state) => const HandleScreen(),
+          ),
+          GoRoute(
+            path: 'language',
+            builder: (context, state) => const LanguageRegionScreen(),
+          ),
+          GoRoute(
+            path: 'account',
+            builder: (context, state) => const AccountScreen(),
+          ),
         ],
       ),
     ],
-    errorBuilder: (context, state) => RouteNotFoundScreen(location: state.uri.toString()),
+    errorBuilder: (context, state) =>
+        RouteNotFoundScreen(location: state.uri.toString()),
   );
 }

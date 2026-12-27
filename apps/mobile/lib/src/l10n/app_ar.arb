@@ -2323,5 +2323,7 @@
   "commentEditUnconfirmed": "تعذر تأكيد التعديل. راجع المحادثة الحالية قبل التعديل مجددًا.",
   "pollReviewRequired": "تعذر تأكيد التصويت الحالي. حدّث الاستطلاع قبل التصويت مجددًا.",
   "pollClosedRefresh": "انتهى التصويت. حدّث لعرض النتائج النهائية.",
-  "pollRefreshCurrent": "تحديث الاستطلاع"
+  "pollRefreshCurrent": "تحديث الاستطلاع",
+  "splashStorageUnavailableTitle": "التخزين الآمن غير متاح",
+  "splashStorageUnavailableBody": "تعذر التحقق بأمان من تسجيل الدخول المحفوظ. لم يحذف التطبيق جلستك. افتح قفل جهازك وحاول مرة أخرى."
 }

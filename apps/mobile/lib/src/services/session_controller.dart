@@ -25,6 +25,9 @@ enum AuthStatus {
   /// are gone, unreachable means they are intact and untested. Collapsing the two is how an app
   /// ejects people to a sign-in screen on a train.
   unreachable,
+
+  /// A secure storage read failed: no sign-in decision is possible yet.
+  storageUnavailable,
 }
 
 /// The single source of truth for "who is signed in", and the seam every screen listens to.
@@ -43,9 +46,9 @@ class SessionController extends ChangeNotifier {
     required NexoraApiClient api,
     required AuthService auth,
     required LocalStore store,
-  })  : _api = api,
-        _auth = auth,
-        _store = store {
+  }) : _api = api,
+       _auth = auth,
+       _store = store {
     _api.onAuthLost = _handleAuthLost;
   }
 
@@ -63,7 +66,8 @@ class SessionController extends ChangeNotifier {
 
   AuthStatus get status => _status;
   Profile? get me => _me;
-  bool get needsOnboarding => _pendingOnboardingOwner != null &&
+  bool get needsOnboarding =>
+      _pendingOnboardingOwner != null &&
       _pendingOnboardingOwner == profileCacheOwner;
 
   Future<void> dismissOnboarding() async {
@@ -105,7 +109,14 @@ class SessionController extends ChangeNotifier {
     _onboardingEntry = _OnboardingEntry.restoration;
     final restoring = _api.restore();
     final generation = _api.sessionGeneration;
-    await restoring;
+    try {
+      await restoring;
+    } catch (_) {
+      if (generation == _api.sessionGeneration) {
+        _set(AuthStatus.storageUnavailable, null, validated: false);
+      }
+      return;
+    }
     if (generation != _api.sessionGeneration) return;
     if (!_api.hasSession) {
       _set(AuthStatus.signedOut, null, validated: false);
@@ -115,9 +126,14 @@ class SessionController extends ChangeNotifier {
   }
 
   /// Adopts a fresh token pair (from sign-in, MFA completion or verification) and loads the profile.
-  Future<void> adoptSession(TokenPair tokens, {bool newRegistration = false}) async {
+  Future<void> adoptSession(
+    TokenPair tokens, {
+    bool newRegistration = false,
+  }) async {
     _pendingOnboardingOwner = null;
-    _onboardingEntry = newRegistration ? _OnboardingEntry.registration : _OnboardingEntry.returningLogin;
+    _onboardingEntry = newRegistration
+        ? _OnboardingEntry.registration
+        : _OnboardingEntry.returningLogin;
     // A successful authentication can identify a different account. Its
     // fresh credentials cannot inherit the previous account's cached identity.
     _mayRestoreProfile = false;
@@ -150,6 +166,10 @@ class SessionController extends ChangeNotifier {
   /// Retries validation after an [AuthStatus.unreachable] launch, or upgrades an unvalidated
   /// signed-in session once connectivity returns.
   Future<void> retryValidation() async {
+    if (_status == AuthStatus.storageUnavailable) {
+      await bootstrap();
+      return;
+    }
     if (!_api.hasSession) {
       _set(AuthStatus.signedOut, null, validated: false);
       return;
@@ -250,7 +270,9 @@ class SessionController extends ChangeNotifier {
     } catch (_) {
       // A registration can still onboard in this session if storage is unavailable.
     }
-    if (generation != _api.sessionGeneration || intent != _onboardingEntry) return;
+    if (generation != _api.sessionGeneration || intent != _onboardingEntry) {
+      return;
+    }
     _pendingOnboardingOwner = pending;
     _onboardingEntry = _OnboardingEntry.none;
   }

@@ -21,9 +21,9 @@ class SplashScreen extends StatelessWidget {
             Text(
               Brand.name,
               style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: colors.accent,
-                  ),
+                fontWeight: FontWeight.w700,
+                color: colors.accent,
+              ),
             ),
             const SizedBox(height: Space.x24),
             const CircularProgressIndicator(),
@@ -69,7 +69,11 @@ class _UnreachableScreenState extends State<UnreachableScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.wifi_off_outlined, size: 44, color: colors.textSubtle),
+                Icon(
+                  Icons.wifi_off_outlined,
+                  size: 44,
+                  color: colors.textSubtle,
+                ),
                 const SizedBox(height: Space.x20),
                 Text(
                   l10n.splashUnreachableTitle(Brand.name),
@@ -91,7 +95,10 @@ class _UnreachableScreenState extends State<UnreachableScreen> {
                         ? const SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
                           )
                         : Text(l10n.actionRetry),
                   ),
@@ -102,6 +109,68 @@ class _UnreachableScreenState extends State<UnreachableScreen> {
                       ? null
                       : () => NexoraScope.of(context).session.signOut(),
                   child: Text(l10n.splashSignOutInstead),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Secure storage has not answered: expose neither sign-in nor private data.
+class StorageUnavailableScreen extends StatefulWidget {
+  const StorageUnavailableScreen({super.key});
+
+  @override
+  State<StorageUnavailableScreen> createState() =>
+      _StorageUnavailableScreenState();
+}
+
+class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
+  bool _retrying = false;
+
+  Future<void> _retry() async {
+    setState(() => _retrying = true);
+    try {
+      await NexoraScope.of(context).session.retryValidation();
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(Space.x32),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.lock_outline,
+                  size: 44,
+                  color: context.colors.textSubtle,
+                ),
+                const SizedBox(height: Space.x20),
+                Text(
+                  l10n.splashStorageUnavailableTitle,
+                  style: Theme.of(context).textTheme.titleLarge,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: Space.x8),
+                Text(
+                  l10n.splashStorageUnavailableBody,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: Space.x24),
+                FilledButton(
+                  onPressed: _retrying ? null : _retry,
+                  child: Text(l10n.actionRetry),
                 ),
               ],
             ),
@@ -131,9 +200,16 @@ class RouteNotFoundScreen extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.explore_off_outlined, size: 40, color: colors.textSubtle),
+              Icon(
+                Icons.explore_off_outlined,
+                size: 40,
+                color: colors.textSubtle,
+              ),
               const SizedBox(height: Space.x16),
-              Text(l10n.splashNotFoundBody, style: Theme.of(context).textTheme.titleMedium),
+              Text(
+                l10n.splashNotFoundBody,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
               const SizedBox(height: Space.x8),
               Text(
                 location,
