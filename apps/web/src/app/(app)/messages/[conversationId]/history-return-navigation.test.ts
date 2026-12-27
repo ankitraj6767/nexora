@@ -12,6 +12,7 @@ import * as conversationSearch from '@/lib/conversation-search';
 import { ApiError } from '@/lib/api';
 import { conversationTitle, otherParticipants, participantName } from '@/lib/conversations';
 import * as inboxNavigation from '@/lib/inbox-navigation';
+import * as directPresence from '@/lib/direct-presence';
 import type { ConversationView, MessageView } from '@/lib/types';
 
 type Page = typeof import('./page').default;
@@ -79,6 +80,7 @@ function fixture({
   readOnly = false,
   denied = false,
   firstContact,
+  activePeer = false,
 }: {
   before?: string;
   cursor?: string;
@@ -90,7 +92,16 @@ function fixture({
   readOnly?: boolean;
   denied?: boolean;
   firstContact?: ConversationView['request'];
+  activePeer?: boolean;
 }) {
+  const viewer = activePeer ? '11111111-1111-4111-8111-111111111111' : 'fixture-viewer';
+  const peer = '22222222-2222-4222-8222-222222222222';
+  const participants = activePeer
+    ? [
+        { userId: viewer, handle: 'fixture.owner', left: false, admin: false, joinedAt: sentAt },
+        { userId: peer, handle: 'fixture.peer', left: false, admin: false, joinedAt: sentAt },
+      ]
+    : [];
   const notFound = vi.fn((): never => {
     throw new Error('Synthetic not found');
   });
@@ -102,7 +113,7 @@ function fixture({
       case endpoint:
         return denied
           ? Promise.reject(notAvailable)
-          : Promise.resolve({ ...base, readOnly, request: firstContact });
+          : Promise.resolve({ ...base, participants, readOnly, request: firstContact });
       case historyPath:
         if (expired)
           return Promise.reject(
@@ -116,7 +127,7 @@ function fixture({
       case endpoint + '/typing':
         return Promise.resolve({ userIds: [] });
       case profile:
-        return Promise.resolve({ userId: 'fixture-viewer' });
+        return Promise.resolve({ userId: viewer });
       default:
         throw new Error('Unexpected synthetic route read');
     }
@@ -160,6 +171,11 @@ function fixture({
     './MarkRead': { MarkRead: () => null },
     './LiveConversation': { LiveConversation: () => null },
     './RequestDecision': { RequestDecision: () => null },
+    '@/lib/direct-presence': directPresence,
+    './DirectPresence': {
+      DirectPresence: ({ scope }: { scope: directPresence.DirectPresenceScope }) =>
+        createElement('span', { 'data-fixture-presence-peer': scope.peerId }),
+    },
   };
   const page = {} as { default: Page };
   load(page, (path) => {
@@ -283,4 +299,19 @@ it('retains an authenticated signed inbox origin through older and latest messag
   );
   expect(html).not.toContain('lg:hidden');
   expect(f.api.mock.calls).toEqual(f.expectedReads);
+});
+
+it('only an exact current visible direct peer mounts the presence reader, not blocked or incoming pending', async () => {
+  const f = fixture({ activePeer: true });
+  expect(await f.render()).toContain(
+    'data-fixture-presence-peer="22222222-2222-4222-8222-222222222222"',
+  );
+  expect(f.api.mock.calls).toEqual(f.expectedReads);
+  const blocked = fixture({ activePeer: true, readOnly: true });
+  expect(await blocked.render()).not.toContain('data-fixture-presence-peer');
+  const pending = fixture({
+    activePeer: true,
+    firstContact: { requestId: 'fixture-pending', incoming: true, state: 'PENDING' },
+  });
+  expect(await pending.render()).not.toContain('data-fixture-presence-peer');
 });

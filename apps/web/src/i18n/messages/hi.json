@@ -1388,6 +1388,8 @@
     "noAlt": "कोई विवरण नहीं"
   },
   "messages": {
+    "presenceOnline": "ऑनलाइन",
+    "presenceLastActive": "पिछली सक्रियता {time}",
     "confirmedReadPending": "संदेश की पुष्टि हो गई है। नवीनतम बातचीत देखने के लिए बातचीत फिर से देखें।",
     "filter": "बातचीत छाँटें",
     "filterPlaceholder": "इस पेज पर नाम से फ़िल्टर करें",

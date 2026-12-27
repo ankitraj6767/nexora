@@ -26,6 +26,8 @@ import { MarkRead } from './MarkRead';
 import { LiveConversation } from './LiveConversation';
 import { getT } from '@/i18n/server';
 import { RequestDecision } from './RequestDecision';
+import { directPresenceScope } from '@/lib/direct-presence';
+import { DirectPresence } from './DirectPresence';
 
 export async function generateMetadata(): Promise<Metadata> {
   return {
@@ -144,6 +146,7 @@ export default async function ConversationPage({
       ? conversation.request
       : undefined;
 
+  const presenceScope = directPresenceScope(conversation, viewerId, conversationId);
   const searchConversationId = messageSearchConversationId(conversation.id);
 
   const typingNames = typing.userIds
@@ -221,6 +224,9 @@ export default async function ConversationPage({
                   ? `@${others[0].handle}`
                   : t('messages.accountUnavailable')}
             </p>
+            {presenceScope ? (
+              <DirectPresence key={JSON.stringify(presenceScope)} scope={presenceScope} />
+            ) : null}
           </div>
 
           {/*
