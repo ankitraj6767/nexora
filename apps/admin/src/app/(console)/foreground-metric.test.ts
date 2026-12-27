@@ -7,7 +7,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as format from '@/lib/format';
 import type { Aggregate } from '@/lib/metrics';
-import type { DashboardSeries } from '@/lib/types';
+import type { CohortView, DashboardSeries } from '@/lib/types';
 import { checkedQueueTotals } from './queues/queue-read';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
@@ -28,6 +28,8 @@ async function render(
     | { status: 'ok'; raw: unknown }
     | { status: 'forbidden' }
     | { status: 'error'; message: string } = { status: 'forbidden' },
+  cohorts: Aggregate<CohortView[]> = { status: 'forbidden' },
+  d30: Aggregate<DashboardSeries> = { status: 'forbidden' },
 ) {
   const readQueueSection = vi.fn((_path: string, parse: typeof checkedQueueTotals) => {
     if (queue.status !== 'ok') return Promise.resolve(queue);
@@ -40,8 +42,20 @@ async function render(
   });
 
   const readDashboardSeries = vi.fn((key: string) =>
-    Promise.resolve(key === 'time_spent_minutes_per_actor' ? foreground : { status: 'forbidden' }),
+    Promise.resolve(
+      key === 'time_spent_minutes_per_actor'
+        ? foreground
+        : key === 'retention_d30'
+          ? d30
+          : { status: 'forbidden' },
+    ),
   );
+  const readCohorts = vi.fn().mockResolvedValue(cohorts);
+  const readMetric = vi.fn().mockResolvedValue({ status: 'forbidden' });
+  const trailingWindow = vi.fn((days: number) => ({
+    from: days === 60 ? '2026-11-01' : '2026-12-01',
+    to: '2026-12-30',
+  }));
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -54,9 +68,9 @@ async function render(
     './queues/queue-read': { checkedQueueTotals, readQueueSection },
     '@/lib/metrics': {
       readDashboardSeries,
-      readMetric: vi.fn().mockResolvedValue({ status: 'forbidden' }),
-      readCohorts: vi.fn().mockResolvedValue({ status: 'forbidden' }),
-      trailingWindow: () => ({ from: '2026-12-01', to: '2026-12-30' }),
+      readMetric,
+      readCohorts,
+      trailingWindow,
     },
     './Panel': {
       Panel: ({
@@ -105,7 +119,13 @@ async function render(
     if (!(name in deps)) throw Error(name);
     return deps[name];
   });
-  return { readDashboardSeries, readQueueSection, html: renderToStaticMarkup(await out.default()) };
+  return {
+    readDashboardSeries,
+    readQueueSection,
+    readCohorts,
+    readMetric,
+    html: renderToStaticMarkup(await out.default()),
+  };
 }
 it('actual time metric key unchanged, chart denominator and measured sample truthful', async () => {
   const actual: DashboardSeries = {
@@ -182,4 +202,49 @@ it('does not promise bounded probabilities or infer an observed denominator from
   expect(html).toContain('Recorded counts can differ, so a ratio can exceed 1.');
   expect(html).toContain('A zero can also mean the denominator was zero that day.');
   expect(html).not.toContain('Ratios from 0 to 1');
+});
+
+it('uses a mature 60 UTC signup-day retention window without widening other 30-day aggregates', async () => {
+  const cohort: CohortView = {
+    cohortDate: '2026-11-10',
+    dayOffset: 30,
+    cohortSize: 32,
+    retained: 16,
+    retentionRate: 0.5,
+  };
+  const d30: DashboardSeries = {
+    metric: 'retention_d30',
+    source: 'analytics_cohort',
+    from: '2026-11-01',
+    to: '2026-12-30',
+    points: [{ date: cohort.cohortDate, value: 0.5, sampleSize: 32 }],
+    withheldDays: 1,
+    caveats: ['Native synthetic mature date'],
+  };
+  const { html, readCohorts, readDashboardSeries, readMetric } = await render(
+    noMetric,
+    { status: 'forbidden' },
+    { status: 'ok', data: [cohort] },
+    { status: 'ok', data: d30 },
+  );
+  expect(readCohorts).toHaveBeenCalledWith({ from: '2026-11-01', to: '2026-12-30' });
+  expect(readDashboardSeries).toHaveBeenCalledWith('retention_d1', 60);
+  expect(readDashboardSeries).toHaveBeenCalledWith('retention_d7', 60);
+  expect(readDashboardSeries).toHaveBeenCalledWith('retention_d30', 60);
+  expect(readDashboardSeries).toHaveBeenCalledWith('dau', 30);
+  expect(readMetric).toHaveBeenCalledWith('dau', { from: '2026-12-01', to: '2026-12-30' });
+  expect(html).toContain('Last 60 UTC signup days.');
+  expect(html).toContain('the newest signups cannot yet have D30 retention');
+  expect(html).toContain('data-chart="Day-30 retention"');
+  expect(html).toContain('1 day(s) withheld');
+  expect(html).toContain('Signup cohorts in the last 60 UTC days.');
+  expect(html).toContain('Day 30');
+  expect(html).toContain('50%');
+});
+it('keeps native denied cohort permissions and does not speculatively read retention series', async () => {
+  const { readDashboardSeries, readCohorts, html } = await render(noMetric);
+  expect(readCohorts).toHaveBeenCalledWith({ from: '2026-11-01', to: '2026-12-30' });
+  expect(readDashboardSeries).not.toHaveBeenCalledWith('retention_d30', 60);
+  expect(html).not.toContain('data-chart="Day-30 retention"');
+  expect(html).toContain('analytics:cohort:read:aggregate');
 });

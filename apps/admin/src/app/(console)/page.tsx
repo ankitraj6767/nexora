@@ -62,6 +62,8 @@ export const metadata: Metadata = { title: 'Overview' };
  * to this reviewer, not a platform total; open incidents come from the incident log (`admin:incident:read`).
  */
 const METRIC_WINDOW_DAYS = 30;
+// Retention is indexed by signup date; a 30-day window cannot contain a completed D30.
+const RETENTION_WINDOW_DAYS = 60;
 
 const AUDIENCE = [
   { key: 'dau', label: 'Daily active (DAU)' },
@@ -226,9 +228,18 @@ export default async function OverviewPage() {
     readDashboardSeries(metric.key, METRIC_WINDOW_DAYS).then((result) => ({ ...metric, result }));
   // `/admin/cohorts` needs the same permission as the retention series. When it has already been refused,
   // the viewer clearly lacks it, so the three retention reads are skipped rather than sent to be refused.
-  const cohortsRead = readCohorts(range);
+  const cohortsRead = readCohorts(trailingWindow(RETENTION_WINDOW_DAYS));
   const retentionRead = cohortsRead.then((result) =>
-    result.status === 'forbidden' ? null : Promise.all(RETENTION.map(trend)),
+    result.status === 'forbidden'
+      ? null
+      : Promise.all(
+          RETENTION.map((metric) =>
+            readDashboardSeries(metric.key, RETENTION_WINDOW_DAYS).then((result) => ({
+              ...metric,
+              result,
+            })),
+          ),
+        ),
   );
   const [
     overview,
@@ -450,6 +461,10 @@ export default async function OverviewPage() {
         })}
         <div className="border-t border-border p-16">
           <h3 className="mb-8 text-sm font-semibold text-text">Retention by signup date</h3>
+          <p className="mb-12 text-xs text-text-muted">
+            Last {RETENTION_WINDOW_DAYS} UTC signup days. A day appears only after its full return
+            window closes; the newest signups cannot yet have D30 retention.
+          </p>
           {retention === null ? (
             <PermissionNote label="Retention series" permission={RETENTION_PERMISSION} />
           ) : (
@@ -543,7 +558,7 @@ export default async function OverviewPage() {
 
       <Panel
         title="Retention"
-        description={`Signup cohorts in the last ${METRIC_WINDOW_DAYS} days. Cohorts under 25 accounts are withheld by the server.`}
+        description={`Signup cohorts in the last ${RETENTION_WINDOW_DAYS} UTC days. Day 30 is available only after its full return window closes. Cohorts under 25 accounts are withheld by the server.`}
       >
         <CohortTable result={cohorts} />
       </Panel>
