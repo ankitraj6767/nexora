@@ -268,8 +268,21 @@ public class ConversationProjector {
                 continue;
             }
 
-            List<ConversationView.Participant> renderedMembers = members.stream()
-                    .limit(PARTICIPANTS_RENDERED)
+            // The caller is part of their own current projection even in a large group. Preserve the
+            // existing capped order when present; otherwise reserve the final slot for the caller from
+            // these current active rows (never a stale initial membership or an additional foreign identity).
+            List<ParticipantEntity> rendered = members.stream().limit(PARTICIPANTS_RENDERED).toList();
+            if (rendered.stream().noneMatch(member -> member.getUserId().equals(viewer.userId()))) {
+                var currentSelf = members.stream().filter(member -> member.getUserId().equals(viewer.userId()))
+                        .findFirst();
+                if (currentSelf.isPresent()) {
+                    List<ParticipantEntity> withSelf = new ArrayList<>(rendered.stream()
+                            .limit(PARTICIPANTS_RENDERED - 1).toList());
+                    withSelf.add(currentSelf.get());
+                    rendered = withSelf;
+                }
+            }
+            List<ConversationView.Participant> renderedMembers = rendered.stream()
                     .map(member -> {
                         AccountDirectory.Account account = accountsById.get(member.getUserId());
                         return new ConversationView.Participant(

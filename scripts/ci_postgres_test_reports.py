@@ -60,6 +60,7 @@ REQUIRED = {
     "com.nexora.media.domain.MediaAttachmentLifecycleDbTest": 1,
     "com.nexora.media.domain.ReadyCommentGifDbTest": 2,
     "com.nexora.messaging.domain.ConversationInboxPageDbTest": 1,
+    "com.nexora.messaging.domain.ConversationParticipantCapDbTest": 2,
     "com.nexora.messaging.domain.ConversationSearchDbTest": 6,
     "com.nexora.messaging.domain.ConversationMuteReceiptDbTest": 1,
     "com.nexora.messaging.domain.ConversationProjectionPrivacyDbTest": 2,
