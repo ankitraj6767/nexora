@@ -7,18 +7,14 @@ import { appendOwnStoryArchive } from '@/lib/story-archive-receipt';
 import { readOwnStoryArchive, readOwnHighlights, readOwnHighlight } from './story-archive-reads';
 import { createOwnHighlight } from './highlight-create-action';
 import { addOwnHighlightSelection } from './highlight-add-action';
+import { removeOwnHighlightStory, type HighlightRemoveReceipt } from './highlight-remove-action';
 import { useLocale } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
 import type { Audience, StoryHighlightView, StoryView } from '@/lib/types';
 import { Dialog } from '../../../_ui/Dialog';
 import { StoryThumb } from '../../../_stories/StoryThumb';
-import {
-  deleteHighlight,
-  removeStoryFromHighlight,
-  reorderHighlights,
-  updateHighlight,
-} from '../../stories-actions';
+import { deleteHighlight, reorderHighlights, updateHighlight } from '../../stories-actions';
 
 const AUDIENCES: { value: Audience; label: MessageKey }[] = [
   { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
@@ -90,6 +86,33 @@ export function ArchiveManager({
     if (!ownerCurrent()) return;
     retired.current = true;
     setArchiveDenied(t('stories.archive.loadError'));
+  };
+  const beginScopedWrite = () => {
+    if (!canAct() || saving) return false;
+    selectionLock.current = true;
+    setSelectionBusy(true);
+    setStatus(null);
+    return true;
+  };
+  const finishRemoval = (receipt: HighlightRemoveReceipt) => {
+    if (!ownerCurrent()) return;
+    setSelectionBusy(false);
+    if (receipt.kind === 'retired') {
+      retire();
+      return;
+    }
+    if (receipt.kind === 'confirmed') {
+      setHighlights(receipt.items);
+      setHighlightsError(receipt.items === null ? t('stories.highlights.loadError') : null);
+      setStatus(t('stories.highlights.removed'));
+      selectionLock.current = false;
+    } else if (receipt.kind === 'rejected') {
+      setStatus(t('stories.highlights.saveFailed'));
+      selectionLock.current = false;
+    } else {
+      setSelectionReview(true);
+      setStatus(t('stories.highlights.removeUnconfirmed'));
+    }
   };
   const seenCursors = useRef(new Set(initialCursor ? [initialCursor] : []));
 
@@ -307,11 +330,14 @@ export function ArchiveManager({
 
       <HighlightsManager
         ownerId={ownerId}
+        ownerCurrent={ownerCurrent}
+        beginScopedWrite={beginScopedWrite}
+        finishRemoval={finishRemoval}
         canAct={canAct}
         onRetired={retire}
         highlights={highlights}
         error={highlightsError}
-        busy={saving}
+        busy={saving || selectionBusy || selectionReview}
         profileHref={profileHref}
         onRetry={refreshHighlights}
         onChange={setHighlights}
@@ -593,6 +619,9 @@ function AddToHighlightDialog({
 }
 
 function HighlightsManager({
+  ownerCurrent,
+  beginScopedWrite,
+  finishRemoval,
   ownerId,
   canAct,
   onRetired,
@@ -604,6 +633,9 @@ function HighlightsManager({
   onChange,
   onStatus,
 }: {
+  ownerCurrent: () => boolean;
+  beginScopedWrite: () => boolean;
+  finishRemoval: (receipt: HighlightRemoveReceipt) => void;
   ownerId: string;
   canAct: () => boolean;
   onRetired: () => void;
@@ -668,6 +700,9 @@ function HighlightsManager({
             <HighlightRow
               key={highlight.id}
               ownerId={ownerId}
+              ownerCurrent={ownerCurrent}
+              beginScopedWrite={beginScopedWrite}
+              finishRemoval={finishRemoval}
               canAct={canAct}
               onRetired={onRetired}
               highlight={highlight}
@@ -689,6 +724,9 @@ function HighlightsManager({
 }
 
 function HighlightRow({
+  ownerCurrent,
+  beginScopedWrite,
+  finishRemoval,
   ownerId,
   canAct,
   onRetired,
@@ -701,6 +739,9 @@ function HighlightRow({
   onDeleted,
   onStatus,
 }: {
+  ownerCurrent: () => boolean;
+  beginScopedWrite: () => boolean;
+  finishRemoval: (receipt: HighlightRemoveReceipt) => void;
   ownerId: string;
   canAct: () => boolean;
   onRetired: () => void;
@@ -713,7 +754,7 @@ function HighlightRow({
   onDeleted: () => void;
   onStatus: (message: string) => void;
 }) {
-  const { t } = useLocale();
+  const { t, formatLocale } = useLocale();
   const titleId = useId();
   const audienceId = useId();
   const [title, setTitle] = useState(highlight.title);
@@ -721,6 +762,7 @@ function HighlightRow({
   const [editing, setEditing] = useState(false);
   const [items, setItems] = useState<StoryView[] | null>(null);
   const [itemsError, setItemsError] = useState<string | null>(null);
+  const [removeReview, setRemoveReview] = useState(false);
   const [pending, startTransition] = useTransition();
   const disabled = busy || pending;
 
@@ -764,19 +806,44 @@ function HighlightRow({
     });
   };
 
-  const remove = (storyId: string) =>
-    startTransition(async () => {
-      if (!canAct()) return;
-      const result = await removeStoryFromHighlight(highlight.id, storyId);
-      if (!canAct()) return;
-      if (!result.ok) {
-        onStatus(result.error ?? t('stories.highlights.saveFailed'));
-        return;
+  const remove = (storyId: string) => {
+    if (
+      disabled ||
+      !canAct() ||
+      !items?.some((story) => story.id === storyId && story.authorId === ownerId) ||
+      !beginScopedWrite()
+    )
+      return;
+    void (async () => {
+      let result: HighlightRemoveReceipt;
+      try {
+        result = await removeOwnHighlightStory({
+          owner: ownerId,
+          highlightId: highlight.id,
+          storyId,
+        });
+      } catch {
+        result = { kind: 'review' };
       }
-      setItems((current) => current?.filter((story) => story.id !== storyId) ?? null);
-      onUpdated({ ...highlight, storyCount: Math.max(0, highlight.storyCount - 1) });
-      onStatus(t('stories.highlights.removed'));
-    });
+      if (!ownerCurrent()) return;
+      if (
+        result.kind === 'confirmed' &&
+        (result.detail.highlight.id !== highlight.id ||
+          result.detail.highlight.ownerId !== ownerId ||
+          result.detail.stories.some((row) => row.id === storyId || row.authorId !== ownerId))
+      ) {
+        result = { kind: 'review' };
+      }
+      if (result.kind === 'confirmed') {
+        setItems(result.detail.stories);
+        setItemsError(null);
+        setRemoveReview(false);
+      } else if (result.kind === 'review') {
+        setRemoveReview(true);
+      }
+      finishRemoval(result);
+    })();
+  };
 
   const destroy = () =>
     startTransition(async () => {
@@ -908,6 +975,19 @@ function HighlightRow({
         )}
       </div>
 
+      {removeReview ? (
+        <div role="alert" className="space-y-4 text-sm text-text">
+          <p>{t('stories.highlights.removeUnconfirmed')}</p>
+          <a
+            href={CURRENT_ARCHIVE}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable underline"
+          >
+            {t('stories.highlights.reviewArchive')}
+          </a>
+        </div>
+      ) : null}
       {editing ? (
         itemsError ? (
           <div role="alert" className="space-y-8 text-center">
@@ -927,7 +1007,15 @@ function HighlightRow({
         ) : (
           <ul className="flex flex-wrap gap-8">
             {items.map((story) => (
-              <li key={story.id} className="w-80 space-y-4">
+              <li
+                key={story.id}
+                className="w-80 space-y-4"
+                aria-label={
+                  t('stories.archive.storyLabel', {
+                    date: absoluteTime(story.createdAt, formatLocale),
+                  }) + (story.kind === 'TEXT' && story.textBody ? ': ' + story.textBody : '')
+                }
+              >
                 <StoryThumb
                   kind={story.kind}
                   media={story.media}
@@ -935,6 +1023,13 @@ function HighlightRow({
                   text={story.kind === 'TEXT' ? story.textBody : null}
                   className="aspect-[9/16] w-full rounded-md"
                 />
+                <time
+                  dateTime={story.createdAt}
+                  title={absoluteTime(story.createdAt, formatLocale)}
+                  className="block truncate text-2xs text-text-muted"
+                >
+                  {absoluteTime(story.createdAt, formatLocale)}
+                </time>
                 <button
                   type="button"
                   className="nx-btn-ghost w-full px-4 text-2xs"

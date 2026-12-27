@@ -1340,6 +1340,7 @@
       "addToHighlight": "Add to highlight"
     },
     "highlights": {
+      "removeUnconfirmed": "We couldn’t confirm that the selected story was removed from this highlight. Review your archive before trying again.",
       "addUnconfirmed": "We couldn’t confirm every selected story in this highlight. Review your archive before trying again.",
       "addPartial": "The last confirmed read showed {count} of {total} selected stories in this highlight. Review your archive before trying again.",
       "createUnconfirmed": "We couldn’t confirm that the highlight was created. Review your archive before trying again.",

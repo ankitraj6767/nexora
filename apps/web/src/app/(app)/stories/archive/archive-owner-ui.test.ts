@@ -43,6 +43,8 @@ type Props = {
   'aria-label'?: string;
   onCreate?: (title: string, audience: Audience) => void;
   onAdd?: (id: string) => void;
+  beginScopedWrite?: () => boolean;
+  finishRemoval?: (receipt: import('./highlight-remove-action').HighlightRemoveReceipt) => void;
   onClose?: () => void;
   reviewRequired?: boolean;
   count?: number;
@@ -147,9 +149,9 @@ function fixture(
     },
     './highlight-create-action': { createOwnHighlight: create },
     './highlight-add-action': { addOwnHighlightSelection: add },
+    './highlight-remove-action': { removeOwnHighlightStory: vi.fn() },
     '../../stories-actions': {
       deleteHighlight: writes,
-      removeStoryFromHighlight: writes,
       reorderHighlights: writes,
       updateHighlight: writes,
     },
@@ -185,6 +187,7 @@ function fixture(
         render(),
         (e) => e.props['aria-label'] === 'stories.archive.storyLabel',
       )?.props.onClick?.(),
+    management: () => find(render(), (e) => typeof e.props.beginScopedWrite === 'function')?.props,
     dialog: () => find(render(), (e) => typeof e.props.onCreate === 'function')?.props,
     hydrate: () => effect?.(),
     viewer: (id: string) => {
@@ -331,4 +334,24 @@ it('one immutable selected existing highlight add, review partial without replay
   old?.onAdd?.(highlight.id);
   expect(f.add).toHaveBeenCalledTimes(1);
   expect(f.writes).not.toHaveBeenCalled();
+});
+
+it('selected row operation shares exact synchronous owner lock and unknown removal retires all old action callbacks', () => {
+  const f = fixture();
+  f.html();
+  f.hydrate();
+  f.select();
+  const old = f.dialog(),
+    management = f.management();
+  expect(management?.beginScopedWrite?.()).toBe(true);
+  expect(management?.beginScopedWrite?.()).toBe(false);
+  old?.onAdd?.(highlight.id);
+  old?.onCreate?.('Unrelated title', 'PUBLIC');
+  expect(f.add).not.toHaveBeenCalled();
+  expect(f.create).not.toHaveBeenCalled();
+  management?.finishRemoval?.({ kind: 'review' });
+  expect(f.html()).toContain('stories.highlights.removeUnconfirmed');
+  expect(f.html()).toContain('stories.highlights.reviewArchive');
+  expect(f.html()).toContain('<fieldset disabled=""');
+  expect(management?.beginScopedWrite?.()).toBe(false);
 });

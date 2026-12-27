@@ -589,22 +589,3 @@ export async function deleteHighlight(highlightId: string): Promise<Result> {
     return failure(error, 'stories.highlights.saveFailed');
   }
 }
-
-/** Takes a story out of a highlight. */
-export async function removeStoryFromHighlight(
-  highlightId: string,
-  storyId: string,
-): Promise<Result> {
-  if (!UUID.test(highlightId) || !UUID.test(storyId)) {
-    return { ok: false, error: (await getT())('stories.highlights.saveFailed') };
-  }
-  try {
-    await api<void>(`/api/v1/stories/highlights/${highlightId}/stories/${storyId}`, {
-      method: 'DELETE',
-    });
-    revalidateHighlights();
-    return { ok: true };
-  } catch (error) {
-    return failure(error, 'stories.highlights.saveFailed');
-  }
-}
