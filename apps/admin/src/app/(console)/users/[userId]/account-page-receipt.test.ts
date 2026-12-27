@@ -9,6 +9,7 @@ import * as format from '@/lib/format';
 import { param, queryOf } from '@/lib/read';
 import { checkedAccountDetail, checkedSelfId } from './account-detail-read';
 import { activeStaffRoles } from '../../staff/standing';
+import { checkedReports } from '../../reports/report-read';
 
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
@@ -44,7 +45,7 @@ type Fixture =
   | { status: 'forbidden' }
   | { status: 'not-found' }
   | { status: 'error'; message: string };
-function setup(detail: Fixture, self: Fixture) {
+function setup(detail: Fixture, self: Fixture, report: Fixture = { status: 'forbidden' }) {
   const checked = (fixture: Fixture, parse: (raw: unknown) => unknown) => {
     if (fixture.status !== 'ok') return fixture;
     const data = parse(fixture.raw);
@@ -57,7 +58,11 @@ function setup(detail: Fixture, self: Fixture) {
   );
   const readAccountSelf = vi.fn(() => Promise.resolve(checked(self, checkedSelfId)));
   const apiOrForbidden = vi.fn().mockResolvedValue(null);
-  const read = vi.fn().mockResolvedValue({ status: 'forbidden' });
+  const readAccountReports = vi.fn((selected: string, cursor?: string) =>
+    Promise.resolve(
+      checked(report, (raw) => checkedReports(raw, { subjectUserId: selected }, cursor, 25)),
+    ),
+  );
   const target = (name: string) =>
     function Target({ userId }: { userId: string }) {
       return createElement('p', { 'data-control': name, 'data-target': userId });
@@ -75,11 +80,19 @@ function setup(detail: Fixture, self: Fixture) {
     },
     '@/lib/api': { apiOrForbidden },
     '@/lib/format': format,
-    '@/lib/read': { param, queryOf, read },
+    '@/lib/read': { param, queryOf },
+    '../../reports/report-read': { readAccountReports },
     './account-detail-read': { readAccountDetail, readAccountSelf },
     '../../Panel': {
-      Panel: ({ title, children }: { title: string; children: ReactNode }) =>
-        createElement('section', null, createElement('h2', null, title), children),
+      Panel: ({
+        title,
+        description,
+        children,
+      }: {
+        title: string;
+        description?: string;
+        children: ReactNode;
+      }) => createElement('section', null, createElement('h2', null, title), description, children),
       NoAccess: () => createElement('p', null, 'Denied fixture'),
       Empty: ({ children }: { children: ReactNode }) => createElement('p', null, children),
       ErrorState: ({ message }: { message: string }) =>
@@ -110,11 +123,11 @@ function setup(detail: Fixture, self: Fixture) {
     if (!(name in deps)) throw Error('Unexpected fixture dependency ' + name);
     return deps[name];
   });
-  const render = () =>
+  const render = (searchParams: Record<string, string> = {}) =>
     out
-      .default({ params: Promise.resolve({ userId }), searchParams: Promise.resolve({}) })
+      .default({ params: Promise.resolve({ userId }), searchParams: Promise.resolve(searchParams) })
       .then((tree) => renderToStaticMarkup(tree));
-  return { render, readAccountDetail, readAccountSelf, apiOrForbidden, read };
+  return { render, readAccountDetail, readAccountSelf, apiOrForbidden, readAccountReports };
 }
 it('withholds entire selected account and never reads dependent panels after mismatched native target', async () => {
   const fixture = setup(
@@ -128,7 +141,7 @@ it('withholds entire selected account and never reads dependent panels after mis
   expect(html).not.toContain('Synthetic account');
   expect(fixture.readAccountSelf).not.toHaveBeenCalled();
   expect(fixture.apiOrForbidden).not.toHaveBeenCalled();
-  expect(fixture.read).not.toHaveBeenCalled();
+  expect(fixture.readAccountReports).not.toHaveBeenCalled();
 });
 it('native403/404 remain distinct and do not read dependent account data', async () => {
   const denied = setup({ status: 'forbidden' }, { status: 'forbidden' });
@@ -162,4 +175,63 @@ it('only enables current self-sensitive staff control after native self receipt;
   expect(await independent.render()).toContain(
     'data-control="staff" data-target="' + userId + '" data-self="false"',
   );
+});
+
+const reportRow = {
+  reportId: '00000000-0000-4000-8000-000000000003',
+  caseId: '00000000-0000-4000-8000-000000000004',
+  targetId: '00000000-0000-4000-8000-000000000005',
+  subjectUserId: userId,
+  reason: 'SPAM',
+  targetType: 'POST',
+  status: 'OPEN',
+  caseStatus: 'OPEN',
+  withdrawn: false,
+  createdAt: '2026-12-27T12:00:00Z',
+};
+const currentSelf = { status: 'ok', raw: { userId: otherId, isSelf: true } } as const;
+it('requires explicit report GET and scopes metadata to the exact selected account', async () => {
+  const fixture = setup({ status: 'ok', raw: nativeDetail }, currentSelf, {
+    status: 'ok',
+    raw: {
+      items: [{ ...reportRow, reporterId: otherId, detail: 'Synthetic hidden report text' }],
+      nextCursor: null,
+      totalCount: null,
+    },
+  });
+  const first = await fixture.render();
+  expect(first).toContain('Show reports against @synthetic_account');
+  expect(fixture.readAccountReports).not.toHaveBeenCalled();
+  const explicit = await fixture.render({ reports: 'show' });
+  expect(fixture.readAccountReports).toHaveBeenCalledWith(userId, undefined);
+  expect(explicit).toContain('available under your current reviewer scope');
+  expect(explicit).toContain('Spam');
+  expect(explicit).not.toContain('Synthetic hidden report text');
+});
+it('empty visible continuation remains explicit audited document controls, no false all-account empty', async () => {
+  const fixture = setup({ status: 'ok', raw: nativeDetail }, currentSelf, {
+    status: 'ok',
+    raw: { items: [], nextCursor: 'next_123', totalCount: null },
+  });
+  const html = await fixture.render({ reports: 'show', reportsCursor: 'prior_123' });
+  expect(fixture.readAccountReports).toHaveBeenCalledWith(userId, 'prior_123');
+  expect(html).toContain('No reports available to you on this page.');
+  expect(html).not.toContain('No reports against this account.');
+  expect(html).toContain('Back to the first page');
+  expect(html).toContain('Next page');
+  expect(html).toContain('name="reportsCursor" value="next_123"');
+  expect(html).toContain('action="/users/' + userId + '" method="get"');
+  expect(html).not.toContain('href="/users/' + userId + '?reports=show');
+});
+it('mismatched report subject or stale cursor is unavailable with explicit back recovery, not an invented end', async () => {
+  const fixture = setup({ status: 'ok', raw: nativeDetail }, currentSelf, {
+    status: 'ok',
+    raw: { items: [{ ...reportRow, subjectUserId: otherId }], nextCursor: null, totalCount: null },
+  });
+  const html = await fixture.render({ reports: 'show', reportsCursor: 'stale' });
+  expect(html).toContain('Unconfirmed selected account receipt');
+  expect(html).toContain('Back to the first page');
+  expect(html).not.toContain('End of the available list.');
+  expect(html).not.toContain('No reports available to you');
+  expect(html).not.toContain('Next page');
 });

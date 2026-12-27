@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { api, ApiError } from '@/lib/api';
-import { checkedReports, readReportSection } from './report-read';
+import { checkedReports, readReportSection, readAccountReports } from './report-read';
 vi.mock('@/lib/api', async (original) => ({
   ...(await original<typeof import('@/lib/api')>()),
   api: vi.fn(),
@@ -127,4 +127,67 @@ it('uses exact native200 no-store; denied and malformed not empty', async () => 
   expect(await readReportSection(path, (raw) => checkedReports(raw, {}))).toMatchObject({
     status: 'error',
   });
+});
+
+it('account report adapter requires exact selected subject and preserves empty native continuation', () => {
+  const selected = { ...row, subjectUserId: actor };
+  expect(
+    checkedReports({ ...page, items: [selected] }, { subjectUserId: actor }, undefined, 25),
+  ).toEqual({ items: [selected], nextCursor: null });
+  expect(checkedReports(page, { subjectUserId: actor }, undefined, 25)).toBeNull();
+  expect(
+    checkedReports(
+      { ...page, items: [{ ...selected, subjectUserId: targetId }] },
+      { subjectUserId: actor },
+      undefined,
+      25,
+    ),
+  ).toBeNull();
+  expect(
+    checkedReports(
+      { ...page, items: [], nextCursor: 'next_abc' },
+      { subjectUserId: actor },
+      'prior',
+      25,
+    ),
+  ).toEqual({ items: [], nextCursor: 'next_abc' });
+  expect(
+    checkedReports(
+      { ...page, items: [], nextCursor: 'prior' },
+      { subjectUserId: actor },
+      'prior',
+      25,
+    ),
+  ).toBeNull();
+});
+it('account report adapter imposes the exact 25-item selected limit separately from global reports', () => {
+  const rows = Array.from({ length: 26 }, (_, index) => ({
+    ...row,
+    subjectUserId: actor,
+    reportId: '00000000-0000-4000-8000-' + String(100 - index).padStart(12, '0'),
+  }));
+  expect(checkedReports({ ...page, items: rows }, { subjectUserId: actor })).not.toBeNull();
+  expect(
+    checkedReports({ ...page, items: rows }, { subjectUserId: actor }, undefined, 25),
+  ).toBeNull();
+});
+it('explicit current account report query uses native200 selected subject/limit and opaque continuation', async () => {
+  const selected = { ...row, subjectUserId: actor };
+  vi.mocked(api)
+    .mockResolvedValueOnce({
+      ...page,
+      items: [{ ...selected, reporterId: targetId, detail: 'Synthetic withheld' }],
+    })
+    .mockResolvedValueOnce({ ...page, items: [{ ...selected, subjectUserId: targetId }] });
+  expect(await readAccountReports(actor, 'prior_123')).toEqual({
+    status: 'ok',
+    data: { items: [selected], nextCursor: null },
+  });
+  expect(api).toHaveBeenCalledWith(
+    '/api/v1/moderation/reports?subjectUserId=' + actor + '&limit=25&cursor=prior_123',
+    { expectedStatus: 200, cache: 'no-store' },
+  );
+  expect(await readAccountReports(actor)).toMatchObject({ status: 'error' });
+  expect(await readAccountReports('invalid')).toMatchObject({ status: 'error' });
+  expect(api).toHaveBeenCalledTimes(2);
 });

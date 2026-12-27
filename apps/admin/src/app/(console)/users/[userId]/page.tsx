@@ -3,9 +3,9 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { apiOrForbidden } from '@/lib/api';
 import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { AuditEntry, Page, ReportView, RoleDescription } from '@/lib/types';
-import { Panel, NoAccess, Empty, ErrorState, CursorPager, ReadFailure } from '../../Panel';
+import { param } from '@/lib/read';
+import type { AuditEntry, RoleDescription } from '@/lib/types';
+import { Panel, NoAccess, Empty, ErrorState, ReadFailure } from '../../Panel';
 import { StaffAccessControls } from '../../staff/StaffAccessControls';
 import { activeStaffRoles } from '../../staff/standing';
 import { AccountStateForm } from './AccountStateForm';
@@ -14,10 +14,9 @@ import { ContactReveal } from './ContactReveal';
 import { RolesPanel } from './RolesPanel';
 import { SessionsPanel } from './SessionsPanel';
 import { readAccountDetail, readAccountSelf } from './account-detail-read';
+import { readAccountReports } from '../../reports/report-read';
 
 export const metadata: Metadata = { title: 'Account' };
-
-const REPORTS_PAGE_SIZE = 25;
 
 /**
  * One account, as an administrator sees it.
@@ -81,15 +80,7 @@ export default async function AccountPage({
     ),
     apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
     readAccountSelf(),
-    showReports
-      ? read<Page<ReportView>>(
-          `/api/v1/moderation/reports${queryOf({
-            subjectUserId: userId,
-            cursor: reportsCursor,
-            limit: String(REPORTS_PAGE_SIZE),
-          })}`,
-        )
-      : Promise.resolve(null),
+    showReports ? readAccountReports(detail.account.userId, reportsCursor) : Promise.resolve(null),
   ]);
 
   const account = detail.account;
@@ -209,7 +200,7 @@ export default async function AccountPage({
 
           <Panel
             title="Reports against this account"
-            description="Any report whose subject is this account, newest first. Metadata only: who reported, and what they wrote, are never shown here."
+            description="Reports whose subject is this account and available under your current reviewer scope, newest first. Metadata only: who reported, and what they wrote, are never shown here."
           >
             {reports === null ? (
               <div className="space-y-8 p-16 text-sm">
@@ -226,66 +217,81 @@ export default async function AccountPage({
                 </form>
               </div>
             ) : reports.status !== 'ok' ? (
-              <ReadFailure result={reports} permission="reports:report:read:any" />
-            ) : reports.data.items.length === 0 ? (
-              <Empty hint="Reports in specialist queues your roles do not admit, or in categories you have opted out of, are excluded by the server.">
-                No reports against this account.
-              </Empty>
+              <>
+                <ReadFailure
+                  result={reports}
+                  permission="reports:report:read:any"
+                  notFound="The requested report page is unavailable."
+                />
+                {reports.status !== 'forbidden' && reportsCursor ? (
+                  <AccountReportsPager
+                    userId={account.userId}
+                    cursor={reportsCursor}
+                    nextCursor={null}
+                    endKnown={false}
+                  />
+                ) : null}
+              </>
             ) : (
               <>
-                <div className="overflow-x-auto">
-                  <table className="nx-table">
-                    <caption className="sr-only">Reports against @{account.handle}</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Reported</th>
-                        <th scope="col">Reason</th>
-                        <th scope="col">Status</th>
-                        <th scope="col">Case</th>
-                        <th scope="col">Filed</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {reports.data.items.map((report) => (
-                        <tr key={report.reportId}>
-                          <td>
-                            {humanise(report.targetType)}{' '}
-                            <span className="text-xs text-text-subtle" title={report.targetId}>
-                              {shortId(report.targetId)}
-                            </span>
-                          </td>
-                          <td>{humanise(report.reason)}</td>
-                          <td>
-                            {report.withdrawn ? (
-                              <span className="nx-pill-neutral">withdrawn</span>
-                            ) : (
-                              humanise(report.status)
-                            )}
-                          </td>
-                          <td>
-                            {report.caseId ? (
-                              <Link
-                                href={`/cases/${report.caseId}`}
-                                className="nx-focusable rounded-sm text-accent-text underline"
-                                title={report.caseId}
-                              >
-                                {shortId(report.caseId)}
-                              </Link>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                          <td className="text-xs">{timestamp(report.createdAt)}</td>
+                {reports.data.items.length === 0 ? (
+                  <Empty hint="Reports outside your current reviewer scope are excluded by the server.">
+                    No reports available to you on this page.
+                  </Empty>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="nx-table">
+                      <caption className="sr-only">Reports against @{account.handle}</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Reported</th>
+                          <th scope="col">Reason</th>
+                          <th scope="col">Status</th>
+                          <th scope="col">Case</th>
+                          <th scope="col">Filed</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <CursorPager
-                  path={`/users/${encodeURIComponent(account.userId)}`}
-                  params={{ reports: 'show', reportsCursor }}
+                      </thead>
+                      <tbody>
+                        {reports.data.items.map((report) => (
+                          <tr key={report.reportId}>
+                            <td>
+                              {humanise(report.targetType)}{' '}
+                              <span className="text-xs text-text-subtle" title={report.targetId}>
+                                {shortId(report.targetId)}
+                              </span>
+                            </td>
+                            <td>{humanise(report.reason)}</td>
+                            <td>
+                              {report.withdrawn ? (
+                                <span className="nx-pill-neutral">withdrawn</span>
+                              ) : (
+                                humanise(report.status)
+                              )}
+                            </td>
+                            <td>
+                              {report.caseId ? (
+                                <Link
+                                  href={`/cases/${report.caseId}`}
+                                  className="nx-focusable rounded-sm text-accent-text underline"
+                                  title={report.caseId}
+                                >
+                                  {shortId(report.caseId)}
+                                </Link>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="text-xs">{timestamp(report.createdAt)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <AccountReportsPager
+                  userId={account.userId}
+                  cursor={reportsCursor}
                   nextCursor={reports.data.nextCursor}
-                  cursorParam="reportsCursor"
                 />
               </>
             )}
@@ -397,5 +403,47 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
       <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">{label}</dt>
       <dd className="mt-2 text-text">{children}</dd>
     </div>
+  );
+}
+
+/** These are audited reads. A document GET form waits for an explicit click, never Link prefetch. */
+function AccountReportsPager({
+  userId,
+  cursor,
+  nextCursor,
+  endKnown = true,
+}: {
+  userId: string;
+  cursor?: string;
+  nextCursor: string | null;
+  endKnown?: boolean;
+}) {
+  if (!cursor && !nextCursor) return null;
+  const action = `/users/${encodeURIComponent(userId)}`;
+  return (
+    <nav
+      aria-label="Report pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {cursor ? (
+        <form method="get" action={action}>
+          <input type="hidden" name="reports" value="show" />
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {nextCursor ? (
+        <form method="get" action={action} className="ml-auto">
+          <input type="hidden" name="reports" value="show" />
+          <input type="hidden" name="reportsCursor" value={nextCursor} />
+          <button type="submit" className="nx-btn-secondary">
+            Next page
+          </button>
+        </form>
+      ) : endKnown ? (
+        <span className="ml-auto text-xs text-text-subtle">End of the available list.</span>
+      ) : null}
+    </nav>
   );
 }

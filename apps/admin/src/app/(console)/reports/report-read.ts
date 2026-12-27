@@ -4,6 +4,7 @@ import { CASE_STATUSES, LIST_TARGET_TYPES, REPORT_STATUSES, type ReportView } fr
 import { isUuid } from '@/lib/validate';
 
 export const REPORT_PAGE_SIZE = 50;
+export const ACCOUNT_REPORT_PAGE_SIZE = 25;
 const statuses = new Set<string>(REPORT_STATUSES),
   caseStatuses = new Set<string>(CASE_STATUSES);
 // The active filter vocabulary is closed; keep the historical conversation target readable
@@ -36,17 +37,23 @@ export interface ReportFilters {
   status?: string;
   reason?: string;
   targetType?: string;
+  subjectUserId?: string;
 }
 export function checkedReports(
   raw: unknown,
   filters: ReportFilters,
   cursor?: string,
+  pageSize = REPORT_PAGE_SIZE,
 ): { items: ReportView[]; nextCursor: string | null } | null {
   const page = object(raw);
   if (
     !page ||
+    !Number.isSafeInteger(pageSize) ||
+    pageSize < 1 ||
+    pageSize > REPORT_PAGE_SIZE ||
+    (filters.subjectUserId !== undefined && !uuid(filters.subjectUserId)) ||
     !Array.isArray(page.items) ||
-    page.items.length > REPORT_PAGE_SIZE ||
+    page.items.length > pageSize ||
     (page.nextCursor !== null &&
       (typeof page.nextCursor !== 'string' ||
         !/^[A-Za-z0-9_-]{1,2048}$/.test(page.nextCursor) ||
@@ -71,6 +78,9 @@ export function checkedReports(
       !uuid(row.targetId) ||
       !uuid(row.caseId) ||
       (row.subjectUserId != null && !uuid(row.subjectUserId)) ||
+      (filters.subjectUserId !== undefined &&
+        (!uuid(row.subjectUserId) ||
+          row.subjectUserId.toLowerCase() !== filters.subjectUserId.toLowerCase())) ||
       typeof row.reason !== 'string' ||
       !/^[A-Z][A-Z0-9_]{0,47}$/.test(row.reason) ||
       typeof row.targetType !== 'string' ||
@@ -134,4 +144,18 @@ export async function readReportSection<T>(
     }
     return { status: 'error', message: 'We could not reach the API. Try again.' };
   }
+}
+
+/** Explicit audited read of the selected account's reports; no reporter identity or body. */
+export function readAccountReports(
+  subjectUserId: string,
+  cursor?: string,
+): Promise<Read<{ items: ReportView[]; nextCursor: string | null }>> {
+  if (!uuid(subjectUserId))
+    return Promise.resolve({ status: 'error', message: 'The selected account is not confirmed.' });
+  const query = new URLSearchParams({ subjectUserId, limit: String(ACCOUNT_REPORT_PAGE_SIZE) });
+  if (cursor !== undefined) query.set('cursor', cursor);
+  return readReportSection(`/api/v1/moderation/reports?${query.toString()}`, (raw) =>
+    checkedReports(raw, { subjectUserId }, cursor, ACCOUNT_REPORT_PAGE_SIZE),
+  );
 }
