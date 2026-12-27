@@ -290,8 +290,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     if (!_owns || _finished) return;
     _finished = true;
     _record('onboarding_step_skipped');
-    await NexoraScope.of(context).session.dismissOnboarding();
-    if (mounted) context.go('/feed');
+    await _services.session.dismissOnboarding();
+    if (mounted && _owns) context.go('/feed');
   }
 
   Widget _stepFor(OnboardingStep step) {
@@ -324,7 +324,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         onSkip: _skip,
         photoPicker: widget.photoPicker,
       ),
-      OnboardingStep.handle => _HandleStep(onNext: _next, onSkip: _skip),
+      OnboardingStep.handle => _HandleStep(
+        active: _progress.current == OnboardingStep.handle && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.handle,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.handle, value),
+        onNext: _next,
+        onSkip: _skip,
+      ),
       OnboardingStep.profile => _OnboardingProfileTextStep(
         mode: _ProfileTextMode.details,
         active: _progress.current == OnboardingStep.profile && !_syncing,
@@ -1114,10 +1125,19 @@ class _LanguagesStepState extends State<_LanguagesStep> {
 /// The username: shown as it is, changeable if the person wants a different one. Registration already chose
 /// a handle, so "Not now" keeps it.
 class _HandleStep extends StatelessWidget {
-  const _HandleStep({required this.onNext, required this.onSkip});
+  const _HandleStep({
+    required this.onNext,
+    required this.onSkip,
+    required this.active,
+    required this.scopeCurrent,
+    required this.onAttempting,
+  });
 
   final VoidCallback onNext;
   final VoidCallback onSkip;
+  final bool active;
+  final bool Function() scopeCurrent;
+  final ValueChanged<bool> onAttempting;
 
   @override
   Widget build(BuildContext context) {
@@ -1139,7 +1159,14 @@ class _HandleStep extends StatelessWidget {
             style: TextStyle(color: colors.textMuted, height: 1.45),
           ),
           const SizedBox(height: Space.x24),
-          HandleEditor(onChanged: (_) => onNext()),
+          HandleEditor(
+            active: active,
+            scopeCurrent: scopeCurrent,
+            onAttempting: onAttempting,
+            onChanged: (_) {
+              if (scopeCurrent()) onNext();
+            },
+          ),
           const SizedBox(height: Space.x8),
           _NotNow(onPressed: onSkip),
         ],

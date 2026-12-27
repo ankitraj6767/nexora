@@ -3572,7 +3572,7 @@
   "handleAvailableShort": "Available",
   "handleTaken": "That username is taken.",
   "handleCurrent": "That’s your username now.",
-  "handleRules": "3–24 letters, numbers, dots or underscores.",
+  "handleRules": "Use 3–24 English letters, numbers, dots or underscores. Start and end with a letter or number; don’t put two dots or underscores next to each other.",
   "handleCooldown": "You can change your username again on {date}.",
   "@handleCooldown": {
     "placeholders": {

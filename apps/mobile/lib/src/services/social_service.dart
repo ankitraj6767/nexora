@@ -1280,6 +1280,64 @@ class ProfileService {
 
   // ------------------------------------------------------------------ handle
 
+  /// A fresh availability reply for the current request/credential owner only.
+  Future<HandleAvailability> handleAvailabilityExact(
+    String owner,
+    String handle,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() || !isCanonicalHandle(handle)) {
+      throw const FormatException('Handle scope unavailable');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/users/handles/${Uri.encodeComponent(handle)}/availability',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeOwnProfile(h),
+    );
+    if (!complete || !current()) {
+      throw const FormatException('Unconfirmed handle availability');
+    }
+    return HandleAvailability.exact(raw, handle);
+  }
+
+  /// One exact HTTP 200 handle mutation. No automatic replay or auth refresh.
+  Future<HandleChanged> changeHandleExact(
+    String owner,
+    String previous,
+    String handle,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() ||
+        previous.isEmpty ||
+        previous == handle ||
+        !isCanonicalHandle(handle)) {
+      throw const FormatException('Handle scope unavailable');
+    }
+    var complete = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/users/me/handle',
+      body: {'handle': handle},
+      onHeaders: (h) => complete = _wholeOwnProfile(h),
+    );
+    if (!complete || !current()) {
+      throw const FormatException('Unconfirmed handle change');
+    }
+    return HandleChanged.exact(raw, owner, previous, handle);
+  }
+
   /// Whether the signed-in account could change to [handle]. Rate limited (30/hour), so callers debounce.
   Future<HandleAvailability> handleAvailability(String handle) async {
     final json = await _api.get(
