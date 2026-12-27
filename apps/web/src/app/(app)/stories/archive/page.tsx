@@ -1,10 +1,13 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { api, ApiError } from '@/lib/api';
-import type { StoryHighlightView, StoryView } from '@/lib/types';
+import { storyArchiveOwner } from '@/lib/story-archive-receipt';
+import { readOwnStoryArchive, readOwnHighlights } from './story-archive-reads';
 import { getViewer } from '@/lib/viewer';
 import { getT } from '@/i18n/server';
 import { ArchiveManager } from './ArchiveManager';
+
+// Retry is a fresh current-owner document, not cached same-route Flight.
+const CURRENT_ARCHIVE = '/stories/archive';
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getT();
@@ -21,23 +24,12 @@ export default async function StoryArchivePage() {
   const [t, viewer] = await Promise.all([getT(), getViewer()]);
   const me = viewer.kind === 'signed-in' ? viewer.me : null;
 
-  let initial: { items: StoryView[]; nextCursor?: string } | null = null;
-  let error: string | null = null;
-  try {
-    const page = await api<{ items: StoryView[]; nextCursor?: string | null }>(
-      '/api/v1/stories/archive?limit=30',
-    );
-    initial = { items: page.items, nextCursor: page.nextCursor ?? undefined };
-  } catch (caught) {
-    error = caught instanceof ApiError ? caught.message : t('stories.archive.loadError');
-  }
-
-  const highlights =
-    me?.userId != null
-      ? await api<StoryHighlightView[]>(`/api/v1/stories/users/${me.userId}/highlights`).catch(
-          () => null,
-        )
-      : null;
+  const owner = me?.userId;
+  const [archive, highlights] = storyArchiveOwner(owner)
+    ? await Promise.all([readOwnStoryArchive(owner), readOwnHighlights(owner)])
+    : [null, null];
+  const ready =
+    archive?.kind === 'ready' && archive.owner === owner && highlights?.kind !== 'retired';
 
   return (
     <div className="space-y-16">
@@ -51,19 +43,22 @@ export default async function StoryArchivePage() {
         </Link>
       </header>
 
-      {error || !initial ? (
+      {!ready || !owner ? (
         <div role="alert" className="nx-card space-y-12 p-24 text-center">
-          <p className="text-base text-text">{error ?? t('stories.archive.loadError')}</p>
-          <Link href="/stories/archive" className="nx-btn-secondary">
+          <p className="text-base text-text">{t('stories.archive.loadError')}</p>
+          <a href={CURRENT_ARCHIVE} className="nx-btn-secondary">
             {t('common.retry')}
-          </Link>
+          </a>
         </div>
       ) : (
         <ArchiveManager
-          key={me?.userId ?? 'archive-no-confirmed-viewer'}
-          initialStories={initial.items}
-          initialCursor={initial.nextCursor}
-          initialHighlights={highlights}
+          key={owner}
+          ownerId={owner}
+          initialStories={archive.value.items}
+          initialCursor={archive.value.nextCursor ?? undefined}
+          initialHighlights={
+            highlights?.kind === 'ready' && highlights.owner === owner ? highlights.value : null
+          }
           profileHref={me?.handle ? `/u/${me.handle}` : undefined}
         />
       )}

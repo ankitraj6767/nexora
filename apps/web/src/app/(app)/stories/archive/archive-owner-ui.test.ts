@@ -1,0 +1,241 @@
+import { readFileSync } from 'node:fs';
+import { compileFunction } from 'node:vm';
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
+import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
+import { expect, it, vi } from 'vitest';
+import { appendOwnStoryArchive } from '@/lib/story-archive-receipt';
+import type { StoryView, StoryHighlightView } from '@/lib/types';
+const owner = '11111111-1111-4111-8111-111111111111';
+const other = '22222222-2222-4222-8222-222222222222';
+const story: StoryView = {
+  id: '33333333-3333-4333-8333-333333333333',
+  authorId: owner,
+  authorHandle: 'fixture.owner',
+  authorDisplayName: 'Fixture Owner',
+  kind: 'TEXT',
+  audience: 'FRIENDS',
+  viewerHasViewed: false,
+  createdAt: '2026-12-27T00:00:00Z',
+  expiresAt: '2026-12-28T00:00:00Z',
+  textBody: 'Synthetic private story',
+};
+const highlight: StoryHighlightView = {
+  id: '44444444-4444-4444-8444-444444444444',
+  ownerId: owner,
+  title: 'Synthetic private highlight',
+  position: 0,
+  audience: 'FRIENDS',
+  storyCount: 0,
+  createdAt: story.createdAt,
+  updatedAt: story.createdAt,
+};
+type ArchiveReceipt = Awaited<
+  ReturnType<typeof import('./story-archive-reads').readOwnStoryArchive>
+>;
+type Props = {
+  children?: ReactNode;
+  onClick?: () => void;
+  onRetry?: () => void;
+  highlights?: StoryHighlightView[] | null;
+  disabled?: boolean;
+};
+const source = ts.transpileModule(
+  readFileSync(new URL('./ArchiveManager.tsx', import.meta.url), 'utf8'),
+  {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  },
+).outputText;
+function find(
+  element: ReactNode,
+  match: (e: ReactElement<Props>) => boolean,
+): ReactElement<Props> | undefined {
+  if (!isValidElement<Props>(element)) return undefined;
+  if (match(element)) return element;
+  const children: ReactNode[] = Array.isArray(element.props.children)
+    ? (element.props.children as ReactNode[])
+    : [element.props.children];
+  for (const child of children) {
+    const hit = find(child, match);
+    if (hit) return hit;
+  }
+}
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+function fixture(
+  rows: StoryView[] = [story],
+  highlights: StoryHighlightView[] | null = [highlight],
+) {
+  let viewer = owner,
+    cursor = 0;
+  const slots: unknown[] = [];
+  let effect: (() => void | (() => void)) | undefined;
+  const read = vi.fn<(owner: string, cursor?: string) => Promise<ArchiveReceipt>>();
+  const list = vi.fn<typeof import('./story-archive-reads').readOwnHighlights>();
+  const writes = vi.fn();
+  const deps: Record<string, unknown> = {
+    'react/jsx-runtime': { Fragment, jsx, jsxs },
+    react: {
+      useRef(initial: unknown) {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = { current: initial };
+        return slots[i];
+      },
+      useState(initial: unknown) {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = initial;
+        return [
+          slots[i],
+          (next: unknown) => {
+            slots[i] =
+              typeof next === 'function' ? (next as (prior: unknown) => unknown)(slots[i]) : next;
+          },
+        ];
+      },
+      useId() {
+        return 'fixture-' + cursor++;
+      },
+      useEffect(run: () => void | (() => void)) {
+        effect = run;
+      },
+      useTransition() {
+        return [
+          false,
+          (run: () => Promise<void>) => {
+            void run();
+          },
+        ];
+      },
+    },
+    'next/link': {
+      __esModule: true,
+      default: ({ children, ...props }: { children?: ReactNode; href: string }) =>
+        createElement('a', props, children),
+    },
+    '@/app/_post/reactions': { useReactionViewer: () => viewer },
+    '@/lib/story-archive-receipt': { appendOwnStoryArchive },
+    '@/i18n/client': { useLocale: () => ({ t: (key: string) => key, formatLocale: 'en-IN' }) },
+    '@/lib/format': { absoluteTime: () => 'Synthetic date' },
+    '../../../_ui/Dialog': { Dialog: () => null },
+    '../../../_stories/StoryThumb': {
+      StoryThumb: ({ text }: { text?: string }) => jsx('span', { children: text }),
+    },
+    './story-archive-reads': {
+      readOwnStoryArchive: read,
+      readOwnHighlights: list,
+      readOwnHighlight: vi.fn(),
+    },
+    '../../stories-actions': {
+      addStoryToHighlight: writes,
+      createHighlight: writes,
+      deleteHighlight: writes,
+      removeStoryFromHighlight: writes,
+      reorderHighlights: writes,
+      updateHighlight: writes,
+    },
+  };
+  const target = {} as typeof import('./ArchiveManager');
+  (
+    compileFunction(source, ['exports', 'require']) as (
+      out: typeof target,
+      require: (name: string) => unknown,
+    ) => void
+  )(target, (name) => {
+    if (!(name in deps)) throw Error('Unknown synthetic archive dependency');
+    return deps[name];
+  });
+  function render() {
+    cursor = 0;
+    return target.ArchiveManager({
+      ownerId: owner,
+      initialStories: rows,
+      initialCursor: 'current_cursor',
+      initialHighlights: highlights,
+    });
+  }
+  return {
+    render,
+    read,
+    list,
+    writes,
+    hydrate: () => effect?.(),
+    viewer: (id: string) => {
+      viewer = id;
+    },
+    html: () => renderToStaticMarkup(render()),
+    next: () =>
+      find(render(), (e) => e.type === 'button' && e.props.children === 'stories.loadMore')?.props
+        .onClick,
+    retryHighlights: () =>
+      find(render(), (e) => typeof e.props.onRetry === 'function')?.props.onRetry,
+  };
+}
+async function settle() {
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+it('SSR action disabled, current mounted exact continuation and permanent old owner/late receipt retirement', async () => {
+  const f = fixture(),
+    pending = deferred<ArchiveReceipt>();
+  f.read.mockReturnValueOnce(pending.promise);
+  expect(f.html()).toContain('Synthetic private story');
+  expect(f.html()).toContain('Synthetic private highlight');
+  expect(f.html()).toContain('<fieldset disabled=""');
+  f.next()?.();
+  expect(f.read).not.toHaveBeenCalled();
+  f.hydrate();
+  const old = f.next();
+  old?.();
+  old?.();
+  expect(f.read).toHaveBeenCalledExactlyOnceWith(owner, 'current_cursor');
+  f.viewer(other);
+  expect(f.html()).not.toContain('Synthetic private');
+  pending.resolve({ kind: 'ready', owner, value: { items: [], nextCursor: null } });
+  await settle();
+  f.viewer(owner);
+  expect(f.html()).not.toContain('Synthetic private');
+  expect(f.html()).toContain('stories.archive.loadError');
+  old?.();
+  expect(f.read).toHaveBeenCalledTimes(1);
+  expect(f.writes).not.toHaveBeenCalled();
+});
+it('empty with genuine cursor is not exhaustion; explicit owner lets empty initial own highlights outage retry', async () => {
+  const f = fixture([], null);
+  f.list.mockResolvedValueOnce({ kind: 'ready', owner, value: [highlight] });
+  expect(f.html()).not.toContain('stories.archive.emptyTitle');
+  expect(f.html()).toContain('stories.loadMore');
+  expect(f.html()).toContain('stories.highlights.loadError');
+  f.hydrate();
+  f.retryHighlights()?.();
+  await settle();
+  expect(f.list).toHaveBeenCalledExactlyOnceWith(owner);
+  // The synthetic flat hook fixture cannot model dynamic child mounts; inspect the exact
+  // management component props and stable rendered selected target instead of its input draft.
+  expect(find(f.render(), (e) => typeof e.props.onRetry === 'function')?.props.highlights).toEqual([
+    highlight,
+  ]);
+  expect(f.html()).toContain('/stories/highlights/' + highlight.id);
+  expect(f.html()).not.toContain('stories.highlights.loadError');
+});
+it('server current owner unavailable retires old private rows, no stale replay', async () => {
+  const f = fixture();
+  f.read.mockResolvedValueOnce({ kind: 'retired' });
+  f.html();
+  f.hydrate();
+  const old = f.next();
+  old?.();
+  await settle();
+  expect(f.html()).not.toContain('Synthetic private');
+  expect(f.html()).toContain('stories.archive.loadError');
+  old?.();
+  expect(f.read).toHaveBeenCalledTimes(1);
+});

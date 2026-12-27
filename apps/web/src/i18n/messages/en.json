@@ -1326,10 +1326,10 @@
     },
     "archive": {
       "title": "Story archive",
-      "lead": "Your stories stay here after their 24 hours. Only you can see your archive.",
+      "lead": "Stories you share appear here, including ones that have not expired. Only you can see your archive.",
       "loadError": "We could not load your story archive.",
-      "emptyTitle": "No archived stories yet",
-      "emptyBody": "Stories you share move here once they expire, so you can add them to a highlight later.",
+      "emptyTitle": "No stories in your archive yet",
+      "emptyBody": "Your shared stories appear here, so you can add them to a highlight.",
       "storiesHeading": "Your stories",
       "storyLabel": "Story from {date}",
       "selectHint": "Select stories to add them to a highlight.",

@@ -8,7 +8,6 @@ import type {
   MediaView,
   ProfileView,
   ReactionState,
-  StoryHighlightDetail,
   StoryHighlightView,
   StoryPollResults,
   StoryView,
@@ -331,7 +330,6 @@ export async function storyViewers(
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REACTION_KEY = /^[A-Z_]{1,24}$/;
-const CURSOR = /^[A-Za-z0-9_\-.=]{1,1024}$/;
 
 type Result<T = object> = { ok: boolean; error?: string; code?: string } & Partial<T>;
 
@@ -528,59 +526,7 @@ export async function setStoryReaction(
   }
 }
 
-// ---------------------------------------------------------------------------- archive
-
-/** One page of the caller's own archive — `GET /stories/archive`, newest first, cursor-paged. */
-export async function storyArchivePage(
-  cursor?: string,
-): Promise<Result<{ items: StoryView[]; nextCursor?: string; accessDenied?: true }>> {
-  if (cursor && !CURSOR.test(cursor)) {
-    return { ok: false, error: (await getT())('stories.archive.loadError') };
-  }
-  try {
-    const page = await api<{ items: StoryView[]; nextCursor?: string | null }>(
-      `/api/v1/stories/archive?limit=30${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
-    );
-    return { ok: true, items: page.items, nextCursor: page.nextCursor ?? undefined };
-  } catch (error) {
-    if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-      return { ...(await failure(error, 'stories.archive.loadError')), accessDenied: true };
-    }
-    return failure(error, 'stories.archive.loadError');
-  }
-}
-
-// ---------------------------------------------------------------------------- highlights
-
-/** An account's highlights, gated for the caller — `GET /stories/users/{id}/highlights`. */
-export async function userHighlights(
-  userId: string,
-): Promise<Result<{ items: StoryHighlightView[] }>> {
-  if (!UUID.test(userId)) {
-    return { ok: false, error: (await getT())('stories.highlights.loadError') };
-  }
-  try {
-    const items = await api<StoryHighlightView[]>(`/api/v1/stories/users/${userId}/highlights`);
-    return { ok: true, items };
-  } catch (error) {
-    return failure(error, 'stories.highlights.loadError');
-  }
-}
-
-/** One highlight with the stories the caller may see. */
-export async function highlightDetail(
-  highlightId: string,
-): Promise<Result<{ detail: StoryHighlightDetail }>> {
-  if (!UUID.test(highlightId)) {
-    return { ok: false, error: (await getT())('stories.highlights.loadError') };
-  }
-  try {
-    const detail = await api<StoryHighlightDetail>(`/api/v1/stories/highlights/${highlightId}`);
-    return { ok: true, detail };
-  } catch (error) {
-    return failure(error, 'stories.highlights.loadError');
-  }
-}
+// ---------------------------------------------------------------------------- highlight writes
 
 function revalidateHighlights() {
   revalidatePath('/stories/archive');

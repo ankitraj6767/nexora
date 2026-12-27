@@ -1,7 +1,10 @@
 'use client';
 
 import Link from 'next/link';
-import { useId, useRef, useState, useTransition } from 'react';
+import { useEffect, useId, useRef, useState, useTransition } from 'react';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { appendOwnStoryArchive } from '@/lib/story-archive-receipt';
+import { readOwnStoryArchive, readOwnHighlights, readOwnHighlight } from './story-archive-reads';
 import { useLocale } from '@/i18n/client';
 import type { MessageKey } from '@/i18n/translate';
 import { absoluteTime } from '@/lib/format';
@@ -12,12 +15,9 @@ import {
   addStoryToHighlight,
   createHighlight,
   deleteHighlight,
-  highlightDetail,
   removeStoryFromHighlight,
   reorderHighlights,
-  storyArchivePage,
   updateHighlight,
-  userHighlights,
 } from '../../stories-actions';
 
 const AUDIENCES: { value: Audience; label: MessageKey }[] = [
@@ -29,6 +29,8 @@ const AUDIENCES: { value: Audience; label: MessageKey }[] = [
 
 /** The same ceiling the server enforces (`StoryHighlightRules.TITLE_MAX`). */
 const TITLE_MAX = 40;
+// Review must be a fresh ordinary document read, not a hash or stale Flight patch.
+const CURRENT_ARCHIVE = '/stories/archive';
 
 /**
  * The archive grid with selection, and the caller's highlights with every management action the API offers:
@@ -38,11 +40,13 @@ const TITLE_MAX = 40;
  * are the server's rather than a local guess.
  */
 export function ArchiveManager({
+  ownerId,
   initialStories,
   initialCursor,
   initialHighlights,
   profileHref,
 }: {
+  ownerId: string;
   initialStories: StoryView[];
   initialCursor?: string;
   initialHighlights: StoryHighlightView[] | null;
@@ -63,58 +67,101 @@ export function ArchiveManager({
   const [status, setStatus] = useState<string | null>(null);
   const [saving, startSaving] = useTransition();
 
-  const ownerId = stories[0]?.authorId ?? highlights?.[0]?.ownerId;
+  const viewer = useReactionViewer();
+  const originalOwner = useRef(ownerId);
+  const retired = useRef(false);
+  const alive = useRef(false);
+  const [mounted, setMounted] = useState(false);
+  if (viewer !== originalOwner.current || ownerId !== originalOwner.current) retired.current = true;
+  useEffect(() => {
+    alive.current = true;
+    setMounted(true);
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+  const canAct = () => alive.current && !retired.current;
+  const retire = () => {
+    if (!canAct()) return;
+    retired.current = true;
+    setArchiveDenied(t('stories.archive.loadError'));
+  };
+  const seenCursors = useRef(new Set(initialCursor ? [initialCursor] : []));
 
   const loadMore = () => {
-    if (!cursor || loadingMore || loadingPage.current || archiveDenied) return;
+    if (!canAct() || !cursor || loadingMore || loadingPage.current || archiveDenied) return;
     const requestedCursor = cursor;
     loadingPage.current = true;
     setPageError(null);
     startLoadingMore(async () => {
       try {
-        const result = await storyArchivePage(requestedCursor);
-        if (result.accessDenied) {
-          setStories([]);
-          setHighlights(null);
-          setSelected([]);
-          setCursor(undefined);
-          setDialogOpen(false);
-          setArchiveDenied(result.error ?? t('stories.archive.loadError'));
+        const result = await readOwnStoryArchive(ownerId, requestedCursor);
+        if (!canAct()) return;
+        if (result.kind === 'retired' || (result.kind === 'ready' && result.owner !== ownerId)) {
+          retire();
           return;
         }
-        if (!result.ok) {
-          setPageError(result.error ?? t('stories.archive.loadError'));
+        if (result.kind !== 'ready') {
+          setPageError(t('stories.archive.loadError'));
           return;
         }
-        setStories((current) => [...current, ...(result.items ?? [])]);
-        setCursor(result.nextCursor);
+        const next = appendOwnStoryArchive(stories, result.value.items);
+        if (
+          !next ||
+          (result.value.nextCursor && seenCursors.current.has(result.value.nextCursor))
+        ) {
+          setPageError(t('stories.archive.loadError'));
+          return;
+        }
+        if (result.value.nextCursor) seenCursors.current.add(result.value.nextCursor);
+        setStories(next);
+        setCursor(result.value.nextCursor ?? undefined);
       } catch {
         // A rejected read action did not return an outcome. Keep the last confirmed selection and
         // exact cursor, without replaying it automatically or letting it reach the route boundary.
-        setPageError(t('stories.archive.loadError'));
+        if (canAct()) setPageError(t('stories.archive.loadError'));
       } finally {
         loadingPage.current = false;
       }
     });
   };
 
+  const loadingHighlights = useRef(false);
   const refreshHighlights = () => {
-    if (!ownerId) return;
+    if (!canAct() || loadingHighlights.current) return;
+    loadingHighlights.current = true;
     setHighlightsError(null);
     startSaving(async () => {
-      const result = await userHighlights(ownerId);
-      if (!result.ok) {
-        setHighlightsError(result.error ?? t('stories.highlights.loadError'));
-        return;
+      try {
+        const result = await readOwnHighlights(ownerId);
+        if (!canAct()) return;
+        if (result.kind === 'retired' || (result.kind === 'ready' && result.owner !== ownerId)) {
+          retire();
+          return;
+        }
+        if (result.kind !== 'ready') {
+          setHighlights(null);
+          setHighlightsError(t('stories.highlights.loadError'));
+          return;
+        }
+        setHighlights(result.value);
+      } catch {
+        if (canAct()) {
+          setHighlights(null);
+          setHighlightsError(t('stories.highlights.loadError'));
+        }
+      } finally {
+        loadingHighlights.current = false;
       }
-      setHighlights(result.items ?? []);
     });
   };
 
-  const toggle = (storyId: string) =>
+  const toggle = (storyId: string) => {
+    if (!canAct()) return;
     setSelected((current) =>
       current.includes(storyId) ? current.filter((id) => id !== storyId) : [...current, storyId],
     );
+  };
 
   const replaceHighlight = (next: StoryHighlightView) =>
     setHighlights((current) =>
@@ -124,11 +171,14 @@ export function ArchiveManager({
     );
 
   const addSelectionTo = (highlightId: string) => {
+    if (!canAct()) return;
     setStatus(null);
     startSaving(async () => {
       let latest: StoryHighlightView | undefined;
       for (const storyId of selected) {
+        if (!canAct()) return;
         const result = await addStoryToHighlight(highlightId, storyId);
+        if (!canAct()) return;
         if (!result.ok) {
           setStatus(result.error ?? t('stories.highlights.saveFailed'));
           if (latest) replaceHighlight(latest);
@@ -144,9 +194,11 @@ export function ArchiveManager({
   };
 
   const createFromSelection = (title: string, audience: Audience) => {
+    if (!canAct()) return;
     setStatus(null);
     startSaving(async () => {
       const result = await createHighlight({ title, audience, storyIds: selected });
+      if (!canAct()) return;
       if (!result.ok || !result.highlight) {
         setStatus(result.error ?? t('stories.highlights.saveFailed'));
         return;
@@ -158,21 +210,27 @@ export function ArchiveManager({
     });
   };
 
-  if (archiveDenied) {
+  if (archiveDenied || retired.current) {
     return (
       <div role="alert" className="nx-card p-24 text-center">
-        <p className="text-base text-text">{archiveDenied}</p>
+        <p className="text-base text-text">{archiveDenied ?? t('stories.archive.loadError')}</p>
+        <a href={CURRENT_ARCHIVE} className="nx-btn-secondary mt-8">
+          {t('common.retry')}
+        </a>
       </div>
     );
   }
 
   return (
-    <div className="space-y-24">
+    <fieldset disabled={!mounted} className="min-w-0 space-y-24 border-0 p-0">
       <p aria-live="polite" className="sr-only">
         {status ?? ''}
       </p>
 
       <HighlightsManager
+        ownerId={ownerId}
+        canAct={canAct}
+        onRetired={retire}
         highlights={highlights}
         error={highlightsError}
         busy={saving}
@@ -217,7 +275,7 @@ export function ArchiveManager({
           <p className="rounded-md bg-surface-hover px-12 py-8 text-sm text-text">{status}</p>
         ) : null}
 
-        {stories.length === 0 ? (
+        {stories.length === 0 && !cursor ? (
           <div className="nx-card p-32 text-center">
             <h3 className="text-lg">{t('stories.archive.emptyTitle')}</h3>
             <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
@@ -269,9 +327,12 @@ export function ArchiveManager({
         )}
 
         {pageError ? (
-          <p role="alert" className="text-center text-sm text-text">
-            {pageError}
-          </p>
+          <div role="alert" className="space-y-4 text-center text-sm text-text">
+            <p>{pageError}</p>
+            <a href={CURRENT_ARCHIVE} className="nx-focusable underline">
+              {t('stories.archive.title')}
+            </a>
+          </div>
         ) : null}
         {cursor ? (
           <div className="text-center">
@@ -297,7 +358,7 @@ export function ArchiveManager({
         onAdd={addSelectionTo}
         onCreate={createFromSelection}
       />
-    </div>
+    </fieldset>
   );
 }
 
@@ -413,6 +474,9 @@ function AddToHighlightDialog({
 }
 
 function HighlightsManager({
+  ownerId,
+  canAct,
+  onRetired,
   highlights,
   error,
   busy,
@@ -421,6 +485,9 @@ function HighlightsManager({
   onChange,
   onStatus,
 }: {
+  ownerId: string;
+  canAct: () => boolean;
+  onRetired: () => void;
   highlights: StoryHighlightView[] | null;
   error: string | null;
   busy: boolean;
@@ -433,7 +500,7 @@ function HighlightsManager({
   const [pending, startTransition] = useTransition();
 
   const move = (index: number, delta: number) => {
-    if (!highlights) return;
+    if (!canAct() || !highlights) return;
     const target = index + delta;
     if (target < 0 || target >= highlights.length) return;
     const order = highlights.map((highlight) => highlight.id);
@@ -442,6 +509,7 @@ function HighlightsManager({
     order.splice(target, 0, moved);
     startTransition(async () => {
       const result = await reorderHighlights(order);
+      if (!canAct()) return;
       if (!result.ok || !result.items) {
         onStatus(result.error ?? t('stories.highlights.saveFailed'));
         return;
@@ -480,6 +548,9 @@ function HighlightsManager({
           {highlights.map((highlight, index) => (
             <HighlightRow
               key={highlight.id}
+              ownerId={ownerId}
+              canAct={canAct}
+              onRetired={onRetired}
               highlight={highlight}
               first={index === 0}
               last={index === highlights.length - 1}
@@ -499,6 +570,9 @@ function HighlightsManager({
 }
 
 function HighlightRow({
+  ownerId,
+  canAct,
+  onRetired,
   highlight,
   first,
   last,
@@ -508,6 +582,9 @@ function HighlightRow({
   onDeleted,
   onStatus,
 }: {
+  ownerId: string;
+  canAct: () => boolean;
+  onRetired: () => void;
   highlight: StoryHighlightView;
   first: boolean;
   last: boolean;
@@ -530,7 +607,9 @@ function HighlightRow({
 
   const save = (changes: { title?: string; audience?: Audience; coverStoryId?: string }) =>
     startTransition(async () => {
+      if (!canAct()) return;
       const result = await updateHighlight(highlight.id, changes);
+      if (!canAct()) return;
       if (!result.ok || !result.highlight) {
         onStatus(result.error ?? t('stories.highlights.saveFailed'));
         return;
@@ -539,21 +618,38 @@ function HighlightRow({
       onStatus(t('stories.highlights.saved'));
     });
 
+  const loadingItems = useRef(false);
   const loadItems = () => {
+    if (!canAct() || loadingItems.current) return;
+    loadingItems.current = true;
+    setItems(null);
     setItemsError(null);
     startTransition(async () => {
-      const result = await highlightDetail(highlight.id);
-      if (!result.ok || !result.detail) {
-        setItemsError(result.error ?? t('stories.highlights.loadError'));
-        return;
+      try {
+        const result = await readOwnHighlight(ownerId, highlight.id);
+        if (!canAct()) return;
+        if (result.kind === 'retired' || (result.kind === 'ready' && result.owner !== ownerId)) {
+          onRetired();
+          return;
+        }
+        if (result.kind !== 'ready') {
+          setItemsError(t('stories.highlights.loadError'));
+          return;
+        }
+        setItems(result.value.stories);
+      } catch {
+        if (canAct()) setItemsError(t('stories.highlights.loadError'));
+      } finally {
+        loadingItems.current = false;
       }
-      setItems(result.detail.stories);
     });
   };
 
   const remove = (storyId: string) =>
     startTransition(async () => {
+      if (!canAct()) return;
       const result = await removeStoryFromHighlight(highlight.id, storyId);
+      if (!canAct()) return;
       if (!result.ok) {
         onStatus(result.error ?? t('stories.highlights.saveFailed'));
         return;
@@ -565,7 +661,9 @@ function HighlightRow({
 
   const destroy = () =>
     startTransition(async () => {
+      if (!canAct()) return;
       const result = await deleteHighlight(highlight.id);
+      if (!canAct()) return;
       if (!result.ok) {
         onStatus(result.error ?? t('stories.highlights.saveFailed'));
         return;
