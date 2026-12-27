@@ -1,82 +1,396 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/api_exception.dart';
+import '../../models/cursor_page.dart';
+import '../../services/session_controller.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/page_profile.dart';
 import '../../services/services.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
-import '../../widgets/paged_list.dart';
 import '../../widgets/states.dart';
 
-/// Pages: discover, the ones you manage, the ones you follow.
-class PagesScreen extends StatelessWidget {
+/// Discover, manage and follow pages with independent current-owner views.
+class PagesScreen extends StatefulWidget {
   const PagesScreen({super.key});
+  @override
+  State<PagesScreen> createState() => _PagesScreenState();
+}
+
+typedef _PageListScope = ({String owner, int session, int epoch});
+
+class _PagesScreenState extends State<PagesScreen> {
+  final _search = TextEditingController();
+  Timer? _debounce;
+  String _query = '';
+  bool _pending = false;
+  int _generation = 0;
+  late final Services _services;
+  _PageListScope? _scope;
+  StreamSubscription<void>? _changes;
+  _PageListScope? _readScope() {
+    final owner = _services.session.profileCacheOwner;
+    if (owner == null ||
+        !_services.api.hasSession ||
+        !_services.session.isValidated ||
+        _services.session.status != AuthStatus.signedIn) {
+      return null;
+    }
+    return (
+      owner: owner,
+      session: _services.api.sessionGeneration,
+      epoch: _services.api.credentialEpoch,
+    );
+  }
+
+  bool _current(_PageListScope scope, int generation) =>
+      mounted &&
+      _scope == scope &&
+      _readScope() == scope &&
+      _generation == generation;
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _scope = _readScope();
+    _services.session.addListener(_syncScope);
+    _changes = _services.api.credentialEpochChanges.listen((_) => _syncScope());
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    _changes?.cancel();
+    _debounce?.cancel();
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _syncScope() {
+    if (!mounted) return;
+    final scope = _readScope();
+    if (scope == _scope) return;
+    _debounce?.cancel();
+    setState(() {
+      _scope = scope;
+      _generation++;
+      _search.clear();
+      _query = '';
+      _pending = false;
+    });
+  }
+
+  void _searchChanged(String value) {
+    final scope = _scope, generation = _generation;
+    if (scope == null || !_current(scope, generation)) return;
+    final next = value.trim();
+    if (next == _query) return;
+    _debounce?.cancel();
+    setState(() {
+      _query = next;
+      _pending = next.length >= 2;
+    });
+    if (next.length < 2) return;
+    _debounce = Timer(const Duration(milliseconds: 350), () {
+      if (_current(scope, generation) && _query == next) {
+        setState(() => _pending = false);
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final services = NexoraScope.of(context);
+    final l = L10n.of(context),
+        scope = _scope,
+        generation = _generation,
+        query = _query;
+    final current = scope != null && _current(scope, generation);
+    void create() {
+      if (current && _current(scope, generation)) context.push('/pages/new');
+    }
 
     return DefaultTabController(
+      key: ValueKey(generation),
       length: 3,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(l10n.pagesTitle),
+          title: Text(l.pagesTitle),
           actions: [
             IconButton(
-              onPressed: () => context.push('/pages/new'),
+              onPressed: current ? create : null,
               icon: const Icon(Icons.add),
-              tooltip: l10n.pagesCreate,
+              tooltip: l.pagesCreate,
             ),
           ],
           bottom: TabBar(
             tabs: [
-              Tab(text: l10n.communitiesDiscover),
-              Tab(text: l10n.eventListTabYours),
-              Tab(text: l10n.feedFollowing),
+              Tab(text: l.communitiesDiscover),
+              Tab(text: l.eventListTabYours),
+              Tab(text: l.feedFollowing),
             ],
           ),
         ),
-        body: TabBarView(
-          children: [
-            PagedListView<PageProfile>(
-              loader: (cursor) async {
-                final page = await services.pages.discover(cursor: cursor as String?);
-                return PageResult(page.items, nextCursor: page.nextCursor);
-              },
-              emptyTitle: l10n.pageListEmptyTitle,
-              emptyMessage: l10n.pageListEmptyBody,
-              emptyIcon: Icons.flag_outlined,
-              itemBuilder: (context, page, index) => PageTile(page: page),
-            ),
-            PagedListView<PageProfile>(
-              loader: (cursor) async {
-                final page = await services.pages.mine(cursor: cursor as String?);
-                return PageResult(page.items, nextCursor: page.nextCursor);
-              },
-              emptyTitle: l10n.pageListMineEmptyTitle,
-              emptyMessage: l10n.pageListMineEmptyBody,
-              emptyIcon: Icons.flag_outlined,
-              emptyAction: FilledButton(
-                onPressed: () => context.push('/pages/new'),
-                child: Text(l10n.pagesCreate),
+        body: !current
+            ? EmptyStateView(
+                title: l.pageListUnavailableTitle,
+                message: l.pageListUnavailableBody,
+              )
+            : TabBarView(
+                children: [
+                  Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(Space.x12),
+                        child: TextField(
+                          key: const Key('page-browse-search'),
+                          controller: _search,
+                          maxLength: 200,
+                          onChanged: (value) {
+                            if (_current(scope, generation)) {
+                              _searchChanged(value);
+                            }
+                          },
+                          decoration: InputDecoration(
+                            hintText: l.pageListSearchHint,
+                            prefixIcon: const Icon(Icons.search),
+                            isDense: true,
+                            counterText: '',
+                            suffixIcon: query.isEmpty
+                                ? null
+                                : IconButton(
+                                    onPressed: () {
+                                      if (!_current(scope, generation)) return;
+                                      _search.clear();
+                                      _searchChanged('');
+                                    },
+                                    icon: const Icon(Icons.close),
+                                    tooltip: l.messagesSearchClear,
+                                  ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: _pending
+                            ? const LoadingState()
+                            : query.length == 1
+                            ? EmptyStateView(
+                                title: l.communityListSearchMoreTitle,
+                                message: l.pageListSearchHint,
+                                icon: Icons.search,
+                              )
+                            : _PageBrowsePane(
+                                key: ValueKey('discover-$generation-$query'),
+                                owner: scope.owner,
+                                scopeCurrent: () =>
+                                    _current(scope, generation) &&
+                                    _query == query,
+                                loader: (cursor) => _services.pages.browseExact(
+                                  scope.owner,
+                                  kind: query.isEmpty ? 'discover' : 'search',
+                                  query: query.isEmpty ? null : query,
+                                  cursor: cursor,
+                                ),
+                                bounded: query.isNotEmpty,
+                                emptyTitle: query.isEmpty
+                                    ? l.pageListEmptyTitle
+                                    : l.pageListNoMatchesTitle,
+                                emptyMessage: query.isEmpty
+                                    ? l.pageListEmptyBody
+                                    : l.pageListNoMatchesBody,
+                              ),
+                      ),
+                    ],
+                  ),
+                  _PageBrowsePane(
+                    key: ValueKey('mine-$generation'),
+                    owner: scope.owner,
+                    scopeCurrent: () => _current(scope, generation),
+                    loader: (cursor) => _services.pages.browseExact(
+                      scope.owner,
+                      kind: 'mine',
+                      cursor: cursor,
+                    ),
+                    bounded: true,
+                    emptyTitle: l.pageListMineEmptyTitle,
+                    emptyMessage: l.pageListMineEmptyBody,
+                    emptyAction: FilledButton(
+                      onPressed: create,
+                      child: Text(l.pagesCreate),
+                    ),
+                  ),
+                  _PageBrowsePane(
+                    key: ValueKey('following-$generation'),
+                    owner: scope.owner,
+                    scopeCurrent: () => _current(scope, generation),
+                    loader: (cursor) => _services.pages.browseExact(
+                      scope.owner,
+                      kind: 'following',
+                      cursor: cursor,
+                    ),
+                    bounded: true,
+                    emptyTitle: l.pageListFollowingEmptyTitle,
+                    emptyMessage: l.pageListFollowingEmptyBody,
+                  ),
+                ],
               ),
-              itemBuilder: (context, page, index) => PageTile(page: page),
+      ),
+    );
+  }
+}
+
+class _PageBrowsePane extends StatefulWidget {
+  const _PageBrowsePane({
+    super.key,
+    required this.owner,
+    required this.scopeCurrent,
+    required this.loader,
+    required this.bounded,
+    required this.emptyTitle,
+    required this.emptyMessage,
+    this.emptyAction,
+  });
+  final String owner, emptyTitle, emptyMessage;
+  final bool Function() scopeCurrent;
+  final Future<CursorPage<PageProfile>> Function(String?) loader;
+  final bool bounded;
+  final Widget? emptyAction;
+  @override
+  State<_PageBrowsePane> createState() => _PageBrowsePaneState();
+}
+
+class _PageBrowsePaneState extends State<_PageBrowsePane> {
+  List<PageProfile> _rows = const [];
+  String? _next;
+  final _consumed = <String>{};
+  bool _loading = true, _more = false;
+  Object? _error, _moreError;
+  int _generation = 0;
+  bool _current(int generation) =>
+      mounted && widget.scopeCurrent() && generation == _generation;
+  bool _denied(Object e) =>
+      e is ApiException && (e.isForbidden || e.isNotFound);
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (!widget.scopeCurrent()) return;
+    final generation = ++_generation;
+    setState(() {
+      _rows = const [];
+      _next = null;
+      _consumed.clear();
+      _loading = true;
+      _more = false;
+      _error = null;
+      _moreError = null;
+    });
+    try {
+      final page = await widget.loader(null);
+      if (!_current(generation)) return;
+      setState(() {
+        _rows = page.items;
+        _next = page.nextCursor;
+        _loading = false;
+      });
+    } catch (e) {
+      if (_current(generation)) {
+        setState(() {
+          _loading = false;
+          _error = e;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final cursor = _next, generation = _generation;
+    if (cursor == null || _more || !_current(generation)) return;
+    setState(() {
+      _more = true;
+      _moreError = null;
+    });
+    try {
+      final page = await widget.loader(cursor);
+      if (!_current(generation)) return;
+      final ids = _rows.map((row) => row.id).toSet();
+      if ((page.nextCursor != null && _consumed.contains(page.nextCursor)) ||
+          page.items.any((row) => ids.contains(row.id))) {
+        throw const FormatException('Unconfirmed page list continuation');
+      }
+      setState(() {
+        _consumed.add(cursor);
+        _rows = List.unmodifiable([..._rows, ...page.items]);
+        _next = page.nextCursor;
+      });
+    } catch (e) {
+      if (!_current(generation)) return;
+      if (_denied(e)) {
+        setState(() {
+          _rows = const [];
+          _next = null;
+          _error = e;
+        });
+      } else {
+        setState(() => _moreError = e);
+      }
+    } finally {
+      if (_current(generation)) setState(() => _more = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context), generation = _generation;
+    if (_loading) return const LoadingState();
+    if (_error != null) return ErrorStateView(error: _error!, onRetry: _load);
+    if (_rows.isEmpty && _next == null) {
+      return EmptyStateView(
+        title: widget.emptyTitle,
+        message: widget.emptyMessage,
+        icon: Icons.flag_outlined,
+        action:
+            widget.emptyAction ??
+            OutlinedButton(onPressed: _load, child: Text(l.actionRetry)),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          if (widget.bounded)
+            Padding(
+              padding: const EdgeInsets.all(Space.x12),
+              child: Text(l.pageListBoundedWindow),
             ),
-            PagedListView<PageProfile>(
-              loader: (cursor) async {
-                final page = await services.pages.following(cursor: cursor as String?);
-                return PageResult(page.items, nextCursor: page.nextCursor);
-              },
-              emptyTitle: l10n.pageListFollowingEmptyTitle,
-              emptyMessage: l10n.pageListFollowingEmptyBody,
-              emptyIcon: Icons.flag_outlined,
-              itemBuilder: (context, page, index) => PageTile(page: page),
+          for (final row in _rows)
+            PageTile(
+              page: row,
+              currentOwner: widget.owner,
+              scopeCurrent: () => _current(generation) && _rows.contains(row),
             ),
-          ],
-        ),
+          if (_next != null)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: OutlinedButton(
+                key: const Key('page-list-load-more'),
+                onPressed: _more ? null : _loadMore,
+                child: Text(
+                  _moreError != null
+                      ? l.stateLoadMoreFailed
+                      : l.pageListLoadMore,
+                ),
+              ),
+            ),
+          if (_more) const LoadingState(),
+        ],
       ),
     );
   }
@@ -84,9 +398,16 @@ class PagesScreen extends StatelessWidget {
 
 /// One page in a list.
 class PageTile extends StatelessWidget {
-  const PageTile({super.key, required this.page});
+  const PageTile({
+    super.key,
+    required this.page,
+    this.currentOwner,
+    this.scopeCurrent,
+  });
 
   final PageProfile page;
+  final String? currentOwner;
+  final bool Function()? scopeCurrent;
 
   @override
   Widget build(BuildContext context) {
@@ -94,7 +415,10 @@ class PageTile extends StatelessWidget {
     final colors = context.colors;
 
     return ListTile(
-      onTap: () => context.push('/pages/${page.id}'),
+      onTap: () {
+        if (scopeCurrent?.call() == false) return;
+        context.push('/pages/${page.id}');
+      },
       leading: Container(
         width: 44,
         height: 44,
@@ -118,10 +442,10 @@ class PageTile extends StatelessWidget {
             const SizedBox(width: Space.x4),
             Icon(Icons.verified, size: 13, color: colors.accent),
           ],
-          if (page.isDraft) ...[
+          if (page.isDraft || page.isUnpublished) ...[
             const SizedBox(width: Space.x6),
             Pill(
-              label: l10n.pagesDraft,
+              label: page.isDraft ? l10n.pagesDraft : l10n.pagesUnpublished,
               color: colors.warning,
               background: colors.warningSubtle,
             ),
@@ -130,9 +454,17 @@ class PageTile extends StatelessWidget {
       ),
       subtitle: Text(
         [
-          l10n.pageDetailFollowerCount(page.followerCount, compactCount(page.followerCount)),
+          l10n.pageDetailFollowerCount(
+            page.followerCount,
+            compactCount(page.followerCount),
+          ),
           if (page.category != null) page.category!,
-          if (page.viewerRole != null) _roleLabel(l10n, page.viewerRole!),
+          if (page.viewerRole != null)
+            _roleLabel(
+              l10n,
+              page.viewerRole!,
+              owner: currentOwner != null && page.ownerUserId == currentOwner,
+            ),
         ].join(' · '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -141,8 +473,9 @@ class PageTile extends StatelessWidget {
     );
   }
 
-  static String _roleLabel(L10n l10n, String role) => switch (role) {
-        'OWNER' => l10n.communityDetailYouOwn,
+  static String _roleLabel(L10n l10n, String role, {required bool owner}) =>
+      switch (role) {
+        'ADMIN' => owner ? l10n.communityDetailYouOwn : l10n.pageRoleAdmin,
         'EDITOR' => l10n.pageRoleEditor,
         'ANALYST' => l10n.pageRoleAnalyst,
         _ => role,

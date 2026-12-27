@@ -51,6 +51,84 @@ class PageService {
     return _page(json);
   }
 
+  /// Exact current-session page projections; the public generic readers above
+  /// retain their legacy shape. Search is a bounded bare array.
+  Future<CursorPage<PageProfile>> browseExact(
+    String owner, {
+    required String kind,
+    String? query,
+    String? cursor,
+    int limit = 30,
+  }) async {
+    final search = kind == 'search', q = query?.trim();
+    if (owner.isEmpty ||
+        !const {'discover', 'search', 'mine', 'following'}.contains(kind) ||
+        limit < 1 ||
+        limit > 50 ||
+        (cursor != null && cursor.trim().isEmpty) ||
+        (search && (q == null || q.length < 2 || cursor != null)) ||
+        (!search && query != null)) {
+      throw const FormatException('Invalid page browse window');
+    }
+    var complete = false;
+    final path = '/api/v1/pages${kind == 'discover' ? '' : '/$kind'}';
+    final raw = await _api.readExactSession(
+      '$path?limit=$limit${search
+          ? '&q=${Uri.encodeQueryComponent(q!)}'
+          : cursor == null
+          ? ''
+          : '&cursor=${Uri.encodeQueryComponent(cursor)}'}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholePageJson(h),
+    );
+    if (!complete) {
+      throw const FormatException('Unconfirmed page browse response');
+    }
+    final List rows;
+    String? next;
+    if (search) {
+      if (raw is! List) throw const FormatException('Unconfirmed page search');
+      rows = raw;
+    } else {
+      if (raw is! Map<String, dynamic> ||
+          raw['items'] is! List ||
+          !raw.containsKey('nextCursor') ||
+          !raw.containsKey('totalCount') ||
+          raw['totalCount'] != null) {
+        throw const FormatException('Unconfirmed page browse response');
+      }
+      rows = raw['items'] as List;
+      final token = raw['nextCursor'];
+      if (token != null &&
+          (token is! String || token.trim().isEmpty || token == cursor)) {
+        throw const FormatException('Invalid page continuation');
+      }
+      next = token as String?;
+    }
+    if (rows.length > limit) {
+      throw const FormatException('Invalid page browse window');
+    }
+    final ids = <String>{};
+    final items = <PageProfile>[];
+    for (final row in rows) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          !_pageCreateId.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String)) {
+        throw const FormatException('Unconfirmed page browse row');
+      }
+      final page = _pageReceipt(row, row['id'] as String);
+      if (((kind == 'discover' || search) && !page.isPublished) ||
+          (kind == 'mine' && page.viewerRole == null) ||
+          (kind == 'following' && !page.viewerFollows) ||
+          (page.ownerUserId == owner && page.viewerRole != 'ADMIN')) {
+        throw const FormatException('Unconfirmed page list authority');
+      }
+      items.add(page);
+    }
+    return CursorPage(items: List.unmodifiable(items), nextCursor: next);
+  }
+
   Future<PageProfile> byId(String pageId) async {
     final json = await _api.get('/api/v1/pages/${Uri.encodeComponent(pageId)}');
     return PageProfile.fromJson(json as Map<String, dynamic>);

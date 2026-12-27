@@ -1284,10 +1284,10 @@
   },
   "pageListEmptyTitle": "No pages yet",
   "pageListEmptyBody": "Businesses, creators and organisations appear here.",
-  "pageListMineEmptyTitle": "No pages",
+  "pageListMineEmptyTitle": "No managed pages returned",
   "pageListMineEmptyBody": "Create a page for a business, project or public identity.",
-  "pageListFollowingEmptyTitle": "Not following any pages",
-  "pageListFollowingEmptyBody": "Pages you follow appear here.",
+  "pageListFollowingEmptyTitle": "No followed pages returned",
+  "pageListFollowingEmptyBody": "Pages available in your current following view appear here.",
   "discoverEmptyTitle": "Nothing public yet",
   "discoverEmptyBody": "Public posts from across {productName} will appear here.",
   "@discoverEmptyBody": {
@@ -4478,5 +4478,13 @@
   "communityMembersTransferConfirmed": "Community ownership transferred. You are now a moderator.",
   "communityMembersTransferNotEligible": "The selected member is not currently eligible. Review the community before choosing again.",
   "@communityMembersTransferBody": {"placeholders": {"name": {"type": "String"},"handle": {"type": "String"}}},
-  "@communityMembersTransferType": {"placeholders": {"handle": {"type": "String"}}}
+  "@communityMembersTransferType": {"placeholders": {"handle": {"type": "String"}}},
+  "pageListUnavailableTitle": "Pages unavailable",
+  "pageListUnavailableBody": "Sign in with a verified session to view your pages.",
+  "pageListSearchHint": "Search published pages",
+  "pageListNoMatchesTitle": "No matching pages",
+  "pageListNoMatchesBody": "No published pages were returned for this search.",
+  "pageListBoundedWindow": "Showing the currently available results, not a complete history.",
+  "pageListLoadMore": "Load more pages",
+  "pagesUnpublished": "Unpublished"
 }

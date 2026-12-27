@@ -766,10 +766,10 @@
   "pageInsightsGrowthSemantics": "{count, plural, =1{المتابعون الجدد يوميًا خلال اليوم الأخير. الأعلى {highest}.} =2{المتابعون الجدد يوميًا خلال اليومين الأخيرين. الأعلى {highest}.} few{المتابعون الجدد يوميًا خلال آخر {count} أيام. الأعلى {highest}.} many{المتابعون الجدد يوميًا خلال آخر {count} يومًا. الأعلى {highest}.} other{المتابعون الجدد يوميًا خلال آخر {count} يوم. الأعلى {highest}.}}",
   "pageListEmptyTitle": "لا صفحات بعد",
   "pageListEmptyBody": "تظهر هنا صفحات الأنشطة التجارية وصنّاع المحتوى والمؤسسات.",
-  "pageListMineEmptyTitle": "لا صفحات",
+  "pageListMineEmptyTitle": "لم تُرجع صفحات مُدارة",
   "pageListMineEmptyBody": "أنشئ صفحة لنشاط تجاري أو مشروع أو هوية عامة.",
-  "pageListFollowingEmptyTitle": "لا تتابع أي صفحات",
-  "pageListFollowingEmptyBody": "تظهر هنا الصفحات التي تتابعها.",
+  "pageListFollowingEmptyTitle": "لم تُرجع صفحات تتابعها",
+  "pageListFollowingEmptyBody": "تظهر هنا الصفحات المتاحة التي تتابعها حالياً.",
   "discoverEmptyTitle": "لا شيء عام بعد",
   "discoverEmptyBody": "ستظهر هنا المنشورات العامة من جميع أنحاء {productName}.",
   "discoverTrending": "الرائج",
@@ -2385,5 +2385,13 @@
   "communityMembersTransferBody": "هل تريد نقل الملكية إلى {name} ({handle})؟ ستصبح مشرفًا. يتحقق الخادم مما إذا كان هذا العضو مؤهلاً حاليًا.",
   "communityMembersTransferType": "اكتب {handle} للتأكيد",
   "communityMembersTransferConfirmed": "تم نقل ملكية المجتمع. أنت الآن مشرف.",
-  "communityMembersTransferNotEligible": "العضو المحدد غير مؤهل حاليًا. راجع المجتمع قبل الاختيار مرة أخرى."
+  "communityMembersTransferNotEligible": "العضو المحدد غير مؤهل حاليًا. راجع المجتمع قبل الاختيار مرة أخرى.",
+  "pageListUnavailableTitle": "الصفحات غير متاحة",
+  "pageListUnavailableBody": "سجّل الدخول بجلسة متحقق منها لعرض صفحاتك.",
+  "pageListSearchHint": "ابحث عن الصفحات المنشورة",
+  "pageListNoMatchesTitle": "لا توجد صفحات مطابقة",
+  "pageListNoMatchesBody": "لم تُرجع نتائج البحث صفحات منشورة.",
+  "pageListBoundedWindow": "تُعرض النتائج المتاحة حالياً، وليس السجل الكامل.",
+  "pageListLoadMore": "تحميل المزيد من الصفحات",
+  "pagesUnpublished": "غير منشورة"
 }
