@@ -5,6 +5,7 @@ import com.nexora.platform.config.NexoraProperties;
 import com.nexora.platform.error.ErrorCode;
 import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.CursorKeys;
 import com.nexora.platform.pagination.Page;
 import com.nexora.platform.pagination.PageRequest;
 import com.nexora.platform.pagination.SignedCursor;
@@ -206,13 +207,13 @@ public class BookmarkService {
         // Collection labels are ordinary user text, never sentinel values. Version the filter scope so
         // an outstanding cursor from the old ambiguous scheme requires the existing reload path.
         String mode = defaultCollectionOnly ? "DEFAULT" : filter == null ? "ALL" : "NAMED";
-        String filterHash = SignedCursor.filterHash(ENDPOINT, "v2", mode, filter);
+        String filterHash = SignedCursor.filterHash(ENDPOINT, "v3", mode, filter);
 
         Instant before = null;
         UUID beforePostId = null;
         Optional<Cursor> decoded = cursors.decode(cursor, userId, ENDPOINT, filterHash);
         if (decoded.isPresent()) {
-            before = decoded.get().sortKeyAsInstant();
+            before = CursorKeys.instant(decoded.get().sortKey());
             beforePostId = decoded.get().lastId();
         }
 
@@ -228,7 +229,7 @@ public class BookmarkService {
         String nextCursor = null;
         if (hasMore) {
             BookmarkEntity last = page.get(page.size() - 1);
-            nextCursor = cursors.encode(Cursor.ofInstant(last.getCreatedAt(), last.getPostId(),
+            nextCursor = cursors.encode(new Cursor(last.getCreatedAt().toString(), last.getPostId(),
                     userId, ENDPOINT, filterHash, clock.instant()));
         }
 

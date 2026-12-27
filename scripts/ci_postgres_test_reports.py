@@ -104,7 +104,7 @@ REQUIRED = {
     "com.nexora.pages.domain.PageOwnerEligibilityDbTest": 7,
     "com.nexora.pages.domain.PageOwnershipRoleDbTest": 5,
     "com.nexora.pages.domain.PageVerificationConcurrencyDbTest": 1,
-    "com.nexora.posts.domain.BookmarkCollectionWorkflowDbTest": 8,
+    "com.nexora.posts.domain.BookmarkCollectionWorkflowDbTest": 13,
     "com.nexora.posts.domain.BookmarkPreserveDbTest": 2,
     "com.nexora.posts.domain.CommunityHeldDecisionDbTest": 1,
     "com.nexora.posts.domain.CommunityPinArchiveDbTest": 5,

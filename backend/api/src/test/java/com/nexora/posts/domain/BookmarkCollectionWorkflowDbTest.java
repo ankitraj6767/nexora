@@ -112,6 +112,39 @@ class BookmarkCollectionWorkflowDbTest {
    assertThat(f.list(null,4,all.nextCursor()).items()).hasSize(1);
   }
  }
+ @Test void ordinaryNamedBookmarksWithinOneMillisecondContinueExactly(){
+  try(var f=new Fixture()){var ids=f.seed("Reading",4);preciseTimes(f,ids);checkContinuity(f,"Reading",ids);}
+ }
+ @Test void ordinaryDefaultBookmarksWithinOneMillisecondContinueExactly(){
+  try(var f=new Fixture()){var ids=f.seed(null,4);preciseTimes(f,ids);checkContinuity(f,"",ids);}
+ }
+ @Test void ordinaryAllBookmarksWithinOneMillisecondContinueExactly(){
+  try(var f=new Fixture()){var ids=f.seed("Reading",4);preciseTimes(f,ids);checkContinuity(f,null,ids);}
+ }
+ @Test void exactMicrosecondTiesKeepDatabaseIdOrderAcrossPages(){
+  try(var f=new Fixture()){
+   var ids=f.seed("Reading",4);for(UUID id:ids)f.at(id,NOW.minusSeconds(1).plusNanos(123_000));
+   var ordered=f.jdbc.queryForList("SELECT post_id FROM posts_bookmark WHERE user_id=? ORDER BY created_at DESC,post_id DESC",UUID.class,f.owner);
+   checkContinuity(f,"Reading",ordered);
+  }
+ }
+ @Test void formerV2ScopeOutstandingCursorUsesStandardReload(){
+  try(var f=new Fixture()){
+   UUID id=f.seed("Reading",2).getFirst();
+   String old=f.cursors.encode(Cursor.ofInstant(NOW.minusSeconds(1),id,f.owner,"posts.bookmarks",
+       SignedCursor.filterHash("posts.bookmarks","v2","NAMED","Reading"),NOW));
+   assertThatThrownBy(()->f.list("Reading",1,old)).isInstanceOfSatisfying(NexoraException.class,e->assertThat(e.code()).isEqualTo(ErrorCode.INVALID_CURSOR));
+   assertThat(f.list("Reading",1,null).items()).hasSize(1);
+  }
+ }
+ private static void preciseTimes(Fixture f,List<UUID> ids){
+  for(int i=0;i<ids.size();i++)f.at(ids.get(i),NOW.minusSeconds(1).plusNanos((9-i*2)*100_000L));
+ }
+ private static void checkContinuity(Fixture f,String collection,List<UUID> ids){
+  String cursor=null;
+  for(UUID id:ids){var page=f.list(collection,1,cursor);assertThat(page.items()).extracting(PostView::id).containsExactly(id);cursor=page.nextCursor();}
+  assertThat(cursor).isNull();
+ }
  static void await(CountDownLatch l){try{if(!l.await(15,TimeUnit.SECONDS))throw new AssertionError("fixture release timeout");}catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}}
  static final class Fixture implements AutoCloseable {
   final UUID owner=UUID.randomUUID();final NexoraPrincipal actor=new NexoraPrincipal(owner,UUID.randomUUID(),Set.of(),Set.of(),NexoraPrincipal.AccountState.ACTIVE,NexoraPrincipal.TrustLevel.T1,NexoraPrincipal.AgeBand.ADULT_18_PLUS,Set.of("pwd"),null,null,"en","IN");
@@ -128,6 +161,7 @@ class BookmarkCollectionWorkflowDbTest {
   }
   UUID post(){UUID id=UUID.randomUUID();jdbc.update("INSERT INTO posts_post(id,author_id,kind,body,audience,state) VALUES (?,?,'TEXT','Synthetic fixture','PUBLIC','PUBLISHED')",id,owner);return id;}
   List<UUID> seed(String name,int n){var ids=new ArrayList<UUID>();for(int i=0;i<n;i++){UUID id=post();jdbc.update("INSERT INTO posts_bookmark(user_id,post_id,collection,created_at) VALUES (?,?,?,?)",owner,id,name,NOW.minusSeconds(i+1L).atOffset(ZoneOffset.UTC));ids.add(id);}return ids;}
+  void at(UUID id,Instant time){jdbc.update("UPDATE posts_bookmark SET created_at=? WHERE user_id=? AND post_id=?",time.atOffset(ZoneOffset.UTC),owner,id);}
   Page<PostView> list(String filter,int limit,String cursor){return tx.execute(t->service.list(actor,filter,limit,cursor));}
   int count(){return jdbc.queryForObject("SELECT count(*) FROM posts_bookmark WHERE user_id=?",Integer.class,owner);}
   String collection(UUID post){return jdbc.queryForObject("SELECT collection FROM posts_bookmark WHERE user_id=? AND post_id=?",String.class,owner,post);}
