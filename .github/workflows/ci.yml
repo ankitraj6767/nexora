@@ -2028,6 +2028,7 @@ jobs:
           [[ "$api_ready" == 1 ]] || { echo "::error::synthetic delivery API not ready"; exit 1; }
           grep -aq 'Authorization coverage verified' "$scratch/boot.log"
           bash scripts/smoke-delivery.sh http://127.0.0.1:8080 "$scratch/boot.log"
+          bash scripts/smoke-smtp-recovery.sh http://127.0.0.1:8080 "$scratch/boot.log"
           if grep -aq 'Unhandled exception' "$scratch/boot.log"; then
             echo "::error::synthetic delivery API logged unhandled exceptions"
             exit 1
