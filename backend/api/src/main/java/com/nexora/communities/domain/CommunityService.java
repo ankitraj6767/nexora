@@ -114,6 +114,7 @@ public class CommunityService {
         validateName(name);
         validateDescription(command.description());
 
+        communities.lockCreationOwner(ownerId);
         if (communities.countOwnedBy(ownerId) >= MAX_OWNED_PER_ACCOUNT) {
             throw NexoraException.conflict(ErrorCode.CONFLICT);
         }

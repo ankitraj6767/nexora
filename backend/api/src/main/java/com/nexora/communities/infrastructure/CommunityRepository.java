@@ -213,6 +213,13 @@ public interface CommunityRepository extends JpaRepository<CommunityEntity, UUID
     @Query("SELECT COUNT(c) FROM CommunityEntity c WHERE c.ownerId = :ownerId AND c.deletedAt IS NULL")
     long countOwnedBy(@Param("ownerId") UUID ownerId);
 
+    /** Serialize the existing creation cap for one owner, including when the owner has no rows yet. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:communities:create-owner:v1:', CAST(:ownerId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockCreationOwner(@Param("ownerId") UUID ownerId);
+
     /**
      * Adjusts the member counter in SQL rather than through the entity.
      *
