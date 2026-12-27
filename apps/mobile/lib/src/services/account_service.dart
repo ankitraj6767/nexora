@@ -596,7 +596,7 @@ class AccountService {
     }
 
     final json = changes == null
-        ? await _api.readExactSession(path, onHeaders: headers)
+        ? await _api.readExactSession(path, fresh: true, onHeaders: headers)
         : await _api.patchExactSession(
             path,
             body: {'changes': changes},

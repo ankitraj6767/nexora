@@ -10,10 +10,8 @@ import '../../config/environment.dart';
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/account_preferences.dart';
-import '../../models/app_config.dart';
 import '../../models/profile.dart';
 import '../../models/media.dart';
-import '../../models/settings.dart';
 import '../../services/media_service.dart';
 import '../../services/onboarding_service.dart';
 import '../../services/services.dart';
@@ -22,7 +20,6 @@ import '../../theme/brand.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
-import '../../util/l10n_format.dart';
 import '../../widgets/post_media.dart';
 import '../../widgets/states.dart';
 import '../profile/handle_editor.dart';
@@ -32,6 +29,7 @@ import 'onboarding_flow.dart';
 import 'onboarding_communities_step.dart';
 import 'onboarding_people_step.dart';
 import 'onboarding_notifications_step.dart';
+import 'onboarding_privacy_step.dart';
 
 /// Onboarding.
 ///
@@ -420,7 +418,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         onNext: _next,
         onSkip: _skip,
       ),
-      OnboardingStep.privacy => _PrivacyStep(onNext: _next),
+      OnboardingStep.privacy => OnboardingPrivacyStep(
+        active: _progress.current == OnboardingStep.privacy && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.privacy,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.privacy, value),
+        onNext: _next,
+      ),
       OnboardingStep.done => _DoneStep(onDone: _next),
     };
   }
@@ -1417,233 +1425,6 @@ class _DoneStep extends StatelessWidget {
               onPressed: onDone,
               child: Text(l10n.onboardingGoToFeed),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PrivacyStep extends StatefulWidget {
-  const _PrivacyStep({required this.onNext});
-
-  final VoidCallback onNext;
-
-  @override
-  State<_PrivacyStep> createState() => _PrivacyStepState();
-}
-
-class _PrivacyStepState extends State<_PrivacyStep> {
-  static const _key = 'privacy.content.default_post_audience';
-  Audience? _audience;
-  PrivacySetting? _setting;
-  bool _saving = false;
-  bool _loading = true;
-  late final Services _services;
-  late final String? _owner;
-  late final int _session;
-  StreamSubscription<void>? _scopeChanges;
-  bool _retired = false;
-
-  bool get _ownsScope =>
-      !_retired &&
-      _owner != null &&
-      _owner == _services.session.profileCacheOwner &&
-      _session == _services.api.sessionGeneration;
-
-  @override
-  void initState() {
-    super.initState();
-    _services = NexoraScope.of(context);
-    _owner = _services.session.profileCacheOwner;
-    _session = _services.api.sessionGeneration;
-    _services.session.addListener(_retireScope);
-    _scopeChanges = _services.api.credentialEpochChanges.listen(
-      (_) => _retireScope(),
-    );
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _scopeChanges?.cancel();
-    _services.session.removeListener(_retireScope);
-    super.dispose();
-  }
-
-  void _retireScope() {
-    if (!mounted || _retired || _ownsScope) return;
-    _retired = true;
-    setState(() {
-      _setting = null;
-      _audience = null;
-      _loading = false;
-      _saving = false;
-    });
-  }
-
-  void _adopt(PrivacySetting? setting) {
-    _setting = setting?.canEdit == true ? setting : null;
-    _audience = null;
-    if (_setting != null) {
-      for (final audience in Audience.values) {
-        if (audience != Audience.custom &&
-            audience.wire == _setting!.value &&
-            _setting!.options.contains(audience.wire)) {
-          _audience = audience;
-        }
-      }
-    }
-  }
-
-  Future<void> _load() async {
-    if (!_ownsScope) return;
-    setState(() => _loading = true);
-    try {
-      final settings = await _services.account.privacySettings();
-      if (!mounted || !_ownsScope) return;
-      final setting = settings.byKey(_key);
-      setState(() {
-        _adopt(
-          setting?.lockedFor(minor: settings.minor) == true ? null : setting,
-        );
-        _loading = false;
-      });
-    } catch (_) {
-      if (mounted && _ownsScope) {
-        setState(() {
-          _setting = null;
-          _audience = null;
-          _loading = false;
-        });
-      }
-    }
-  }
-
-  Future<void> _save() async {
-    final setting = _setting;
-    final audience = _audience;
-    if (!_ownsScope ||
-        _saving ||
-        setting == null ||
-        audience == null ||
-        !setting.options.contains(audience.wire)) {
-      return;
-    }
-    // Accepting the already-confirmed default does not force an explicit setting.
-    if (setting.value == audience.wire) {
-      widget.onNext();
-      return;
-    }
-    setState(() => _saving = true);
-    try {
-      final updated = await _services.account.updatePrivacy({
-        _key: audience.wire,
-      });
-      if (!mounted || !_ownsScope) return;
-      final actual = updated.byKey(_key);
-      if (actual == null || !actual.canEdit) {
-        throw const FormatException('Privacy change unconfirmed.');
-      }
-      setState(() {
-        _adopt(actual);
-        _saving = false;
-      });
-      if (actual.value != audience.wire) {
-        final words = L10n.of(context);
-        showMessage(
-          context,
-          words.privacyScreenFloored(audienceLabelOf(words, actual.value)),
-        );
-        return;
-      }
-      widget.onNext();
-    } catch (error) {
-      if (mounted && _ownsScope) {
-        setState(() => _saving = false);
-        showMessage(context, describeError(error), isError: true);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    final setting = _setting;
-    return Padding(
-      padding: const EdgeInsets.all(Space.x24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: Space.x16),
-          Text(
-            l10n.onboardingPrivacyTitle,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: Space.x8),
-          Text(
-            l10n.onboardingPrivacyBody,
-            style: TextStyle(color: colors.textMuted, height: 1.45),
-          ),
-          const SizedBox(height: Space.x20),
-          Expanded(
-            child: _loading
-                ? const LoadingState()
-                : setting == null
-                ? EmptyStateView(
-                    title: l10n.privacyScreenUnavailableTitle,
-                    message: l10n.privacyScreenUnavailableBody,
-                    action: _ownsScope
-                        ? TextButton(
-                            onPressed: _load,
-                            child: Text(l10n.actionRetry),
-                          )
-                        : null,
-                  )
-                : RadioGroup<Audience>(
-                    groupValue: _audience,
-                    onChanged: (next) {
-                      if (_saving ||
-                          !_ownsScope ||
-                          next == null ||
-                          !setting.options.contains(next.wire)) {
-                        return;
-                      }
-                      setState(() => _audience = next);
-                    },
-                    child: ListView(
-                      children: [
-                        for (final value in Audience.values)
-                          if (value != Audience.custom &&
-                              setting.options.contains(value.wire))
-                            RadioListTile<Audience>(
-                              value: value,
-                              enabled: !_saving && _ownsScope,
-                              title: Text(audienceLabelOf(l10n, value.wire)),
-                              subtitle: Text(
-                                audienceDescriptionOf(l10n, value),
-                              ),
-                              contentPadding: EdgeInsets.zero,
-                            ),
-                      ],
-                    ),
-                  ),
-          ),
-          FilledButton(
-            onPressed: !_ownsScope || _saving || _loading || _audience == null
-                ? null
-                : _save,
-            child: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : Text(l10n.actionNext),
           ),
         ],
       ),

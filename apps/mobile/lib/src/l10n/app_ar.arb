@@ -2446,5 +2446,8 @@
   "onboardingNotificationsReviewUnknown": "لم تُؤكَّد خيارات الإشعارات المطلوبة. راجع القيم الحالية؛ لن يتكرر أي طلب تلقائيًا.",
   "onboardingNotificationsReviewCurrent": "مراجعة خيارات الإشعارات الحالية",
   "onboardingNotificationsUnavailable": "لا تتوفر خيارات إشعارات هنا",
-  "onboardingNotificationsChooseLater": "يمكنك تخطي هذه الخطوة ومراجعة إعدادات الإشعارات لاحقًا."
+  "onboardingNotificationsChooseLater": "يمكنك تخطي هذه الخطوة ومراجعة إعدادات الإشعارات لاحقًا.",
+  "onboardingPrivacyReviewChanged": "تغيّرت إعدادات خصوصيتك الحالية أو تعذّر التحقق منها. راجع الإعداد الافتراضي الحالي قبل المتابعة.",
+  "onboardingPrivacyReviewUnknown": "لم يُؤكَّد الجمهور الافتراضي المطلوب. راجع الاختيار الحالي؛ لن يتكرر أي طلب تلقائيًا.",
+  "onboardingPrivacyReviewCurrent": "مراجعة الجمهور الافتراضي الحالي"
 }
