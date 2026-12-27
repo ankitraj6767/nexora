@@ -46,6 +46,26 @@ test('one visible shell reconciles native unread count after another session rea
   const nav = page.getByRole('navigation', { name: 'Main' });
   const badge = nav.getByTestId('unread-badge');
   await expect(badge).toHaveAttribute('data-unread-state', 'confirmed');
+  // The first browser sign-in has a device id; the direct fixture login has none. Its
+  // independent security event is delivered asynchronously, even after read-all if we do
+  // not wait here. Require that exact current synthetic system alert before marking the tray.
+  const guard = await eventually(
+    async () => {
+      const rows = await apiAs<
+        { category: string; targetType?: string; actorId?: string; read: boolean }[]
+      >(token, 'GET', '/api/v1/notifications?limit=30&tab=SECURITY');
+      const alerts = rows.filter(
+        (row) =>
+          row.category === 'SECURITY_ALERT' &&
+          row.targetType === 'SECURITY_EVENT' &&
+          row.actorId == null &&
+          !row.read,
+      );
+      return alerts.length === 1;
+    },
+    { timeoutMs: 30_000 },
+  );
+  expect(guard).toBe(true);
   const original = Number(await badge.locator('span[aria-hidden=true]').textContent());
   expect(original).toBeGreaterThanOrEqual(2);
   const marked = await apiAs<{ marked: number }>(token, 'POST', '/api/v1/notifications/read-all');
@@ -55,6 +75,7 @@ test('one visible shell reconciles native unread count after another session rea
     await apiAs<{ unread: number }>(token, 'GET', '/api/v1/notifications/unread-count')
   ).unread;
   expect(before).toBeLessThan(original);
+  expect(before).toBe(0);
   // Native read-only poll from the single shell, not an RSC navigation or injected response.
   const response = await page.waitForResponse(
     (res) => {
