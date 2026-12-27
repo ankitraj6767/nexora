@@ -1,7 +1,5 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
-import { read } from '@/lib/read';
 import { exactCount, timestamp, humanise, accountStatePill } from '@/lib/format';
 import {
   readCohorts,
@@ -17,7 +15,6 @@ import type {
   DashboardSeries,
   DashboardSeriesMetric,
   IncidentSeverity,
-  IncidentSummary,
   MetricPoint,
   MetricResponse,
   MetricSource,
@@ -25,6 +22,7 @@ import type {
 import { Panel, NoAccess, Empty, ErrorState, ReadFailure, Stat } from './Panel';
 import { SeriesChart } from './SeriesChart';
 import { checkedQueueTotals, readQueueSection } from './queues/queue-read';
+import { checkedIncidents, checkedOverview, readOverviewSection } from './overview-read';
 
 export const metadata: Metadata = { title: 'Overview' };
 
@@ -33,7 +31,7 @@ export const metadata: Metadata = { title: 'Overview' };
  *
  * Two independently-permissioned panels: the account figures need `analytics:dashboard:read` (every
  * staff role has it) and the queue depths need `moderation:queue:read` (only the moderation ladder).
- * `apiOrForbidden` is what lets an `ANALYST` see the first and a per-panel notice for the second,
+ * Independent exact native reads let an `ANALYST` see the first and a per-panel notice for the second,
  * rather than a page that fails entirely because one call was refused.
  *
  * <h2>The caveats are rendered, not hidden in a tooltip</h2>
@@ -242,7 +240,7 @@ export default async function OverviewPage() {
         ),
   );
   const [
-    overview,
+    overviewRead,
     queues,
     cohorts,
     audience,
@@ -254,7 +252,7 @@ export default async function OverviewPage() {
     groups,
     incidents,
   ] = await Promise.all([
-    apiOrForbidden<DashboardOverview>('/api/v1/admin/dashboard'),
+    readOverviewSection('/api/v1/admin/dashboard', checkedOverview),
     readQueueSection('/api/v1/moderation/queues', checkedQueueTotals),
     cohortsRead,
     Promise.all(AUDIENCE.map(labelled)),
@@ -268,7 +266,7 @@ export default async function OverviewPage() {
         Promise.all(group.metrics.map(trend)).then((metrics) => ({ ...group, metrics })),
       ),
     ),
-    read<IncidentSummary>('/api/v1/admin/incidents/summary'),
+    readOverviewSection('/api/v1/admin/incidents/summary', checkedIncidents),
   ]);
   // The same caveat arrives on every series from one source, so they are collected and shown once.
   const trendCaveats = [
@@ -297,85 +295,90 @@ export default async function OverviewPage() {
       <Panel
         title="Accounts"
         description={
-          overview ? `Computed ${timestamp(overview.computedAt)}` : 'Platform account figures'
+          overviewRead.status === 'ok'
+            ? `Computed ${timestamp(overviewRead.data.computedAt)}`
+            : 'Platform account figures'
         }
       >
-        {overview === null ? (
-          <NoAccess permission="analytics:dashboard:read" />
+        {overviewRead.status !== 'ok' ? (
+          <ReadFailure result={overviewRead} permission="analytics:dashboard:read" />
         ) : (
           <div className="p-16">
             <div className="grid gap-12 sm:grid-cols-2 lg:grid-cols-4">
               <Stat
                 label="Total accounts"
-                value={exactCount(overview.totalAccounts)}
-                hint={sourced(overview, 'totalAccounts')}
+                value={exactCount(overviewRead.data.totalAccounts)}
+                hint={sourced(overviewRead.data, 'totalAccounts')}
               />
               <Stat
                 label="New, 24h"
-                value={exactCount(overview.registeredLast24h)}
+                value={exactCount(overviewRead.data.registeredLast24h)}
                 hint={sourced(
-                  overview,
+                  overviewRead.data,
                   'registeredLast24h',
-                  `${exactCount(overview.registeredLast7d)} in 7 days`,
+                  `${exactCount(overviewRead.data.registeredLast7d)} in 7 days`,
                 )}
               />
               <Stat
                 label="Active, 24h"
-                value={exactCount(overview.activeLast24h)}
-                hint={sourced(overview, 'activeLast24h', 'made a request, not engagement')}
+                value={exactCount(overviewRead.data.activeLast24h)}
+                hint={sourced(overviewRead.data, 'activeLast24h', 'made a request, not engagement')}
               />
               <Stat
                 label="Staff accounts"
-                value={exactCount(overview.staffAccounts)}
-                hint={sourced(overview, 'staffAccounts')}
+                value={exactCount(overviewRead.data.staffAccounts)}
+                hint={sourced(overviewRead.data, 'staffAccounts')}
               />
               <Stat
                 label="Active, 7 days"
-                value={exactCount(overview.activeLast7d)}
-                hint={sourced(overview, 'activeLast7d', 'made a request, not engagement')}
+                value={exactCount(overviewRead.data.activeLast7d)}
+                hint={sourced(overviewRead.data, 'activeLast7d', 'made a request, not engagement')}
               />
               <Stat
                 label="Active, 30 days"
-                value={exactCount(overview.activeLast30d)}
-                hint={sourced(overview, 'activeLast30d', 'made a request, not engagement')}
+                value={exactCount(overviewRead.data.activeLast30d)}
+                hint={sourced(overviewRead.data, 'activeLast30d', 'made a request, not engagement')}
               />
               <Stat
                 label="New, 7 days"
-                value={exactCount(overview.registeredLast7d)}
-                hint={sourced(overview, 'registeredLast7d')}
+                value={exactCount(overviewRead.data.registeredLast7d)}
+                hint={sourced(overviewRead.data, 'registeredLast7d')}
               />
             </div>
 
             <h3 className="mb-8 mt-24 text-sm font-semibold text-text">
               By state
-              {overview.metricSources?.accountsByState ? (
+              {overviewRead.data.metricSources?.accountsByState ? (
                 <span className="ml-8 text-xs font-normal text-text-subtle">
-                  {SOURCE_LABELS[overview.metricSources.accountsByState]}
+                  {SOURCE_LABELS[overviewRead.data.metricSources.accountsByState]}
                 </span>
               ) : null}
             </h3>
             <ul className="flex flex-wrap gap-8">
-              {(Object.keys(overview.accountsByState) as AccountState[])
+              {(Object.keys(overviewRead.data.accountsByState) as AccountState[])
                 // Sorted by count, descending. ACTIVE dominates, so alphabetical order buries the
                 // states somebody is actually scanning for.
-                .sort((a, b) => overview.accountsByState[b] - overview.accountsByState[a])
+                .sort(
+                  (a, b) =>
+                    overviewRead.data.accountsByState[b] - overviewRead.data.accountsByState[a],
+                )
                 .map((state) => (
                   <li key={state} className="flex items-center gap-8">
                     <span className={accountStatePill(state)}>{humanise(state)}</span>
                     <span className="nx-num text-sm text-text">
-                      {exactCount(overview.accountsByState[state])}
+                      {exactCount(overviewRead.data.accountsByState[state])}
                     </span>
                   </li>
                 ))}
             </ul>
 
-            {overview.caveats.length > 0 ? (
+            {overviewRead.data.caveats.length > 0 ? (
               <div className="mt-24 rounded-md border border-border bg-surface-sunken p-12">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
                   What these numbers mean
                 </h3>
                 <ul className="mt-8 space-y-4 text-xs text-text-muted">
-                  {overview.caveats.map((caveat) => (
+                  {overviewRead.data.caveats.map((caveat) => (
                     <li key={caveat}>— {caveat}</li>
                   ))}
                 </ul>

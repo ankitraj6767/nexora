@@ -9,6 +9,7 @@ import * as format from '@/lib/format';
 import type { Aggregate } from '@/lib/metrics';
 import type { CohortView, DashboardSeries } from '@/lib/types';
 import { checkedQueueTotals } from './queues/queue-read';
+import { checkedOverview, checkedIncidents } from './overview-read';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
   compilerOptions: {
@@ -18,6 +19,10 @@ const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta
   },
 }).outputText;
 type Page = typeof import('./page').default;
+type ReadFixture =
+  | { status: 'ok'; raw: unknown }
+  | { status: 'forbidden' }
+  | { status: 'error'; message: string };
 const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   require: (name: string) => unknown,
@@ -30,6 +35,8 @@ async function render(
     | { status: 'error'; message: string } = { status: 'forbidden' },
   cohorts: Aggregate<CohortView[]> = { status: 'forbidden' },
   d30: Aggregate<DashboardSeries> = { status: 'forbidden' },
+  overview: ReadFixture = { status: 'forbidden' },
+  incidents: ReadFixture = { status: 'forbidden' },
 ) {
   const readQueueSection = vi.fn((_path: string, parse: typeof checkedQueueTotals) => {
     if (queue.status !== 'ok') return Promise.resolve(queue);
@@ -41,6 +48,16 @@ async function render(
     );
   });
 
+  const readOverviewSection = vi.fn((path: string, parse: (raw: unknown) => unknown) => {
+    const fixture = path === '/api/v1/admin/dashboard' ? overview : incidents;
+    if (fixture.status !== 'ok') return Promise.resolve(fixture);
+    const data = parse(fixture.raw);
+    return Promise.resolve(
+      data === null
+        ? { status: 'error', message: 'Unconfirmed overview read' }
+        : { status: 'ok', data },
+    );
+  });
   const readDashboardSeries = vi.fn((key: string) =>
     Promise.resolve(
       key === 'time_spent_minutes_per_actor'
@@ -66,6 +83,7 @@ async function render(
     '@/lib/read': { read: vi.fn().mockResolvedValue({ status: 'forbidden' }) },
     '@/lib/format': format,
     './queues/queue-read': { checkedQueueTotals, readQueueSection },
+    './overview-read': { checkedOverview, checkedIncidents, readOverviewSection },
     '@/lib/metrics': {
       readDashboardSeries,
       readMetric,
@@ -100,7 +118,8 @@ async function render(
             ? 'Denied fixture: ' + permission
             : (result.message ?? 'Unavailable fixture'),
         ),
-      Stat: () => null,
+      Stat: ({ label, value, hint }: { label: string; value: string; hint?: string }) =>
+        createElement('p', { 'data-stat': label }, value, ' ', hint),
     },
     './SeriesChart': {
       SeriesChart: ({
@@ -122,6 +141,7 @@ async function render(
   return {
     readDashboardSeries,
     readQueueSection,
+    readOverviewSection,
     readCohorts,
     readMetric,
     html: renderToStaticMarkup(await out.default()),
@@ -247,4 +267,86 @@ it('keeps native denied cohort permissions and does not speculatively read reten
   expect(readDashboardSeries).not.toHaveBeenCalledWith('retention_d30', 60);
   expect(html).not.toContain('data-chart="Day-30 retention"');
   expect(html).toContain('analytics:cohort:read:aggregate');
+});
+
+const confirmedAccount = {
+  computedAt: '2026-12-30T12:00:00.123Z',
+  totalAccounts: 1,
+  accountsByState: {
+    PENDING_VERIFICATION: 0,
+    ACTIVE: 1,
+    DEACTIVATED: 0,
+    SUSPENDED: 0,
+    BANNED: 0,
+    DELETION_PENDING: 0,
+    DELETED: 0,
+  },
+  registeredLast24h: 0,
+  registeredLast7d: 1,
+  activeLast24h: 0,
+  activeLast7d: 1,
+  activeLast30d: 1,
+  staffAccounts: 0,
+  metricSources: Object.fromEntries(
+    [
+      'totalAccounts',
+      'accountsByState',
+      'registeredLast24h',
+      'registeredLast7d',
+      'activeLast24h',
+      'activeLast7d',
+      'activeLast30d',
+      'staffAccounts',
+    ].map((key) => [key, 'LIVE']),
+  ),
+  caveats: ['Native live figures', 'Authenticated requests not engagement', 'Native volumes'],
+};
+const confirmedIncidents = {
+  open: 0,
+  mitigated: 0,
+  bySeverity: { SEV1: 0, SEV2: 0, SEV3: 0, SEV4: 0 },
+};
+it('keeps authoritative global platform Account and Incident counts independently, including native zeros', async () => {
+  const { html, readOverviewSection } = await render(
+    noMetric,
+    { status: 'forbidden' },
+    noMetric,
+    noMetric,
+    { status: 'ok', raw: confirmedAccount },
+    { status: 'ok', raw: confirmedIncidents },
+  );
+  expect(readOverviewSection).toHaveBeenCalledWith('/api/v1/admin/dashboard', checkedOverview);
+  expect(readOverviewSection).toHaveBeenCalledWith(
+    '/api/v1/admin/incidents/summary',
+    checkedIncidents,
+  );
+  expect(html).toContain('data-stat="Total accounts">1');
+  expect(html).toContain('computed live');
+  expect(html).toContain('data-stat="Open">0');
+  expect(html).toContain('Native live figures');
+});
+it('malformed Accounts cannot remove confirmed Incidents or show fabricated zero, and vice versa', async () => {
+  const badAccounts = await render(
+    noMetric,
+    { status: 'forbidden' },
+    noMetric,
+    noMetric,
+    { status: 'ok', raw: { ...confirmedAccount, totalAccounts: 2 } },
+    { status: 'ok', raw: confirmedIncidents },
+  );
+  expect(badAccounts.html).toContain('Unconfirmed overview read');
+  expect(badAccounts.html).not.toContain('data-stat="Total accounts"');
+  expect(badAccounts.html).toContain('data-stat="Open">0');
+  const badIncidents = await render(
+    noMetric,
+    { status: 'forbidden' },
+    noMetric,
+    noMetric,
+    { status: 'ok', raw: confirmedAccount },
+    { status: 'error', message: 'Synthetic incident outage' },
+  );
+  expect(badIncidents.html).toContain('data-stat="Total accounts">1');
+  expect(badIncidents.html).toContain('Synthetic incident outage');
+  expect(badIncidents.html).not.toContain('data-stat="Open"');
+  expect(badIncidents.html).toContain('Daily trends');
 });
