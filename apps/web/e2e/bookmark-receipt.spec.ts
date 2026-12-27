@@ -18,7 +18,7 @@ test('ordinary stale Save preserves a separately filed bookmark, reload shows it
   });
   await signIn(page, reader);
   await page.goto(`/p/${post.id}`);
-  const main = page.locator('main');
+  const main = page.locator('main#main');
   const save = main.getByRole('button', { name: 'Save', exact: true });
   const saved = main.getByRole('button', { name: 'Saved', exact: true });
   await expect(save).toBeEnabled();
@@ -42,6 +42,35 @@ test('ordinary stale Save preserves a separately filed bookmark, reload shows it
     `/api/v1/posts/${post.id}`,
   );
   expect(other.viewerBookmarked).toBe(false);
+
+  // An obsolete list position must retire the old cursor, not broaden the verified named filter.
+  const namedFirst = `/saved?${new URLSearchParams({ collection })}`;
+  const obsolete = 'obsolete_fixture_cursor';
+  await page.goto(`/saved?${new URLSearchParams({ collection, cursor: obsolete })}`);
+  const invalid = main.getByRole('alert');
+  await expect(
+    invalid.getByText('This list position is no longer valid. Open the first page of this view.', {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(main.getByText(text, { exact: true })).toHaveCount(0);
+  const first = invalid.getByRole('link', { name: 'Back to the first page', exact: true });
+  await expect(first).toHaveAttribute('href', namedFirst);
+  const review = page.waitForResponse(
+    (response) =>
+      response.request().isNavigationRequest() &&
+      new URL(response.url()).pathname === '/saved' &&
+      response.status() === 200,
+  );
+  await first.click();
+  await review;
+  const position = new URL(page.url());
+  expect(position.searchParams.get('collection')).toBe(collection);
+  expect(position.searchParams.has('cursor')).toBe(false);
+  await expect(main.getByText(text, { exact: true })).toBeVisible();
+  expect((await listFor(collection)).items.map((item) => item.id)).toEqual([post.id]);
+  expect((await listFor('')).items.map((item) => item.id)).not.toContain(post.id);
+  await page.goto(`/p/${post.id}`);
   await page.reload();
   await expect(saved).toBeEnabled();
   await expect(saved).toHaveAttribute('aria-pressed', 'true');
@@ -85,6 +114,9 @@ test('ordinary stale Save preserves a separately filed bookmark, reload shows it
   ).toBe(false);
   expect(writes).toBe(1);
   await row.getByRole('button', { name: 'Review saved posts' }).click();
-  await expect(main.getByRole('heading', { name: 'Nothing saved yet' })).toBeVisible();
+  await expect(
+    main.getByRole('heading', { name: 'No visible saved posts here', exact: true }),
+  ).toBeVisible();
+  await expect(row).toHaveCount(0);
   expect(writes).toBe(1);
 });

@@ -9,12 +9,33 @@ import { ApiError } from '@/lib/api';
 import en from '@/i18n/messages/en.json';
 import hi from '@/i18n/messages/hi.json';
 import { createTranslator } from '@/i18n/translate';
+import { canonicalInboxBefore, canonicalInboxCursor } from '@/lib/inbox-navigation';
 
 type Page = typeof import('./page').default;
 const collection = 'Read later & learn + एक';
-const incoming = 'incoming.synthetic.+=/;';
-const nextCursor = 'outgoing.synthetic.+%=/;';
-const knownPost = { id: 'known-post', body: 'A synthetic visible post' };
+const incoming = 'incoming_Signed-Fixture';
+const nextCursor = 'outgoing_Signed-Fixture';
+const viewerId = '11111111-1111-4111-8111-111111111111';
+const currentReads = ['/api/v1/users/me', '/api/v1/bookmarks/collections'];
+const fixturePost = (id: string, body: string) => ({
+  id,
+  body,
+  authorId: '22222222-2222-4222-8222-222222222222',
+  kind: 'TEXT',
+  audience: 'PUBLIC',
+  replySettings: 'EVERYONE',
+  allowReshare: true,
+  entities: [],
+  reactionCount: 0,
+  commentCount: 0,
+  shareCount: 0,
+  canReply: true,
+  isOwn: false,
+  pendingApproval: false,
+  viewerBookmarked: true,
+  createdAt: '2026-12-27T00:00:00Z',
+});
+const knownPost = fixturePost('33333333-3333-4333-8333-333333333333', 'A synthetic visible post');
 const path = '/api/v1/bookmarks';
 
 const { outputText } = ts.transpileModule(
@@ -29,7 +50,15 @@ const load = compileFunction(outputText, ['exports', 'require']) as (
   require: (scope: string) => unknown,
 ) => void;
 
-type FixturePage = { items: (typeof knownPost)[]; nextCursor: string | null };
+const helperSource = ts.transpileModule(
+  readFileSync(new URL('../../../lib/saved-page.ts', import.meta.url), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS } },
+).outputText;
+const loadHelper = compileFunction(helperSource, ['exports', 'require']) as (
+  out: typeof import('@/lib/saved-page'),
+  req: (name: string) => unknown,
+) => void;
+type FixturePage = { items: (typeof knownPost)[]; nextCursor: string | null; totalCount: null };
 type FixtureRequest = Awaited<Parameters<Page>[0]['searchParams']>;
 
 function fixture({
@@ -37,20 +66,22 @@ function fixture({
   requested,
   page,
   collectionsFailure,
-  collectionRows = [{ name: collection, count: 4 }],
+  collectionRows = [{ name: collection, count: 4, isDefault: false }],
+  currentActor = viewerId,
 }: {
   locale?: 'en' | 'hi';
   requested?: FixtureRequest;
   page: FixturePage | Error | ((query: URLSearchParams) => FixturePage);
   collectionsFailure?: Error;
   collectionRows?: { name?: string | null; count: number; isDefault?: boolean }[];
+  currentActor?: string;
 }) {
   const dict = locale === 'en' ? en : hi;
   const t = createTranslator(locale, dict, en);
   const calls: string[] = [];
   const links: { href: string; prefetch: boolean | undefined }[] = [];
   const removed: string[] = [];
-  const dependencies = {
+  const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
       default: ({
@@ -73,6 +104,7 @@ function fixture({
       ApiError,
       api(request: string) {
         calls.push(request);
+        if (request === '/api/v1/users/me') return Promise.resolve({ userId: currentActor });
         if (request === path + '/collections') {
           return collectionsFailure
             ? Promise.reject(collectionsFailure)
@@ -92,7 +124,7 @@ function fixture({
       getViewer: () =>
         Promise.resolve({
           kind: 'signed-in',
-          me: { userId: '11111111-1111-4111-8111-111111111111' },
+          me: { userId: viewerId },
         }),
     },
     '../PostCard': {
@@ -106,8 +138,18 @@ function fixture({
       },
     },
   };
+  const helper = {} as typeof import('@/lib/saved-page');
+  loadHelper(helper, (name) => {
+    if (name === './api') return dependencies['@/lib/api'];
+    if (name === './inbox-navigation') return { canonicalInboxBefore, canonicalInboxCursor };
+    throw Error('Unexpected Saved helper dependency');
+  });
+  dependencies['@/lib/saved-page'] = helper;
   const exports = {} as { default: Page };
-  load(exports, (scope) => dependencies[scope as keyof typeof dependencies]);
+  load(exports, (scope) => {
+    if (!(scope in dependencies)) throw Error('Unexpected Saved screen dependency');
+    return dependencies[scope];
+  });
   return {
     dict,
     calls,
@@ -126,7 +168,7 @@ for (const locale of ['en', 'hi'] as const) {
     const f = fixture({
       locale,
       requested: { collection, cursor: incoming },
-      page: { items: [], nextCursor },
+      page: { items: [], nextCursor, totalCount: null },
     });
     const html = await f.render();
     expect(html).toContain(f.dict.feed.emptyPage);
@@ -136,15 +178,15 @@ for (const locale of ['en', 'hi'] as const) {
     const expected = new URLSearchParams({ collection, cursor: nextCursor }).toString();
     expect(f.links).toContainEqual({ href: '/saved?' + expected, prefetch: false });
     expect(f.calls).toEqual([
+      ...currentReads,
       path + '?' + new URLSearchParams({ limit: '20', collection, cursor: incoming }).toString(),
-      path + '/collections',
     ]);
     expect(f.removed).toEqual([]);
   });
 }
 
 it('shows the ordinary onboarding empty state only without an authoritative continuation', async () => {
-  const f = fixture({ page: { items: [], nextCursor: null } });
+  const f = fixture({ page: { items: [], nextCursor: null, totalCount: null } });
   const html = await f.render();
   expect(html).toContain(f.dict.saved.emptyTitle);
   expect(html).toContain(f.dict.saved.backToFeed);
@@ -153,7 +195,7 @@ it('shows the ordinary onboarding empty state only without an authoritative cont
 });
 
 it('keeps continuation and existing controls on a page with visible posts', async () => {
-  const f = fixture({ page: { items: [knownPost], nextCursor } });
+  const f = fixture({ page: { items: [knownPost], nextCursor, totalCount: null } });
   const html = await f.render();
   expect(html).toContain(knownPost.body);
   expect(f.removed).toEqual([knownPost.id]);
@@ -164,7 +206,7 @@ it('keeps continuation and existing controls on a page with visible posts', asyn
 });
 
 it('keeps the existing end marker with visible posts and no continuation', async () => {
-  const f = fixture({ page: { items: [knownPost], nextCursor: null } });
+  const f = fixture({ page: { items: [knownPost], nextCursor: null, totalCount: null } });
   expect(await f.render()).toContain(f.dict.saved.end);
   expect(f.links.some((x) => x.href.includes('cursor='))).toBe(false);
 });
@@ -183,8 +225,15 @@ for (const [code, status] of [
       ),
     });
     const html = await f.render();
-    expect(html).toContain(f.dict.common.retry);
-    expect(html).toContain('Synthetic read refusal');
+    expect(html).toContain(
+      code === 'INVALID_CURSOR' ? f.dict.saved.firstPage : f.dict.saved.reviewAll,
+    );
+    expect(html).toContain(
+      code === 'INVALID_CURSOR' ? f.dict.saved.invalidCursor : f.dict.saved.loadError,
+    );
+    expect(html).not.toContain('Synthetic read refusal');
+    if (code === 'INVALID_CURSOR')
+      expect(html).toContain(`<a href="/saved?${new URLSearchParams({ collection })}"`);
     expect(html).not.toContain(f.dict.feed.emptyPage);
     expect(html).not.toContain(f.dict.saved.emptyTitle);
     expect(f.links.some((x) => x.href.includes('cursor='))).toBe(false);
@@ -219,8 +268,8 @@ for (const [locale, status] of [
     expect(html).not.toContain(knownPost.body);
     expect(f.removed).toEqual([]);
     expect(f.calls).toEqual([
+      ...currentReads,
       path + '?' + new URLSearchParams({ limit: '20', collection, cursor: retryCursor }).toString(),
-      path + '/collections',
     ]);
   });
 }
@@ -238,19 +287,29 @@ it.each([
 ])('does not construct a scoped retry for unconfirmed or malformed input', async (requested) => {
   const f = fixture({ requested, page: savedReadError(503) });
   const html = await f.render();
-  expect(f.links).toEqual([{ href: '/saved', prefetch: undefined }]);
+  expect(f.links).toEqual([]);
+  if (requested.collection === collection) {
+    expect(html).toContain(`<a href="/saved?${new URLSearchParams({ collection })}"`);
+    expect(html).toContain(f.dict.saved.invalidCursor);
+  } else {
+    expect(html).toContain('<a href="/saved"');
+    expect(html).toContain(f.dict.saved.reviewAll);
+  }
+  expect(f.calls).toEqual(currentReads);
   expect(html).not.toContain(knownPost.body);
 });
 
 it.each([401, 403, 404, 500])(
-  'keeps the original unscoped fallback for status %s',
+  'offers explicit broader review rather than silently retrying a different scope for status %s',
   async (status) => {
     const f = fixture({
       requested: { collection, cursor: retryCursor },
       page: savedReadError(status),
     });
-    expect(await f.render()).not.toContain(retryUrl);
-    expect(f.links).toEqual([{ href: '/saved', prefetch: undefined }]);
+    const html = await f.render();
+    expect(html).not.toContain(retryUrl);
+    expect(html).toContain('<a href="/saved"');
+    expect(f.links).toEqual([]);
   },
 );
 
@@ -263,12 +322,16 @@ it('fails closed when the independent collection confirmation also fails', async
   const html = await f.render();
   expect(html).not.toContain(retryUrl);
   expect(html).not.toContain(knownPost.body);
-  expect(f.links).toEqual([{ href: '/saved', prefetch: undefined }]);
+  expect(html).toContain('<a href="/saved"');
+  expect(f.links).toEqual([]);
   expect(f.removed).toEqual([]);
 });
 
-const unsorted = { id: 'fixture-unsorted', body: 'Synthetic unsorted-only card' };
-const named = { id: 'fixture-named', body: 'Synthetic named-only card' };
+const unsorted = fixturePost(
+  '44444444-4444-4444-8444-444444444444',
+  'Synthetic unsorted-only card',
+);
+const named = fixturePost('55555555-5555-4555-8555-555555555555', 'Synthetic named-only card');
 const collections = [
   { name: null, count: 12, isDefault: true },
   { name: collection, count: 4, isDefault: false },
@@ -277,7 +340,7 @@ const project = (query: URLSearchParams): FixturePage => {
   const selected = query.get('collection');
   const items =
     selected === '' ? [unsorted] : selected === collection ? [named] : [unsorted, named];
-  return { items, nextCursor: selected === '' ? 'fixtureUnsortedNext' : null };
+  return { items, nextCursor: selected === '' ? 'fixtureUnsortedNext' : null, totalCount: null };
 };
 
 it.each(['en', 'hi'] as const)(
@@ -291,10 +354,10 @@ it.each(['en', 'hi'] as const)(
     });
     const html = await f.render();
     expect(f.calls).toEqual([
+      ...currentReads,
       path +
         '?' +
         new URLSearchParams({ limit: '20', collection: '', cursor: incoming }).toString(),
-      path + '/collections',
     ]);
     expect(html).toContain(unsorted.body);
     expect(html).not.toContain(named.body);
@@ -330,7 +393,7 @@ it('handles a genuinely empty Unsorted result without declaring all bookmarks em
   const f = fixture({
     collectionRows: [],
     requested: { collection: '' },
-    page: { items: [], nextCursor: null },
+    page: { items: [], nextCursor: null, totalCount: null },
   });
   const html = await f.render();
   expect(html).toContain(f.dict.saved.emptyUnsorted);
@@ -363,7 +426,9 @@ it('retries transient reads or invalid cursor through the same Unsorted scope on
   });
   const invalidHtml = await invalid.render();
   expect(invalidHtml).not.toContain(retryCursor);
-  expect(invalid.links).toEqual([{ href: '/saved?collection=', prefetch: false }]);
+  expect(invalidHtml).toContain('<a href="/saved?collection="');
+  expect(invalidHtml).toContain(invalid.dict.saved.firstPage);
+  expect(invalid.links).toEqual([]);
   expect(invalid.removed).toEqual([]);
 });
 
@@ -392,3 +457,47 @@ it.each([{ collection: ['', collection] }, { collection: '', cursor: [incoming, 
     expect(html).not.toContain(named.body);
   },
 );
+
+it('a stale explicitly false bookmark row is absent from both card and actions; the native empty continuation remains', async () => {
+  const f = fixture({
+    page: { items: [{ ...knownPost, viewerBookmarked: false }], nextCursor, totalCount: null },
+  });
+  const html = await f.render();
+  expect(html).not.toContain(knownPost.body);
+  expect(f.removed).toEqual([]);
+  expect(html).toContain(f.dict.feed.emptyPage);
+  expect(html).toContain(f.dict.saved.showOlder);
+  expect(html).not.toContain(f.dict.saved.end);
+});
+it('a missing/invalid current bookmark field is unavailable, never a confirmed empty or stale row', async () => {
+  const malformed = { ...knownPost, viewerBookmarked: undefined } as unknown as typeof knownPost;
+  const f = fixture({ page: { items: [malformed], nextCursor: null, totalCount: null } });
+  const html = await f.render();
+  expect(html).toContain(f.dict.saved.loadError);
+  expect(html).not.toContain(f.dict.saved.emptyTitle);
+  expect(html).not.toContain(knownPost.body);
+  expect(f.removed).toEqual([]);
+});
+it('different or unavailable current owner never reads collections or private pages', async () => {
+  const f = fixture({
+    currentActor: '66666666-6666-4666-8666-666666666666',
+    page: { items: [knownPost], nextCursor: null, totalCount: null },
+  });
+  const html = await f.render();
+  expect(f.calls).toEqual(['/api/v1/users/me']);
+  expect(html).toContain(f.dict.saved.loadError);
+  expect(html).not.toContain(knownPost.body);
+  expect(f.removed).toEqual([]);
+  expect(f.links).toEqual([]);
+});
+it('native collection count explicitly names saved bookmarks, not a visible result total', async () => {
+  const f = fixture({
+    collectionRows: collections,
+    page: { items: [knownPost], nextCursor: null, totalCount: null },
+  });
+  const html = await f.render();
+  expect(html).toContain(f.dict.saved.collectionCountHint);
+  expect(html).toContain('12 saved');
+  expect(html).toContain('4 saved');
+  expect(html).toContain(f.dict.saved.end);
+});
