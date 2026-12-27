@@ -29,11 +29,13 @@ export function ConversationRow({
   viewerId,
   inboxBefore,
   inboxCursor,
+  documentNavigation = false,
 }: {
   conversation: ConversationView;
   viewerId: string;
   inboxBefore?: string;
   inboxCursor?: string;
+  documentNavigation?: boolean;
 }) {
   const { t, formatLocale } = useLocale();
   const previewId = useId();
@@ -144,7 +146,7 @@ export function ConversationRow({
   );
   // A signed originating page must survive a simultaneous inbox refresh without a canceled
   // Flight navigation. The ordinary link also preserves the exact opaque return position.
-  return inboxCursor ? (
+  return inboxCursor || documentNavigation ? (
     <a {...linkProps}>{content}</a>
   ) : (
     <Link {...linkProps} prefetch={inboxBefore ? false : undefined}>

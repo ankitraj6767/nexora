@@ -1379,8 +1379,8 @@
   "messages": {
     "confirmedReadPending": "Message confirmed. Review the conversation for the latest view.",
     "filter": "Filter conversations",
-    "filterPlaceholder": "Filter by name",
-    "filterEmpty": "No conversations match “{query}”.",
+    "filterPlaceholder": "Filter this page by name",
+    "filterEmpty": "No conversations match “{query}” on this page.",
     "filterCount": {
       "one": "{count} conversation shown",
       "other": "{count} conversations shown"
@@ -1682,6 +1682,17 @@
       "one": "{count} message found",
       "other": "{count} messages found"
     },
+    "findConversations": "Search conversations",
+    "findSearchLabel": "Search conversation names and participants",
+    "findSearchPlaceholder": "Group name or participant",
+    "findHint": "Search your current conversations by group name or participant. Message text search is separate. More results may remain after an empty page.",
+    "findInvalidCursor": "This conversation search page link has expired or is not available.",
+    "findInvalidQuery": "Enter a search of up to 200 characters.",
+    "findRestart": "Start search again",
+    "findEmptyContinue": "No matches in this set. More conversations remain to check.",
+    "findNoMore": "No more matching conversations.",
+    "findEmpty": "No conversations matched.",
+    "findResults": "Conversation matches on this page",
     "searchLink": "Search messages"
   },
   "errors": {

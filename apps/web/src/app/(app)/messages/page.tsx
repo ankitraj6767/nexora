@@ -174,11 +174,16 @@ function Header({ pending, t }: { pending: number | null; t: Translator }) {
         <h1 id="messages-heading" className="text-xl font-bold text-text">
           {t('nav.messages')}
         </h1>
-        <Link href="/messages/search" className="nx-btn-secondary ms-auto">
-          {t('messages.searchLink')}
-        </Link>
-        <Link href="/messages/new" className="nx-btn-primary">
+        <Link href="/messages/new" className="nx-btn-primary ms-auto">
           {t('messages.newMessage')}
+        </Link>
+      </div>
+      <div className="flex flex-wrap gap-8">
+        <Link href="/messages/conversations" prefetch={false} className="nx-btn-secondary">
+          {t('messages.findConversations')}
+        </Link>
+        <Link href="/messages/search" className="nx-btn-secondary">
+          {t('messages.searchLink')}
         </Link>
       </div>
 
