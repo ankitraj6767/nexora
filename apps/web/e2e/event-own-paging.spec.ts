@@ -23,16 +23,25 @@ test('native independent event lists traverse tied starts, including an all-answ
     'Disposable synthetic event pagination only',
   );
   const host = await createVerifiedAccount('evownpaging'),
+    secondHost = await createVerifiedAccount('evsecondpaging'),
     invitee = await createVerifiedAccount('evinvitepaging');
   await befriend(host, invitee);
+  await befriend(secondHost, invitee);
+  await befriend(secondHost, host);
   const hostToken = await tokenFor(host),
+    secondHostToken = await tokenFor(secondHost),
     inviteeToken = await tokenFor(invitee),
     hostId = await userIdFor(hostToken),
+    secondHostId = await userIdFor(secondHostToken),
     inviteeId = await userIdFor(inviteeToken);
   const startsAt = new Date(Date.now() + 72 * 3600 * 1000).toISOString(),
     ids: string[] = [];
+  // Native creation allows only 20 events per host per rolling day. Use another legitimate
+  // host for the final eleven; your events includes both hosted events and RSVP attendance.
   for (let i = 0; i < 22; i++) {
-    const event = await apiAs<Event>(hostToken, 'POST', '/api/v1/events', {
+    const own = i < 11;
+    const creatorToken = own ? hostToken : secondHostToken;
+    const event = await apiAs<Event>(creatorToken, 'POST', '/api/v1/events', {
       title: `Synthetic own cursor event ${i}`,
       visibility: 'PRIVATE',
       startsAt,
@@ -40,15 +49,27 @@ test('native independent event lists traverse tied starts, including an all-answ
       online: false,
       locationName: 'Synthetic venue',
     });
-    expect(event.hostId).toBe(hostId);
+    expect(event.hostId).toBe(own ? hostId : secondHostId);
     ids.push(event.id);
     const invited = await apiAs<{ invited: string[]; skipped: number }>(
-      hostToken,
+      creatorToken,
       'POST',
       `/api/v1/events/${event.id}/invites`,
-      { inviteeIds: [inviteeId] },
+      { inviteeIds: own ? [inviteeId] : [inviteeId, hostId] },
     );
-    expect(invited).toEqual({ invited: [inviteeId], skipped: 0 });
+    expect(invited.skipped).toBe(0);
+    expect([...invited.invited].sort()).toEqual((own ? [inviteeId] : [inviteeId, hostId]).sort());
+    if (!own) {
+      const attendance = await apiAs<Event>(hostToken, 'POST', `/api/v1/events/${event.id}/rsvp`, {
+        status: 'GOING',
+      });
+      expect(attendance).toMatchObject({
+        id: event.id,
+        hostId: secondHostId,
+        viewerInvited: true,
+        viewerRsvp: 'GOING',
+      });
+    }
   }
   const sorted = [...ids].sort(),
     ownerOrder = [...sorted].reverse();
