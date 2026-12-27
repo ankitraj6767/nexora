@@ -2006,6 +2006,65 @@ class EventService {
     body: {'userIds': userIds},
   );
 
+  static final _cohostUuid = RegExp(
+    r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+  );
+
+  /// Current co-host IDs are a bounded exact authorization projection, not
+  /// display identities. Only a separately authorized visible attendee may
+  /// become the selected target of a host action.
+  static bool validCohostStanding(Event event, String actor) =>
+      event.canManage &&
+      event.cohostIds.length <= 20 &&
+      event.cohostIds.toSet().length == event.cohostIds.length &&
+      event.cohostIds.every(_cohostUuid.hasMatch) &&
+      !event.cohostIds.contains(event.hostId) &&
+      (event.hostId == actor || event.cohostIds.contains(actor));
+
+  Future<Event> changeCohostExact(
+    Event baseline, {
+    required String actor,
+    required String userId,
+    required bool add,
+  }) async {
+    final host = baseline.hostId == actor;
+    if (!validCohostStanding(baseline, actor) ||
+        !_cohostUuid.hasMatch(userId) ||
+        userId == baseline.hostId ||
+        (!host && (add || userId != actor)) ||
+        baseline.cohostIds.contains(userId) == add ||
+        (add &&
+            (baseline.state != 'SCHEDULED' ||
+                baseline.cohostIds.length >= 20))) {
+      throw const FormatException('Unconfirmed current co-host standing');
+    }
+    var whole = false;
+    final path = '/api/v1/events/${Uri.encodeComponent(baseline.id)}/cohosts';
+    final raw = add
+        ? await _api.postExactSession(
+            path,
+            expectedStatus: 200,
+            body: {'userId': userId},
+            onHeaders: (h) => whole = _wholeEventJson(h),
+          )
+        : await _api.deleteExactSessionJson(
+            '$path/${Uri.encodeComponent(userId)}',
+            onHeaders: (h) => whole = _wholeEventJson(h),
+          );
+    if (!whole) throw const FormatException('Unconfirmed co-host receipt');
+    final event = _eventReceipt(raw, expectedId: baseline.id);
+    if (event.hostId != baseline.hostId ||
+        event.cohostIds.length > 20 ||
+        event.cohostIds.toSet().length != event.cohostIds.length ||
+        !event.cohostIds.every(_cohostUuid.hasMatch) ||
+        event.cohostIds.contains(event.hostId) ||
+        event.cohostIds.contains(userId) != add ||
+        event.canManage != (host || event.cohostIds.contains(actor))) {
+      throw const FormatException('Unconfirmed co-host receipt');
+    }
+    return event;
+  }
+
   Future<void> addCohost(String eventId, String userId) => _api.post(
     '/api/v1/events/${Uri.encodeComponent(eventId)}/cohosts',
     body: {'userId': userId},

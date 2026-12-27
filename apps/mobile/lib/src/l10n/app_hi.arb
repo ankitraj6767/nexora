@@ -2394,5 +2394,17 @@
   "pageListNoMatchesBody": "इस खोज के लिए कोई प्रकाशित पेज नहीं मिला।",
   "pageListBoundedWindow": "अभी उपलब्ध परिणाम दिख रहे हैं, पूरा इतिहास नहीं।",
   "pageListLoadMore": "और पेज लोड करें",
-  "pagesUnpublished": "अप्रकाशित"
+  "pagesUnpublished": "अप्रकाशित",
+  "eventCohostAdd": "सह-मेज़बान जोड़ें",
+  "eventCohostRemove": "सह-मेज़बान हटाएँ",
+  "eventCohostStepDown": "सह-मेज़बान की भूमिका छोड़ें",
+  "eventCohostAddConfirm": "इस सहभागी ने जा रहे हैं या रुचि है चुना है। सर्वर बदलाव की पुष्टि करे तो उन्हें इवेंट प्रबंधन की पहुँच मिलेगी।",
+  "eventCohostRemoveConfirm": "इस सह-मेज़बान की इवेंट प्रबंधन पहुँच हटाएँ? उनकी उपस्थिति का जवाब नहीं बदलेगा।",
+  "eventCohostStepDownConfirm": "अपनी इवेंट प्रबंधन पहुँच छोड़ें? आपकी उपस्थिति का जवाब नहीं बदलेगा।",
+  "eventCohostAdded": "सह-मेज़बान जोड़ा गया",
+  "eventCohostRemoved": "सह-मेज़बान हटाया गया",
+  "eventCohostNoRosterTitle": "सहभागियों की सूची उपलब्ध नहीं",
+  "eventCohostNoRosterBody": "सहभागियों की सूची तक आपकी पुष्टि की गई पहुँच नहीं रही। मौजूदा इवेंट की समीक्षा करें।",
+  "eventCohostBackToEvent": "इवेंट पर वापस जाएँ",
+  "eventCohostRoleLabel": "सह-मेज़बान"
 }

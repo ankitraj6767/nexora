@@ -9,6 +9,7 @@ import 'package:nexora_mobile/src/features/events/event_attendees_screen.dart';
 import 'package:nexora_mobile/src/features/events/event_discussion_section.dart';
 import 'package:nexora_mobile/src/models/event.dart';
 
+import 'event_detail_owner_receipt_test.dart' as detail;
 import 'support/harness.dart';
 
 const eventId = '00000000-0000-4000-8000-000000000821';
@@ -69,7 +70,16 @@ Future<TestHarness> fixture({Map<String, String>? storage}) async {
   final h = TestHarness(storage: storage);
   h.backend
     ..on('GET', discussion, (_) => page([]))
-    ..on('GET', roster, (_) => page([]));
+    ..on('GET', roster, (_) => page([]))
+    ..on(
+      'GET',
+      '/api/v1/events/$eventId',
+      (_) => {
+        ...detail.event(target: eventId, manager: true),
+        'hostId': 'u-me',
+      },
+    );
+
   await h.boot();
   return h;
 }
@@ -503,6 +513,14 @@ void main() {
           'GET',
           '/api/v1/events/$target/attendees',
           (_) => page([attendee(second, 'New target roster fixture')]),
+        )
+        ..on(
+          'GET',
+          '/api/v1/events/$target',
+          (_) => {
+            ...detail.event(target: target, manager: true),
+            'hostId': 'u-me',
+          },
         );
       final selected = ValueNotifier(eventId);
       addTearDown(selected.dispose);

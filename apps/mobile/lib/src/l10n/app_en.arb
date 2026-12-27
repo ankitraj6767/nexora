@@ -4486,5 +4486,17 @@
   "pageListNoMatchesBody": "No published pages were returned for this search.",
   "pageListBoundedWindow": "Showing the currently available results, not a complete history.",
   "pageListLoadMore": "Load more pages",
-  "pagesUnpublished": "Unpublished"
+  "pagesUnpublished": "Unpublished",
+  "eventCohostAdd": "Add co-host",
+  "eventCohostRemove": "Remove co-host",
+  "eventCohostStepDown": "Step down as co-host",
+  "eventCohostAddConfirm": "This attendee answered Going or Interested. They will gain event management access if the server confirms the change.",
+  "eventCohostRemoveConfirm": "Remove event management access for this co-host? Their attendance response is not changed.",
+  "eventCohostStepDownConfirm": "Give up your event management access? Your attendance response is not changed.",
+  "eventCohostAdded": "Co-host added",
+  "eventCohostRemoved": "Co-host removed",
+  "eventCohostNoRosterTitle": "Attendee roster unavailable",
+  "eventCohostNoRosterBody": "You no longer have confirmed access to the attendee roster. Review the current event.",
+  "eventCohostBackToEvent": "Back to event",
+  "eventCohostRoleLabel": "Co-host"
 }

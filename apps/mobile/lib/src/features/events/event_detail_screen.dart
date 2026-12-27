@@ -22,7 +22,11 @@ import 'event_discussion_section.dart';
 /// anybody who has not answered `GOING`, so an RSVP change reloads the event rather than flipping local
 /// state — a client that kept a link it had already received would leak it after the RSVP was withdrawn.
 class EventDetailScreen extends StatefulWidget {
-  const EventDetailScreen({super.key, required this.eventId, this.focusDiscussion = false});
+  const EventDetailScreen({
+    super.key,
+    required this.eventId,
+    this.focusDiscussion = false,
+  });
 
   final String eventId;
 
@@ -47,246 +51,331 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   String? _owner;
   late String _target;
   late int _epoch, _session;
-  int _generation=0;
+  int _generation = 0;
   StreamSubscription<void>? _credentials;
-  ValueNotifier<bool> _retired=ValueNotifier(false);
-  final List<ValueNotifier<bool>> _oldSignals=[];
+  ValueNotifier<bool> _retired = ValueNotifier(false);
+  final List<ValueNotifier<bool>> _oldSignals = [];
 
-  String? get _actor => _services.api.hasSession && _services.session.isValidated &&
-      _services.session.status==AuthStatus.signedIn ? _services.session.profileCacheOwner : null;
-  bool get _ownsScope => mounted && _owner!=null && _owner==_actor &&
-      _epoch==_services.api.credentialEpoch && _session==_services.api.sessionGeneration &&
-      _target==widget.eventId;
-  bool _current(int generation,String target) => _ownsScope && _generation==generation &&
-      _target==target;
-  bool _selected(Event event,int generation) => _current(generation,event.id) &&
-      identical(event,_event) && !_review && !_loading;
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
+  bool get _ownsScope =>
+      mounted &&
+      _owner != null &&
+      _owner == _actor &&
+      _epoch == _services.api.credentialEpoch &&
+      _session == _services.api.sessionGeneration &&
+      _target == widget.eventId;
+  bool _current(int generation, String target) =>
+      _ownsScope && _generation == generation && _target == target;
+  bool _selected(Event event, int generation) =>
+      _current(generation, event.id) &&
+      identical(event, _event) &&
+      !_review &&
+      !_loading;
 
   @override
   void initState() {
     super.initState();
-    _services=NexoraScope.of(context);
-    _owner=_actor;
-    _epoch=_services.api.credentialEpoch;
-    _session=_services.api.sessionGeneration;
-    _target=widget.eventId;
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _epoch = _services.api.credentialEpoch;
+    _session = _services.api.sessionGeneration;
+    _target = widget.eventId;
     _services.session.addListener(_sync);
-    _credentials=_services.api.credentialEpochChanges.listen((_)=>_sync());
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _sync());
     _load();
   }
 
   @override
   void didUpdateWidget(EventDetailScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.eventId!=widget.eventId) _sync();
+    if (oldWidget.eventId != widget.eventId) _sync();
   }
 
   void _retireProjection() {
     _generation++;
-    _retired.value=true;
+    _retired.value = true;
     _oldSignals.add(_retired);
-    _retired=ValueNotifier(false);
-    _discussionKey=GlobalKey();
+    _retired = ValueNotifier(false);
+    _discussionKey = GlobalKey();
   }
 
   void _sync() {
     if (!mounted) return;
-    final owner=_actor, epoch=_services.api.credentialEpoch,
-        session=_services.api.sessionGeneration, target=widget.eventId;
-    if (owner==_owner && epoch==_epoch && session==_session && target==_target) return;
+    final owner = _actor,
+        epoch = _services.api.credentialEpoch,
+        session = _services.api.sessionGeneration,
+        target = widget.eventId;
+    if (owner == _owner &&
+        epoch == _epoch &&
+        session == _session &&
+        target == _target) {
+      return;
+    }
     _retireProjection();
     setState(() {
-      _owner=owner;
-      _epoch=epoch;
-      _session=session;
-      _target=target;
-      _event=null;
-      _attendees=const [];
-      _error=null;
-      _loading=false;
-      _busy=false;
-      _review=false;
-      _copying=false;
-      _linkReady=false;
-      _rosterFailed=false;
-      _discussionRevealed=false;
+      _owner = owner;
+      _epoch = epoch;
+      _session = session;
+      _target = target;
+      _event = null;
+      _attendees = const [];
+      _error = null;
+      _loading = false;
+      _busy = false;
+      _review = false;
+      _copying = false;
+      _linkReady = false;
+      _rosterFailed = false;
+      _discussionRevealed = false;
     });
-    if (owner!=null) _load();
+    if (owner != null) _load();
   }
 
   @override
   void dispose() {
     _services.session.removeListener(_sync);
     _credentials?.cancel();
-    _retired.value=true;
+    _retired.value = true;
     _retired.dispose();
-    for(final signal in _oldSignals) { signal.dispose(); }
+    for (final signal in _oldSignals) {
+      signal.dispose();
+    }
     _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _revealDiscussion(int generation,String target) async {
-    if (!widget.focusDiscussion || _discussionRevealed || !_current(generation,target)) return;
-    _discussionRevealed=true;
-    for (var step=0;step<30 && _current(generation,target);step++) {
+  Future<void> _revealDiscussion(int generation, String target) async {
+    if (!widget.focusDiscussion ||
+        _discussionRevealed ||
+        !_current(generation, target)) {
+      return;
+    }
+    _discussionRevealed = true;
+    for (var step = 0; step < 30 && _current(generation, target); step++) {
       await WidgetsBinding.instance.endOfFrame;
-      if (!_current(generation,target)) return;
-      final section=_discussionKey.currentContext;
-      if (section!=null && section.mounted) {
-        await Scrollable.ensureVisible(section,duration:const Duration(milliseconds:250));
+      if (!_current(generation, target)) return;
+      final section = _discussionKey.currentContext;
+      if (section != null && section.mounted) {
+        await Scrollable.ensureVisible(
+          section,
+          duration: const Duration(milliseconds: 250),
+        );
         return;
       }
       if (!_scroll.hasClients) return;
-      final position=_scroll.position;
-      if (position.pixels>=position.maxScrollExtent) return;
-      _scroll.jumpTo((position.pixels+position.viewportDimension).clamp(0,position.maxScrollExtent));
+      final position = _scroll.position;
+      if (position.pixels >= position.maxScrollExtent) return;
+      _scroll.jumpTo(
+        (position.pixels + position.viewportDimension).clamp(
+          0,
+          position.maxScrollExtent,
+        ),
+      );
     }
   }
 
   void _retireSensitive() {
-    _linkReady=false;
-    _copying=false;
-    _attendees=const [];
-    _rosterFailed=false;
+    _linkReady = false;
+    _copying = false;
+    _attendees = const [];
+    _rosterFailed = false;
   }
 
   Future<void> _load() async {
     if (!_ownsScope) return;
     _retireProjection();
-    final generation=_generation,target=_target;
+    final generation = _generation, target = _target;
     setState(() {
-      _event=null;
-      _loading=true;
-      _error=null;
-      _busy=false;
-      _review=false;
+      _event = null;
+      _loading = true;
+      _error = null;
+      _busy = false;
+      _review = false;
       _retireSensitive();
     });
     try {
-      final event=await _services.events.byIdExact(target);
-      if (!_current(generation,target)) return;
-      _adopt(event,generation);
+      final event = await _services.events.byIdExact(target);
+      if (!_current(generation, target)) return;
+      _adopt(event, generation);
     } catch (error) {
-      if (!_current(generation,target)) return;
-      setState(() { _event=null; _error=error; _loading=false; });
+      if (!_current(generation, target)) return;
+      setState(() {
+        _event = null;
+        _error = error;
+        _loading = false;
+      });
     }
   }
 
-  void _adopt(Event event,int generation) {
-    if (!_current(generation,event.id)) return;
+  void _adopt(Event event, int generation) {
+    if (!_current(generation, event.id)) return;
     setState(() {
-      _event=event;
-      _loading=false;
-      _busy=false;
-      _review=false;
-      _error=null;
-      _linkReady=true;
-      _copying=false;
-      _attendees=const [];
-      _rosterFailed=false;
+      _event = event;
+      _loading = false;
+      _busy = false;
+      _review = false;
+      _error = null;
+      _linkReady = true;
+      _copying = false;
+      _attendees = const [];
+      _rosterFailed = false;
     });
-    unawaited(_loadRoster(event,generation));
-    unawaited(_revealDiscussion(generation,event.id));
+    unawaited(_loadRoster(event, generation));
+    unawaited(_revealDiscussion(generation, event.id));
   }
 
-  Future<void> _loadRoster(Event event,int generation) async {
-    if (!_selected(event,generation) || !event.canManage) return;
+  Future<void> _loadRoster(Event event, int generation) async {
+    if (!_selected(event, generation) || !event.canManage) return;
     try {
-      final page=await _services.events.rosterExact(event.id);
-      if (!_selected(event,generation)) return;
-      setState(() => _attendees=page.items);
+      final page = await _services.events.rosterExact(event.id);
+      if (!_selected(event, generation)) return;
+      setState(() => _attendees = page.items);
     } catch (_) {
-      if (_selected(event,generation)) setState(() { _attendees=const []; _rosterFailed=true; });
+      if (_selected(event, generation)) {
+        setState(() {
+          _attendees = const [];
+          _rosterFailed = true;
+        });
+      }
     }
   }
 
-  void _unconfirmed(int generation,String target) {
-    if (!_current(generation,target)) return;
+  void _unconfirmed(int generation, String target) {
+    if (!_current(generation, target)) return;
     setState(() {
-      _event=null;
-      _loading=false;
-      _busy=false;
-      _error=null;
-      _review=true;
+      _event = null;
+      _loading = false;
+      _busy = false;
+      _error = null;
+      _review = true;
       _retireSensitive();
     });
   }
 
   int _beginChange() {
     _retireProjection();
-    setState(() { _busy=true; _review=false; _retireSensitive(); });
+    setState(() {
+      _busy = true;
+      _review = false;
+      _retireSensitive();
+    });
     return _generation;
   }
 
-  Future<void> _rsvp(Event selected,String response,int generation) async {
-    if (!_selected(selected,generation) || _busy || selected.state!='SCHEDULED' ||
-        selected.viewerRsvp==response) {
+  Future<void> _rsvp(Event selected, String response, int generation) async {
+    if (!_selected(selected, generation) ||
+        _busy ||
+        selected.state != 'SCHEDULED' ||
+        selected.viewerRsvp == response) {
       return;
     }
-    final attempt=_beginChange();
+    final attempt = _beginChange();
     try {
-      final event=await _services.events.rsvp(selected.id,response);
-      if (!_current(attempt,selected.id)) return;
-      _adopt(event,attempt);
+      final event = await _services.events.rsvp(selected.id, response);
+      if (!_current(attempt, selected.id)) return;
+      _adopt(event, attempt);
     } catch (_) {
-      _unconfirmed(attempt,selected.id);
+      _unconfirmed(attempt, selected.id);
     }
   }
 
-  Future<void> _cancel(Event selected,int generation) async {
-    if (!_selected(selected,generation) || _busy || !selected.canManage || selected.state!='SCHEDULED') return;
-    final signal=_retired;
-    final reason=await showDialog<String>(
-      context:context,
-      builder:(context)=>ValueListenableBuilder<bool>(valueListenable:signal,builder:(context,retired,_) {
-        if (retired || !_selected(selected,generation)) {
-          return AlertDialog(title:Text(L10n.of(context).eventDetailUnavailableTitle),
-            actions:[TextButton(onPressed:()=>Navigator.of(context).pop(),child:Text(L10n.of(context).eventDetailKeepEvent))]);
-        }
-        return const _CancelReasonDialog();
-      }),
+  Future<void> _cancel(Event selected, int generation) async {
+    if (!_selected(selected, generation) ||
+        _busy ||
+        !selected.canManage ||
+        selected.state != 'SCHEDULED') {
+      return;
+    }
+    final signal = _retired;
+    final reason = await showDialog<String>(
+      context: context,
+      builder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: signal,
+        builder: (context, retired, _) {
+          if (retired || !_selected(selected, generation)) {
+            return AlertDialog(
+              title: Text(L10n.of(context).eventDetailUnavailableTitle),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(L10n.of(context).eventDetailKeepEvent),
+                ),
+              ],
+            );
+          }
+          return const _CancelReasonDialog();
+        },
+      ),
     );
-    if (reason==null || !_selected(selected,generation) || _busy) return;
-    final attempt=_beginChange();
+    if (reason == null || !_selected(selected, generation) || _busy) return;
+    final attempt = _beginChange();
     try {
-      final event=await _services.events.cancel(selected.id,reason:reason);
-      if (!_current(attempt,selected.id)) return;
-      _adopt(event,attempt);
+      final event = await _services.events.cancel(selected.id, reason: reason);
+      if (!_current(attempt, selected.id)) return;
+      _adopt(event, attempt);
     } catch (_) {
-      _unconfirmed(attempt,selected.id);
+      _unconfirmed(attempt, selected.id);
     }
   }
 
-  Future<void> _copyLink(Event selected,int generation) async {
-    if (!_selected(selected,generation) || _busy || _copying || !_linkReady || !selected.hasJoinLink) return;
-    setState(()=>_copying=true);
+  Future<void> _openRoster(Event event, int generation) async {
+    if (!_selected(event, generation) || _busy || !event.canManage) return;
+    final attempt = _beginChange();
     try {
-      final event=await _services.events.byIdExact(selected.id);
-      if (!mounted || !_selected(selected,generation) || _busy) return;
-      if (!event.hasJoinLink || event.onlineUrl!=selected.onlineUrl ||
-          event.canManage!=selected.canManage || event.viewerRsvp!=selected.viewerRsvp) {
+      await context.push('/e/${event.id}/attendees');
+      if (_current(attempt, event.id)) await _load();
+    } catch (_) {
+      _unconfirmed(attempt, event.id);
+    }
+  }
+
+  Future<void> _copyLink(Event selected, int generation) async {
+    if (!_selected(selected, generation) ||
+        _busy ||
+        _copying ||
+        !_linkReady ||
+        !selected.hasJoinLink) {
+      return;
+    }
+    setState(() => _copying = true);
+    try {
+      final event = await _services.events.byIdExact(selected.id);
+      if (!mounted || !_selected(selected, generation) || _busy) return;
+      if (!event.hasJoinLink ||
+          event.onlineUrl != selected.onlineUrl ||
+          event.canManage != selected.canManage ||
+          event.viewerRsvp != selected.viewerRsvp) {
         _retireProjection();
-        _adopt(event,_generation);
-        showMessage(context,L10n.of(context).eventDetailLinkChanged);
+        _adopt(event, _generation);
+        showMessage(context, L10n.of(context).eventDetailLinkChanged);
         return;
       }
       try {
-        await Clipboard.setData(ClipboardData(text:event.onlineUrl!));
-        if (mounted && _selected(selected,generation) && !_busy) {
-          showMessage(context,L10n.of(context).eventDetailLinkCopied);
+        await Clipboard.setData(ClipboardData(text: event.onlineUrl!));
+        if (mounted && _selected(selected, generation) && !_busy) {
+          showMessage(context, L10n.of(context).eventDetailLinkCopied);
         }
       } catch (_) {
-        if (mounted && _selected(selected,generation) && !_busy) {
-          showMessage(context,L10n.of(context).eventDetailLinkCopyFailed,isError:true);
+        if (mounted && _selected(selected, generation) && !_busy) {
+          showMessage(
+            context,
+            L10n.of(context).eventDetailLinkCopyFailed,
+            isError: true,
+          );
         }
       }
     } catch (_) {
-      if (_selected(selected,generation)) {
+      if (_selected(selected, generation)) {
         _retireProjection();
-        _unconfirmed(_generation,selected.id);
+        _unconfirmed(_generation, selected.id);
       }
     } finally {
-      if (_selected(selected,generation)) setState(()=>_copying=false);
+      if (_selected(selected, generation)) setState(() => _copying = false);
     }
   }
 
@@ -295,230 +384,325 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     final event = _ownsScope ? _event : null;
-    final generation=_generation;
-    final linkReady=event!=null && _linkReady && !_busy && event.hasJoinLink;
+    final generation = _generation;
+    final linkReady =
+        event != null && _linkReady && !_busy && event.hasJoinLink;
     final locale = Localizations.localeOf(context).toLanguageTag();
 
     return Scaffold(
       appBar: AppBar(
         title: Text(event?.title ?? l10n.eventsTitle),
         actions: [
-          if (event != null && event.canManage && event.state == 'SCHEDULED' && !_review)
+          if (event != null &&
+              event.canManage &&
+              event.state == 'SCHEDULED' &&
+              !_review)
             IconButton(
               key: const Key('event-edit'),
               onPressed: _busy
                   ? null
                   : () async {
-                      if (!_selected(event,generation)) return;
-                      final owner=_owner,session=_session;
-                      final updated = await context.push<Event>('/e/${event.id}/edit');
+                      if (!_selected(event, generation)) return;
+                      final owner = _owner, session = _session;
+                      final updated = await context.push<Event>(
+                        '/e/${event.id}/edit',
+                      );
                       // Never adopt the editor's old projection. Same owner
                       // and target may still reread after a routine refresh.
-                      if (updated!=null && _ownsScope && owner==_owner &&
-                          session==_session && event.id==_target) {
+                      if (updated != null &&
+                          _ownsScope &&
+                          owner == _owner &&
+                          session == _session &&
+                          event.id == _target) {
                         await _load();
                       }
                     },
               icon: const Icon(Icons.edit_outlined),
               tooltip: l10n.eventEditTitle,
             ),
-          if (event != null && event.canManage && event.state=='SCHEDULED' && !_review)
+          if (event != null &&
+              event.canManage &&
+              event.state == 'SCHEDULED' &&
+              !_review)
             IconButton(
-              onPressed: _busy ? null : () => _cancel(event,generation),
+              onPressed: _busy ? null : () => _cancel(event, generation),
               icon: const Icon(Icons.event_busy_outlined),
               tooltip: l10n.eventDetailCancelEvent,
             ),
         ],
       ),
       body: !_ownsScope
-          ? EmptyStateView(title:l10n.eventDetailUnavailableTitle,message:l10n.eventDetailUnavailableBody,icon:Icons.event_busy_outlined)
+          ? EmptyStateView(
+              title: l10n.eventDetailUnavailableTitle,
+              message: l10n.eventDetailUnavailableBody,
+              icon: Icons.event_busy_outlined,
+            )
           : _review
-          ? EmptyStateView(title:l10n.eventDetailReviewTitle,message:l10n.eventDetailReviewBody,
-              icon:Icons.info_outline,action:FilledButton(onPressed:_load,child:Text(l10n.eventDetailReviewCurrent)))
+          ? EmptyStateView(
+              title: l10n.eventDetailReviewTitle,
+              message: l10n.eventDetailReviewBody,
+              icon: Icons.info_outline,
+              action: FilledButton(
+                onPressed: _load,
+                child: Text(l10n.eventDetailReviewCurrent),
+              ),
+            )
           : _loading
           ? const LoadingState()
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : event == null
-                  ? EmptyStateView(
-                      title: l10n.eventDetailUnavailableTitle,
-                      message: l10n.eventDetailUnavailableBody,
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : event == null
+          ? EmptyStateView(
+              title: l10n.eventDetailUnavailableTitle,
+              message: l10n.eventDetailUnavailableBody,
+              icon: Icons.event_busy_outlined,
+            )
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                controller: _scroll,
+                padding: const EdgeInsets.all(Space.x16),
+                children: [
+                  if (_busy) const LinearProgressIndicator(),
+                  if (event.isCancelled)
+                    NoticeBanner(
+                      message: event.cancelReason == null
+                          ? l10n.eventDetailCancelledNotice
+                          : l10n.eventDetailCancelledWithReason(
+                              event.cancelReason!,
+                            ),
                       icon: Icons.event_busy_outlined,
+                      tone: NoticeTone.danger,
+                    ),
+                  Text(
+                    event.title,
+                    style: const TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
+                    ),
+                  ),
+                  const SizedBox(height: Space.x12),
+                  _InfoRow(
+                    icon: Icons.schedule,
+                    title: _dateRange(event, locale),
+                    subtitle: event.timezone == null
+                        ? l10n.eventDetailLocalTime
+                        : l10n.eventDetailLocalTimeWithHost(event.timezone!),
+                  ),
+                  if (event.online)
+                    _InfoRow(
+                      icon: Icons.videocam_outlined,
+                      title: l10n.eventCreateOnline,
+                      subtitle: linkReady
+                          ? null
+                          : (event.onlineUrl != null ||
+                                event.state != 'SCHEDULED' ||
+                                _busy)
+                          ? l10n.eventDetailLinkUnavailable
+                          : l10n.eventsJoinLinkGated,
                     )
-                  : RefreshIndicator(
-                      onRefresh: _load,
-                      child: ListView(
-                        controller: _scroll,
-                        padding: const EdgeInsets.all(Space.x16),
+                  else if (event.locationName != null)
+                    _InfoRow(
+                      icon: Icons.place_outlined,
+                      title: event.locationName!,
+                      subtitle: event.locationLat == null
+                          ? null
+                          // Rounded server-side to about 110 m, and the UI says so rather than
+                          // implying a precise pin.
+                          : l10n.eventDetailApproximateLocation,
+                    ),
+                  _InfoRow(
+                    icon: Icons.people_outline,
+                    title: l10n.eventDetailCounts(
+                      compactCount(event.goingCount),
+                      compactCount(event.interestedCount),
+                    ),
+                  ),
+                  if (linkReady) ...[
+                    const SizedBox(height: Space.x8),
+                    Container(
+                      padding: const EdgeInsets.all(Space.x12),
+                      decoration: BoxDecoration(
+                        color: colors.successSubtle,
+                        borderRadius: BorderRadius.circular(Radii.md),
+                      ),
+                      child: Row(
                         children: [
-                          if (_busy) const LinearProgressIndicator(),
-                          if (event.isCancelled)
-                            NoticeBanner(
-                              message: event.cancelReason == null
-                                  ? l10n.eventDetailCancelledNotice
-                                  : l10n.eventDetailCancelledWithReason(event.cancelReason!),
-                              icon: Icons.event_busy_outlined,
-                              tone: NoticeTone.danger,
-                            ),
-                          Text(
-                            event.title,
-                            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700, height: 1.25),
-                          ),
-                          const SizedBox(height: Space.x12),
-                          _InfoRow(
-                            icon: Icons.schedule,
-                            title: _dateRange(event, locale),
-                            subtitle: event.timezone == null
-                                ? l10n.eventDetailLocalTime
-                                : l10n.eventDetailLocalTimeWithHost(event.timezone!),
-                          ),
-                          if (event.online)
-                            _InfoRow(
-                              icon: Icons.videocam_outlined,
-                              title: l10n.eventCreateOnline,
-                              subtitle: linkReady ? null : (event.onlineUrl!=null || event.state!='SCHEDULED' || _busy)
-                                  ? l10n.eventDetailLinkUnavailable : l10n.eventsJoinLinkGated,
-                            )
-                          else if (event.locationName != null)
-                            _InfoRow(
-                              icon: Icons.place_outlined,
-                              title: event.locationName!,
-                              subtitle: event.locationLat == null
-                                  ? null
-                                  // Rounded server-side to about 110 m, and the UI says so rather than
-                                  // implying a precise pin.
-                                  : l10n.eventDetailApproximateLocation,
-                            ),
-                          _InfoRow(
-                            icon: Icons.people_outline,
-                            title: l10n.eventDetailCounts(
-                                compactCount(event.goingCount), compactCount(event.interestedCount)),
-                          ),
-                          if (linkReady) ...[
-                            const SizedBox(height: Space.x8),
-                            Container(
-                              padding: const EdgeInsets.all(Space.x12),
-                              decoration: BoxDecoration(
-                                color: colors.successSubtle,
-                                borderRadius: BorderRadius.circular(Radii.md),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.link, size: 16, color: colors.success),
-                                  const SizedBox(width: Space.x8),
-                                  Expanded(
-                                    child: Text(
-                                      event.onlineUrl!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 12, color: colors.success),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    onPressed: _copying ? null : () => _copyLink(event,generation),
-                                    icon: const Icon(Icons.copy, size: 16),
-                                    tooltip: l10n.actionCopyLink,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: Space.x16),
-                          Row(
-                            children: [
-                              GestureDetector(
-                                onTap: () { if (_selected(event,generation)) context.push('/u/${event.hostHandle ?? event.hostId}'); },
-                                child: Avatar(
-                                    label: event.hostTitle, seed: event.hostId, size: 32),
-                              ),
-                              const SizedBox(width: Space.x8),
-                              Expanded(
-                                child: Text(
-                                  l10n.eventDetailHostedBy(event.hostTitle),
-                                  style: TextStyle(color: colors.textMuted, fontSize: 13),
-                                ),
-                              ),
-                            ],
-                          ),
-                          if (event.description != null && event.description!.isNotEmpty) ...[
-                            const SizedBox(height: Space.x16),
-                            Text(event.description!,
-                                style: const TextStyle(fontSize: 14, height: 1.5)),
-                          ],
-                          const SizedBox(height: Space.x24),
-                          if (!event.isCancelled && !event.hasEnded)
-                            Row(
-                              children: [
-                                for (final option in [
-                                  ('GOING', l10n.eventsGoing),
-                                  ('INTERESTED', l10n.eventsInterested),
-                                  ('NOT_GOING', l10n.eventsNotGoing),
-                                ])
-                                  Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsetsDirectional.only(end: Space.x6),
-                                      child: event.viewerRsvp == option.$1
-                                          ? FilledButton(
-                                              onPressed: _busy ? null : () => _rsvp(event,option.$1,generation),
-                                              style: FilledButton.styleFrom(
-                                                textStyle: const TextStyle(fontSize: 13),
-                                              ),
-                                              child: Text(option.$2),
-                                            )
-                                          : OutlinedButton(
-                                              onPressed: _busy ? null : () => _rsvp(event,option.$1,generation),
-                                              style: OutlinedButton.styleFrom(
-                                                textStyle: const TextStyle(fontSize: 13),
-                                              ),
-                                              child: Text(option.$2),
-                                            ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          if (event.canManage && !_busy) ...[
-                            const SizedBox(height: Space.x24),
-                            Text(
-                              l10n.eventsAttendees,
+                          Icon(Icons.link, size: 16, color: colors.success),
+                          const SizedBox(width: Space.x8),
+                          Expanded(
+                            child: Text(
+                              event.onlineUrl!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                color: colors.textSubtle,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: 0.6,
+                                fontSize: 12,
+                                color: colors.success,
                               ),
                             ),
-                            const SizedBox(height: Space.x8),
-                            if (_rosterFailed) Text(l10n.eventDetailRosterUnavailable),
-                            for (final attendee in _attendees.take(20))
-                              ListTile(
-                                contentPadding: EdgeInsets.zero,
-                                dense: true,
-                                onTap: () { if (_selected(event,generation)) context.push('/u/${attendee.handle ?? attendee.userId}'); },
-                                leading:
-                                    Avatar(label: attendee.title, seed: attendee.userId, size: 32),
-                                title: Text(attendee.title, style: const TextStyle(fontSize: 14)),
-                                trailing: Text(
-                                  switch (attendee.rsvp) {
-                                    'GOING' => l10n.eventsGoing,
-                                    'INTERESTED' => l10n.eventsInterested,
-                                    _ => l10n.eventsNotGoing,
-                                  },
-                                  style: TextStyle(color: colors.textMuted, fontSize: 12),
-                                ),
-                              ),
-                            TextButton(
-                              key: const Key('event-attendees-all'),
-                              onPressed: () { if (_selected(event,generation)) context.push('/e/${event.id}/attendees'); },
-                              child: Text(l10n.eventAttendeesSeeAll),
-                            ),
-                          ],
-                          const SizedBox(height: Space.x24),
-                          if (!_busy) EventDiscussionSection(key:_discussionKey,event:event,
-                              scopeCurrent:()=>_selected(event,generation) && !_busy,scopeRetired:_retired),
-                          const SizedBox(height: Space.x32),
+                          ),
+                          IconButton(
+                            onPressed: _copying
+                                ? null
+                                : () => _copyLink(event, generation),
+                            icon: const Icon(Icons.copy, size: 16),
+                            tooltip: l10n.actionCopyLink,
+                          ),
                         ],
                       ),
                     ),
+                  ],
+                  const SizedBox(height: Space.x16),
+                  Row(
+                    children: [
+                      GestureDetector(
+                        onTap: () {
+                          if (_selected(event, generation)) {
+                            context.push(
+                              '/u/${event.hostHandle ?? event.hostId}',
+                            );
+                          }
+                        },
+                        child: Avatar(
+                          label: event.hostTitle,
+                          seed: event.hostId,
+                          size: 32,
+                        ),
+                      ),
+                      const SizedBox(width: Space.x8),
+                      Expanded(
+                        child: Text(
+                          l10n.eventDetailHostedBy(event.hostTitle),
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (event.description != null &&
+                      event.description!.isNotEmpty) ...[
+                    const SizedBox(height: Space.x16),
+                    Text(
+                      event.description!,
+                      style: const TextStyle(fontSize: 14, height: 1.5),
+                    ),
+                  ],
+                  const SizedBox(height: Space.x24),
+                  if (!event.isCancelled && !event.hasEnded)
+                    Row(
+                      children: [
+                        for (final option in [
+                          ('GOING', l10n.eventsGoing),
+                          ('INTERESTED', l10n.eventsInterested),
+                          ('NOT_GOING', l10n.eventsNotGoing),
+                        ])
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsetsDirectional.only(
+                                end: Space.x6,
+                              ),
+                              child: event.viewerRsvp == option.$1
+                                  ? FilledButton(
+                                      onPressed: _busy
+                                          ? null
+                                          : () => _rsvp(
+                                              event,
+                                              option.$1,
+                                              generation,
+                                            ),
+                                      style: FilledButton.styleFrom(
+                                        textStyle: const TextStyle(
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      child: Text(option.$2),
+                                    )
+                                  : OutlinedButton(
+                                      onPressed: _busy
+                                          ? null
+                                          : () => _rsvp(
+                                              event,
+                                              option.$1,
+                                              generation,
+                                            ),
+                                      style: OutlinedButton.styleFrom(
+                                        textStyle: const TextStyle(
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                      child: Text(option.$2),
+                                    ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  if (event.canManage && !_busy) ...[
+                    const SizedBox(height: Space.x24),
+                    Text(
+                      l10n.eventsAttendees,
+                      style: TextStyle(
+                        color: colors.textSubtle,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: 0.6,
+                      ),
+                    ),
+                    const SizedBox(height: Space.x8),
+                    if (_rosterFailed) Text(l10n.eventDetailRosterUnavailable),
+                    for (final attendee in _attendees.take(20))
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        onTap: () {
+                          if (_selected(event, generation)) {
+                            context.push(
+                              '/u/${attendee.handle ?? attendee.userId}',
+                            );
+                          }
+                        },
+                        leading: Avatar(
+                          label: attendee.title,
+                          seed: attendee.userId,
+                          size: 32,
+                        ),
+                        title: Text(
+                          attendee.title,
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                        trailing: Text(
+                          switch (attendee.rsvp) {
+                            'GOING' => l10n.eventsGoing,
+                            'INTERESTED' => l10n.eventsInterested,
+                            _ => l10n.eventsNotGoing,
+                          },
+                          style: TextStyle(
+                            color: colors.textMuted,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    TextButton(
+                      key: const Key('event-attendees-all'),
+                      onPressed: () => _openRoster(event, generation),
+                      child: Text(l10n.eventAttendeesSeeAll),
+                    ),
+                  ],
+                  const SizedBox(height: Space.x24),
+                  if (!_busy)
+                    EventDiscussionSection(
+                      key: _discussionKey,
+                      event: event,
+                      scopeCurrent: () =>
+                          _selected(event, generation) && !_busy,
+                      scopeRetired: _retired,
+                    ),
+                  const SizedBox(height: Space.x32),
+                ],
+              ),
+            ),
     );
   }
 
@@ -528,7 +712,10 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     final dateTime = DateFormat.yMMMd(locale).add_jm();
     final startLabel = dateTime.format(start);
     if (end == null) return startLabel;
-    final sameDay = start.year == end.year && start.month == end.month && start.day == end.day;
+    final sameDay =
+        start.year == end.year &&
+        start.month == end.month &&
+        start.day == end.day;
     return sameDay
         ? '$startLabel – ${DateFormat.jm(locale).format(end)}'
         : '$startLabel – ${dateTime.format(end)}';
@@ -556,11 +743,21 @@ class _InfoRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
                 if (subtitle != null)
                   Text(
                     subtitle!,
-                    style: TextStyle(color: colors.textSubtle, fontSize: 12, height: 1.35),
+                    style: TextStyle(
+                      color: colors.textSubtle,
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
                   ),
               ],
             ),
@@ -618,7 +815,9 @@ class _CancelReasonDialogState extends State<_CancelReasonDialog> {
           child: Text(l10n.eventDetailKeepEvent),
         ),
         FilledButton(
-          onPressed: text.isEmpty ? null : () => Navigator.of(context).pop(text),
+          onPressed: text.isEmpty
+              ? null
+              : () => Navigator.of(context).pop(text),
           child: Text(l10n.eventDetailCancelEvent),
         ),
       ],

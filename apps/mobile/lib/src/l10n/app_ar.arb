@@ -2393,5 +2393,17 @@
   "pageListNoMatchesBody": "لم تُرجع نتائج البحث صفحات منشورة.",
   "pageListBoundedWindow": "تُعرض النتائج المتاحة حالياً، وليس السجل الكامل.",
   "pageListLoadMore": "تحميل المزيد من الصفحات",
-  "pagesUnpublished": "غير منشورة"
+  "pagesUnpublished": "غير منشورة",
+  "eventCohostAdd": "إضافة مضيف مشارك",
+  "eventCohostRemove": "إزالة مضيف مشارك",
+  "eventCohostStepDown": "التنحي عن دور المضيف المشارك",
+  "eventCohostAddConfirm": "أجاب هذا الحاضر بأنه سيحضر أو مهتم. سيحصل على صلاحية إدارة الفعالية إذا أكد الخادم التغيير.",
+  "eventCohostRemoveConfirm": "هل تريد إزالة صلاحية إدارة الفعالية لهذا المضيف المشارك؟ لن تتغير إجابته عن الحضور.",
+  "eventCohostStepDownConfirm": "هل تريد التخلي عن صلاحية إدارة الفعالية؟ لن تتغير إجابتك عن الحضور.",
+  "eventCohostAdded": "تمت إضافة مضيف مشارك",
+  "eventCohostRemoved": "تمت إزالة مضيف مشارك",
+  "eventCohostNoRosterTitle": "قائمة الحضور غير متاحة",
+  "eventCohostNoRosterBody": "لم يعد لديك وصول مؤكد إلى قائمة الحضور. راجع الفعالية الحالية.",
+  "eventCohostBackToEvent": "العودة إلى الفعالية",
+  "eventCohostRoleLabel": "مضيف مشارك"
 }
