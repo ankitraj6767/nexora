@@ -52,14 +52,12 @@ test('native conversation search walks older matching titles with its exact q-bo
     },
   );
   await apiAs(token, 'POST', `/api/v1/conversations/${unrelated.conversation.id}/messages`, {
-    kind: 'TEXT',
     body: query,
   });
   const incoming = await apiAs<Chat>(strangerToken, 'POST', '/api/v1/conversations/direct', {
     userId: ownerId,
   });
   await apiAs(strangerToken, 'POST', `/api/v1/conversations/${incoming.id}/messages`, {
-    kind: 'TEXT',
     body: 'Synthetic incoming first contact',
   });
   const pending = await apiAs<Chat>(token, 'GET', `/api/v1/conversations/${incoming.id}`);
