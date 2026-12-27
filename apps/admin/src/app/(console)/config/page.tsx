@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { shortTimestamp } from '@/lib/format';
-import { read } from '@/lib/read';
+import { readSettings } from './config-list-read';
 import type { RuntimeSetting } from '@/lib/types';
 import { Empty, Panel, ReadFailure } from '../Panel';
 import { ConfigEditor } from './ConfigEditor';
@@ -22,7 +22,7 @@ export const metadata: Metadata = { title: 'Runtime configuration' };
  * ones changed under pressure.
  */
 export default async function ConfigPage() {
-  const result = await read<RuntimeSetting[]>('/api/v1/admin/config');
+  const result = await readSettings();
 
   const groups = new Map<string, RuntimeSetting[]>();
   if (result.status === 'ok') {
@@ -65,8 +65,12 @@ export default async function ConfigPage() {
                 <li key={setting.key} className="px-16 py-12 text-sm">
                   <div className="flex flex-wrap items-center gap-8">
                     <code className="font-medium text-text">{setting.key}</code>
-                    {setting.override !== undefined ? (
-                      <span className="nx-pill-warning">overridden</span>
+                    {setting.override != null ? (
+                      <span className="nx-pill-warning">
+                        {setting.effectiveValue === setting.override
+                          ? 'overridden'
+                          : 'stored override not in effect'}
+                      </span>
                     ) : (
                       <span className="nx-pill-neutral">default</span>
                     )}
@@ -76,6 +80,7 @@ export default async function ConfigPage() {
                     </span>
                     <Link
                       href={`/config/${encodeURIComponent(setting.key)}`}
+                      prefetch={false}
                       className="nx-focusable ml-auto rounded-sm text-xs font-medium text-accent-text underline"
                     >
                       History
