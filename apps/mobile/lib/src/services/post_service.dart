@@ -373,6 +373,128 @@ class PostService {
     return Poll.fromJson(json as Map<String, dynamic>);
   }
 
+  static ApiException _pollUnconfirmed() => ApiException(
+    status: 409,
+    code: 'POLL_RECEIPT_UNCONFIRMED',
+    message:
+        'The current poll could not be confirmed. Refresh before voting again.',
+  );
+
+  /// A current explicit poll read is bound to the exact post and poll ID.
+  /// No alternate endpoint, no inferred final counts, no mutation replay.
+  Future<Poll> readPollExact(
+    String postId,
+    String pollId, {
+    Poll? prior,
+    required bool Function() scopeCurrent,
+  }) async {
+    final epoch = _api.credentialEpoch;
+    if (!_api.hasSession ||
+        !scopeCurrent() ||
+        !Poll.validId(postId) ||
+        !Poll.validId(pollId)) {
+      throw _pollUnconfirmed();
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/posts/${Uri.encodeComponent(postId)}',
+      fresh: true,
+      onHeaders: (headers) => complete =
+          _wholeScheduledJson(headers) &&
+          (headers['age'] == null || headers['age'] == '0') &&
+          !headers.containsKey('warning'),
+    );
+    if (!complete ||
+        !_api.hasSession ||
+        epoch != _api.credentialEpoch ||
+        !scopeCurrent() ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] != postId) {
+      throw _pollUnconfirmed();
+    }
+    final poll = Poll.exact(raw['poll']);
+    if (poll == null ||
+        poll.id != pollId ||
+        (prior?.confirmed == true && !prior!.sameDefinition(poll))) {
+      throw _pollUnconfirmed();
+    }
+    return poll;
+  }
+
+  /// The one exact native desired-ballot mutation, no auth replay. The
+  /// server gates current visibility and serializes selection replacement;
+  /// a transport failure is still uncertain, even for desired-state writes.
+  Future<Poll> voteExact(
+    String postId,
+    Poll selected,
+    List<String> optionIds, {
+    required bool Function() scopeCurrent,
+  }) => _writePoll(
+    postId,
+    selected,
+    optionIds: optionIds,
+    scopeCurrent: scopeCurrent,
+  );
+
+  Future<Poll> withdrawVoteExact(
+    String postId,
+    Poll selected, {
+    required bool Function() scopeCurrent,
+  }) => _writePoll(postId, selected, scopeCurrent: scopeCurrent);
+
+  Future<Poll> _writePoll(
+    String postId,
+    Poll selected, {
+    List<String>? optionIds,
+    required bool Function() scopeCurrent,
+  }) async {
+    final epoch = _api.credentialEpoch;
+    final desired = optionIds?.toSet() ?? <String>{};
+    if (!_api.hasSession ||
+        !scopeCurrent() ||
+        !selected.confirmed ||
+        !Poll.validId(postId) ||
+        !Poll.validId(selected.id) ||
+        !selected.canVote ||
+        selected.isClosed ||
+        (optionIds != null &&
+            (desired.isEmpty ||
+                desired.length != optionIds.length ||
+                desired.length > 12 ||
+                (!selected.multipleChoice && desired.length != 1) ||
+                !selected.options
+                    .map((o) => o.id)
+                    .toSet()
+                    .containsAll(desired)))) {
+      throw _pollUnconfirmed();
+    }
+    var complete = false;
+    final path =
+        '/api/v1/posts/${Uri.encodeComponent(postId)}/polls/${Uri.encodeComponent(selected.id)}/vote';
+    void headers(Map<String, String> h) => complete = _wholeScheduledJson(h);
+    final raw = optionIds == null
+        ? await _api.deleteExactSessionJson(path, onHeaders: headers)
+        : await _api.putExactSession(
+            path,
+            body: {'optionIds': optionIds},
+            onHeaders: headers,
+          );
+    final poll = Poll.exact(raw);
+    if (!complete ||
+        !_api.hasSession ||
+        epoch != _api.credentialEpoch ||
+        !scopeCurrent() ||
+        poll == null ||
+        !selected.sameDefinition(poll) ||
+        poll.closed ||
+        !poll.canVote ||
+        poll.viewerOptionIds.length != desired.length ||
+        !poll.viewerOptionIds.containsAll(desired)) {
+      throw _pollUnconfirmed();
+    }
+    return poll;
+  }
+
   // ----------------------------------------------------------------- feelings
 
   List<FeelingOption>? _feelings;

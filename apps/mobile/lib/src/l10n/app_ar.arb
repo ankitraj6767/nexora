@@ -2320,5 +2320,8 @@
   "commentEditedLabel": "تم التعديل",
   "commentEditSaved": "تم تعديل التعليق.",
   "commentEditCurrentChanged": "تعذر تأكيد التعليق الحالي أو مدة التعديل. حدّث قبل التعديل.",
-  "commentEditUnconfirmed": "تعذر تأكيد التعديل. راجع المحادثة الحالية قبل التعديل مجددًا."
+  "commentEditUnconfirmed": "تعذر تأكيد التعديل. راجع المحادثة الحالية قبل التعديل مجددًا.",
+  "pollReviewRequired": "تعذر تأكيد التصويت الحالي. حدّث الاستطلاع قبل التصويت مجددًا.",
+  "pollClosedRefresh": "انتهى التصويت. حدّث لعرض النتائج النهائية.",
+  "pollRefreshCurrent": "تحديث الاستطلاع"
 }

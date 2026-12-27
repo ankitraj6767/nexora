@@ -4410,5 +4410,8 @@
   "commentEditedLabel": "Edited",
   "commentEditSaved": "Comment edited.",
   "commentEditCurrentChanged": "Current comment or editing window could not be confirmed. Refresh before editing.",
-  "commentEditUnconfirmed": "The edit could not be confirmed. Review the current thread before editing again."
+  "commentEditUnconfirmed": "The edit could not be confirmed. Review the current thread before editing again.",
+  "pollReviewRequired": "The current vote could not be confirmed. Refresh the poll before voting again.",
+  "pollClosedRefresh": "Voting has ended. Refresh to see the final results.",
+  "pollRefreshCurrent": "Refresh poll"
 }

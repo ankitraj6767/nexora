@@ -27,14 +27,14 @@ class PostEntity {
   final String? url;
 
   factory PostEntity.fromJson(Map<String, dynamic> json) => PostEntity(
-        kind: json['kind'] as String? ?? 'LINK',
-        start: (json['start'] as num?)?.toInt() ?? 0,
-        end: (json['end'] as num?)?.toInt() ?? 0,
-        resolved: json['resolved'] as bool? ?? false,
-        targetUserId: json['targetUserId'] as String?,
-        hashtag: json['hashtag'] as String?,
-        url: json['url'] as String?,
-      );
+    kind: json['kind'] as String? ?? 'LINK',
+    start: (json['start'] as num?)?.toInt() ?? 0,
+    end: (json['end'] as num?)?.toInt() ?? 0,
+    resolved: json['resolved'] as bool? ?? false,
+    targetUserId: json['targetUserId'] as String?,
+    hashtag: json['hashtag'] as String?,
+    url: json['url'] as String?,
+  );
 }
 
 /// One option of a poll — the API's `PollView.Option`.
@@ -49,10 +49,10 @@ class PollOption {
   final int? voteCount;
 
   factory PollOption.fromJson(Map<String, dynamic> json) => PollOption(
-        id: json['id'] as String? ?? '',
-        label: json['label'] as String? ?? '',
-        voteCount: (json['voteCount'] as num?)?.toInt(),
-      );
+    id: json['id'] as String? ?? '',
+    label: json['label'] as String? ?? '',
+    voteCount: (json['voteCount'] as num?)?.toInt(),
+  );
 }
 
 /// A poll attached to a post — the API's `PollView`.
@@ -71,63 +71,155 @@ class Poll {
     required this.viewerOptionIds,
     required this.resultsVisible,
     required this.canVote,
+    this.confirmed = false,
   });
 
   final String id;
   final String? question;
   final List<PollOption> options;
 
-  /// Distinct voters, not selections: on a multiple-choice poll the option counts can sum to more.
+  /// Distinct voters, not selections.
   final int totalVotes;
   final DateTime? closesAt;
   final bool closed;
   final bool multipleChoice;
-
-  /// The viewer's current ballot. Empty when they have not voted (or have withdrawn).
   final Set<String> viewerOptionIds;
   final bool resultsVisible;
   final bool canVote;
 
+  /// True only for an exact native PollView, not defaults synthesized from
+  /// an omitted or damaged response.
+  final bool confirmed;
+
   bool get viewerHasVoted => viewerOptionIds.isNotEmpty;
+  bool get isClosed =>
+      closed ||
+      (closesAt != null && !closesAt!.isAfter(DateTime.now().toUtc()));
 
-  /// Closed by the server's word, or by the clock since the poll was fetched.
-  bool get isClosed => closed || (closesAt != null && closesAt!.isBefore(DateTime.now().toUtc()));
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+  static bool validId(String id) => _uuid.hasMatch(id);
 
-  /// A copy marked closed, for when a vote is refused with `410 POLL_CLOSED` and a fresh copy cannot be read.
-  Poll asClosed() => Poll(
-        id: id,
-        question: question,
-        options: options,
-        totalVotes: totalVotes,
-        closesAt: closesAt,
-        closed: true,
-        multipleChoice: multipleChoice,
-        viewerOptionIds: viewerOptionIds,
-        resultsVisible: resultsVisible,
-        canVote: false,
+  /// Actual result disclosure and voter headcount invariants. Never retain
+  /// hidden per-option counts or manufacture missing counts/options.
+  static Poll? exact(Object? raw) {
+    if (raw is! Map<String, dynamic> ||
+        raw['id'] is! String ||
+        !validId(raw['id'] as String) ||
+        (raw['question'] != null && raw['question'] is! String) ||
+        raw['multipleChoice'] is! bool ||
+        raw['closed'] is! bool ||
+        raw['totalVotes'] is! int ||
+        (raw['totalVotes'] as int) < 0 ||
+        raw['resultsVisible'] is! bool ||
+        raw['canVote'] is! bool ||
+        raw['options'] is! List ||
+        raw['viewerOptionIds'] is! List) {
+      return null;
+    }
+    final closed = raw['closed'] as bool,
+        multiple = raw['multipleChoice'] as bool,
+        visible = raw['resultsVisible'] as bool,
+        canVote = raw['canVote'] as bool;
+    final total = raw['totalVotes'] as int;
+    final expiry = raw['closesAt'];
+    final closesAt = expiry is String ? DateTime.tryParse(expiry) : null;
+    if (expiry != null && (closesAt == null || !closesAt.isUtc)) return null;
+    final selected = <String>{};
+    for (final id in raw['viewerOptionIds'] as List) {
+      if (id is! String || !validId(id) || !selected.add(id)) return null;
+    }
+    if ((!multiple && selected.length > 1) ||
+        visible != (closed || selected.isNotEmpty) ||
+        canVote == closed) {
+      return null;
+    }
+    final options = <PollOption>[], ids = <String>{};
+    var sum = 0;
+    for (final row in raw['options'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          !validId(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['label'] is! String ||
+          (row['label'] as String).trim().isEmpty) {
+        return null;
+      }
+      final id = row['id'] as String, count = row['voteCount'];
+      if (visible) {
+        if (count is! int ||
+            count < 0 ||
+            count > total ||
+            (selected.contains(id) && count == 0)) {
+          return null;
+        }
+        sum += count;
+      } else if (count != null) {
+        return null;
+      }
+      options.add(
+        PollOption(
+          id: id,
+          label: row['label'] as String,
+          voteCount: count as int?,
+        ),
       );
-
-  factory Poll.fromJson(Map<String, dynamic> json) {
-    final options = (json['options'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .map(PollOption.fromJson)
-        .toList(growable: false);
-    final closed = json['closed'] as bool? ?? false;
+    }
+    if (options.length < 2 ||
+        !ids.containsAll(selected) ||
+        (visible &&
+            ((!multiple && sum != total) || (multiple && sum < total)))) {
+      return null;
+    }
     return Poll(
-      id: json['id'] as String? ?? '',
-      question: json['question'] as String?,
-      options: options,
-      totalVotes: (json['totalVotes'] as num?)?.toInt() ?? 0,
-      closesAt: _date(json['closesAt']),
+      id: raw['id'] as String,
+      question: raw['question'] as String?,
+      options: List.unmodifiable(options),
+      totalVotes: total,
+      closesAt: closesAt,
       closed: closed,
-      multipleChoice: json['multipleChoice'] as bool? ?? false,
-      viewerOptionIds: (json['viewerOptionIds'] as List<dynamic>? ?? const [])
-          .whereType<String>()
-          .toSet(),
-      resultsVisible: json['resultsVisible'] as bool? ?? closed,
-      canVote: json['canVote'] as bool? ?? !closed,
+      multipleChoice: multiple,
+      viewerOptionIds: Set.unmodifiable(selected),
+      resultsVisible: visible,
+      canVote: canVote,
+      confirmed: true,
     );
   }
+
+  /// A poll's immutable target and options, excluding counts, ballot and
+  /// server-time state, which may change between authorized reads.
+  bool sameDefinition(Poll other) {
+    if (id != other.id ||
+        question != other.question ||
+        multipleChoice != other.multipleChoice ||
+        closesAt != other.closesAt ||
+        options.length != other.options.length) {
+      return false;
+    }
+    for (var i = 0; i < options.length; i++) {
+      if (options[i].id != other.options[i].id ||
+          options[i].label != other.options[i].label) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  factory Poll.fromJson(Map<String, dynamic> json) =>
+      exact(json) ??
+      Poll(
+        id: json['id'] is String ? json['id'] as String : '',
+        // An invalid projection keeps only its target reference for an explicit
+        // authorized refresh, never its possibly hidden counts/options.
+        options: const [],
+        totalVotes: 0,
+        closed: false,
+        multipleChoice: false,
+        viewerOptionIds: const {},
+        resultsVisible: false,
+        canVote: false,
+      );
 }
 
 /// Where a post says it was written — the API's `PostView.Location`.
@@ -141,20 +233,21 @@ class PostLocation {
   final double? lat;
   final double? lon;
 
-  bool get isEmpty => (name == null || name!.trim().isEmpty) && (lat == null || lon == null);
+  bool get isEmpty =>
+      (name == null || name!.trim().isEmpty) && (lat == null || lon == null);
 
   factory PostLocation.fromJson(Map<String, dynamic> json) => PostLocation(
-        name: json['name'] as String?,
-        lat: (json['lat'] as num?)?.toDouble(),
-        lon: (json['lon'] as num?)?.toDouble(),
-      );
+    name: json['name'] as String?,
+    lat: (json['lat'] as num?)?.toDouble(),
+    lon: (json['lon'] as num?)?.toDouble(),
+  );
 
   /// The request shape (`LocationRequest`): coordinates only ever as a pair.
   Map<String, Object?> toJson() => {
-        if (name != null && name!.trim().isNotEmpty) 'name': name!.trim(),
-        if (lat != null && lon != null) 'lat': lat,
-        if (lat != null && lon != null) 'lon': lon,
-      };
+    if (name != null && name!.trim().isNotEmpty) 'name': name!.trim(),
+    if (lat != null && lon != null) 'lat': lat,
+    if (lat != null && lon != null) 'lon': lon,
+  };
 }
 
 /// One feeling a post may carry — `GET /meta/feelings`.
@@ -162,7 +255,12 @@ class PostLocation {
 /// [key] is what `POST /posts` accepts; the label is localised on the client by key, and [emoji] is the
 /// server's default glyph.
 class FeelingOption {
-  const FeelingOption({required this.key, required this.emoji, required this.group, required this.sortOrder});
+  const FeelingOption({
+    required this.key,
+    required this.emoji,
+    required this.group,
+    required this.sortOrder,
+  });
 
   final String key;
   final String emoji;
@@ -172,11 +270,11 @@ class FeelingOption {
   final int sortOrder;
 
   factory FeelingOption.fromJson(Map<String, dynamic> json) => FeelingOption(
-        key: json['key'] as String? ?? '',
-        emoji: json['emoji'] as String? ?? '',
-        group: json['group'] as String? ?? 'POSITIVE',
-        sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
-      );
+    key: json['key'] as String? ?? '',
+    emoji: json['emoji'] as String? ?? '',
+    group: json['group'] as String? ?? 'POSITIVE',
+    sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+  );
 }
 
 /// The API's `PostView`.
@@ -395,7 +493,8 @@ class Post {
       createdAt: _date(json['createdAt']) ?? DateTime.now(),
       communityId: json['communityId'] as String?,
       pendingApproval: json['pendingApproval'] as bool? ?? false,
-      pendingReviewUnavailable: json['pendingReviewUnavailable'] as bool? ?? false,
+      pendingReviewUnavailable:
+          json['pendingReviewUnavailable'] as bool? ?? false,
       kind: json['kind'] as String? ?? 'TEXT',
       media: (json['media'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
@@ -414,8 +513,9 @@ class Post {
       replySettings: json['replySettings'] as String?,
       locationName: json['locationName'] as String?,
       feeling: json['feeling'] as String?,
-      originalPost:
-          original is Map<String, dynamic> ? Post.fromJson(original) : null,
+      originalPost: original is Map<String, dynamic>
+          ? Post.fromJson(original)
+          : null,
       language: json['language'] as String?,
       authorPage: json['authorPage'] is Map<String, dynamic>
           ? PostAuthorPage.fromJson(json['authorPage'] as Map<String, dynamic>)
@@ -430,10 +530,14 @@ class Post {
           : null,
       archivedAt: _date(json['archivedAt']),
       communityRemovalReason: json['communityRemoval'] is Map<String, dynamic>
-          ? (json['communityRemoval'] as Map<String, dynamic>)['reason'] as String? ?? 'OTHER'
+          ? (json['communityRemoval'] as Map<String, dynamic>)['reason']
+                    as String? ??
+                'OTHER'
           : null,
       communityRemovedAt: json['communityRemoval'] is Map<String, dynamic>
-          ? _date((json['communityRemoval'] as Map<String, dynamic>)['removedAt'])
+          ? _date(
+              (json['communityRemoval'] as Map<String, dynamic>)['removedAt'],
+            )
           : null,
     );
   }
@@ -444,30 +548,30 @@ class Post {
   /// lost its byline would render as an anonymous post rather than as the page's — the cache would be
   /// showing something different from the network, which is worse than showing nothing.
   Map<String, dynamic> toCacheJson() => {
-        'id': id,
-        'authorId': authorId,
-        'authorHandle': authorHandle,
-        'authorDisplayName': authorDisplayName,
-        if (authorPage != null) 'authorPage': authorPage!.toJson(),
-        'body': body,
-        'audience': audience,
-        'reactionCount': reactionCount,
-        'commentCount': commentCount,
-        'shareCount': shareCount,
-        'viewerReaction': viewerReaction,
-        'isOwn': isOwn,
-        'createdAt': createdAt.toIso8601String(),
-        'editedAt': editedAt?.toIso8601String(),
-        'kind': kind,
-        'viewerBookmarked': viewerBookmarked,
-        'canReply': canReply,
-        'allowReshare': allowReshare,
-        'pendingApproval': pendingApproval,
-        if (pendingReviewUnavailable) 'pendingReviewUnavailable': true,
-        if (feeling != null) 'feeling': feeling,
-        if (placeName != null) 'locationName': placeName,
-        if (linkPreview != null) 'linkPreview': linkPreview!.toJson(),
-      };
+    'id': id,
+    'authorId': authorId,
+    'authorHandle': authorHandle,
+    'authorDisplayName': authorDisplayName,
+    if (authorPage != null) 'authorPage': authorPage!.toJson(),
+    'body': body,
+    'audience': audience,
+    'reactionCount': reactionCount,
+    'commentCount': commentCount,
+    'shareCount': shareCount,
+    'viewerReaction': viewerReaction,
+    'isOwn': isOwn,
+    'createdAt': createdAt.toIso8601String(),
+    'editedAt': editedAt?.toIso8601String(),
+    'kind': kind,
+    'viewerBookmarked': viewerBookmarked,
+    'canReply': canReply,
+    'allowReshare': allowReshare,
+    'pendingApproval': pendingApproval,
+    if (pendingReviewUnavailable) 'pendingReviewUnavailable': true,
+    if (feeling != null) 'feeling': feeling,
+    if (placeName != null) 'locationName': placeName,
+    if (linkPreview != null) 'linkPreview': linkPreview!.toJson(),
+  };
 }
 
 /// The page a post was published as — the API's `PostView.AuthorPage`.
@@ -492,20 +596,20 @@ class PostAuthorPage {
   final String? avatarMediaId;
 
   factory PostAuthorPage.fromJson(Map<String, dynamic> json) => PostAuthorPage(
-        pageId: json['pageId'] as String? ?? '',
-        slug: json['slug'] as String? ?? '',
-        name: json['name'] as String? ?? '',
-        verified: json['verified'] as bool? ?? false,
-        avatarMediaId: json['avatarMediaId'] as String?,
-      );
+    pageId: json['pageId'] as String? ?? '',
+    slug: json['slug'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    verified: json['verified'] as bool? ?? false,
+    avatarMediaId: json['avatarMediaId'] as String?,
+  );
 
   Map<String, dynamic> toJson() => {
-        'pageId': pageId,
-        'slug': slug,
-        'name': name,
-        'verified': verified,
-        if (avatarMediaId != null) 'avatarMediaId': avatarMediaId,
-      };
+    'pageId': pageId,
+    'slug': slug,
+    'name': name,
+    'verified': verified,
+    if (avatarMediaId != null) 'avatarMediaId': avatarMediaId,
+  };
 }
 
 /// What a linked page says about itself, as fetched once by the server — the API's `PostView.LinkPreview`.
@@ -560,17 +664,21 @@ class LinkPreview {
   }
 
   Map<String, dynamic> toJson() => {
-        'url': url,
-        if (title != null) 'title': title,
-        if (description != null) 'description': description,
-        if (imageUrl != null) 'imageUrl': imageUrl,
-        if (siteName != null) 'siteName': siteName,
-      };
+    'url': url,
+    if (title != null) 'title': title,
+    if (description != null) 'description': description,
+    if (imageUrl != null) 'imageUrl': imageUrl,
+    if (siteName != null) 'siteName': siteName,
+  };
 }
 
 /// A hashtag's header — the API's `HashtagSummary` from `GET /hashtags/{tag}`.
 class HashtagSummary {
-  const HashtagSummary({required this.tag, this.following, required this.postCount});
+  const HashtagSummary({
+    required this.tag,
+    this.following,
+    required this.postCount,
+  });
 
   /// Normalised by the server: no `#`, lower-cased.
   final String tag;
@@ -581,11 +689,14 @@ class HashtagSummary {
   /// Approximate: every publication that ever carried the tag, deletions not subtracted.
   final int postCount;
 
-  factory HashtagSummary.fromJson(Map<String, dynamic> json, {required String fallbackTag}) => HashtagSummary(
-        tag: json['tag'] as String? ?? fallbackTag,
-        following: json['following'] as bool?,
-        postCount: (json['postCount'] as num?)?.toInt() ?? 0,
-      );
+  factory HashtagSummary.fromJson(
+    Map<String, dynamic> json, {
+    required String fallbackTag,
+  }) => HashtagSummary(
+    tag: json['tag'] as String? ?? fallbackTag,
+    following: json['following'] as bool?,
+    postCount: (json['postCount'] as num?)?.toInt() ?? 0,
+  );
 }
 
 DateTime? _date(Object? value) =>
