@@ -384,11 +384,16 @@ public class CaseService {
      * Always carries a sentinel, for the same empty-{@code ANY} reason as {@link #excludedReasonsFor}.
      */
     static Set<String> queuesDeniedTo(NexoraPrincipal reviewer) {
+        return queuesDeniedToRoles(reviewer.roles());
+    }
+
+    /** Queue scope of roles independently proved current by the confirmation path. */
+    static Set<String> queuesDeniedToRoles(Set<Role> roles) {
         Set<String> denied = new java.util.HashSet<>();
         denied.add("__NONE__");
         for (String queue : RESTRICTED_QUEUES) {
             Set<Role> allowed = allowedRolesFor(queue);
-            if (reviewer.roles().stream().noneMatch(allowed::contains)) {
+            if (roles.stream().noneMatch(allowed::contains)) {
                 denied.add(queue);
             }
         }

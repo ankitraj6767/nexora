@@ -24,8 +24,12 @@ const pending: PendingRead = {
     },
   ],
 };
-async function render(queues: EscalationsRead, activity: ActivityRead) {
-  const readPending = vi.fn().mockResolvedValue(pending),
+async function render(
+  queues: EscalationsRead,
+  activity: ActivityRead,
+  pendingResult: PendingRead = pending,
+) {
+  const readPending = vi.fn().mockResolvedValue(pendingResult),
     readQueues = vi.fn().mockResolvedValue(queues),
     readActivity = vi.fn().mockResolvedValue(activity);
   const deps: Record<string, unknown> = {
@@ -114,4 +118,27 @@ it('partial exact visible zero distinct from complete zero, and decision/appeal 
   expect(html).toContain('Second approval recorded');
   expect(html).not.toContain(`href="/cases/${decision}"`);
   expect(html).not.toContain('No escalated case is open in view');
+});
+
+it('pending refusal names current severe reviewer authority without hiding other sections or claiming global zero', async () => {
+  const html = await render(
+    { status: 'ready', rows: [], more: false, accessLimited: false, unavailable: false },
+    { status: 'denied' },
+    { status: 'denied' },
+  );
+  expect(html).toContain(
+    'moderation:case:read + moderation:decision:create:severe (current independent senior reviewer)',
+  );
+  expect(html).toContain('Escalated cases');
+  expect(html).not.toContain('No pending decisions are available');
+  expect(html).not.toContain('Authorized pending controls');
+});
+it('confirmed empty pending is only the current reviewer scope, never a global queue count', async () => {
+  const html = await render(
+    { status: 'unavailable' },
+    { status: 'denied' },
+    { status: 'ready', rows: [] },
+  );
+  expect(html).toContain('No pending decisions are available for your review.');
+  expect(html).not.toContain('Nothing is waiting for confirmation');
 });

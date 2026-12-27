@@ -88,9 +88,8 @@ class CommunityQuarantineDecisionDbTest {
                         assertThat(row.ownerRemediation()).isEqualTo(OWNER_REMEDIATION);
                         assertThat(row.toString()).doesNotContain(PRIVATE_RATIONALE,OWNER_EXPLANATION,OWNER_REMEDIATION);
                     });
-            assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(
-                    principal(f.second.userId(), Role.SENIOR_MODERATOR), 100))).extracting(DecisionService.Pending::decisionId)
-                    .doesNotContain(issued.decisionId());
+            code(ErrorCode.FORBIDDEN, () -> f.tx.execute(s -> f.service.awaitingConfirmation(
+                    principal(f.second.userId(), Role.SENIOR_MODERATOR), 100)));
             f.assertNoEffects(c);
             assertThat(f.quarantined(c)).isFalse();
             code(ErrorCode.FORBIDDEN, () -> f.confirm(f.reviewer, issued.decisionId()));
@@ -180,8 +179,7 @@ class CommunityQuarantineDecisionDbTest {
             f.grant(f.reviewer, null);
             var issued = f.decide(c, f.reviewer, 86400, 0);
             f.revoke(f.second);
-            assertThat(f.tx.<List<DecisionService.Pending>>execute(s -> f.service.awaitingConfirmation(f.second, 100)))
-                    .extracting(DecisionService.Pending::decisionId).doesNotContain(issued.decisionId());
+            code(ErrorCode.FORBIDDEN, () -> f.tx.execute(s -> f.service.awaitingConfirmation(f.second, 100)));
             code(ErrorCode.FORBIDDEN, () -> f.confirm(f.second, issued.decisionId()));
             f.grant(f.second, null);
             f.revoke(f.reviewer);
@@ -402,7 +400,7 @@ class CommunityQuarantineDecisionDbTest {
                     factory.getRepository(ReachLimitRepository.class),
                     new StaticListableBeanFactory().getBeanProvider(SecuritySignals.class),
                     new CommunityQuarantineStore(jdbc), enabled::get, cases);
-            service = new DecisionService(cases, decisions, enforcement, audit, clock, enabled::get, communityAccess, new com.nexora.identity.domain.CurrentRoleAuthorityService(jdbc, clock));
+            service = new DecisionService(cases, decisions, enforcement, audit, clock, enabled::get, communityAccess, new com.nexora.identity.domain.CurrentRoleAuthorityService(jdbc, clock), new WellbeingOptOutStore(jdbc));
             appeal = new AppealService(factory.getRepository(AppealRepository.class), decisions, cases, enforcement, audit, clock);
             var store = new ModerationQueryStore(jdbc);
             var optOuts = mock(CaseService.WellbeingOptOutRepositoryPort.class);

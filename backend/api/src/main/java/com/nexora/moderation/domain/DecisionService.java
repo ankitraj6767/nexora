@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -81,6 +82,7 @@ public class DecisionService {
     private final com.nexora.moderation.api.CommunityQuarantineCapability quarantine;
     private final com.nexora.communities.api.CommunityAccess communities;
     private final com.nexora.identity.api.CurrentRoleAuthority currentRoles;
+    private final CaseService.WellbeingOptOutRepositoryPort wellbeing;
 
     public DecisionService(CaseRepository cases,
                            DecisionRepository decisions,
@@ -89,7 +91,8 @@ public class DecisionService {
                            Clock clock,
                            com.nexora.moderation.api.CommunityQuarantineCapability quarantine,
                            com.nexora.communities.api.CommunityAccess communities,
-                           com.nexora.identity.api.CurrentRoleAuthority currentRoles) {
+                           com.nexora.identity.api.CurrentRoleAuthority currentRoles,
+                           CaseService.WellbeingOptOutRepositoryPort wellbeing) {
         this.cases = cases;
         this.decisions = decisions;
         this.enforcement = enforcement;
@@ -98,6 +101,7 @@ public class DecisionService {
         this.quarantine = quarantine;
         this.communities = communities;
         this.currentRoles = currentRoles;
+        this.wellbeing = wellbeing;
     }
 
     /**
@@ -302,62 +306,60 @@ public class DecisionService {
      */
     @Transactional
     public void confirm(NexoraPrincipal confirmer, UUID decisionId) {
+        requireConfirmationPermission(confirmer);
+        // Match preference mutation and claim order. The existing appeal reversal order is
+        // decision -> case; acquiring the reviewer's preference lock first introduces no reverse
+        // case/decision lock order. There is no appeal or report-intake path holding this lock.
+        wellbeing.lockReviewer(confirmer.userId());
         DecisionEntity decision = decisions.findByIdForUpdate(decisionId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.NOT_FOUND));
 
-        if (confirmer.userId().equals(decision.getDecidedBy())) {
+        if (confirmer.userId().equals(decision.getDecidedBy())
+                || confirmer.userId().equals(decision.getSubjectUserId())) {
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
-        if (!confirmer.hasRole(Role.SENIOR_MODERATOR) && !confirmer.hasRole(Role.TRUST_SAFETY_ADMIN)) {
-            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        // No unlocked entity read here: report attachment and appeal correction use the same
+        // case row lock. Once obtained, no new secondary reason can join before confirmation.
+        CaseEntity moderationCase = cases.findByIdForUpdate(decision.getCaseId())
+                .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+        boolean quarantineDecision = decision.isCommunityQuarantineV1();
+        Role currentRole;
+        if (quarantineDecision) {
+            requireQuarantineAuthority(confirmer);
+            // Retain the quarantine path's sorted pair identity locks. Do not pre-lock the
+            // confirmer alone, which could invert the issuer/confirmer lock order.
+            currentRole = Role.TRUST_SAFETY_ADMIN;
+        } else {
+            currentRole = currentConfirmationRole(confirmer, true);
         }
-        // A confirmer must not be the subject either. The decider check does not cover it: nothing stops the
-        // account being banned from holding a senior role, and a self-approved ban lift is the same collapse of
-        // the control from the other direction.
-        if (confirmer.userId().equals(decision.getSubjectUserId())) {
-            log.warn("Confirmer {} attempted to approve a decision about their own account (decision {})",
-                    confirmer.userId(), decisionId);
-            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
-        }
+        requireConfirmationCaseScope(confirmer, moderationCase, currentRole);
+
         // A successful appeal is terminal even if the confirmation queue was already open in a browser.
-        // The lock is shared with appeal reversal, so confirmation cannot re-enforce a reversed decision,
-        // even when two requests arrive before either one commits.
         if (decision.isReversed()) {
             throw new NexoraException(ErrorCode.CONFLICT, "This decision was reversed on appeal.");
         }
-        // Community-specific actions previously had no concrete enforcement, even if a stale
-        // browser or old decision record attempts to confirm one.
-        if (decision.isCommunityQuarantineV1()) {
-            requireQuarantineAuthority(confirmer);
-        } else {
-            EnforcementService.requireSupportedTargetAction(decision.getAction(), null);
+        if (!quarantineDecision) {
+            EnforcementService.requireSupportedTargetAction(decision.getAction(), moderationCase.getTargetType());
         }
         if (!decision.requiresConfirmation()) {
             throw new NexoraException(ErrorCode.CONFLICT, "This decision does not require confirmation.");
         }
         if (decision.isConfirmed()) {
-            if (decision.isCommunityQuarantineV1()) {
+            if (quarantineDecision) {
                 requireCurrentQuarantineRoles(List.of(confirmer.userId()));
             }
-            // Idempotent, and now load-bearing: see the class comment. A second call must not apply a second
-            // strike for one decision.
+            // The authorized independent reviewer may still receive the existing idempotent
+            // receipt; no enforcement, second strike, or audit record is applied again.
             return;
         }
 
-        // The case is needed for the reason and severity. Check target support before changing the
-        // decision's confirmation receipt, so an unsupported action cannot be confirmed or audited.
-        CaseEntity moderationCase = cases.findById(decision.getCaseId())
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
-        if (decision.isCommunityQuarantineV1()) {
+        if (quarantineDecision) {
             requireQuarantineIssue(confirmer, moderationCase, decision.getDurationSeconds(), decision.getStrikeDelta(),
                     decision.getQuarantineOwnerExplanation(), decision.getQuarantineOwnerRemediation());
             requireCurrentQuarantineRoles(List.of(decision.getDecidedBy(), confirmer.userId()));
-            CaseService.requireCurrentQueueAccess(confirmer, moderationCase.getQueueName());
-            if (cases.hasReporterConflict(moderationCase.getId(), confirmer.userId())) {
-                throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
-            }
-        } else {
-            EnforcementService.requireSupportedTargetAction(decision.getAction(), moderationCase.getTargetType());
+        } else if (!currentRoles.hasCurrentRole(confirmer.userId(), currentRole)) {
+            // A time-boxed grant can expire after the lock was obtained.
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
 
         Instant confirmedAt = clock.instant();
@@ -374,6 +376,44 @@ public class DecisionService {
         log.info("Decision {} confirmed by {} and applied (strike={}, labels={}, restrictions={})",
                 decisionId, confirmer.userId(), applied.strikeId() != null,
                 applied.labels(), applied.restrictions());
+    }
+
+    private static void requireConfirmationPermission(NexoraPrincipal reviewer) {
+        if (!reviewer.hasPermission(Permission.MODERATION_DECISION_CREATE_SEVERE)
+                || (!reviewer.hasRole(Role.SENIOR_MODERATOR) && !reviewer.hasRole(Role.TRUST_SAFETY_ADMIN))) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+    }
+
+    /** Highest role shared by the authenticated principal and the authoritative active primary grant. */
+    private Role currentConfirmationRole(NexoraPrincipal reviewer, boolean lock) {
+        for (Role role : List.of(Role.TRUST_SAFETY_ADMIN, Role.SENIOR_MODERATOR)) {
+            if (reviewer.hasRole(role)
+                    && (lock ? currentRoles.lockCurrentRole(reviewer.userId(), role)
+                             : currentRoles.hasCurrentRole(reviewer.userId(), role))) {
+                return role;
+            }
+        }
+        throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+    }
+
+    private Set<String> excludedConfirmationReasons(NexoraPrincipal reviewer) {
+        Set<String> excluded = new java.util.HashSet<>(wellbeing.activeCategoriesFor(reviewer.userId(), clock.instant()));
+        excluded.add("__NONE__");
+        return excluded;
+    }
+
+    private void requireConfirmationCaseScope(NexoraPrincipal reviewer, CaseEntity moderationCase, Role currentRole) {
+        if (CaseService.queuesDeniedToRoles(Set.of(currentRole)).contains(moderationCase.getQueueName())
+                || reviewer.userId().equals(moderationCase.getSubjectUserId())
+                || cases.hasReporterConflict(moderationCase.getId(), reviewer.userId())) {
+            throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
+        }
+        Set<String> excluded = excludedConfirmationReasons(reviewer);
+        if (excluded.contains(moderationCase.getReason().name())
+                || (excluded.size() > 1 && cases.hasOptedOutReport(moderationCase.getId(), excluded))) {
+            throw NexoraException.notFound(ErrorCode.CASE_NOT_FOUND);
+        }
     }
 
     private static boolean hasQuarantineAuthority(NexoraPrincipal actor) {
@@ -440,10 +480,13 @@ public class DecisionService {
     /** Severe decisions still waiting for a second approver. */
     @Transactional
     public List<Pending> awaitingConfirmation(NexoraPrincipal reviewer, int limit) {
-        // Primary rather than potentially lagged read replica; current grant is checked, not cached.
-        boolean allowCommunity = hasQuarantineAuthority(reviewer)
-                && currentRoles.hasCurrentRole(reviewer.userId(), Role.TRUST_SAFETY_ADMIN);
-        return decisions.findAwaitingConfirmation(allowCommunity,
+        requireConfirmationPermission(reviewer);
+        // Primary rather than potentially lagged read replica. Only an active current role shared
+        // by this principal and the authoritative grant can expose pending independent review.
+        Role role = currentConfirmationRole(reviewer, false);
+        boolean allowCommunity = role == Role.TRUST_SAFETY_ADMIN && hasQuarantineAuthority(reviewer);
+        return decisions.findAwaitingConfirmation(allowCommunity, reviewer.userId(),
+                CaseService.queuesDeniedToRoles(Set.of(role)), excludedConfirmationReasons(reviewer),
                 Limit.of(Math.max(1, Math.min(limit, 100)))).stream()
                 .map(decision -> new Pending(
                         decision.getId(),

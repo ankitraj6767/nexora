@@ -109,9 +109,23 @@ public interface DecisionRepository extends JpaRepository<DecisionEntity, UUID> 
               AND (d.action IN ('PERMANENT_BAN', 'LAW_ENFORCEMENT_REFERRAL')
                    OR (:allowCommunity = true AND d.action = 'COMMUNITY_QUARANTINE' AND d.communityEnforcementVersion = 1))
               AND d.reversedAt IS NULL
+              AND d.decidedBy <> :reviewerId
+              AND (d.subjectUserId IS NULL OR d.subjectUserId <> :reviewerId)
+              AND EXISTS (SELECT c.id FROM CaseEntity c WHERE c.id = d.caseId
+                          AND c.queueName NOT IN :deniedQueues
+                          AND c.reason NOT IN :excludedReasons
+                          AND (c.subjectUserId IS NULL OR c.subjectUserId <> :reviewerId))
+              AND NOT EXISTS (SELECT r.id FROM ReportEntity r
+                              WHERE r.caseId = d.caseId AND r.reporterId = :reviewerId)
+              AND NOT EXISTS (SELECT r.id FROM ReportEntity r
+                              WHERE r.caseId = d.caseId AND r.reason IN :excludedReasons)
             ORDER BY d.createdAt
             """)
-    List<DecisionEntity> findAwaitingConfirmation(@Param("allowCommunity") boolean allowCommunity, Limit limit);
+    List<DecisionEntity> findAwaitingConfirmation(@Param("allowCommunity") boolean allowCommunity,
+                                                   @Param("reviewerId") UUID reviewerId,
+                                                   @Param("deniedQueues") java.util.Collection<String> deniedQueues,
+                                                   @Param("excludedReasons") java.util.Collection<String> excludedReasons,
+                                                   Limit limit);
 
     @Query("""
             SELECT COUNT(d) FROM DecisionEntity d

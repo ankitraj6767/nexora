@@ -15,9 +15,9 @@ export const metadata: Metadata = { title: 'Escalations & decisions' };
  * <h2>Awaiting confirmation is the panel that has a deadline nobody enforces</h2>
  * Severe decisions wait for a second approver before enforcement. Nothing automatically confirms them,
  * so the queue is the operational record of actions still awaiting review. Reading the list needs
- * `moderation:case:read`;
- * confirming needs `moderation:decision:create:severe`, and the server additionally refuses the decider
- * and the subject.
+ * `moderation:case:read` and `moderation:decision:create:severe`, with a current primary senior
+ * reviewer role. The server excludes the decider, subject, reporter, restricted queues and opted-out
+ * case categories before returning this reviewer’s pending list.
  *
  * <h2>Escalated cases are found by peeking, and the panel says so</h2>
  * There is no "escalated cases" endpoint. Escalating moves a case to a more senior queue and sets a flag
@@ -43,17 +43,17 @@ export default async function EscalationsPage() {
 
       <Panel
         title="Awaiting a second approver"
-        description="Severe decisions await independent approval before enforcement. Appeals may still reverse them."
+        description="Severe decisions awaiting independent approval that are available to your current role. Appeals may still reverse them."
       >
         {pending.status !== 'ready' ? (
           pending.status === 'denied' ? (
-            <NoAccess permission="moderation:case:read" />
+            <NoAccess permission="moderation:case:read + moderation:decision:create:severe (current independent senior reviewer)" />
           ) : (
             <ErrorState message="Pending decisions could not be confirmed. Refresh the queue." />
           )
         ) : pending.rows.length === 0 ? (
-          <Empty hint="Permanent bans and law-enforcement referrals wait here until an independent senior reviewer confirms.">
-            Nothing is waiting for confirmation.
+          <Empty hint="Only pending decisions within your current queue scope, without a conflict of interest or opted-out category, are shown.">
+            No pending decisions are available for your review.
           </Empty>
         ) : (
           <PendingReviewTable rows={pending.rows} />

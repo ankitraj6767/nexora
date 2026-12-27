@@ -165,7 +165,11 @@ class UnsupportedContainerEnforcementDbTest {
                     factory.getRepository(ReachLimitRepository.class),
                     new StaticListableBeanFactory().getBeanProvider(SecuritySignals.class),
                     org.mockito.Mockito.mock(com.nexora.communities.api.CommunityQuarantine.class), () -> false, cases);
-            service = new DecisionService(cases, decisions, enforcement, audit, clock, () -> false, org.mockito.Mockito.mock(com.nexora.communities.api.CommunityAccess.class), org.mockito.Mockito.mock(com.nexora.identity.api.CurrentRoleAuthority.class));
+            var currentRoles = mock(com.nexora.identity.api.CurrentRoleAuthority.class);
+            when(currentRoles.lockCurrentRole(any(), any())).thenReturn(true);
+            when(currentRoles.hasCurrentRole(any(), any())).thenReturn(true);
+            service = new DecisionService(cases, decisions, enforcement, audit, clock, () -> false,
+                    mock(com.nexora.communities.api.CommunityAccess.class), currentRoles, new WellbeingOptOutStore(jdbc));
         }
 
         Claimed claim(String type) {

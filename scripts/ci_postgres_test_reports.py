@@ -64,6 +64,7 @@ REQUIRED = {
     "com.nexora.moderation.infrastructure.CommunityQuarantineDecisionDbTest": 8,
     "com.nexora.moderation.infrastructure.CommunityReportDbTest": 6,
     "com.nexora.moderation.infrastructure.ConfirmationReversalRaceDbTest": 1,
+    "com.nexora.moderation.infrastructure.ConfirmationScopeDbTest": 2,
     "com.nexora.moderation.infrastructure.ModerationQueueOrderDbTest": 2,
     "com.nexora.moderation.infrastructure.ModifiedAppealCorrectionDbTest": 1,
     "com.nexora.moderation.infrastructure.ReviewerConflictDbTest": 1,

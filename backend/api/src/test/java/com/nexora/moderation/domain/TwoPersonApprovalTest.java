@@ -62,13 +62,21 @@ class TwoPersonApprovalTest {
     private final DecisionService.ModerationAuditPort audit =
             Mockito.mock(DecisionService.ModerationAuditPort.class);
 
+    private final com.nexora.identity.api.CurrentRoleAuthority currentRoles =
+            Mockito.mock(com.nexora.identity.api.CurrentRoleAuthority.class);
+    private final CaseService.WellbeingOptOutRepositoryPort wellbeing =
+            Mockito.mock(CaseService.WellbeingOptOutRepositoryPort.class);
+
     private final DecisionService service = new DecisionService(
-            cases, decisions, enforcement, audit, Clock.fixed(NOW, ZoneOffset.UTC), () -> false, Mockito.mock(com.nexora.communities.api.CommunityAccess.class), org.mockito.Mockito.mock(com.nexora.identity.api.CurrentRoleAuthority.class));
+            cases, decisions, enforcement, audit, Clock.fixed(NOW, ZoneOffset.UTC), () -> false, Mockito.mock(com.nexora.communities.api.CommunityAccess.class), currentRoles, wellbeing);
 
     private CaseEntity moderationCase;
 
     @BeforeEach
     void setUp() {
+        when(currentRoles.lockCurrentRole(any(), any())).thenReturn(true);
+        when(currentRoles.hasCurrentRole(any(), any())).thenReturn(true);
+        when(wellbeing.activeCategoriesFor(any(), any())).thenReturn(Set.of());
         moderationCase = Mockito.mock(CaseEntity.class);
         when(moderationCase.getId()).thenReturn(CASE_ID);
         when(moderationCase.getAssigneeId()).thenReturn(REVIEWER);
