@@ -4,6 +4,8 @@ import '../core/local_store.dart';
 import '../models/handle.dart';
 import '../models/interest.dart';
 import '../models/own_lists.dart';
+import '../models/profile.dart';
+import '../util/profile_link_rules.dart';
 import '../models/safety.dart';
 import '../models/settings.dart';
 import '../models/user_summary.dart';
@@ -47,7 +49,9 @@ class SocialService {
 
   /// Both active and pending outgoing edges use the same exact 204 delete.
   Future<void> unfollow(String targetId) async {
-    if (!await _api.deleteExactSessionNoContent('/api/v1/graph/follows/${Uri.encodeComponent(targetId)}')) {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/graph/follows/${Uri.encodeComponent(targetId)}',
+    )) {
       throw _followUnconfirmed();
     }
   }
@@ -55,29 +59,53 @@ class SocialService {
   static ApiException _followUnconfirmed() => ApiException(
     status: 409,
     code: 'FOLLOW_OUTCOME_UNCONFIRMED',
-    message: 'The follow outcome could not be confirmed. Refresh the profile before retrying.',
+    message:
+        'The follow outcome could not be confirmed. Refresh the profile before retrying.',
   );
 
   /// An account's followers, newest edge first. [targetId] is a user id — the graph routes take nothing
   /// else. A private list is `403 FOLLOWERS_LIST_PRIVATE`, never an empty array. Pass the last row's
   /// [GraphMember.cursor] as [after] for the next page; an empty page is the end, a short one is not.
-  Future<List<GraphMember>> followers(String targetId, {GraphCursor? after, int limit = 30}) =>
-      _members('/api/v1/graph/followers/${Uri.encodeComponent(targetId)}', after, limit);
+  Future<List<GraphMember>> followers(
+    String targetId, {
+    GraphCursor? after,
+    int limit = 30,
+  }) => _members(
+    '/api/v1/graph/followers/${Uri.encodeComponent(targetId)}',
+    after,
+    limit,
+  );
 
   /// The accounts [targetId] follows. Same paging as [followers]; `403 FOLLOWING_LIST_PRIVATE` when hidden.
-  Future<List<GraphMember>> following(String targetId, {GraphCursor? after, int limit = 30}) =>
-      _members('/api/v1/graph/following/${Uri.encodeComponent(targetId)}', after, limit);
+  Future<List<GraphMember>> following(
+    String targetId, {
+    GraphCursor? after,
+    int limit = 30,
+  }) => _members(
+    '/api/v1/graph/following/${Uri.encodeComponent(targetId)}',
+    after,
+    limit,
+  );
 
   /// [targetId]'s friends. Rows are `{userId, since}` only — no names — so a caller hydrates them through
   /// `ProfileService.summaries`. `403 FRIENDS_LIST_PRIVATE` when hidden.
-  Future<List<GraphMember>> friends(String targetId, {GraphCursor? after, int limit = 30}) =>
-      _members('/api/v1/graph/friends/${Uri.encodeComponent(targetId)}', after, limit);
+  Future<List<GraphMember>> friends(
+    String targetId, {
+    GraphCursor? after,
+    int limit = 30,
+  }) => _members(
+    '/api/v1/graph/friends/${Uri.encodeComponent(targetId)}',
+    after,
+    limit,
+  );
 
   /// Follower, following and friend counts for one account, subject to that account's privacy.
   ///
   /// A hidden list is **absent, never zero**, so a null count renders as "hidden" rather than "0".
   Future<Map<String, int?>> counts(String targetId) async {
-    final json = await _api.get('/api/v1/graph/counts/${Uri.encodeComponent(targetId)}');
+    final json = await _api.get(
+      '/api/v1/graph/counts/${Uri.encodeComponent(targetId)}',
+    );
     if (json is! Map<String, dynamic>) return const {};
     return {
       'followers': (json['followerCount'] as num?)?.toInt(),
@@ -87,14 +115,19 @@ class SocialService {
   }
 
   Future<Relationship> relationship(String targetId) async {
-    final json = await _api.get('/api/v1/graph/relationship/${Uri.encodeComponent(targetId)}');
+    final json = await _api.get(
+      '/api/v1/graph/relationship/${Uri.encodeComponent(targetId)}',
+    );
     return Relationship.fromJson(json as Map<String, dynamic>);
   }
 
   // ---------------------------------------------------------- follow requests
 
   Future<List<FollowRequest>> followRequests({int limit = 30}) async {
-    final json = await _api.get('/api/v1/graph/follow-requests', query: {'limit': limit});
+    final json = await _api.get(
+      '/api/v1/graph/follow-requests',
+      query: {'limit': limit},
+    );
     return _array(json).map(FollowRequest.fromJson).toList(growable: false);
   }
 
@@ -153,13 +186,16 @@ class SocialService {
         !headers.containsKey('x-next-cursor');
   }
 
-  Future<int> followRequestCount() => _count('/api/v1/graph/follow-requests/count');
+  Future<int> followRequestCount() =>
+      _count('/api/v1/graph/follow-requests/count');
 
-  Future<void> approveFollowRequest(String followId) =>
-      _confirmRequestPost('/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}/approve');
+  Future<void> approveFollowRequest(String followId) => _confirmRequestPost(
+    '/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}/approve',
+  );
 
-  Future<void> denyFollowRequest(String followId) =>
-      _confirmRequestDelete('/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}');
+  Future<void> denyFollowRequest(String followId) => _confirmRequestDelete(
+    '/api/v1/graph/follow-requests/${Uri.encodeComponent(followId)}',
+  );
 
   // ---------------------------------------------------------- friend requests
 
@@ -168,7 +204,10 @@ class SocialService {
   /// A reciprocal send auto-accepts: if they had already asked you, asking them back creates the
   /// friendship immediately rather than a second pending request. So the caller reloads rather than
   /// assuming a pending state.
-  Future<FriendRequestOutcome> sendFriendRequest(String targetId, {String? note}) async {
+  Future<FriendRequestOutcome> sendFriendRequest(
+    String targetId, {
+    String? note,
+  }) async {
     var complete = false;
     final json = await _api.postExactSession(
       '/api/v1/graph/friend-requests/${Uri.encodeComponent(targetId)}',
@@ -176,8 +215,10 @@ class SocialService {
       body: note == null ? null : {'message': note},
       onHeaders: (headers) => complete = _wholeFollowRequestJson(headers),
     );
-    if (!complete || json is! Map<String, dynamic> ||
-        json['requestId'] is! String || !_ownListId.hasMatch(json['requestId'] as String)) {
+    if (!complete ||
+        json is! Map<String, dynamic> ||
+        json['requestId'] is! String ||
+        !_ownListId.hasMatch(json['requestId'] as String)) {
       throw _graphRequestUnconfirmed();
     }
     return switch (json['state']) {
@@ -189,7 +230,10 @@ class SocialService {
 
   /// One exact caller-owned window. Identities are deliberately hydrated
   /// separately; never use names or aliases included in an unexpected row.
-  Future<List<FriendRequest>?> readOwnFriendRequests(String actor, {required bool incoming}) async {
+  Future<List<FriendRequest>?> readOwnFriendRequests(
+    String actor, {
+    required bool incoming,
+  }) async {
     const limit = 30;
     try {
       var whole = false;
@@ -209,13 +253,26 @@ class SocialService {
         final user = row['userId'];
         final created = _ownListTimestamp(row['createdAt']);
         final message = row['message'];
-        if (id is! String || !_ownListId.hasMatch(id) || !ids.add(id) ||
-            user is! String || !_ownListId.hasMatch(user) || user == actor || !users.add(user) ||
-            created == null || (previous != null && created.isAfter(previous)) ||
+        if (id is! String ||
+            !_ownListId.hasMatch(id) ||
+            !ids.add(id) ||
+            user is! String ||
+            !_ownListId.hasMatch(user) ||
+            user == actor ||
+            !users.add(user) ||
+            created == null ||
+            (previous != null && created.isAfter(previous)) ||
             (message != null && (message is! String || message.length > 300))) {
           return null;
         }
-        rows.add(FriendRequest(requestId: id, userId: user, createdAt: created, note: message as String?));
+        rows.add(
+          FriendRequest(
+            requestId: id,
+            userId: user,
+            createdAt: created,
+            note: message as String?,
+          ),
+        );
         previous = created;
       }
       return List.unmodifiable(rows);
@@ -229,30 +286,38 @@ class SocialService {
   Future<int> incomingFriendRequestCount() =>
       _count('/api/v1/graph/friend-requests/incoming/count');
 
-  Future<void> acceptFriendRequest(String requestId) =>
-      _confirmRequestPost('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/accept');
+  Future<void> acceptFriendRequest(String requestId) => _confirmRequestPost(
+    '/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/accept',
+  );
 
-  Future<void> declineFriendRequest(String requestId) =>
-      _confirmRequestPost('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/decline');
+  Future<void> declineFriendRequest(String requestId) => _confirmRequestPost(
+    '/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}/decline',
+  );
 
-  Future<void> cancelFriendRequest(String requestId) =>
-      _confirmRequestDelete('/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}');
+  Future<void> cancelFriendRequest(String requestId) => _confirmRequestDelete(
+    '/api/v1/graph/friend-requests/${Uri.encodeComponent(requestId)}',
+  );
 
   Future<void> _confirmRequestPost(String path) async {
     final epoch = _api.credentialEpoch;
     if (!_api.hasSession) throw _graphRequestUnconfirmed();
     await _api.postExactSession(path, expectedStatus: 204);
-    if (!_api.hasSession || epoch != _api.credentialEpoch) throw _graphRequestUnconfirmed();
+    if (!_api.hasSession || epoch != _api.credentialEpoch) {
+      throw _graphRequestUnconfirmed();
+    }
   }
 
   Future<void> _confirmRequestDelete(String path) async {
-    if (!await _api.deleteExactSessionNoContent(path)) throw _graphRequestUnconfirmed();
+    if (!await _api.deleteExactSessionNoContent(path)) {
+      throw _graphRequestUnconfirmed();
+    }
   }
 
   static ApiException _graphRequestUnconfirmed() => ApiException(
     status: 409,
     code: 'GRAPH_REQUEST_OUTCOME_UNCONFIRMED',
-    message: 'The request outcome could not be confirmed. Refresh your requests before retrying.',
+    message:
+        'The request outcome could not be confirmed. Refresh your requests before retrying.',
   );
 
   Future<void> unfriend(String targetId) =>
@@ -263,23 +328,30 @@ class SocialService {
   Future<void> addCloseFriend(String targetId) =>
       _api.post('/api/v1/graph/close-friends/${Uri.encodeComponent(targetId)}');
 
-  Future<void> removeCloseFriend(String targetId) =>
-      _api.delete('/api/v1/graph/close-friends/${Uri.encodeComponent(targetId)}');
+  Future<void> removeCloseFriend(String targetId) => _api.delete(
+    '/api/v1/graph/close-friends/${Uri.encodeComponent(targetId)}',
+  );
 
   // ------------------------------------------------------------- own lists
 
   /// The caller's own active account mutes, newest first, each with its scope and expiry. Keyword mutes are
   /// [mutedKeywords]. Own list only: the endpoint takes no account id. Pass [OwnListPage.next] as [after].
-  Future<OwnListPage> mutedAccounts({GraphCursor? after, int limit = ownListPageSize}) =>
-      _ownList('/api/v1/graph/mutes', after, limit);
+  Future<OwnListPage> mutedAccounts({
+    GraphCursor? after,
+    int limit = ownListPageSize,
+  }) => _ownList('/api/v1/graph/mutes', after, limit);
 
   /// The accounts the caller has restricted — the only surface anywhere that names them.
-  Future<OwnListPage> restrictedAccounts({GraphCursor? after, int limit = ownListPageSize}) =>
-      _ownList('/api/v1/graph/restrictions', after, limit);
+  Future<OwnListPage> restrictedAccounts({
+    GraphCursor? after,
+    int limit = ownListPageSize,
+  }) => _ownList('/api/v1/graph/restrictions', after, limit);
 
   /// The caller's close friends: the audience of a close-friends post.
-  Future<OwnListPage> closeFriends({GraphCursor? after, int limit = ownListPageSize}) =>
-      _ownList('/api/v1/graph/close-friends', after, limit);
+  Future<OwnListPage> closeFriends({
+    GraphCursor? after,
+    int limit = ownListPageSize,
+  }) => _ownList('/api/v1/graph/close-friends', after, limit);
 
   /// An exact private Close Friends page. A partial or invalid page is not an empty/last page.
   Future<OwnListPage?> readOwnCloseFriends({GraphCursor? after}) =>
@@ -308,14 +380,18 @@ class SocialService {
         uri.toString(),
         onHeaders: (headers) {
           final type = headers['content-type'];
-          complete = type != null &&
+          complete =
+              type != null &&
               !type.contains(',') &&
-              type.split(';').first.trim().toLowerCase() == 'application/json' &&
+              type.split(';').first.trim().toLowerCase() ==
+                  'application/json' &&
               !headers.containsKey('content-range') &&
               !headers.containsKey('x-next-cursor');
         },
       );
-      if (!complete || payload is! List || payload.length > ownListPageSize) return null;
+      if (!complete || payload is! List || payload.length > ownListPageSize) {
+        return null;
+      }
 
       final seen = <String>{};
       final rows = <OwnListEntry>[];
@@ -339,7 +415,8 @@ class SocialService {
         // at or ahead of the supplied cursor, including tied timestamps.
         if (boundary != null &&
             (since.isAfter(boundary.before) ||
-                (since.isAtSameMomentAs(boundary.before) && id.compareTo(boundary.beforeId) >= 0))) {
+                (since.isAtSameMomentAs(boundary.before) &&
+                    id.compareTo(boundary.beforeId) >= 0))) {
           return null;
         }
         final scope = muted
@@ -360,14 +437,16 @@ class SocialService {
                     (expiry == null || !expiry.isAfter(since))))) {
           return null;
         }
-        rows.add(OwnListEntry(
-          userId: id,
-          handle: handle as String?,
-          displayName: name as String?,
-          since: since,
-          scope: scope,
-          expiresAt: expiry,
-        ));
+        rows.add(
+          OwnListEntry(
+            userId: id,
+            handle: handle as String?,
+            displayName: name as String?,
+            since: since,
+            scope: scope,
+            expiresAt: expiry,
+          ),
+        );
         boundary = GraphCursor(before: since, beforeId: id);
       }
       return OwnListPage.of(List.unmodifiable(rows), ownListPageSize);
@@ -382,8 +461,9 @@ class SocialService {
     r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
   );
   static final _ownListHandle = RegExp(r'^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$');
-  static final _ownListUtc =
-      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$');
+  static final _ownListUtc = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$',
+  );
 
   static DateTime? _ownListTimestamp(Object? raw) {
     if (raw is! String) return null;
@@ -392,20 +472,27 @@ class SocialService {
     final fraction = parsed.group(1) ?? '';
     // The native row is read from PostgreSQL's microsecond timestamp. Never
     // silently truncate true extra precision when returning that row as a cursor.
-    if (fraction.length > 6 && fraction.substring(6).contains(RegExp(r'[1-9]'))) return null;
+    if (fraction.length > 6 &&
+        fraction.substring(6).contains(RegExp(r'[1-9]'))) {
+      return null;
+    }
     final date = DateTime.tryParse(raw);
-    return date != null && date.toIso8601String().substring(0, 19) == raw.substring(0, 19)
+    return date != null &&
+            date.toIso8601String().substring(0, 19) == raw.substring(0, 19)
         ? date
         : null;
   }
 
   /// One page of any of the three, by kind.
-  Future<OwnListPage> ownList(OwnListKind kind, {GraphCursor? after, int limit = ownListPageSize}) =>
-      switch (kind) {
-        OwnListKind.muted => mutedAccounts(after: after, limit: limit),
-        OwnListKind.restricted => restrictedAccounts(after: after, limit: limit),
-        OwnListKind.closeFriends => closeFriends(after: after, limit: limit),
-      };
+  Future<OwnListPage> ownList(
+    OwnListKind kind, {
+    GraphCursor? after,
+    int limit = ownListPageSize,
+  }) => switch (kind) {
+    OwnListKind.muted => mutedAccounts(after: after, limit: limit),
+    OwnListKind.restricted => restrictedAccounts(after: after, limit: limit),
+    OwnListKind.closeFriends => closeFriends(after: after, limit: limit),
+  };
 
   /// The page size the own lists are read in; the server caps them at 100.
   static const ownListPageSize = 50;
@@ -433,8 +520,9 @@ class SocialService {
       _api.post('/api/v1/graph/restrictions/${Uri.encodeComponent(targetId)}');
 
   /// Lifts a restriction. Idempotent: lifting one that was never set is a no-op.
-  Future<void> unrestrict(String targetId) =>
-      _api.delete('/api/v1/graph/restrictions/${Uri.encodeComponent(targetId)}');
+  Future<void> unrestrict(String targetId) => _api.delete(
+    '/api/v1/graph/restrictions/${Uri.encodeComponent(targetId)}',
+  );
 
   // ---------------------------------------------------------- muted keywords
 
@@ -446,7 +534,8 @@ class SocialService {
         '/api/v1/graph/muted-keywords',
         onHeaders: (headers) {
           final type = headers['content-type'];
-          completeJson = !headers.containsKey('content-range') &&
+          completeJson =
+              !headers.containsKey('content-range') &&
               !headers.containsKey('x-next-cursor') &&
               type != null &&
               !type.contains(',') &&
@@ -469,15 +558,18 @@ class SocialService {
             wire is! String ||
             !MuteScope.values.any((value) => value.wire == wire) ||
             created == null ||
-            (rawExpiry != null && (expiry == null || !expiry.isAfter(created)))) {
+            (rawExpiry != null &&
+                (expiry == null || !expiry.isAfter(created)))) {
           return null;
         }
-        words.add(MutedKeyword(
-          keyword: keyword,
-          scope: MuteScope.fromWire(wire),
-          createdAt: created,
-          expiresAt: expiry,
-        ));
+        words.add(
+          MutedKeyword(
+            keyword: keyword,
+            scope: MuteScope.fromWire(wire),
+            createdAt: created,
+            expiresAt: expiry,
+          ),
+        );
       }
       return List.unmodifiable(words);
     } on FormatException {
@@ -485,8 +577,9 @@ class SocialService {
     }
   }
 
-  static final _mutedKeywordUtc =
-      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+  static final _mutedKeywordUtc = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$',
+  );
 
   static DateTime? _mutedKeywordInstant(Object? raw) {
     if (raw is! String || !_mutedKeywordUtc.hasMatch(raw)) return null;
@@ -500,12 +593,15 @@ class SocialService {
   /// Mutes [keyword] (a word, phrase or `#hashtag`); re-muting replaces its scope and expiry. [days] null is
   /// open-ended. Refused with `VALIDATION_FAILED` on field `keyword` — `REQUIRED`, `TOO_LONG` or `TOO_MANY`
   /// (the per-account cap) — which the caller shows.
-  Future<MutedKeyword> muteKeyword(String keyword, {MuteScope scope = MuteScope.all, int? days}) async {
-    final json = await _api.post('/api/v1/graph/muted-keywords', body: {
-      'keyword': keyword,
-      'scope': scope.wire,
-      'days': ?days,
-    });
+  Future<MutedKeyword> muteKeyword(
+    String keyword, {
+    MuteScope scope = MuteScope.all,
+    int? days,
+  }) async {
+    final json = await _api.post(
+      '/api/v1/graph/muted-keywords',
+      body: {'keyword': keyword, 'scope': scope.wire, 'days': ?days},
+    );
     return MutedKeyword.fromJson(json as Map<String, dynamic>);
   }
 
@@ -532,7 +628,8 @@ class SocialService {
         '/api/v1/users/me/interaction-limits',
         onHeaders: (headers) {
           final type = headers['content-type'];
-          completeJson = !headers.containsKey('content-range') &&
+          completeJson =
+              !headers.containsKey('content-range') &&
               type != null &&
               !type.contains(',') &&
               type.split(';').first.trim().toLowerCase() == 'application/json';
@@ -543,7 +640,10 @@ class SocialService {
       final nonFollowers = result['nonFollowers'];
       final recentFollowers = result['recentFollowers'];
       final wire = result['surfaces'];
-      if (active is! bool || nonFollowers is! bool || recentFollowers is! bool || wire is! List) {
+      if (active is! bool ||
+          nonFollowers is! bool ||
+          recentFollowers is! bool ||
+          wire is! List) {
         return null;
       }
       if (!active) {
@@ -569,7 +669,9 @@ class SocialService {
       }
       final surfaces = <InteractionSurface>{};
       for (final value in wire) {
-        final item = value is String ? InteractionSurface.fromWire(value) : null;
+        final item = value is String
+            ? InteractionSurface.fromWire(value)
+            : null;
         if (item == null || !surfaces.add(item)) return null;
       }
       return InteractionLimits(
@@ -585,8 +687,9 @@ class SocialService {
     }
   }
 
-  static final _interactionLimitUtc =
-      RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$');
+  static final _interactionLimitUtc = RegExp(
+    r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$',
+  );
 
   static DateTime? _interactionLimitInstant(Object? value) {
     if (value is! String || !_interactionLimitUtc.hasMatch(value)) return null;
@@ -607,21 +710,28 @@ class SocialService {
     required bool nonFollowers,
     required bool recentFollowers,
   }) async {
-    assert(surfaces.isNotEmpty, 'an empty surface list means all three server-side');
-    final json = await _api.put('/api/v1/users/me/interaction-limits', body: {
-      'durationDays': durationDays,
-      'surfaces': [
-        for (final surface in InteractionSurface.values)
-          if (surfaces.contains(surface)) surface.wire,
-      ],
-      'nonFollowers': nonFollowers,
-      'recentFollowers': recentFollowers,
-    });
+    assert(
+      surfaces.isNotEmpty,
+      'an empty surface list means all three server-side',
+    );
+    final json = await _api.put(
+      '/api/v1/users/me/interaction-limits',
+      body: {
+        'durationDays': durationDays,
+        'surfaces': [
+          for (final surface in InteractionSurface.values)
+            if (surfaces.contains(surface)) surface.wire,
+        ],
+        'nonFollowers': nonFollowers,
+        'recentFollowers': recentFollowers,
+      },
+    );
     return InteractionLimits.fromJson(json as Map<String, dynamic>);
   }
 
   /// Turns limits off now. Idempotent.
-  Future<void> clearInteractionLimits() => _api.delete('/api/v1/users/me/interaction-limits');
+  Future<void> clearInteractionLimits() =>
+      _api.delete('/api/v1/users/me/interaction-limits');
 
   /// Blocks an account. Destructive to the follow graph in both directions and **not reversible by
   /// unblocking**, so any UI calling this must confirm first and say so.
@@ -629,8 +739,10 @@ class SocialService {
     final generation = _api.sessionGeneration;
     final epoch = _api.credentialEpoch;
     if (!await _api.postExactSessionNoContent(
-      '/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}',
-    ) || generation != _api.sessionGeneration || epoch != _api.credentialEpoch) {
+          '/api/v1/graph/blocks/${Uri.encodeComponent(targetId)}',
+        ) ||
+        generation != _api.sessionGeneration ||
+        epoch != _api.credentialEpoch) {
       throw _graphActionUnconfirmed();
     }
     await _profileStore?.forgetCachedProfile(targetId);
@@ -664,7 +776,10 @@ class SocialService {
   }
 
   Future<List<BlockedAccount>> blocks({String? cursor, int limit = 30}) async {
-    final json = await _api.get('/api/v1/graph/blocks', query: {'limit': limit, 'cursor': cursor});
+    final json = await _api.get(
+      '/api/v1/graph/blocks',
+      query: {'limit': limit, 'cursor': cursor},
+    );
     return _array(json).map(BlockedAccount.fromJson).toList(growable: false);
   }
 
@@ -676,7 +791,8 @@ class SocialService {
         '/api/v1/graph/blocks?limit=30',
         onHeaders: (headers) {
           final mediaType = headers['content-type'];
-          completeJson = !headers.containsKey('content-range') &&
+          completeJson =
+              !headers.containsKey('content-range') &&
               mediaType != null &&
               !mediaType.contains(',') &&
               mediaType.split(';').first.trim().toLowerCase() ==
@@ -715,15 +831,32 @@ class SocialService {
 
   // ---------------------------------------------------------------- internals
 
-  Future<List<GraphMember>> _members(String path, GraphCursor? after, int limit) async {
-    final json = await _api.get(path, query: {'limit': limit, ...?after?.toQuery()});
+  Future<List<GraphMember>> _members(
+    String path,
+    GraphCursor? after,
+    int limit,
+  ) async {
+    final json = await _api.get(
+      path,
+      query: {'limit': limit, ...?after?.toQuery()},
+    );
     return _array(json).map(GraphMember.fromJson).toList(growable: false);
   }
 
-  Future<OwnListPage> _ownList(String path, GraphCursor? after, int limit) async {
-    final json = await _api.get(path, query: {'limit': limit, ...?after?.toQuery()});
+  Future<OwnListPage> _ownList(
+    String path,
+    GraphCursor? after,
+    int limit,
+  ) async {
+    final json = await _api.get(
+      path,
+      query: {'limit': limit, ...?after?.toQuery()},
+    );
     return OwnListPage.of(
-      _array(json).map(OwnListEntry.fromJson).where((entry) => entry.userId.isNotEmpty).toList(growable: false),
+      _array(json)
+          .map(OwnListEntry.fromJson)
+          .where((entry) => entry.userId.isNotEmpty)
+          .toList(growable: false),
       limit,
     );
   }
@@ -732,7 +865,9 @@ class SocialService {
     try {
       final json = await _api.get(path);
       if (json is Map<String, dynamic>) {
-        return (json['count'] as num?)?.toInt() ?? (json['pending'] as num?)?.toInt() ?? 0;
+        return (json['count'] as num?)?.toInt() ??
+            (json['pending'] as num?)?.toInt() ??
+            0;
       }
       if (json is num) return json.toInt();
     } catch (_) {
@@ -744,7 +879,9 @@ class SocialService {
   static Iterable<Map<String, dynamic>> _array(Object? json) {
     final items = json is List
         ? json
-        : (json is Map<String, dynamic> ? (json['items'] as List<dynamic>? ?? const []) : const []);
+        : (json is Map<String, dynamic>
+              ? (json['items'] as List<dynamic>? ?? const [])
+              : const []);
     return items.whereType<Map<String, dynamic>>();
   }
 }
@@ -772,13 +909,17 @@ class ProfileService {
   /// Only a *transport* failure falls back. A 404 or 403 means the server answered — the account is gone,
   /// or now blocks the viewer — and showing yesterday's copy would contradict it, so that entry is evicted
   /// instead. `fromCache` lets the screen say it is showing a saved copy rather than pass it off as live.
-  Future<({Map<String, dynamic> json, bool fromCache})> byHandleCached(String handle) async {
+  Future<({Map<String, dynamic> json, bool fromCache})> byHandleCached(
+    String handle,
+  ) async {
     final store = _store;
     final viewer = _viewerId?.call();
     final session = _api.sessionGeneration;
     final profileGeneration = store?.profileGeneration;
-    bool viewerRetired() => session != _api.sessionGeneration || viewer != _viewerId?.call();
-    bool retired() => viewerRetired() || profileGeneration != store?.profileGeneration;
+    bool viewerRetired() =>
+        session != _api.sessionGeneration || viewer != _viewerId?.call();
+    bool retired() =>
+        viewerRetired() || profileGeneration != store?.profileGeneration;
     ApiException retiredError() => ApiException(
       status: 409,
       code: 'PROFILE_SCOPE_RETIRED',
@@ -815,6 +956,247 @@ class ProfileService {
     }
   }
 
+  static final _profileImageId = RegExp(
+    r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+  );
+  static const _editableText = {
+    'displayName',
+    'bio',
+    'pronouns',
+    'locationText',
+    'workplace',
+    'education',
+  };
+
+  static bool _wholeOwnProfile(Map<String, String> headers) {
+    final h = {for (final e in headers.entries) e.key.toLowerCase(): e.value};
+    final type = h['content-type'];
+    return type != null &&
+        !type.contains(',') &&
+        type.split(';').first.trim().toLowerCase() == 'application/json' &&
+        !h.containsKey('content-range') &&
+        !h.containsKey('x-next-cursor');
+  }
+
+  /// The current owner's edit projection is not a permissive cached profile.
+  /// Existing legacy link strings can be reviewed/removed rather than made
+  /// unreadable by today's validation rules; changed links must satisfy them.
+  static Profile _ownReceipt(Object? raw, String owner) {
+    if (raw is! Map<String, dynamic> ||
+        raw['userId'] != owner ||
+        raw['isSelf'] != true ||
+        raw['relationshipLabel'] != 'SELF' ||
+        raw['handle'] is! String ||
+        (raw['handle'] as String).trim().isEmpty ||
+        raw['displayName'] is! String ||
+        (raw['displayName'] as String).trim().isEmpty ||
+        raw['verified'] is! bool ||
+        raw['canMessage'] is! bool ||
+        raw['showBirthYear'] is! bool ||
+        raw['links'] is! List ||
+        (raw['links'] as List).length > 5 ||
+        (raw['canSchedulePosts'] != null && raw['canSchedulePosts'] is! bool)) {
+      throw const FormatException('Unconfirmed own profile');
+    }
+    for (final key in [..._editableText, 'websiteUrl']) {
+      if (raw[key] != null && raw[key] is! String) {
+        throw const FormatException('Unconfirmed own profile text');
+      }
+    }
+    final links = raw['links'] as List;
+    final urls = <String>{};
+    for (final row in links) {
+      if (row is! Map<String, dynamic> ||
+          row['url'] is! String ||
+          (row['url'] as String).trim().isEmpty ||
+          !urls.add((row['url'] as String).toLowerCase()) ||
+          (row['label'] != null && row['label'] is! String)) {
+        throw const FormatException('Unconfirmed own profile links');
+      }
+    }
+    if (raw['websiteUrl'] !=
+        (links.isEmpty ? null : (links.first as Map)['url'])) {
+      throw const FormatException('Unconfirmed profile website mirror');
+    }
+    final birthday = raw['birthday'];
+    if (birthday != null &&
+        (birthday is! Map<String, dynamic> ||
+            ProfileBirthday.tryParse(birthday) == null)) {
+      throw const FormatException('Unconfirmed own birthday');
+    }
+    for (final key in ['followerCount', 'followingCount', 'friendCount']) {
+      if (raw[key] != null && (raw[key] is! int || (raw[key] as int) < 0)) {
+        throw const FormatException('Unconfirmed own profile counts');
+      }
+    }
+    if (raw['joinedAt'] != null &&
+        (raw['joinedAt'] is! String ||
+            DateTime.tryParse(raw['joinedAt'] as String) == null)) {
+      throw const FormatException('Unconfirmed own profile time');
+    }
+    for (final slot in ['avatar', 'cover']) {
+      final id = raw['${slot}MediaId'], image = raw[slot];
+      if (id != null && (id is! String || !_profileImageId.hasMatch(id))) {
+        throw const FormatException('Unconfirmed own profile image');
+      }
+      if (image != null &&
+          (image is! Map<String, dynamic> || id == null || image['id'] != id)) {
+        throw const FormatException('Unconfirmed own profile image projection');
+      }
+    }
+    return Profile.fromJson(raw);
+  }
+
+  Future<Profile> ownExact(String owner) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current()) {
+      throw const FormatException('Own profile scope unavailable');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/users/me',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeOwnProfile(h),
+    );
+    if (!complete || !current()) {
+      throw const FormatException('Unconfirmed own profile response');
+    }
+    return _ownReceipt(raw, owner);
+  }
+
+  /// One sparse current-owner PATCH and its exact HTTP 200 self receipt;
+  /// neither an unrelated refreshed profile nor a successful transport alone
+  /// can confirm the desired fields.
+  Future<Profile> updateOwnExact(
+    String owner,
+    Map<String, Object?> changes,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() ||
+        changes.isEmpty ||
+        changes.keys.any(
+          (key) => !{
+            ..._editableText,
+            'links',
+            'showBirthYear',
+            'avatarMediaId',
+            'coverMediaId',
+            'clearAvatar',
+            'clearCover',
+          }.contains(key),
+        )) {
+      throw const FormatException('Invalid own profile edit');
+    }
+    for (final key in _editableText) {
+      if (!changes.containsKey(key)) continue;
+      final value = changes[key];
+      if (value is! String ||
+          value != value.trim() ||
+          (key == 'displayName' && value.isEmpty)) {
+        throw const FormatException('Invalid own profile text');
+      }
+    }
+    if (changes.containsKey('showBirthYear') &&
+        changes['showBirthYear'] is! bool) {
+      throw const FormatException('Invalid own profile birthday choice');
+    }
+    List<ProfileLink>? requestedLinks;
+    if (changes.containsKey('links')) {
+      final raw = changes['links'];
+      if (raw is! List || raw.length > 5) {
+        throw const FormatException('Invalid own profile links');
+      }
+      requestedLinks = [];
+      for (final row in raw) {
+        if (row is! Map ||
+            row.keys.any((k) => k != 'url' && k != 'label') ||
+            row['url'] is! String ||
+            (row['url'] as String).isEmpty ||
+            row['url'] != (row['url'] as String).trim() ||
+            (row['label'] != null &&
+                (row['label'] is! String ||
+                    (row['label'] as String).trim().isEmpty ||
+                    row['label'] != (row['label'] as String).trim()))) {
+          throw const FormatException('Invalid own profile link');
+        }
+        requestedLinks.add(
+          ProfileLink(
+            url: row['url'] as String,
+            label: row['label'] as String?,
+          ),
+        );
+      }
+      if (!ProfileLinkRules.submittable(requestedLinks)) {
+        throw const FormatException('Invalid own profile links');
+      }
+    }
+    for (final (idKey, clearKey) in [
+      ('avatarMediaId', 'clearAvatar'),
+      ('coverMediaId', 'clearCover'),
+    ]) {
+      if (changes.containsKey(idKey) &&
+              (changes[idKey] is! String ||
+                  !_profileImageId.hasMatch(changes[idKey] as String) ||
+                  changes.containsKey(clearKey)) ||
+          (changes.containsKey(clearKey) && changes[clearKey] != true)) {
+        throw const FormatException('Invalid own profile image edit');
+      }
+    }
+    var complete = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/users/me/profile',
+      body: changes,
+      onHeaders: (h) => complete = _wholeOwnProfile(h),
+    );
+    if (!complete || !current()) {
+      throw const FormatException('Unconfirmed own profile response');
+    }
+    final profile = _ownReceipt(raw, owner), actual = profile.toJson();
+    for (final key in _editableText) {
+      if (changes.containsKey(key) &&
+          actual[key] != (changes[key] == '' ? null : changes[key])) {
+        throw const FormatException('Unconfirmed own profile text receipt');
+      }
+    }
+    if (requestedLinks != null) {
+      if (profile.links.length != requestedLinks.length) {
+        throw const FormatException('Unconfirmed own profile link receipt');
+      }
+      for (var i = 0; i < requestedLinks.length; i++) {
+        if (profile.links[i].url != requestedLinks[i].url ||
+            profile.links[i].label != requestedLinks[i].label) {
+          throw const FormatException('Unconfirmed own profile link receipt');
+        }
+      }
+    }
+    if (changes.containsKey('showBirthYear') &&
+        profile.showBirthYear != changes['showBirthYear']) {
+      throw const FormatException('Unconfirmed own profile birthday receipt');
+    }
+    for (final (idKey, clearKey) in [
+      ('avatarMediaId', 'clearAvatar'),
+      ('coverMediaId', 'clearCover'),
+    ]) {
+      if ((changes.containsKey(idKey) && actual[idKey] != changes[idKey]) ||
+          (changes[clearKey] == true && actual[idKey] != null)) {
+        throw const FormatException('Unconfirmed own profile image receipt');
+      }
+    }
+    return profile;
+  }
+
   /// Writes the caller's own profile: `PATCH /users/me/profile`.
   ///
   /// An absent field is left alone and an empty string clears it. [avatarMediaId] / [coverMediaId] are
@@ -844,18 +1226,24 @@ class ProfileService {
     // `links` / `TOO_MANY` or `links[i].url` / `REQUIRED`, `INVALID_URL`, `DUPLICATE`, and
     // `links[i].label` / `TOO_LONG`, `INVALID_CHARACTERS`. [showBirthYear] is whether a visible birthday
     // includes the year; who may see it is the privacy setting `privacy.profile.birthday_visibility`.
-    final json = await _api.patch('/api/v1/users/me/profile', body: {
-      if (clearAvatar) 'clearAvatar': true else 'avatarMediaId': ?avatarMediaId,
-      if (clearCover) 'clearCover': true else 'coverMediaId': ?coverMediaId,
-      'displayName': ?displayName,
-      'bio': ?bio,
-      'pronouns': ?pronouns,
-      'locationText': ?locationText,
-      if (links != null) 'links': links else 'websiteUrl': ?websiteUrl,
-      'workplace': ?workplace,
-      'education': ?education,
-      'showBirthYear': ?showBirthYear,
-    });
+    final json = await _api.patch(
+      '/api/v1/users/me/profile',
+      body: {
+        if (clearAvatar)
+          'clearAvatar': true
+        else
+          'avatarMediaId': ?avatarMediaId,
+        if (clearCover) 'clearCover': true else 'coverMediaId': ?coverMediaId,
+        'displayName': ?displayName,
+        'bio': ?bio,
+        'pronouns': ?pronouns,
+        'locationText': ?locationText,
+        if (links != null) 'links': links else 'websiteUrl': ?websiteUrl,
+        'workplace': ?workplace,
+        'education': ?education,
+        'showBirthYear': ?showBirthYear,
+      },
+    );
     return json as Map<String, dynamic>;
   }
 
@@ -864,12 +1252,13 @@ class ProfileService {
   /// The topics an account may choose, in display order. Anonymous-readable and static.
   Future<List<InterestTopic>> interestVocabulary() async {
     final json = await _api.get('/api/v1/interests');
-    final list = (json is List ? json : const [])
-        .whereType<Map<String, dynamic>>()
-        .map(InterestTopic.fromJson)
-        .where((topic) => topic.key.isNotEmpty)
-        .toList()
-      ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
+    final list =
+        (json is List ? json : const [])
+            .whereType<Map<String, dynamic>>()
+            .map(InterestTopic.fromJson)
+            .where((topic) => topic.key.isNotEmpty)
+            .toList()
+          ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
     return list;
   }
 
@@ -882,7 +1271,10 @@ class ProfileService {
   /// Replaces the caller's interests with exactly [keys]. An empty set clears them; an unknown key refuses the
   /// whole request (`UNKNOWN_INTEREST`), and more than the cap is `TOO_MANY`.
   Future<MyInterests> replaceInterests(Iterable<String> keys) async {
-    final json = await _api.put('/api/v1/users/me/interests', body: {'keys': keys.toList()});
+    final json = await _api.put(
+      '/api/v1/users/me/interests',
+      body: {'keys': keys.toList()},
+    );
     return MyInterests.fromJson(json as Map<String, dynamic>);
   }
 
@@ -890,7 +1282,9 @@ class ProfileService {
 
   /// Whether the signed-in account could change to [handle]. Rate limited (30/hour), so callers debounce.
   Future<HandleAvailability> handleAvailability(String handle) async {
-    final json = await _api.get('/api/v1/users/handles/${Uri.encodeComponent(handle)}/availability');
+    final json = await _api.get(
+      '/api/v1/users/handles/${Uri.encodeComponent(handle)}/availability',
+    );
     return HandleAvailability.fromJson(json as Map<String, dynamic>);
   }
 
@@ -899,7 +1293,10 @@ class ProfileService {
   /// Registration's rules plus a cooldown between changes (`422 CONTACT_CHANGE_TOO_SOON`) and a 30-day hold
   /// on the handle left behind. Audited, and the account receives a security alert.
   Future<HandleChanged> changeHandle(String handle) async {
-    final json = await _api.patch('/api/v1/users/me/handle', body: {'handle': handle});
+    final json = await _api.patch(
+      '/api/v1/users/me/handle',
+      body: {'handle': handle},
+    );
     return HandleChanged.fromJson(json as Map<String, dynamic>);
   }
 
@@ -910,14 +1307,23 @@ class ProfileService {
   /// single id was withheld. Over-100 requests are refused by the server rather than truncated, so they
   /// are chunked here.
   Future<Map<String, UserSummary>> summaries(Iterable<String> userIds) async {
-    final unique = userIds.where((id) => id.isNotEmpty).toSet().toList(growable: false);
+    final unique = userIds
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
     if (unique.isEmpty) return const {};
 
     final result = <String, UserSummary>{};
     for (var start = 0; start < unique.length; start += 100) {
-      final chunk = unique.sublist(start, (start + 100).clamp(0, unique.length));
+      final chunk = unique.sublist(
+        start,
+        (start + 100).clamp(0, unique.length),
+      );
       try {
-        final json = await _api.get('/api/v1/users/summaries', query: {'ids': chunk});
+        final json = await _api.get(
+          '/api/v1/users/summaries',
+          query: {'ids': chunk},
+        );
         result.addAll(UserSummary.indexById(json));
       } catch (_) {
         // A chunk that fails leaves those ids unresolved, which the UI already renders as unavailable.
@@ -980,8 +1386,13 @@ class ProfileService {
 
   /// Whether a handle is free, for the onboarding picker.
   Future<bool> handleAvailable(String handle) async {
-    final json = await _api.get('/api/v1/auth/handle-available', query: {'handle': handle});
-    if (json is Map<String, dynamic>) return json['available'] as bool? ?? false;
+    final json = await _api.get(
+      '/api/v1/auth/handle-available',
+      query: {'handle': handle},
+    );
+    if (json is Map<String, dynamic>) {
+      return json['available'] as bool? ?? false;
+    }
     return false;
   }
 }

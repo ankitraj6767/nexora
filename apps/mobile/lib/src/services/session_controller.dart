@@ -144,6 +144,32 @@ class SessionController extends ChangeNotifier {
     await _loadProfileOrSignOut();
   }
 
+  /// Adopt a verified own ProfileView from an exact current-scope edit.
+  /// No asynchronous global cache write is started from a mutation callback:
+  /// a normal later session refresh can update the saved offline projection.
+  bool adoptOwnProfileReceipt(
+    Profile profile, {
+    required String owner,
+    required int generation,
+    required int epoch,
+  }) {
+    if (_status != AuthStatus.signedIn ||
+        !_validated ||
+        !_api.hasSession ||
+        profileCacheOwner != owner ||
+        generation != _api.sessionGeneration ||
+        epoch != _api.credentialEpoch ||
+        profile.userId != owner ||
+        !profile.isSelf ||
+        profile.relationshipLabel != 'SELF') {
+      return false;
+    }
+    _me = profile;
+    _profileScopeGeneration = generation;
+    notifyListeners();
+    return true;
+  }
+
   /// Re-fetches the profile, e.g. after an edit. Silent on failure — the existing profile stays.
   Future<void> refreshProfile() async {
     final generation = _api.sessionGeneration;

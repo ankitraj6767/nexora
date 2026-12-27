@@ -12,6 +12,7 @@ import '../../models/profile.dart';
 import '../../models/settings.dart';
 import '../../services/media_service.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/birthday_format.dart';
@@ -70,7 +71,34 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   final Map<_ImageSlot, _ImageUpload> _uploads = {};
   final Set<_ImageSlot> _removing = {};
-  bool _saving = false;
+  bool _saving = false, _loading = true, _retired = false, _reviewOnly = false;
+  Object? _loadError;
+  String? _reviewMessage;
+  late final Services _services;
+  String? _owner;
+  late int _session, _epoch;
+  int _generation = 0, _profileRevision = 0;
+  StreamSubscription<void>? _credentials;
+  final _scopeRetired = ValueNotifier(false);
+  Profile? _baseline, _renderProfile;
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
+  bool get _ownsScope =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _actor == _owner &&
+      _session == _services.api.sessionGeneration &&
+      _epoch == _services.api.credentialEpoch;
+  bool _current(int generation) => _ownsScope && _generation == generation;
+  bool get _editable =>
+      _ownsScope && !_loading && _loadError == null && !_reviewOnly && !_saving;
+  bool _uploadCurrent(_ImageSlot slot, _ImageUpload upload, int generation) =>
+      _current(generation) && identical(_uploads[slot], upload) && !_reviewOnly;
 
   /// The server's refusal of the display name, localised, until the field is edited again.
   String? _displayNameError;
@@ -93,47 +121,178 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   @override
   void initState() {
     super.initState();
-    final me = NexoraScope.of(context).session.me;
-    _displayName = TextEditingController(text: me?.displayName ?? '');
-    _bio = TextEditingController(text: me?.bio ?? '');
-    _pronouns = TextEditingController(text: me?.pronouns ?? '');
-    _location = TextEditingController(text: me?.locationText ?? '');
-    // A server that predates links still sends the website; it becomes the first row.
-    _savedLinks = me == null
-        ? const []
-        : me.links.isNotEmpty
-            ? me.links
-            : (me.websiteUrl ?? '').isNotEmpty
-                ? [ProfileLink(url: me.websiteUrl!)]
-                : const [];
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _session = _services.api.sessionGeneration;
+    _epoch = _services.api.credentialEpoch;
+    _displayName = TextEditingController();
+    _bio = TextEditingController();
+    _pronouns = TextEditingController();
+    _location = TextEditingController();
+    _workplace = TextEditingController();
+    _education = TextEditingController();
+    _savedLinks = const [];
+    _links = const [];
+    _showBirthYear = false;
+    _services.session.addListener(_syncScope);
+    _credentials = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
+    _initialize();
+  }
+
+  void _clearPrivate() {
+    for (final upload in _uploads.values) {
+      unawaited(upload.subscription?.cancel());
+    }
+    _uploads.clear();
+    _removing.clear();
+    for (final controller in [
+      _displayName,
+      _bio,
+      _pronouns,
+      _location,
+      _workplace,
+      _education,
+    ]) {
+      controller.clear();
+    }
+    _savedLinks = const [];
+    _links = const [];
+    _showBirthYear = false;
+    _baseline = null;
+    _renderProfile = null;
+    _privacy = null;
+    _privacyError = null;
+    _birthdayVisibility = null;
+    _privacyLoading = false;
+    _displayNameError = null;
+    _linkServerProblems = const {};
+  }
+
+  void _syncScope() {
+    if (!mounted || _retired) return;
+    final actor = _actor,
+        generation = _services.api.sessionGeneration,
+        epoch = _services.api.credentialEpoch;
+    if (_owner == null && actor != null) {
+      _owner = actor;
+      _session = generation;
+      _epoch = epoch;
+      _initialize();
+      return;
+    }
+    if (actor == _owner && generation == _session && epoch == _epoch) return;
+    _generation++;
+    _scopeRetired.value = true;
+    _clearPrivate();
+    setState(() {
+      _retired = true;
+      _loading = false;
+      _saving = false;
+      _reviewOnly = false;
+      _reviewMessage = null;
+      _loadError = null;
+    });
+  }
+
+  bool _adoptReceipt(Profile profile, int generation) {
+    final owner = _owner;
+    return owner != null &&
+        _current(generation) &&
+        _services.session.adoptOwnProfileReceipt(
+          profile,
+          owner: owner,
+          generation: _session,
+          epoch: _epoch,
+        ) &&
+        _current(generation);
+  }
+
+  void _populate(Profile profile) {
+    _displayName.text = profile.displayName ?? '';
+    _bio.text = profile.bio ?? '';
+    _pronouns.text = profile.pronouns ?? '';
+    _location.text = profile.locationText ?? '';
+    _workplace.text = profile.workplace ?? '';
+    _education.text = profile.education ?? '';
+    _savedLinks = List.unmodifiable(profile.links);
     _links = _savedLinks;
-    _showBirthYear = me?.showBirthYear ?? false;
-    _workplace = TextEditingController(text: me?.workplace ?? '');
-    _education = TextEditingController(text: me?.education ?? '');
-    _loadPrivacy();
+    _showBirthYear = profile.showBirthYear == true;
+    _baseline = profile;
+    _renderProfile = profile;
+    _profileRevision++;
+    _displayNameError = null;
+    _linkServerProblems = const {};
+  }
+
+  Future<void> _initialize() async {
+    if (!_ownsScope || _saving) return;
+    final generation = ++_generation, owner = _owner!;
+    _clearPrivate();
+    setState(() {
+      _loading = true;
+      _loadError = null;
+      _reviewOnly = false;
+      _reviewMessage = null;
+      _privacyLoading = true;
+    });
+    try {
+      final profile = await _services.profiles.ownExact(owner);
+      if (!_current(generation) || !_adoptReceipt(profile, generation)) return;
+      setState(() {
+        _populate(profile);
+        _loading = false;
+      });
+      await _loadPrivacy();
+    } catch (error) {
+      if (_current(generation)) {
+        setState(() {
+          _loadError = error;
+          _loading = false;
+        });
+      }
+    }
   }
 
   static const _birthdayKey = 'privacy.profile.birthday_visibility';
 
   /// The levels `privacy.profile.birthday_visibility` takes (`PrivacyLevel`), widest first.
-  static const _birthdayLevels = ['EVERYONE', 'FOLLOWERS', 'FRIENDS_OF_FRIENDS', 'FRIENDS', 'CLOSE_FRIENDS', 'NO_ONE'];
+  static const _birthdayLevels = [
+    'EVERYONE',
+    'FOLLOWERS',
+    'FRIENDS_OF_FRIENDS',
+    'FRIENDS',
+    'CLOSE_FRIENDS',
+    'NO_ONE',
+  ];
 
   Future<void> _loadPrivacy() async {
+    if (!_editable) return;
+    final generation = _generation;
     setState(() {
       _privacyLoading = true;
       _privacyError = null;
     });
     try {
-      final privacy = await NexoraScope.of(context).account.privacySettings();
-      if (!mounted) return;
+      final privacy = await _services.account.privacySettings();
+      if (!_current(generation)) return;
       setState(() {
         _privacy = privacy;
-        _birthdayVisibility = privacy.byKey(_birthdayKey)?.value;
+        final current = privacy.byKey(_birthdayKey);
+        _birthdayVisibility =
+            current != null &&
+                current.canEdit &&
+                _birthdayLevels.contains(current.value)
+            ? current.value
+            : null;
         _privacyLoading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!_current(generation)) return;
       setState(() {
+        _privacy = null;
+        _birthdayVisibility = null;
         _privacyError = error;
         _privacyLoading = false;
       });
@@ -142,6 +301,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   @override
   void dispose() {
+    _services.session.removeListener(_syncScope);
+    _credentials?.cancel();
+    _scopeRetired.value = true;
+    _scopeRetired.dispose();
     for (final upload in _uploads.values) {
       upload.subscription?.cancel();
     }
@@ -157,6 +320,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   // ------------------------------------------------------------------ photos
 
   Future<void> _choose(_ImageSlot slot) async {
+    if (!_editable ||
+        _removing.isNotEmpty ||
+        _uploads.keys.any((current) => current != slot)) {
+      return;
+    }
+    final generation = _generation;
     final l10n = L10n.of(context);
     final config = NexoraScope.of(context).config.config;
     final XFile? file;
@@ -169,20 +338,35 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         maxHeight: slot == _ImageSlot.avatar ? 1024 : 2048,
       );
     } catch (_) {
-      if (mounted) showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      if (mounted && _current(generation)) {
+        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      }
       return;
     }
-    if (file == null || !mounted) return;
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
+    if (file == null || !mounted || !_current(generation) || !_editable) return;
+    final Uint8List bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } catch (_) {
+      if (mounted && _current(generation)) {
+        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      }
+      return;
+    }
+    if (!mounted || !_current(generation) || !_editable) return;
     final type = file.mimeType ?? 'image/jpeg';
     if (!config.allowedImageTypes.contains(type)) {
       showMessage(context, l10n.composerUnsupportedType, isError: true);
       return;
     }
     if (bytes.length > config.maxImageBytes) {
-      showMessage(context, l10n.composerImageTooLarge((config.maxImageBytes / (1024 * 1024)).round()),
-          isError: true);
+      showMessage(
+        context,
+        l10n.composerImageTooLarge(
+          (config.maxImageBytes / (1024 * 1024)).round(),
+        ),
+        isError: true,
+      );
       return;
     }
     _uploads[slot]?.subscription?.cancel();
@@ -191,8 +375,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   }
 
   void _start(_ImageSlot slot) {
-    final upload = _uploads[slot];
-    if (upload == null) return;
+    final upload = _uploads[slot], owner = _owner;
+    if (upload == null || owner == null || !_editable) return;
+    final generation = _generation;
     final services = NexoraScope.of(context);
     final l10n = L10n.of(context);
     upload.subscription?.cancel();
@@ -203,80 +388,217 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         ..error = null
         ..applying = false;
     });
-    upload.subscription = services.media.upload(bytes: upload.bytes, contentType: upload.contentType).listen(
-      (progress) async {
-        if (!mounted) return;
-        setState(() {
-          upload
-            ..phase = progress.phase
-            ..fraction = progress.fraction
-            ..error = progress.phase == UploadPhase.failed ? (progress.error ?? l10n.composerUploadFailed) : null;
-        });
-        final uploaded = progress.phase == UploadPhase.processing || progress.phase == UploadPhase.ready;
-        final assetId = progress.assetId;
-        if (!uploaded || assetId == null || upload.applying) return;
-        upload.applying = true;
-        // The rest of the stream is processing polls the profile does not need to wait for: the server
-        // accepts an uploaded asset and renders it once processed.
-        await upload.subscription?.cancel();
-        try {
-          if (slot == _ImageSlot.avatar) {
-            await services.profiles.updateOwn(avatarMediaId: assetId);
-          } else {
-            await services.profiles.updateOwn(coverMediaId: assetId);
-          }
-          await services.session.refreshProfile();
-          if (!mounted) return;
-          setState(() => _uploads.remove(slot));
-          showMessage(context, slot == _ImageSlot.avatar ? l10n.editProfilePhotoUpdated : l10n.editProfileCoverUpdated);
-        } catch (error) {
-          if (mounted) {
-            setState(() {
-              upload
-                ..applying = false
-                ..phase = UploadPhase.failed
-                ..error = describeError(error);
+    upload.subscription = services.media
+        .upload(bytes: upload.bytes, contentType: upload.contentType)
+        .listen((progress) async {
+          if (!_uploadCurrent(slot, upload, generation)) return;
+          setState(() {
+            upload
+              ..phase = progress.phase
+              ..fraction = progress.fraction
+              ..error = progress.phase == UploadPhase.failed
+                  ? (progress.error ?? l10n.composerUploadFailed)
+                  : null;
+          });
+          final uploaded =
+              progress.phase == UploadPhase.processing ||
+              progress.phase == UploadPhase.ready;
+          final assetId = progress.assetId;
+          if (!uploaded || assetId == null || upload.applying) return;
+          upload.applying = true;
+          // The rest of the stream is processing polls the profile does not need to wait for: the server
+          // accepts an uploaded asset and renders it once processed.
+          await upload.subscription?.cancel();
+          if (!_uploadCurrent(slot, upload, generation)) return;
+          try {
+            final receipt = await services.profiles.updateOwnExact(owner, {
+              slot == _ImageSlot.avatar ? 'avatarMediaId' : 'coverMediaId':
+                  assetId,
             });
+            if (!mounted ||
+                !_uploadCurrent(slot, upload, generation) ||
+                !_adoptReceipt(receipt, generation)) {
+              return;
+            }
+            setState(() {
+              _renderProfile = receipt;
+              _uploads.remove(slot);
+            });
+            showMessage(
+              context,
+              slot == _ImageSlot.avatar
+                  ? l10n.editProfilePhotoUpdated
+                  : l10n.editProfileCoverUpdated,
+            );
+          } catch (_) {
+            if (_uploadCurrent(slot, upload, generation)) {
+              setState(() {
+                _reviewOnly = true;
+                _reviewMessage = l10n.editProfileReviewUnknown;
+                for (final active in _uploads.values) {
+                  unawaited(active.subscription?.cancel());
+                }
+                _uploads.clear();
+              });
+            }
           }
-        }
-      },
-    );
+        });
   }
 
   Future<void> _remove(_ImageSlot slot) async {
+    final owner = _owner, generation = _generation;
+    if (owner == null ||
+        !_editable ||
+        _uploads.isNotEmpty ||
+        _removing.isNotEmpty) {
+      return;
+    }
     final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: slot == _ImageSlot.avatar ? l10n.editProfileRemovePhotoTitle : l10n.editProfileRemoveCoverTitle,
-      message: l10n.editProfileRemoveImageBody,
-      confirmLabel: l10n.actionRemove,
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: _scopeRetired,
+        builder: (context, retired, _) {
+          if (retired || !_current(generation)) {
+            return AlertDialog(
+              title: Text(L10n.of(context).editProfileScopeUnavailable),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(L10n.of(context).actionCancel),
+                ),
+              ],
+            );
+          }
+          return AlertDialog(
+            title: Text(
+              slot == _ImageSlot.avatar
+                  ? l10n.editProfileRemovePhotoTitle
+                  : l10n.editProfileRemoveCoverTitle,
+            ),
+            content: Text(l10n.editProfileRemoveImageBody),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: Text(l10n.actionCancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: Text(l10n.actionRemove),
+              ),
+            ],
+          );
+        },
+      ),
     );
-    if (!ok || !mounted) return;
-    final services = NexoraScope.of(context);
+    if (ok != true ||
+        !_current(generation) ||
+        !_editable ||
+        _uploads.isNotEmpty ||
+        _removing.isNotEmpty) {
+      return;
+    }
+    final services = _services;
     setState(() => _removing.add(slot));
     try {
-      if (slot == _ImageSlot.avatar) {
-        await services.profiles.updateOwn(clearAvatar: true);
-      } else {
-        await services.profiles.updateOwn(clearCover: true);
+      final receipt = await services.profiles.updateOwnExact(owner, {
+        slot == _ImageSlot.avatar ? 'clearAvatar' : 'clearCover': true,
+      });
+      if (!mounted ||
+          !_current(generation) ||
+          !_adoptReceipt(receipt, generation)) {
+        return;
       }
-      await services.session.refreshProfile();
-      if (mounted) showMessage(context, l10n.editProfileImageRemoved);
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      setState(() => _renderProfile = receipt);
+      showMessage(context, l10n.editProfileImageRemoved);
+    } catch (_) {
+      if (_current(generation)) {
+        setState(() {
+          _reviewOnly = true;
+          _reviewMessage = l10n.editProfileReviewUnknown;
+        });
+      }
     } finally {
-      if (mounted) setState(() => _removing.remove(slot));
+      if (_current(generation)) setState(() => _removing.remove(slot));
     }
   }
 
   // -------------------------------------------------------------------- text
 
+  Map<String, Object?> _changes(Profile baseline) {
+    final fields = {
+      'displayName': _displayName.text.trim(),
+      'bio': _bio.text.trim(),
+      'pronouns': _pronouns.text.trim(),
+      'locationText': _location.text.trim(),
+      'workplace': _workplace.text.trim(),
+      'education': _education.text.trim(),
+    };
+    final saved = baseline.toJson();
+    return Map.unmodifiable({
+      for (final e in fields.entries)
+        if (e.value != ((saved[e.key] as String?)?.trim() ?? ''))
+          e.key: e.value,
+      if (!ProfileLinkRules.sameAsSaved(_links, baseline.links))
+        'links': ProfileLinkRules.toSave(_links),
+      if (_showBirthYear != baseline.showBirthYear)
+        'showBirthYear': _showBirthYear,
+    });
+  }
+
+  bool _sameChangedFields(
+    Profile baseline,
+    Profile fresh,
+    Map<String, Object?> changes,
+  ) {
+    final a = baseline.toJson(), b = fresh.toJson();
+    return changes.keys.every(
+      (key) => key == 'links'
+          ? ProfileLinkRules.sameAsSaved(baseline.links, fresh.links)
+          : a[key] == b[key],
+    );
+  }
+
+  void _review(String message, int generation) {
+    if (!_current(generation)) return;
+    setState(() {
+      _saving = false;
+      _reviewOnly = true;
+      _reviewMessage = message;
+    });
+  }
+
   Future<void> _save() async {
-    if (!(_formKey.currentState?.validate() ?? false)) return;
+    final baseline = _baseline, owner = _owner, generation = _generation;
+    if (!_editable ||
+        baseline == null ||
+        owner == null ||
+        _uploads.isNotEmpty ||
+        _removing.isNotEmpty ||
+        !(_formKey.currentState?.validate() ?? false)) {
+      return;
+    }
     final l10n = L10n.of(context);
     if (!ProfileLinkRules.submittable(_links)) {
-      // The rows' problems are already shown beside them; sending would only get the same answer back.
       showMessage(context, l10n.editProfileLinksFix, isError: true);
+      return;
+    }
+    final changes = _changes(baseline);
+    final savedPrivacy = _privacy?.byKey(_birthdayKey),
+        visibility = _birthdayVisibility;
+    final visibilityChanged =
+        _privacy != null &&
+        !_privacy!.minor &&
+        savedPrivacy?.canEdit == true &&
+        visibility != null &&
+        _birthdayLevels.contains(visibility) &&
+        visibility != savedPrivacy!.value;
+    if (changes.isEmpty && !visibilityChanged) {
+      if (Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      } else {
+        showMessage(context, l10n.editProfileNoChanges);
+      }
       return;
     }
     setState(() {
@@ -284,64 +606,125 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       _displayNameError = null;
       _linkServerProblems = const {};
     });
-    final services = NexoraScope.of(context);
-    final name = _displayName.text.trim();
-    // Absent leaves the name alone, so it is sent only when it changed — an untouched field never races
-    // an edit made from another device.
-    final nameChanged = name != (services.session.me?.displayName ?? '');
-    // Links and the year choice are sent only when they changed, like the name: the list replaces the whole
-    // set server-side, so re-sending it untouched would race an edit made on another device.
-    final linksChanged = !ProfileLinkRules.sameAsSaved(_links, _savedLinks);
-    final yearChanged = _showBirthYear != (services.session.me?.showBirthYear ?? false);
-    final saved = _privacy?.byKey(_birthdayKey)?.value;
-    final visibility = _birthdayVisibility;
-    final visibilityChanged = _privacy != null && !_privacy!.minor && visibility != null && visibility != saved;
+    var profileSaved = false,
+        profileAttempted = false,
+        privacyAttempted = false;
     try {
-      await services.profiles.updateOwn(
-        displayName: nameChanged ? name : null,
-        bio: _bio.text.trim(),
-        pronouns: _pronouns.text.trim(),
-        locationText: _location.text.trim(),
-        links: linksChanged ? ProfileLinkRules.toSave(_links) : null,
-        workplace: _workplace.text.trim(),
-        education: _education.text.trim(),
-        showBirthYear: yearChanged ? _showBirthYear : null,
-      );
-      _savedLinks = _links;
-      // The session holds the profile every screen renders from, so it has to be refreshed or the
-      // profile screen shows the old bio until the next cold start.
-      await services.session.refreshProfile();
+      if (changes.isNotEmpty) {
+        final fresh = await _services.profiles.ownExact(owner);
+        if (!_current(generation)) return;
+        if (!_sameChangedFields(baseline, fresh, changes)) {
+          if (_adoptReceipt(fresh, generation)) {
+            setState(() => _renderProfile = fresh);
+          }
+          _review(l10n.editProfileReviewChanged, generation);
+          return;
+        }
+        profileAttempted = true;
+        final receipt = await _services.profiles.updateOwnExact(owner, changes);
+        if (!_current(generation) || !_adoptReceipt(receipt, generation)) {
+          return;
+        }
+        profileSaved = true;
+        setState(() => _populate(receipt));
+      }
       if (visibilityChanged) {
-        // After the profile, so a refused privacy change never leaves the profile edit unapplied — a retry
-        // then re-sends only this. Only this key is sent: sending an unchanged one would mark it explicit
-        // and opt it out of future defaults.
-        final next = await services.account.updatePrivacy({_birthdayKey: visibility});
-        if (mounted) {
+        final current = await _services.account.privacySettings();
+        if (!_current(generation)) return;
+        final row = current.byKey(_birthdayKey);
+        if (current.minor ||
+            row == null ||
+            !row.canEdit ||
+            row.value != savedPrivacy.value) {
           setState(() {
-            _privacy = next;
-            _birthdayVisibility = next.byKey(_birthdayKey)?.value;
+            _privacy = current;
+            _birthdayVisibility = row?.value;
           });
+          _review(
+            profileSaved
+                ? l10n.editProfilePrivacyPartial
+                : l10n.editProfileReviewChanged,
+            generation,
+          );
+          return;
+        }
+        privacyAttempted = true;
+        final next = await _services.account.updatePrivacy({
+          _birthdayKey: visibility,
+        });
+        if (!_current(generation)) return;
+        final actual = next.byKey(_birthdayKey);
+        setState(() {
+          _privacy = next;
+          _birthdayVisibility = actual?.value;
+        });
+        if (actual == null || actual.value != visibility) {
+          _review(
+            profileSaved
+                ? l10n.editProfilePrivacyPartial
+                : l10n.editProfilePrivacyDifferent,
+            generation,
+          );
+          return;
         }
       }
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      showMessage(context, L10n.of(context).editProfileUpdated);
-    } on ApiException catch (error) {
-      if (!mounted) return;
-      final nameError = _displayNameErrorFor(L10n.of(context), error, services.config.config.displayNameMaxChars);
-      final linkProblems = ProfileLinkRules.serverProblems(error.details, _links);
-      setState(() {
-        _saving = false;
-        _displayNameError = nameError;
-        _linkServerProblems = linkProblems;
-      });
-      // A refusal of the name or a link is shown under the field; anything else as the usual message.
-      if (nameError == null && linkProblems.isEmpty) showMessage(context, describeError(error), isError: true);
-      if (linkProblems.isNotEmpty) showMessage(context, L10n.of(context).editProfileLinksFix, isError: true);
-    } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_current(generation)) return;
       setState(() => _saving = false);
-      showMessage(context, describeError(error), isError: true);
+      showMessage(context, l10n.editProfileUpdated);
+      if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+    } on ApiException catch (error) {
+      if (!mounted || !_current(generation)) return;
+      if (profileSaved || privacyAttempted) {
+        _review(
+          profileSaved
+              ? l10n.editProfilePrivacyPartial
+              : l10n.editProfileReviewUnknown,
+          generation,
+        );
+        return;
+      }
+      if (profileAttempted &&
+          error.status == 400 &&
+          error.code == 'VALIDATION_FAILED') {
+        final nameError = _displayNameErrorFor(
+          l10n,
+          error,
+          _services.config.config.displayNameMaxChars,
+        );
+        final linkProblems = ProfileLinkRules.serverProblems(
+          error.details,
+          _links,
+        );
+        setState(() {
+          _saving = false;
+          _displayNameError = nameError;
+          _linkServerProblems = linkProblems;
+        });
+        if (nameError == null && linkProblems.isEmpty) {
+          showMessage(context, describeError(error), isError: true);
+        }
+        if (linkProblems.isNotEmpty) {
+          showMessage(context, l10n.editProfileLinksFix, isError: true);
+        }
+      } else {
+        _review(
+          profileAttempted
+              ? l10n.editProfileReviewUnknown
+              : l10n.editProfileReviewChanged,
+          generation,
+        );
+      }
+    } catch (_) {
+      if (_current(generation)) {
+        _review(
+          profileSaved
+              ? l10n.editProfilePrivacyPartial
+              : profileAttempted || privacyAttempted
+              ? l10n.editProfileReviewUnknown
+              : l10n.editProfileReviewChanged,
+          generation,
+        );
+      }
     }
   }
 
@@ -359,136 +742,183 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           Padding(
             padding: const EdgeInsets.all(Space.x8),
             child: FilledButton(
-              onPressed: _saving ? null : _save,
+              onPressed:
+                  !_editable || _uploads.isNotEmpty || _removing.isNotEmpty
+                  ? null
+                  : _save,
               style: FilledButton.styleFrom(minimumSize: const Size(64, 36)),
               child: _saving
                   ? const SizedBox(
                       width: 16,
                       height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : Text(l10n.actionSave),
             ),
           ),
         ],
       ),
-      body: Form(
-        key: _formKey,
-        child: ListView(
-          padding: const EdgeInsets.all(Space.x16),
-          children: [
-            // Rebuilt from the session, so a photo applied here shows as soon as the profile refreshes.
-            ListenableBuilder(
-              listenable: services.session,
-              builder: (context, _) => _images(context, services.session.me),
-            ),
-            const SizedBox(height: Space.x16),
-            ListenableBuilder(
-              listenable: services.session,
-              builder: (context, _) {
-                final handle = services.session.me?.handle;
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  minTileHeight: 48,
-                  leading: const Icon(Icons.alternate_email),
-                  title: Text(l10n.handleTitle),
-                  subtitle: handle == null ? null : Text('@$handle'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () => context.push('/settings/username'),
-                );
-              },
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              minTileHeight: 48,
-              leading: const Icon(Icons.interests_outlined),
-              title: Text(l10n.interestsTitle),
-              subtitle: Text(l10n.interestsRowSubtitle),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.push('/settings/interests'),
-            ),
-            const SizedBox(height: Space.x8),
-            TextFormField(
-              key: const Key('edit-profile-display-name'),
-              controller: _displayName,
-              maxLength: config.displayNameMaxChars,
-              enabled: !_saving,
-              textCapitalization: TextCapitalization.words,
-              decoration: InputDecoration(labelText: l10n.editProfileDisplayName, counterText: ''),
-              forceErrorText: _displayNameError,
-              onChanged: (_) {
-                if (_displayNameError != null) setState(() => _displayNameError = null);
-              },
-              validator: (value) => displayNameProblem(l10n, value, config.displayNameMaxChars),
-            ),
-            const SizedBox(height: Space.x16),
-            TextFormField(
-              controller: _bio,
-              maxLines: 4,
-              maxLength: config.bioMaxChars,
-              enabled: !_saving,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: InputDecoration(labelText: l10n.editProfileBio, alignLabelWithHint: true),
-            ),
-            const SizedBox(height: Space.x16),
-            TextFormField(
-              controller: _pronouns,
-              maxLength: 40,
-              enabled: !_saving,
-              decoration: InputDecoration(
-                labelText: l10n.editProfilePronouns,
-                counterText: '',
-                helperText: l10n.appealStatementHint,
+      body: !_ownsScope
+          ? EmptyStateView(
+              title: l10n.editProfileScopeUnavailable,
+              message: l10n.editProfileScopeUnavailableBody,
+            )
+          : _loading
+          ? const LoadingState()
+          : _loadError != null
+          ? ErrorStateView(error: _loadError!, onRetry: _initialize)
+          : _reviewOnly
+          ? EmptyStateView(
+              title: l10n.editProfileReviewTitle,
+              message: _reviewMessage ?? l10n.editProfileReviewUnknown,
+              action: FilledButton(
+                onPressed: _initialize,
+                child: Text(l10n.editProfileReviewCurrent),
+              ),
+            )
+          : Form(
+              key: _formKey,
+              child: ListView(
+                padding: const EdgeInsets.all(Space.x16),
+                children: [
+                  // Rebuilt from the session, so a photo applied here shows as soon as the profile refreshes.
+                  _images(context, _renderProfile),
+                  const SizedBox(height: Space.x16),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    minTileHeight: 48,
+                    leading: const Icon(Icons.alternate_email),
+                    title: Text(l10n.handleTitle),
+                    subtitle: _renderProfile?.handle == null
+                        ? null
+                        : Text('@${_renderProfile!.handle}'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: !_editable
+                        ? null
+                        : () => context.push('/settings/username'),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    minTileHeight: 48,
+                    leading: const Icon(Icons.interests_outlined),
+                    title: Text(l10n.interestsTitle),
+                    subtitle: Text(l10n.interestsRowSubtitle),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: !_editable
+                        ? null
+                        : () => context.push('/settings/interests'),
+                  ),
+                  const SizedBox(height: Space.x8),
+                  TextFormField(
+                    key: const Key('edit-profile-display-name'),
+                    controller: _displayName,
+                    maxLength: config.displayNameMaxChars,
+                    enabled: _editable,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: InputDecoration(
+                      labelText: l10n.editProfileDisplayName,
+                      counterText: '',
+                    ),
+                    forceErrorText: _displayNameError,
+                    onChanged: (_) {
+                      if (_displayNameError != null) {
+                        setState(() => _displayNameError = null);
+                      }
+                    },
+                    validator: (value) => displayNameProblem(
+                      l10n,
+                      value,
+                      config.displayNameMaxChars,
+                    ),
+                  ),
+                  const SizedBox(height: Space.x16),
+                  TextFormField(
+                    key: const Key('edit-profile-bio'),
+                    controller: _bio,
+                    maxLines: 4,
+                    maxLength: config.bioMaxChars,
+                    enabled: _editable,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: InputDecoration(
+                      labelText: l10n.editProfileBio,
+                      alignLabelWithHint: true,
+                    ),
+                  ),
+                  const SizedBox(height: Space.x16),
+                  TextFormField(
+                    controller: _pronouns,
+                    maxLength: 40,
+                    enabled: _editable,
+                    decoration: InputDecoration(
+                      labelText: l10n.editProfilePronouns,
+                      counterText: '',
+                      helperText: l10n.appealStatementHint,
+                    ),
+                  ),
+                  const SizedBox(height: Space.x16),
+                  TextFormField(
+                    controller: _location,
+                    maxLength: 100,
+                    enabled: _editable,
+                    decoration: InputDecoration(
+                      labelText: l10n.editProfileLocation,
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: Space.x16),
+                  TextFormField(
+                    controller: _workplace,
+                    maxLength: 100,
+                    enabled: _editable,
+                    decoration: InputDecoration(
+                      labelText: l10n.editProfileWorkplace,
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: Space.x16),
+                  TextFormField(
+                    controller: _education,
+                    maxLength: 100,
+                    enabled: _editable,
+                    decoration: InputDecoration(
+                      labelText: l10n.editProfileEducation,
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: Space.x16),
+                  ProfileLinksEditor(
+                    key: ValueKey('profile-links-$_profileRevision'),
+                    initial: _savedLinks,
+                    enabled: _editable,
+                    serverProblems: _linkServerProblems,
+                    onChanged: (links) {
+                      if (!_editable) return;
+                      setState(() {
+                        _links = links;
+                        _linkServerProblems = const {};
+                      });
+                    },
+                  ),
+                  const SizedBox(height: Space.x16),
+                  _birthday(context, l10n),
+                  const SizedBox(height: Space.x24),
+                  Text(
+                    l10n.editProfilePrivacyNote,
+                    style: TextStyle(color: colors.textSubtle, fontSize: 12),
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: Space.x16),
-            TextFormField(
-              controller: _location,
-              maxLength: 100,
-              enabled: !_saving,
-              decoration: InputDecoration(labelText: l10n.editProfileLocation, counterText: ''),
-            ),
-            const SizedBox(height: Space.x16),
-            TextFormField(
-              controller: _workplace,
-              maxLength: 100,
-              enabled: !_saving,
-              decoration: InputDecoration(labelText: l10n.editProfileWorkplace, counterText: ''),
-            ),
-            const SizedBox(height: Space.x16),
-            TextFormField(
-              controller: _education,
-              maxLength: 100,
-              enabled: !_saving,
-              decoration: InputDecoration(labelText: l10n.editProfileEducation, counterText: ''),
-            ),
-            const SizedBox(height: Space.x16),
-            ProfileLinksEditor(
-              initial: _savedLinks,
-              enabled: !_saving,
-              serverProblems: _linkServerProblems,
-              onChanged: (links) => setState(() {
-                _links = links;
-                _linkServerProblems = const {};
-              }),
-            ),
-            const SizedBox(height: Space.x16),
-            _birthday(context, l10n),
-            const SizedBox(height: Space.x24),
-            Text(
-              l10n.editProfilePrivacyNote,
-              style: TextStyle(color: colors.textSubtle, fontSize: 12),
-            ),
-          ],
-        ),
-      ),
     );
   }
 
   /// The birthday: the date read-only, who may see it, and whether the year shows.
   Widget _birthday(BuildContext context, L10n l10n) {
     final colors = context.colors;
-    final birthday = NexoraScope.of(context).session.me?.birthday;
+    final birthday = _renderProfile?.birthday;
     final privacy = _privacy;
     final muted = TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4);
     final Widget control;
@@ -497,10 +927,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         padding: EdgeInsets.symmetric(vertical: Space.x8),
         child: LinearProgressIndicator(),
       );
-    } else if (privacy == null || _privacyError != null) {
+    } else if (privacy == null ||
+        _privacyError != null ||
+        (!privacy.minor && _birthdayVisibility == null)) {
       control = Row(
         children: [
-          Expanded(child: Text(l10n.editProfileBirthdayUnavailable, style: muted)),
+          Expanded(
+            child: Text(l10n.editProfileBirthdayUnavailable, style: muted),
+          ),
           TextButton(
             onPressed: _loadPrivacy,
             style: TextButton.styleFrom(minimumSize: const Size(0, kTapTarget)),
@@ -509,9 +943,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         ],
       );
     } else if (privacy.minor) {
-      control = Text(l10n.editProfileBirthdayMinorLocked, key: const Key('edit-profile-birthday-locked'), style: muted);
+      control = Text(
+        l10n.editProfileBirthdayMinorLocked,
+        key: const Key('edit-profile-birthday-locked'),
+        style: muted,
+      );
     } else {
-      final current = _birthdayVisibility ?? 'NO_ONE';
+      final current = _birthdayVisibility!;
       control = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -519,14 +957,19 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             key: const Key('edit-profile-birthday-visibility'),
             initialValue: current,
             isExpanded: true,
-            decoration: InputDecoration(labelText: l10n.privacyScreenBirthdayVisibility),
+            decoration: InputDecoration(
+              labelText: l10n.privacyScreenBirthdayVisibility,
+            ),
             items: [
-              // A value this list does not know (a newer server) stays selectable rather than being reset.
-              if (!_birthdayLevels.contains(current)) DropdownMenuItem(value: current, child: Text(current)),
               for (final level in _birthdayLevels)
-                DropdownMenuItem(value: level, child: Text(_levelLabel(l10n, level))),
+                DropdownMenuItem(
+                  value: level,
+                  child: Text(_levelLabel(l10n, level)),
+                ),
             ],
-            onChanged: _saving ? null : (value) => setState(() => _birthdayVisibility = value),
+            onChanged: !_editable
+                ? null
+                : (value) => setState(() => _birthdayVisibility = value),
           ),
           const SizedBox(height: Space.x4),
           Text(l10n.editProfileBirthdayVisibilityHelp, style: muted),
@@ -534,8 +977,13 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             key: const Key('edit-profile-show-birth-year'),
             contentPadding: EdgeInsets.zero,
             value: _showBirthYear,
-            onChanged: _saving ? null : (value) => setState(() => _showBirthYear = value),
-            title: Text(l10n.editProfileBirthdayShowYear, style: const TextStyle(fontSize: 14)),
+            onChanged: !_editable
+                ? null
+                : (value) => setState(() => _showBirthYear = value),
+            title: Text(
+              l10n.editProfileBirthdayShowYear,
+              style: const TextStyle(fontSize: 14),
+            ),
           ),
         ],
       );
@@ -545,13 +993,21 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       children: [
         Semantics(
           header: true,
-          child: Text(l10n.editProfileBirthdayTitle, style: Theme.of(context).textTheme.titleSmall),
+          child: Text(
+            l10n.editProfileBirthdayTitle,
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
         ),
         const SizedBox(height: Space.x4),
         Text(
           birthday == null
               ? l10n.editProfileBirthdayNotRecorded
-              : l10n.editProfileBirthdayDate(formatBirthday(birthday, Localizations.localeOf(context).toLanguageTag())),
+              : l10n.editProfileBirthdayDate(
+                  formatBirthday(
+                    birthday,
+                    Localizations.localeOf(context).toLanguageTag(),
+                  ),
+                ),
           style: const TextStyle(fontSize: 14),
         ),
         Text(l10n.editProfileBirthdayFixed, style: muted),
@@ -562,14 +1018,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   }
 
   static String _levelLabel(L10n l10n, String level) => switch (level) {
-        'EVERYONE' => l10n.privacyScreenValueEveryone,
-        'FOLLOWERS' => l10n.profileFollowers,
-        'FRIENDS_OF_FRIENDS' => l10n.privacyScreenValueFriendsOfFriends,
-        'FRIENDS' => l10n.profileFriends,
-        'CLOSE_FRIENDS' => l10n.privacyScreenValueCloseFriends,
-        'NO_ONE' => l10n.privacyScreenValueNoOne,
-        _ => level,
-      };
+    'EVERYONE' => l10n.privacyScreenValueEveryone,
+    'FOLLOWERS' => l10n.profileFollowers,
+    'FRIENDS_OF_FRIENDS' => l10n.privacyScreenValueFriendsOfFriends,
+    'FRIENDS' => l10n.profileFriends,
+    'CLOSE_FRIENDS' => l10n.privacyScreenValueCloseFriends,
+    'NO_ONE' => l10n.privacyScreenValueNoOne,
+    _ => level,
+  };
 
   /// The cover, with the avatar over its leading edge, and a change/remove control for each.
   Widget _images(BuildContext context, Profile? me) {
@@ -577,13 +1033,19 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     final colors = context.colors;
     final coverUpload = _uploads[_ImageSlot.cover];
     final avatarUpload = _uploads[_ImageSlot.avatar];
-    final coverUrl = me?.cover?.renditionFor(targetWidth: MediaQuery.sizeOf(context).width * 2)?.url;
+    final coverUrl = me?.cover
+        ?.renditionFor(targetWidth: MediaQuery.sizeOf(context).width * 2)
+        ?.url;
     final hasCover = me?.coverMediaId != null || me?.cover != null;
     final hasAvatar = me?.avatarMediaId != null || me?.avatar != null;
 
     Widget cover;
     if (coverUpload != null) {
-      cover = Image.memory(coverUpload.bytes, fit: BoxFit.cover, gaplessPlayback: true);
+      cover = Image.memory(
+        coverUpload.bytes,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+      );
     } else if (coverUrl != null && coverUrl.isNotEmpty) {
       cover = CachedNetworkImage(
         imageUrl: coverUrl,
@@ -599,7 +1061,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       children: [
         Semantics(
           image: true,
-          label: hasCover ? l10n.editProfileCoverLabel : l10n.editProfileNoCover,
+          label: hasCover
+              ? l10n.editProfileCoverLabel
+              : l10n.editProfileNoCover,
           child: ClipRRect(
             borderRadius: BorderRadius.circular(Radii.lg),
             child: AspectRatio(aspectRatio: 3, child: cover),
@@ -609,20 +1073,39 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
           changeLabel: l10n.editProfileChangeCover,
           removeLabel: l10n.editProfileRemoveCover,
           canRemove: hasCover && coverUpload == null,
-          busy: _removing.contains(_ImageSlot.cover) || (coverUpload != null && coverUpload.error == null),
+          busy:
+              !_editable ||
+              _removing.isNotEmpty ||
+              _uploads.containsKey(_ImageSlot.avatar) ||
+              (coverUpload != null && coverUpload.error == null),
           onChange: () => _choose(_ImageSlot.cover),
           onRemove: () => _remove(_ImageSlot.cover),
         ),
-        if (coverUpload != null) _progress(context, _ImageSlot.cover, coverUpload),
+        if (coverUpload != null)
+          _progress(context, _ImageSlot.cover, coverUpload),
         const SizedBox(height: Space.x8),
         Row(
           children: [
             Semantics(
               image: true,
-              label: hasAvatar ? l10n.editProfilePhotoLabel : l10n.onboardingPhotoNone,
+              label: hasAvatar
+                  ? l10n.editProfilePhotoLabel
+                  : l10n.onboardingPhotoNone,
               child: avatarUpload != null
-                  ? ClipOval(child: Image.memory(avatarUpload.bytes, width: 72, height: 72, fit: BoxFit.cover))
-                  : Avatar(label: me?.title ?? '', seed: me?.userId, size: 72, image: me?.avatar),
+                  ? ClipOval(
+                      child: Image.memory(
+                        avatarUpload.bytes,
+                        width: 72,
+                        height: 72,
+                        fit: BoxFit.cover,
+                      ),
+                    )
+                  : Avatar(
+                      label: me?.title ?? '',
+                      seed: me?.userId,
+                      size: 72,
+                      image: me?.avatar,
+                    ),
             ),
             const SizedBox(width: Space.x12),
             Expanded(
@@ -630,14 +1113,19 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                 changeLabel: l10n.editProfileChangePhoto,
                 removeLabel: l10n.editProfileRemovePhoto,
                 canRemove: hasAvatar && avatarUpload == null,
-                busy: _removing.contains(_ImageSlot.avatar) || (avatarUpload != null && avatarUpload.error == null),
+                busy:
+                    !_editable ||
+                    _removing.isNotEmpty ||
+                    _uploads.containsKey(_ImageSlot.cover) ||
+                    (avatarUpload != null && avatarUpload.error == null),
                 onChange: () => _choose(_ImageSlot.avatar),
                 onRemove: () => _remove(_ImageSlot.avatar),
               ),
             ),
           ],
         ),
-        if (avatarUpload != null) _progress(context, _ImageSlot.avatar, avatarUpload),
+        if (avatarUpload != null)
+          _progress(context, _ImageSlot.avatar, avatarUpload),
       ],
     );
   }
@@ -649,13 +1137,20 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       child: UploadProgressRow(
         label: upload.error != null
             ? l10n.composerUploadFailed
-            : upload.phase == UploadPhase.processing || upload.phase == UploadPhase.ready || upload.applying
-                ? l10n.onboardingPhotoApplying
-                : l10n.composerUploading,
+            : upload.phase == UploadPhase.processing ||
+                  upload.phase == UploadPhase.ready ||
+                  upload.applying
+            ? l10n.onboardingPhotoApplying
+            : l10n.composerUploading,
         fraction: upload.fraction,
         error: upload.error,
         onRetry: upload.error != null ? () => _start(slot) : null,
         onCancel: () {
+          if (!_ownsScope ||
+              !identical(_uploads[slot], upload) ||
+              upload.applying) {
+            return;
+          }
           upload.subscription?.cancel();
           setState(() => _uploads.remove(slot));
         },
@@ -673,7 +1168,9 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 String? displayNameProblem(L10n l10n, String? value, int maxChars) {
   final name = (value ?? '').trim();
   if (name.isEmpty) return l10n.editProfileDisplayNameBlank;
-  if (name.runes.length > maxChars) return l10n.editProfileDisplayNameTooLong(maxChars);
+  if (name.runes.length > maxChars) {
+    return l10n.editProfileDisplayNameTooLong(maxChars);
+  }
   if (name.runes.any(_refusedInName)) return l10n.editProfileDisplayNameInvalid;
   return null;
 }

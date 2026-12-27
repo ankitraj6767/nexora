@@ -4507,5 +4507,14 @@
   "eventInviteSkipped": "No invitation was created by this request.",
   "eventInviteReviewTitle": "Invitation outcome unconfirmed",
   "eventInviteReviewBody": "Review the current event. The attendee list does not prove whether an invitation was created. An unconfirmed request is not automatically repeated.",
-  "eventInviteContextChanged": "The event changed. No invitation was created. Review its current details before inviting someone."
+  "eventInviteContextChanged": "The event changed. No invitation was created. Review its current details before inviting someone.",
+  "editProfileScopeUnavailable": "Profile editor unavailable",
+  "editProfileScopeUnavailableBody": "This editor no longer has a confirmed current account. Reopen it to edit your current profile.",
+  "editProfileReviewTitle": "Review current profile",
+  "editProfileReviewCurrent": "Load current profile",
+  "editProfileReviewUnknown": "The requested changes are unconfirmed. Review your current profile before trying again. No request is automatically repeated.",
+  "editProfileReviewChanged": "Your current profile or privacy setting could not be confirmed against this draft. Review the current values before saving.",
+  "editProfilePrivacyPartial": "Your profile changes were confirmed, but the requested birthday visibility was not confirmed. Review the current setting before trying again.",
+  "editProfilePrivacyDifferent": "The current birthday visibility differs from your requested choice. Review the current setting.",
+  "editProfileNoChanges": "No changes to save."
 }
