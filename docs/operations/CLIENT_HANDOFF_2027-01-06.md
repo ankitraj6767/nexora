@@ -725,6 +725,25 @@ The dated follow-ups below record V1085 and V1086 separately.
   Verify current revocation and ordinary allowed transitions across the actual staged API/realtime
   rollout before client acceptance.
 
+### Current historical and realtime read receipts
+
+- Shared historical read state now excludes both directions of a current block and respects
+  reciprocal settings and reader restriction; a valid private unread marker can advance
+  without a shared direct receipt. Existing message read entries use primary transactions.
+- Read and delivery writes require current active membership and an exact visible through
+  message. The shared bulk write starts at the current joined instant and excludes self-hidden
+  messages. Historical read projection uses the retained joined-inclusive/left-exclusive
+  interval, retains valid departed history and withholds unprovable older rejoin receipts
+  without deleting or reconstructing rows; a private hide after a valid read stays private.
+- Realtime receipt delivery independently verifies current active reader and viewer, exact
+  visible non-tombstone through message, durable retained READ, current reciprocal settings,
+  block and restriction. The existing minimal frame shape and own echo are unchanged; a
+  stale subscription does not authorize a new receipt.
+- Exact isolated strict verification: historical block stage 85/85; membership stage 94/94
+  including both observed PostgreSQL lock orders; realtime stage 125/125 including the
+  11-case actual subscriber audit, plus nine unchanged architecture tests. No real message,
+  provider, replica behavior or production deployment was exercised.
+
 ## 4. Final acceptance evidence (fill at freeze, not before)
 
 | Evidence                                                | Final result |

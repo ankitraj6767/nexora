@@ -1331,6 +1331,17 @@ receipt at all — each indistinguishable from the restrictor having that settin
 the same rule at delivery (§3): no `RECEIPT` frame for the restrictor's reads in a group, and no `PRESENCE` frame on
 the restrictor's presence channel, including on a subscription made before the restriction.
 
+**Current read receipt eligibility.** A valid read advances the caller's private unread marker regardless of
+the sharing setting. An inaccessible or self-hidden through message is refused before the marker or receipt is
+written; delivery acknowledgement uses the same current active membership and visibility floor. Shared bulk
+read writes include only messages in the caller's current membership from the joined instant inclusive and
+exclude messages hidden by that caller. Direct blocked pairs do not share a new receipt; current reciprocal
+settings and both directions of a block withhold historical `readBy` without removing the visible message.
+Historical receipts are projected only where the message and receipt belong to the retained joined-to-left
+interval (left exclusive). A legitimate departed interval may remain visible; earlier intervals overwritten on
+rejoin cannot be reconstructed and unproven details are withheld without rewriting stored history. A private hide
+after a valid read does not retrospectively revoke that historical receipt.
+
 ### 2.8 `/api/v1/notifications`
 
 | Method    | Actual path                               | Response / purpose              |
@@ -1903,13 +1914,19 @@ A domain refusal — a block, a rate limit, an empty body — is an `ERROR` fram
 open. Only a protocol error closes: closing on a refused send would make one rejected message look like
 a network failure.
 
-**Current presence authorization and restriction are re-checked per delivery, silently.** A `RECEIPT` frame is
-not sent to an account the reader restricts. For a `PRESENCE` frame, the same primary-authoritative online gate
+**Current receipt and presence authorization are re-checked per delivery, silently.** A `RECEIPT` frame requires
+the exact conversation, message, reader and durable retained `READ` row, current active reader/viewer memberships,
+both joined-time visibility floors, a currently visible non-tombstone message for the viewer, and current
+reciprocal read-receipt settings, bidirectional block and reader restriction checks. A previously valid
+historical receipt from a departed reader may remain on historical projection, but does not authorize a new
+live frame. The reader's private hide after a valid read is not exposed. The gateway accepts only the exact
+read signal and emits its minimal `messageId`, `userId` and `state: READ` payload; own receipt echo is unchanged.
+For a `PRESENCE` frame, the same primary-authoritative online gate
 as `POST /presence/query` and `SUB` checks the subject's current `SHOW_ONLINE_STATUS`, bidirectional block,
 subject restriction and the viewer's own online level. A viewer who sets their own online level to `NO_ONE`
 cannot receive another account's online status. Last-active sharing is a separate subject-level setting; no
-last-active timestamp is emitted on the presence channel. The current decision is made once per viewer per
-notice, not once per socket, and requires no activity-key lookup. Existing subscriptions silently receive no
+last-active timestamp is emitted on the presence channel. The current decision for either signal is made once per viewer per
+notice, not once per socket; presence authorization requires no activity-key lookup. Existing subscriptions silently receive no
 revoked signal and may resume on a later allowed transition. The own-account presence echo is unchanged.
 `MSG` and `TYPING` are unaffected by this change.
 
