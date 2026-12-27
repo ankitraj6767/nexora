@@ -66,7 +66,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool _syncing = false;
   bool _legacy = false;
   bool _serverKnown = false;
-  bool _photoApplying = false;
+  bool _profileMutationPending = false;
+  bool _wizardRetired = false;
+  StreamSubscription<void>? _wizardScopeChanges;
   late final Services _services;
   late final OnboardingService _onboarding;
   late final int _ownerGeneration;
@@ -74,6 +76,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   bool get _owns =>
       mounted &&
+      !_wizardRetired &&
       _owner != null &&
       _services.api.hasSession &&
       _services.session.isValidated &&
@@ -89,8 +92,33 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     _onboarding = OnboardingService(_services.api);
     _owner = _services.session.profileCacheOwner;
     _ownerGeneration = _services.api.sessionGeneration;
+    _services.session.addListener(_wizardScopeChanged);
+    _wizardScopeChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _wizardScopeChanged(),
+    );
     _record('onboarding_step_viewed');
     _initialize();
+  }
+
+  void _wizardScopeChanged() {
+    if (!mounted || _wizardRetired || _owns) return;
+    // The registration's wizard belongs to the original account. Even an
+    // offstage preloaded child must never remain a private form for another.
+    setState(() {
+      _wizardRetired = true;
+      _syncing = false;
+      _profileMutationPending = false;
+    });
+  }
+
+  void _setProfileMutationPending(OnboardingStep step, bool value) {
+    if (mounted &&
+        _owns &&
+        !_finished &&
+        _progress.current == step &&
+        _profileMutationPending != value) {
+      setState(() => _profileMutationPending = value);
+    }
   }
 
   Future<void> _initialize() async {
@@ -126,6 +154,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   void dispose() {
+    _services.session.removeListener(_wizardScopeChanged);
+    _wizardScopeChanges?.cancel();
     _controller.dispose();
     super.dispose();
   }
@@ -147,9 +177,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         _finished ||
         _syncing ||
         (skipped &&
-            (!_progress.current.skippable ||
-                (_progress.current == OnboardingStep.photo &&
-                    _photoApplying)))) {
+            (!_progress.current.skippable || _profileMutationPending))) {
       return;
     }
     final number = _progress.current.canonicalNumber;
@@ -270,9 +298,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final notNow = _NotNow(onPressed: _skip);
     return switch (step) {
       OnboardingStep.welcome => _WelcomeStep(onNext: _next, onLeave: _leave),
-      OnboardingStep.displayName => _DisplayNameStep(
+      OnboardingStep.displayName => _OnboardingProfileTextStep(
+        mode: _ProfileTextMode.name,
+        active: _progress.current == OnboardingStep.displayName && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.displayName,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.displayName, value),
         onNext: _next,
-        skip: notNow,
+        onSkip: _skip,
       ),
       OnboardingStep.photo => _PhotoStep(
         active: _progress.current == OnboardingStep.photo && !_syncing,
@@ -281,21 +318,26 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             !_finished &&
             !_syncing &&
             _progress.current == OnboardingStep.photo,
-        onAttempting: (value) {
-          if (mounted &&
-              _owns &&
-              !_finished &&
-              _progress.current == OnboardingStep.photo &&
-              _photoApplying != value) {
-            setState(() => _photoApplying = value);
-          }
-        },
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.photo, value),
         onNext: _next,
         onSkip: _skip,
         photoPicker: widget.photoPicker,
       ),
       OnboardingStep.handle => _HandleStep(onNext: _next, onSkip: _skip),
-      OnboardingStep.profile => _ProfileStep(onNext: _next),
+      OnboardingStep.profile => _OnboardingProfileTextStep(
+        mode: _ProfileTextMode.details,
+        active: _progress.current == OnboardingStep.profile && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.profile,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.profile, value),
+        onNext: _next,
+        onSkip: _skip,
+      ),
       OnboardingStep.interests => OnboardingInterestsStep(
         onNext: _next,
         skip: notNow,
@@ -336,6 +378,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final colors = context.colors;
     final steps = _progress.steps;
     final index = _progress.index;
+    if (!_owns) {
+      return Scaffold(
+        body: EmptyStateView(
+          title: l10n.editProfileScopeUnavailable,
+          message: l10n.editProfileScopeUnavailableBody,
+        ),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -363,12 +413,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           if (_progress.current.skippable)
             TextButton(
               key: const Key('onboarding-skip-step'),
-              onPressed:
-                  _syncing ||
-                      (_progress.current == OnboardingStep.photo &&
-                          _photoApplying)
-                  ? null
-                  : _skip,
+              onPressed: _syncing || _profileMutationPending ? null : _skip,
               child: Text(l10n.actionSkip),
             ),
         ],
@@ -447,108 +492,411 @@ class _WelcomeStep extends StatelessWidget {
 /// The name shown beside the handle. Registration already chose one, so it is prefilled and "Not now"
 /// keeps it; a change goes through `PATCH /users/me/profile {displayName}` with the same rules the profile
 /// editor applies. A refused name keeps the person on the step with the text they typed.
-class _DisplayNameStep extends StatefulWidget {
-  const _DisplayNameStep({required this.onNext, required this.skip});
+enum _ProfileTextMode { name, details }
 
-  final VoidCallback onNext;
-  final Widget skip;
-
+/// Current-owner optional onboarding text. An empty optional step is an
+/// explicit Skip, while Next requires either an exact existing current
+/// value or the exact native self-profile mutation receipt.
+class _OnboardingProfileTextStep extends StatefulWidget {
+  const _OnboardingProfileTextStep({
+    required this.mode,
+    required this.active,
+    required this.scopeCurrent,
+    required this.onAttempting,
+    required this.onNext,
+    required this.onSkip,
+  });
+  final _ProfileTextMode mode;
+  final bool active;
+  final bool Function() scopeCurrent;
+  final ValueChanged<bool> onAttempting;
+  final VoidCallback onNext, onSkip;
   @override
-  State<_DisplayNameStep> createState() => _DisplayNameStepState();
+  State<_OnboardingProfileTextStep> createState() =>
+      _OnboardingProfileTextStepState();
 }
 
-class _DisplayNameStepState extends State<_DisplayNameStep> {
-  late final TextEditingController _name = TextEditingController(
-    text: NexoraScope.of(context).session.me?.displayName ?? '',
-  );
+class _OnboardingProfileTextStepState
+    extends State<_OnboardingProfileTextStep> {
+  final _name = TextEditingController(),
+      _bio = TextEditingController(),
+      _location = TextEditingController();
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  late int _epoch;
+  StreamSubscription<void>? _credentials;
+  int _operation = 0;
+  bool _retired = false,
+      _preparing = false,
+      _saving = false,
+      _attempted = false,
+      _review = false;
+  Profile? _baseline;
   String? _error;
-  bool _saving = false;
+  bool get _nameMode => widget.mode == _ProfileTextMode.name;
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
+  bool get _owns =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _actor == _owner &&
+      _session == _services.api.sessionGeneration &&
+      _epoch == _services.api.credentialEpoch;
+  bool get _active => _owns && widget.active && widget.scopeCurrent();
+  bool _current(int operation) => _active && operation == _operation;
+  bool get _editable =>
+      _active && !_saving && !_preparing && !_review && _baseline != null;
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _session = _services.api.sessionGeneration;
+    _epoch = _services.api.credentialEpoch;
+    _services.session.addListener(_sync);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _sync());
+    if (_active) _prepare();
+  }
+
+  @override
+  void didUpdateWidget(_OnboardingProfileTextStep oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) {
+      _reset();
+      return;
+    }
+    if (!oldWidget.active && widget.active && _active) _prepare();
+  }
+
+  void _reset() {
+    final pending = _attempted && _saving;
+    _operation++;
+    _name.clear();
+    _bio.clear();
+    _location.clear();
+    _baseline = null;
+    _error = null;
+    _preparing = false;
+    _saving = false;
+    _attempted = false;
+    _review = false;
+    if (pending) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onAttempting(false);
+      });
+    }
+  }
+
+  void _sync() {
+    if (!mounted || _retired) return;
+    if (_actor != _owner || _session != _services.api.sessionGeneration) {
+      _reset();
+      setState(() => _retired = true);
+      return;
+    }
+    final epoch = _services.api.credentialEpoch;
+    if (epoch != _epoch) {
+      _epoch = epoch;
+      _reset();
+      setState(() {});
+      if (_active) _prepare();
+    }
+  }
 
   @override
   void dispose() {
+    _services.session.removeListener(_sync);
+    _credentials?.cancel();
     _name.dispose();
+    _bio.dispose();
+    _location.dispose();
     super.dispose();
   }
 
+  bool _adopt(Profile profile, int operation) {
+    final owner = _owner;
+    return owner != null &&
+        _current(operation) &&
+        _services.session.adoptOwnProfileReceipt(
+          profile,
+          owner: owner,
+          generation: _session,
+          epoch: _epoch,
+        ) &&
+        _current(operation);
+  }
+
+  Future<void> _prepare() async {
+    if (!_active) return;
+    _reset();
+    final operation = _operation;
+    setState(() => _preparing = true);
+    try {
+      final profile = await _services.profiles.ownExact(_owner!);
+      if (!_current(operation) || !_adopt(profile, operation)) return;
+      setState(() {
+        _baseline = profile;
+        _name.text = profile.displayName ?? '';
+        _bio.text = profile.bio ?? '';
+        _location.text = profile.locationText ?? '';
+      });
+    } catch (_) {
+      if (_current(operation)) {
+        setState(() => _error = L10n.of(context).editProfileReviewChanged);
+      }
+    } finally {
+      if (_current(operation)) setState(() => _preparing = false);
+    }
+  }
+
+  Map<String, Object?> _changes(Profile profile) {
+    if (_nameMode) {
+      return _name.text.trim() == (profile.displayName ?? '')
+          ? {}
+          : {'displayName': _name.text.trim()};
+    }
+    return {
+      if (_bio.text.trim() != (profile.bio ?? '')) 'bio': _bio.text.trim(),
+      if (_location.text.trim() != (profile.locationText ?? ''))
+        'locationText': _location.text.trim(),
+    };
+  }
+
+  bool get _hasDetails {
+    final profile = _baseline;
+    return _bio.text.trim().isNotEmpty ||
+        _location.text.trim().isNotEmpty ||
+        (profile != null && _changes(profile).isNotEmpty);
+  }
+
+  void _changed() {
+    if (!_editable) return;
+    setState(() => _error = null);
+  }
+
+  void _skip() {
+    if (!_active || (_attempted && _saving)) return;
+    _reset();
+    widget.onSkip();
+  }
+
   Future<void> _save() async {
-    final l10n = L10n.of(context);
-    final services = NexoraScope.of(context);
-    final name = _name.text.trim();
-    final maxChars = services.config.config.displayNameMaxChars;
-    // Blank and length locally, in code points as the server counts them; the character rules are the
-    // server's, and its refusal is shown as it words it.
-    final problem = name.isEmpty
-        ? l10n.editProfileDisplayNameBlank
-        : name.runes.length > maxChars
-        ? l10n.editProfileDisplayNameTooLong(maxChars)
-        : null;
-    if (problem != null) {
-      setState(() => _error = problem);
+    final baseline = _baseline, owner = _owner;
+    if (!_editable ||
+        baseline == null ||
+        owner == null ||
+        (!_nameMode && !_hasDetails)) {
       return;
     }
-    if (name == (services.session.me?.displayName ?? '')) {
-      widget.onNext();
-      return;
+    final l = L10n.of(context),
+        max = _services.config.config.displayNameMaxChars;
+    if (_nameMode) {
+      final name = _name.text.trim();
+      final problem = name.isEmpty
+          ? l.editProfileDisplayNameBlank
+          : name.runes.length > max
+          ? l.editProfileDisplayNameTooLong(max)
+          : null;
+      if (problem != null) {
+        setState(() => _error = problem);
+        return;
+      }
     }
+    final changes = Map<String, Object?>.unmodifiable(_changes(baseline)),
+        operation = _operation;
     setState(() {
       _saving = true;
       _error = null;
+      _attempted = false;
     });
     try {
-      await services.profiles.updateOwn(displayName: name);
-      await services.session.refreshProfile();
-      if (mounted) widget.onNext();
-    } on ApiException catch (e) {
-      if (mounted) {
-        setState(() => _error = e.fieldMessage('displayName') ?? e.message);
+      final fresh = await _services.profiles.ownExact(owner);
+      if (!_current(operation)) return;
+      final before = baseline.toJson(), now = fresh.toJson();
+      final fields = changes.isEmpty
+          ? (_nameMode ? const ['displayName'] : const ['bio', 'locationText'])
+          : changes.keys;
+      if (fields.any((key) => before[key] != now[key])) {
+        if (_adopt(fresh, operation)) {
+          setState(() {
+            _review = true;
+            _error = l.editProfileReviewChanged;
+          });
+        }
+        return;
       }
-    } catch (error) {
-      if (mounted) setState(() => _error = describeError(error));
+      Profile receipt = fresh;
+      if (changes.isNotEmpty) {
+        _attempted = true;
+        widget.onAttempting(true);
+        receipt = await _services.profiles.updateOwnExact(owner, changes);
+        if (!_current(operation)) return;
+      }
+      if (!_adopt(receipt, operation)) return;
+      if (_attempted) widget.onAttempting(false);
+      setState(() => _saving = false);
+      if (_current(operation)) widget.onNext();
+    } on ApiException catch (error) {
+      if (!_current(operation)) return;
+      if (_attempted) widget.onAttempting(false);
+      if (_attempted &&
+          error.status == 400 &&
+          error.code == 'VALIDATION_FAILED') {
+        final code = error.fieldCode('displayName');
+        setState(() {
+          _attempted = false;
+          _error = switch (code) {
+            'BLANK' => l.editProfileDisplayNameBlank,
+            'TOO_LONG' => l.editProfileDisplayNameTooLong(max),
+            'INVALID_CHARACTERS' => l.editProfileDisplayNameInvalid,
+            _ => error.fieldMessage('displayName') ?? error.message,
+          };
+        });
+      } else {
+        setState(() {
+          _review = true;
+          _error = _attempted
+              ? l.editProfileReviewUnknown
+              : l.editProfileReviewChanged;
+        });
+      }
+    } catch (_) {
+      if (!_current(operation)) return;
+      if (_attempted) widget.onAttempting(false);
+      setState(() {
+        _review = true;
+        _error = _attempted
+            ? l.editProfileReviewUnknown
+            : l.editProfileReviewChanged;
+      });
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (_current(operation)) setState(() => _saving = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    final config = NexoraScope.of(context).config.config;
+    final l = L10n.of(context),
+        colors = context.colors,
+        config = _services.config.config;
+    if (!_owns) {
+      return EmptyStateView(
+        title: l.editProfileScopeUnavailable,
+        message: l.editProfileScopeUnavailableBody,
+      );
+    }
+    final profile = _baseline;
     return SingleChildScrollView(
-      padding: const EdgeInsetsDirectional.all(Space.x24),
+      padding: const EdgeInsets.all(Space.x24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
           Text(
-            l10n.onboardingNameTitle,
+            _nameMode ? l.onboardingNameTitle : l.onboardingProfileTitle,
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: Space.x8),
           Text(
-            l10n.onboardingNameBody,
+            _nameMode ? l.onboardingNameBody : l.onboardingProfileBody,
             style: TextStyle(color: colors.textMuted, height: 1.45),
           ),
           const SizedBox(height: Space.x24),
-          TextField(
-            key: const Key('onboarding-display-name'),
-            controller: _name,
-            enabled: !_saving,
-            maxLength: config.displayNameMaxChars,
-            textCapitalization: TextCapitalization.words,
-            autofillHints: const [AutofillHints.name],
-            decoration: InputDecoration(
-              labelText: l10n.editProfileDisplayName,
-              errorText: _error,
+          if (_preparing)
+            const LinearProgressIndicator()
+          else if (_review || profile == null) ...[
+            if (_error != null)
+              Text(_error!, style: TextStyle(color: colors.textMuted)),
+            OutlinedButton(
+              onPressed: _active && !_saving ? _prepare : null,
+              child: Text(l.editProfileReviewCurrent),
             ),
-            onChanged: (_) {
-              if (_error != null) setState(() => _error = null);
-            },
-            onSubmitted: (_) => _save(),
-          ),
+          ] else ...[
+            if (!_nameMode)
+              Row(
+                children: [
+                  Avatar(label: profile.title, seed: profile.userId, size: 52),
+                  const SizedBox(width: Space.x12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          profile.title,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        if (profile.handle != null)
+                          Text(
+                            '@${profile.handle}',
+                            style: TextStyle(
+                              color: colors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            if (_nameMode)
+              TextField(
+                key: const Key('onboarding-display-name'),
+                controller: _name,
+                enabled: _editable,
+                maxLength: config.displayNameMaxChars,
+                textCapitalization: TextCapitalization.words,
+                autofillHints: const [AutofillHints.name],
+                decoration: InputDecoration(
+                  labelText: l.editProfileDisplayName,
+                  errorText: _error,
+                ),
+                onChanged: (_) => _changed(),
+                onSubmitted: (_) => _save(),
+              )
+            else ...[
+              const SizedBox(height: Space.x20),
+              TextField(
+                key: const Key('onboarding-profile-bio'),
+                controller: _bio,
+                maxLines: 3,
+                maxLength: config.bioMaxChars,
+                enabled: _editable,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: InputDecoration(
+                  labelText: l.editProfileBio,
+                  alignLabelWithHint: true,
+                ),
+                onChanged: (_) => _changed(),
+              ),
+              const SizedBox(height: Space.x12),
+              TextField(
+                key: const Key('onboarding-profile-location'),
+                controller: _location,
+                maxLength: 100,
+                enabled: _editable,
+                decoration: InputDecoration(
+                  labelText: l.editProfileLocation,
+                  counterText: '',
+                ),
+                onChanged: (_) => _changed(),
+              ),
+              if (_error != null)
+                Text(_error!, style: TextStyle(color: colors.danger)),
+            ],
+          ],
           const SizedBox(height: Space.x16),
           FilledButton(
-            onPressed: _saving ? null : _save,
+            key: ValueKey(
+              _nameMode ? 'onboarding-name-next' : 'onboarding-profile-next',
+            ),
+            onPressed: _editable && (_nameMode || _hasDetails) ? _save : null,
             child: _saving
                 ? const SizedBox(
                     width: 18,
@@ -558,9 +906,11 @@ class _DisplayNameStepState extends State<_DisplayNameStep> {
                       color: Colors.white,
                     ),
                   )
-                : Text(l10n.actionNext),
+                : Text(l.actionNext),
           ),
-          widget.skip,
+          _NotNow(
+            onPressed: _active && !(_attempted && _saving) ? _skip : null,
+          ),
         ],
       ),
     );
@@ -792,142 +1142,6 @@ class _HandleStep extends StatelessWidget {
           HandleEditor(onChanged: (_) => onNext()),
           const SizedBox(height: Space.x8),
           _NotNow(onPressed: onSkip),
-        ],
-      ),
-    );
-  }
-}
-
-class _ProfileStep extends StatefulWidget {
-  const _ProfileStep({required this.onNext});
-
-  final VoidCallback onNext;
-
-  @override
-  State<_ProfileStep> createState() => _ProfileStepState();
-}
-
-class _ProfileStepState extends State<_ProfileStep> {
-  final _bio = TextEditingController();
-  final _location = TextEditingController();
-  bool _saving = false;
-
-  @override
-  void dispose() {
-    _bio.dispose();
-    _location.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_bio.text.trim().isEmpty && _location.text.trim().isEmpty) {
-      widget.onNext();
-      return;
-    }
-    setState(() => _saving = true);
-    final services = NexoraScope.of(context);
-    try {
-      await services.profiles.updateOwn(
-        bio: _bio.text.trim(),
-        locationText: _location.text.trim(),
-      );
-      await services.session.refreshProfile();
-    } catch (error) {
-      // Non-blocking: onboarding must not become a wall somebody cannot get past. The bio can be added
-      // later from the profile screen, and the error is still reported.
-      if (mounted) showMessage(context, describeError(error), isError: true);
-    }
-    if (mounted) {
-      setState(() => _saving = false);
-      widget.onNext();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    final config = NexoraScope.of(context).config.config;
-    final me = NexoraScope.of(context).session.me;
-
-    return Padding(
-      padding: const EdgeInsets.all(Space.x24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: Space.x16),
-          Text(
-            l10n.onboardingProfileTitle,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: Space.x8),
-          Text(
-            l10n.onboardingProfileBody,
-            style: TextStyle(color: colors.textMuted, height: 1.45),
-          ),
-          const SizedBox(height: Space.x24),
-          if (me != null)
-            Row(
-              children: [
-                Avatar(label: me.title, seed: me.userId, size: 52),
-                const SizedBox(width: Space.x12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        me.title,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      if (me.handle != null)
-                        Text(
-                          '@${me.handle}',
-                          style: TextStyle(
-                            color: colors.textMuted,
-                            fontSize: 12,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          const SizedBox(height: Space.x20),
-          TextField(
-            controller: _bio,
-            maxLines: 3,
-            maxLength: config.bioMaxChars,
-            enabled: !_saving,
-            textCapitalization: TextCapitalization.sentences,
-            decoration: InputDecoration(
-              labelText: l10n.editProfileBio,
-              alignLabelWithHint: true,
-            ),
-          ),
-          const SizedBox(height: Space.x12),
-          TextField(
-            controller: _location,
-            maxLength: 100,
-            enabled: !_saving,
-            decoration: InputDecoration(
-              labelText: l10n.editProfileLocation,
-              counterText: '',
-            ),
-          ),
-          const Spacer(),
-          FilledButton(
-            onPressed: _saving ? null : _save,
-            child: _saving
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : Text(l10n.actionNext),
-          ),
         ],
       ),
     );
