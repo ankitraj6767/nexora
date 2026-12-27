@@ -4405,5 +4405,10 @@
   "commentGifWriteUnavailable": "This GIF cannot be attached right now. Your comment draft is kept.",
   "commentGifPreparing": "Preparing GIF…",
   "commentGifCheckStatus": "Check status",
-  "commentGifOnlineOnly": "Connect to send this GIF comment. It won’t be queued."
+  "commentGifOnlineOnly": "Connect to send this GIF comment. It won’t be queued.",
+  "commentEditTitle": "Edit comment",
+  "commentEditedLabel": "Edited",
+  "commentEditSaved": "Comment edited.",
+  "commentEditCurrentChanged": "Current comment or editing window could not be confirmed. Refresh before editing.",
+  "commentEditUnconfirmed": "The edit could not be confirmed. Review the current thread before editing again."
 }

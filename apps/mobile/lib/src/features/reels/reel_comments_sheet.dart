@@ -80,7 +80,12 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     }
   }
 
-  Future<Comment?> _revealMuted(Comment selected) async {
+  Future<Comment?> _revealMuted(Comment selected) =>
+      _readSelectedComment(selected, showMuted: true);
+  Future<Comment?> _readSelectedComment(
+    Comment selected, {
+    bool showMuted = false,
+  }) async {
     if (!_current || !_commentPageCursors.containsKey(selected.id)) return null;
     final seq = _seq,
         id = widget.postId,
@@ -90,7 +95,8 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       id,
       sort: sort,
       cursor: cursor,
-      showMuted: true,
+      showMuted: showMuted,
+      fresh: true,
     );
     if (!_current || seq != _seq || widget.postId != id || _sort != sort) {
       return null;
@@ -627,6 +633,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
           onReply: _canComment == true ? _startReply : (_) {},
           onChanged: _loadFirst,
           onRevealMutedComment: _revealMuted,
+          onReadCurrentComment: _readSelectedComment,
         );
       },
     );

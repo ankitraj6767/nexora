@@ -2316,5 +2316,10 @@
   "commentGifWriteUnavailable": "अभी यह GIF अटैच नहीं हो सकता। आपकी टिप्पणी का ड्राफ़्ट सुरक्षित है।",
   "commentGifPreparing": "GIF तैयार हो रहा है…",
   "commentGifCheckStatus": "स्थिति देखें",
-  "commentGifOnlineOnly": "GIF वाली टिप्पणी भेजने के लिए इंटरनेट से जुड़ें। इसे कतार में नहीं रखा जाएगा।"
+  "commentGifOnlineOnly": "GIF वाली टिप्पणी भेजने के लिए इंटरनेट से जुड़ें। इसे कतार में नहीं रखा जाएगा।",
+  "commentEditTitle": "टिप्पणी संपादित करें",
+  "commentEditedLabel": "संपादित",
+  "commentEditSaved": "टिप्पणी संपादित की गई।",
+  "commentEditCurrentChanged": "वर्तमान टिप्पणी या संपादन समय की पुष्टि नहीं हुई। संपादन से पहले रीफ़्रेश करें।",
+  "commentEditUnconfirmed": "संपादन की पुष्टि नहीं हुई। फिर संपादन करने से पहले वर्तमान बातचीत देखें।"
 }

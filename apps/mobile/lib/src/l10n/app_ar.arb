@@ -2315,5 +2315,10 @@
   "commentGifWriteUnavailable": "يتعذر إرفاق صورة GIF الآن. تم الاحتفاظ بمسودة تعليقك.",
   "commentGifPreparing": "جارٍ إعداد صورة GIF…",
   "commentGifCheckStatus": "التحقق من الحالة",
-  "commentGifOnlineOnly": "اتصل بالإنترنت لإرسال تعليق GIF. لن يُضاف إلى قائمة الانتظار."
+  "commentGifOnlineOnly": "اتصل بالإنترنت لإرسال تعليق GIF. لن يُضاف إلى قائمة الانتظار.",
+  "commentEditTitle": "تعديل التعليق",
+  "commentEditedLabel": "تم التعديل",
+  "commentEditSaved": "تم تعديل التعليق.",
+  "commentEditCurrentChanged": "تعذر تأكيد التعليق الحالي أو مدة التعديل. حدّث قبل التعديل.",
+  "commentEditUnconfirmed": "تعذر تأكيد التعديل. راجع المحادثة الحالية قبل التعديل مجددًا."
 }

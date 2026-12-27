@@ -330,7 +330,13 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   /// The body of one comment collapsed by the viewer's muted words: the same page re-read with `showMuted`, so
   /// revealing one does not reveal every other muted comment on it. Null when it is no longer there.
-  Future<Comment?> _revealMuted(Comment comment) async {
+  Future<Comment?> _revealMuted(Comment comment) =>
+      _readSelectedComment(comment, showMuted: true);
+
+  Future<Comment?> _readSelectedComment(
+    Comment comment, {
+    bool showMuted = false,
+  }) async {
     if (!_current) return null;
     final generation = _readGeneration, id = widget.postId, sort = _sort;
     if (!_commentPageCursors.containsKey(comment.id)) return null;
@@ -339,7 +345,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
       id,
       sort: sort,
       cursor: cursor,
-      showMuted: true,
+      showMuted: showMuted,
+      fresh: true,
     );
     if (!_readCurrent(generation, id, sort)) return null;
     for (final root in page.items) {
@@ -618,6 +625,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                               onReply: _startReply,
                               onChanged: _reloadComments,
                               onRevealMutedComment: _revealMuted,
+                              onReadCurrentComment: _readSelectedComment,
                               postLanguage: post.language,
                             ),
                         if (_nextCursor != null)
@@ -837,6 +845,7 @@ class CommentTile extends StatefulWidget {
     required this.onChanged,
     this.onRevealMuted,
     this.onRevealMutedComment,
+    this.onReadCurrentComment,
     this.postLanguage,
   });
 
@@ -854,6 +863,7 @@ class CommentTile extends StatefulWidget {
 
   /// Current explicitly revealed projection (including authorized GIF).
   final Future<Comment?> Function(Comment comment)? onRevealMutedComment;
+  final Future<Comment?> Function(Comment comment)? onReadCurrentComment;
 
   @override
   State<CommentTile> createState() => _CommentTileState();
@@ -873,6 +883,8 @@ class _CommentTileState extends State<CommentTile> {
   Comment? _revealedComment;
   bool _moderationBusy = false;
   bool _moderationReview = false;
+  String? _editReviewText;
+  Comment? _editedComment;
 
   bool get _reactionScope =>
       mounted &&
@@ -929,6 +941,8 @@ class _CommentTileState extends State<CommentTile> {
     setState(() {
       _revealed = null;
       _revealedComment = null;
+      _editReviewText = null;
+      _editedComment = null;
       _revealing = false;
     });
   }
@@ -942,7 +956,17 @@ class _CommentTileState extends State<CommentTile> {
       _revealed = null;
       _revealedComment = null;
       _revealing = false;
-      _moderationReview = false;
+      final sameOwnEditReview =
+          _editReviewText != null &&
+          oldWidget.comment.id == widget.comment.id &&
+          oldWidget.comment.postId == widget.comment.postId &&
+          widget.comment.isOwn &&
+          widget.comment.authorId == _reactionOwner;
+      if (!sameOwnEditReview) {
+        _moderationReview = false;
+        _editReviewText = null;
+      }
+      _editedComment = null;
       _gifEpoch = _reactionServices.api.credentialEpoch;
     }
   }
@@ -960,7 +984,7 @@ class _CommentTileState extends State<CommentTile> {
   String? _revealed;
   bool _revealing = false;
 
-  Comment get _comment => widget.comment;
+  Comment get _comment => _editedComment ?? widget.comment;
 
   String get _body => _revealed ?? _comment.body;
 
@@ -1161,6 +1185,10 @@ class _CommentTileState extends State<CommentTile> {
 
   bool _mayModerate(String action, Comment row) => switch (action) {
     'delete' => row.isOwn,
+    'edit' =>
+      row.isOwn &&
+          row.authorId == _reactionOwner &&
+          widget.onReadCurrentComment != null,
     'hide' =>
       row.canModerate &&
           !row.isOwn &&
@@ -1199,6 +1227,12 @@ class _CommentTileState extends State<CommentTile> {
         services.api.credentialEpoch == epoch;
     setState(() => _moderationBusy = true);
     try {
+      final policy = _mayModerate('edit', selected) && !_moderationReview
+          ? await services.comments.currentEditPolicy()
+          : null;
+      if (!mounted || !current()) return;
+      final editable =
+          policy?.allows(selected, _reactionOwner!, DateTime.now()) == true;
       final action = await showModalBottomSheet<String>(
         context: context,
         builder: (context) => ValueListenableBuilder<bool>(
@@ -1229,8 +1263,28 @@ class _CommentTileState extends State<CommentTile> {
                     ListTile(
                       leading: const Icon(Icons.refresh),
                       title: Text(l10n.commentModerationRefresh),
-                      subtitle: Text(l10n.commentModerationUnconfirmed),
+                      subtitle: Text(
+                        _editReviewText == null
+                            ? l10n.commentModerationUnconfirmed
+                            : l10n.commentEditUnconfirmed,
+                      ),
                       onTap: () => Navigator.of(context).pop('refresh'),
+                    ),
+                  if (_moderationReview && _editReviewText != null)
+                    Padding(
+                      padding: const EdgeInsets.all(Space.x12),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 120),
+                        child: SingleChildScrollView(
+                          child: SelectableText(_editReviewText!),
+                        ),
+                      ),
+                    ),
+                  if (!_moderationReview && editable)
+                    ListTile(
+                      leading: const Icon(Icons.edit_outlined),
+                      title: Text(l10n.commentEditTitle),
+                      onTap: () => Navigator.of(context).pop('edit'),
                     ),
                   if (!_moderationReview && _mayModerate('delete', selected))
                     ListTile(
@@ -1289,6 +1343,29 @@ class _CommentTileState extends State<CommentTile> {
         return;
       }
       if (action == 'refresh') {
+        if (_editReviewText != null) {
+          // An automatic list refresh cannot silently clear an uncertain
+          // edit. This user-chosen read reviews the exact own row, never
+          // replays the previous PATCH.
+          Comment? exact;
+          try {
+            exact = await widget.onReadCurrentComment?.call(selected);
+          } catch (_) {}
+          if (!mounted || !current()) return;
+          if (exact == null ||
+              exact.id != selected.id ||
+              exact.postId != selected.postId ||
+              !exact.isOwn ||
+              exact.authorId != _reactionOwner ||
+              exact.bodyWithheld) {
+            showMessage(context, l10n.commentEditCurrentChanged, isError: true);
+            return;
+          }
+          setState(() {
+            _editReviewText = null;
+            _moderationReview = false;
+          });
+        }
         await widget.onChanged();
         return;
       }
@@ -1303,6 +1380,10 @@ class _CommentTileState extends State<CommentTile> {
         return;
       }
       if (_moderationReview) return;
+      if (action == 'edit' && policy != null) {
+        await _editOwn(selected, policy, current, retired);
+        return;
+      }
       switch (action) {
         case 'delete':
           final confirmed = await confirmDestructive(
@@ -1345,6 +1426,87 @@ class _CommentTileState extends State<CommentTile> {
       if (identical(_activeMenuRetired, retired)) _activeMenuRetired = null;
       retired.dispose();
       if (mounted) setState(() => _moderationBusy = false);
+    }
+  }
+
+  Future<void> _editOwn(
+    Comment selected,
+    CommentEditPolicy policy,
+    bool Function() current,
+    ValueNotifier<bool> retired,
+  ) async {
+    final read = widget.onReadCurrentComment;
+    final owner = _reactionOwner;
+    if (read == null || owner == null || !current()) return;
+    final l10n = L10n.of(context);
+    Comment? fresh;
+    try {
+      fresh = await read(selected);
+    } catch (_) {}
+    if (!mounted || !current()) return;
+    if (fresh == null ||
+        !CommentService.sameEditableComment(selected, fresh, owner) ||
+        !policy.allows(fresh, owner, DateTime.now())) {
+      showMessage(context, l10n.commentEditCurrentChanged, isError: true);
+      await widget.onChanged();
+      return;
+    }
+    final body = await showDialog<String>(
+      context: context,
+      builder: (context) => _CommentEditDialog(
+        initial: fresh!.body,
+        maxChars: policy.maxChars,
+        current: current,
+        retired: retired,
+      ),
+    );
+    if (body == null || !mounted || !current()) return;
+    Comment? beforeWrite;
+    try {
+      beforeWrite = await read(selected);
+    } catch (_) {}
+    if (!mounted || !current()) return;
+    if (beforeWrite == null ||
+        !CommentService.sameEditableComment(selected, beforeWrite, owner)) {
+      showMessage(context, l10n.commentEditCurrentChanged, isError: true);
+      await widget.onChanged();
+      return;
+    }
+    try {
+      final updated = await _reactionServices.comments.editExact(
+        beforeWrite,
+        body: body,
+        owner: owner,
+        scopeCurrent: current,
+      );
+      if (!mounted || !current()) return;
+      setState(() {
+        _editedComment = selected.withVerifiedEdit(updated);
+        _gifEpoch = _reactionServices.api.credentialEpoch;
+      });
+      showMessage(
+        context,
+        updated.pendingReview ? l10n.postCommentHeld : l10n.commentEditSaved,
+      );
+      await widget.onChanged();
+    } catch (error) {
+      if (!mounted || !current()) return;
+      if (error is CommentEditPreflightUnavailable ||
+          reactionDefiniteRefusal(error)) {
+        showMessage(
+          context,
+          error is CommentEditPreflightUnavailable
+              ? l10n.commentEditCurrentChanged
+              : describeError(error),
+          isError: true,
+        );
+      } else {
+        setState(() {
+          _moderationReview = true;
+          _editReviewText = body;
+        });
+        showMessage(context, l10n.commentEditUnconfirmed, isError: true);
+      }
     }
   }
 
@@ -1409,6 +1571,19 @@ class _CommentTileState extends State<CommentTile> {
                               fontSize: 11,
                             ),
                           ),
+                          if (_comment.editedAt != null) ...[
+                            const SizedBox(width: Space.x6),
+                            Flexible(
+                              child: Text(
+                                l10n.commentEditedLabel,
+                                style: TextStyle(
+                                  color: colors.textSubtle,
+                                  fontSize: 11,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
                           if (_comment.pinned) ...[
                             const SizedBox(width: Space.x6),
                             Semantics(
@@ -1556,6 +1731,7 @@ class _CommentTileState extends State<CommentTile> {
               onChanged: widget.onChanged,
               onRevealMuted: widget.onRevealMuted,
               onRevealMutedComment: widget.onRevealMutedComment,
+              onReadCurrentComment: widget.onReadCurrentComment,
               postLanguage: widget.postLanguage,
             ),
           if (replies.length > 2 && !_expanded)
@@ -1590,6 +1766,90 @@ String commentSortLabel(L10n l10n, CommentSort sort) => switch (sort) {
 };
 
 /// A comment written offline, shown in the thread as waiting rather than missing.
+class _CommentEditDialog extends StatefulWidget {
+  const _CommentEditDialog({
+    required this.initial,
+    required this.maxChars,
+    required this.current,
+    required this.retired,
+  });
+  final String initial;
+  final int maxChars;
+  final bool Function() current;
+  final ValueNotifier<bool> retired;
+
+  @override
+  State<_CommentEditDialog> createState() => _CommentEditDialogState();
+}
+
+class _CommentEditDialogState extends State<_CommentEditDialog> {
+  late final TextEditingController _controller;
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initial);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return ValueListenableBuilder<bool>(
+      valueListenable: widget.retired,
+      builder: (context, dead, _) {
+        if (dead || !widget.current()) {
+          return AlertDialog(
+            content: Text(l10n.deleteAccountScreenSessionChanged),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: Text(l10n.actionClose),
+              ),
+            ],
+          );
+        }
+        final normalized = _controller.text.trim().replaceAll(
+          RegExp(r'\n{3,}'),
+          '\n\n',
+        );
+        final valid =
+            normalized.isNotEmpty &&
+            normalized != widget.initial &&
+            normalized.runes.length <= widget.maxChars;
+        return AlertDialog(
+          title: Text(l10n.commentEditTitle),
+          content: TextField(
+            key: const Key('comment-edit-field'),
+            controller: _controller,
+            autofocus: true,
+            maxLines: 5,
+            maxLength: widget.maxChars,
+            onChanged: (_) => setState(() {}),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(l10n.actionCancel),
+            ),
+            TextButton(
+              key: const Key('comment-edit-save'),
+              onPressed: valid && widget.current()
+                  ? () => Navigator.of(context).pop(_controller.text)
+                  : null,
+              child: Text(l10n.actionSave),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class QueuedCommentTile extends StatelessWidget {
   const QueuedCommentTile({
     super.key,

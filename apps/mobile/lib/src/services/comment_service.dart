@@ -48,6 +48,7 @@ class CommentService {
     String? cursor,
     int limit = 20,
     bool showMuted = false,
+    bool fresh = false,
   }) async {
     String? next;
     var complete = false;
@@ -62,6 +63,7 @@ class CommentService {
     ).toString();
     final raw = await _api.readExactSession(
       path,
+      fresh: fresh,
       onHeaders: (headers) {
         // HTTP header names are case-insensitive. Reject ambiguous duplicate
         // spellings rather than losing a legitimate continuation or guessing one.
@@ -72,7 +74,11 @@ class CommentService {
           if (normalized.containsKey(name)) duplicate = true;
           normalized[name] = entry.value;
         }
-        complete = !duplicate && _wholeModerationJson(normalized);
+        complete =
+            !duplicate &&
+            (fresh
+                ? _freshWholeJson(normalized)
+                : _wholeModerationJson(normalized));
         next = normalized['x-next-cursor'];
       },
     );
@@ -293,6 +299,147 @@ class CommentService {
         'The comment could not be confirmed. Review the thread before trying again.',
   );
 
+  /// The native edit window is server-configured. Never infer an editable
+  /// window from fallback constants or a missing/contradictory config.
+  Future<CommentEditPolicy?> currentEditPolicy() async {
+    final epoch = _api.credentialEpoch;
+    if (!_api.hasSession) return null;
+    try {
+      var complete = false;
+      final raw = await _api.readExactSession(
+        '/api/v1/meta/config',
+        fresh: true,
+        onHeaders: (headers) => complete = _freshWholeJson(headers),
+      );
+      if (!complete ||
+          !_api.hasSession ||
+          epoch != _api.credentialEpoch ||
+          raw is! Map<String, dynamic> ||
+          raw['commentEditWindowSeconds'] is! int ||
+          raw['commentBodyMaxChars'] is! int ||
+          (raw['commentEditWindowSeconds'] as int) <= 0 ||
+          (raw['commentBodyMaxChars'] as int) <= 0) {
+        return null;
+      }
+      return CommentEditPolicy(
+        raw['commentEditWindowSeconds'] as int,
+        raw['commentBodyMaxChars'] as int,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Compare the current exact selected thread projection before presenting
+  /// or sending an edit. The server has no conditional revision field;
+  /// this is a fresh observed preflight, not a concurrent lost-update lock.
+  static bool sameEditableComment(
+    Comment before,
+    Comment current,
+    String owner,
+  ) =>
+      before.id == current.id &&
+      before.postId == current.postId &&
+      before.parentCommentId == current.parentCommentId &&
+      before.depth == current.depth &&
+      before.authorId == owner &&
+      current.authorId == owner &&
+      before.isOwn &&
+      current.isOwn &&
+      before.timestampsConfirmed &&
+      current.timestampsConfirmed &&
+      before.createdAt == current.createdAt &&
+      before.editedAt == current.editedAt &&
+      before.body == current.body &&
+      before.state == current.state &&
+      before.pendingReview == current.pendingReview &&
+      !before.bodyWithheld &&
+      !current.bodyWithheld &&
+      !before.gifUnavailable &&
+      !current.gifUnavailable &&
+      before.gif?.id == current.gif?.id;
+
+  /// One native PATCH200, body only. A GIF is immutable; never attach,
+  /// substitute, remove or infer safety-hidden media on this route.
+  Future<Comment> editExact(
+    Comment selected, {
+    required String body,
+    required String owner,
+    required bool Function() scopeCurrent,
+  }) async {
+    final epoch = _api.credentialEpoch;
+    final policy = await currentEditPolicy();
+    final expected = body.trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
+    if (!_api.hasSession ||
+        epoch != _api.credentialEpoch ||
+        !scopeCurrent() ||
+        !_commentId.hasMatch(selected.id) ||
+        !_commentId.hasMatch(selected.postId) ||
+        policy == null ||
+        !policy.allows(selected, owner, DateTime.now()) ||
+        expected.isEmpty ||
+        expected.runes.length > policy.maxChars ||
+        expected == selected.body) {
+      throw const CommentEditPreflightUnavailable();
+    }
+    var complete = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/comments/${Uri.encodeComponent(selected.id)}',
+      body: {'body': body},
+      onHeaders: (h) => complete = _wholeModerationJson(h),
+    );
+    if (!complete ||
+        !_api.hasSession ||
+        epoch != _api.credentialEpoch ||
+        !scopeCurrent() ||
+        raw is! Map<String, dynamic> ||
+        raw['id'] != selected.id ||
+        raw['postId'] != selected.postId ||
+        raw['parentCommentId'] != selected.parentCommentId ||
+        raw['authorId'] != owner ||
+        raw['depth'] != selected.depth ||
+        raw['replyCount'] is! int ||
+        (raw['replyCount'] as int) < 0 ||
+        raw['reactionCount'] is! int ||
+        (raw['reactionCount'] as int) < 0 ||
+        (raw['viewerReaction'] != null && raw['viewerReaction'] is! String) ||
+        raw['canReply'] is! bool ||
+        raw['canModerate'] is! bool ||
+        raw['pinned'] is! bool ||
+        raw['replies'] is! List ||
+        raw['isOwn'] != true ||
+        raw['body'] != expected ||
+        raw['collapsed'] != false ||
+        raw['pendingReview'] is! bool ||
+        !const ['PUBLISHED', 'HELD'].contains(raw['state']) ||
+        raw['pendingReview'] != (raw['state'] == 'HELD')) {
+      throw _editUnconfirmed();
+    }
+    try {
+      final edited = Comment.fromJson(raw);
+      if (!edited.timestampsConfirmed ||
+          edited.createdAt != selected.createdAt ||
+          edited.editedAt == null ||
+          (selected.editedAt != null &&
+              edited.editedAt!.isBefore(selected.editedAt!)) ||
+          edited.gifUnavailable ||
+          edited.gif?.id != selected.gif?.id ||
+          (selected.gif == null && raw['gif'] != null)) {
+        throw _editUnconfirmed();
+      }
+      return edited;
+    } catch (_) {
+      throw _editUnconfirmed();
+    }
+  }
+
+  static ApiException _editUnconfirmed() => ApiException(
+    status: 409,
+    code: 'COMMENT_EDIT_UNCONFIRMED',
+    message:
+        'The comment edit could not be confirmed. Read the current thread before editing again.',
+  );
+
   Future<void> delete(String commentId) async {
     if (!await _api.deleteExactSessionNoContent(
       '/api/v1/comments/${Uri.encodeComponent(commentId)}',
@@ -406,6 +553,25 @@ class CommentService {
         .map((row) => Comment.fromJson(row, showMuted: showMuted))
         .toList();
   }
+}
+
+class CommentEditPolicy {
+  const CommentEditPolicy(this.windowSeconds, this.maxChars);
+  final int windowSeconds, maxChars;
+  bool allows(Comment row, String owner, DateTime now) =>
+      row.isOwn &&
+      row.authorId == owner &&
+      row.timestampsConfirmed &&
+      !row.bodyWithheld &&
+      !row.gifUnavailable &&
+      const ['PUBLISHED', 'HELD'].contains(row.state) &&
+      row.pendingReview == (row.state == 'HELD') &&
+      !now.isBefore(row.createdAt) &&
+      now.isBefore(row.createdAt.add(Duration(seconds: windowSeconds)));
+}
+
+class CommentEditPreflightUnavailable implements Exception {
+  const CommentEditPreflightUnavailable();
 }
 
 /// Local pre-dispatch refusal. No attempt reached the comment create route;

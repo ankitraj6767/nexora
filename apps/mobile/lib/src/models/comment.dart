@@ -37,6 +37,7 @@ class Comment {
     this.bodyWithheld = false,
     this.gif,
     this.gifUnavailable = false,
+    this.timestampsConfirmed = false,
   });
 
   final String id;
@@ -81,6 +82,7 @@ class Comment {
   /// sanitized GIF. Never preserve an unauthorized or malformed asset ID/URL.
   final CommentGif? gif;
   final bool gifUnavailable;
+  final bool timestampsConfirmed;
 
   String get authorTitle =>
       authorDisplayName.isNotEmpty ? authorDisplayName : '@$authorHandle';
@@ -92,6 +94,11 @@ class Comment {
     bool showMuted = false,
   }) {
     final collapsed = json['collapsed'] == true;
+    final created = _date(json['createdAt']), edited = _date(json['editedAt']);
+    final timestampsConfirmed =
+        created != null &&
+        (json['editedAt'] == null ||
+            (edited != null && !edited.isBefore(created)));
     final bodyWithheld = collapsed && json['body'] == null;
     final state = json['state'];
     final mayReadGif =
@@ -113,8 +120,9 @@ class Comment {
       authorHandle: json['authorHandle'] as String? ?? '',
       authorDisplayName: json['authorDisplayName'] as String? ?? '',
       body: json['body'] as String? ?? '',
-      createdAt: _date(json['createdAt']) ?? DateTime.now(),
-      editedAt: _date(json['editedAt']),
+      createdAt: created ?? DateTime.now(),
+      editedAt: edited,
+      timestampsConfirmed: timestampsConfirmed,
       parentCommentId: json['parentCommentId'] as String?,
       depth: (json['depth'] as num?)?.toInt() ?? 0,
       reactionCount: (json['reactionCount'] as num?)?.toInt() ?? 0,
@@ -138,6 +146,38 @@ class Comment {
           (gif == null && (rawGif != null || (flag != null && flag != false))),
     );
   }
+
+  /// Apply only an already-verified own edit receipt. The edit route does
+  /// not return a complete nested thread. Preserve known replies only when
+  /// the moderation state stayed unchanged; the subsequent thread read is
+  /// authoritative.
+  Comment withVerifiedEdit(Comment edited) => Comment(
+    id: edited.id,
+    postId: edited.postId,
+    authorId: edited.authorId,
+    authorHandle: edited.authorHandle,
+    authorDisplayName: edited.authorDisplayName,
+    body: edited.body,
+    createdAt: edited.createdAt,
+    editedAt: edited.editedAt,
+    timestampsConfirmed: edited.timestampsConfirmed,
+    parentCommentId: edited.parentCommentId,
+    depth: edited.depth,
+    reactionCount: edited.reactionCount,
+    viewerReaction: edited.viewerReaction,
+    replyCount: edited.replyCount,
+    replies: state == edited.state ? replies : const [],
+    isOwn: edited.isOwn,
+    canReply: edited.canReply,
+    canModerate: edited.canModerate,
+    pendingReview: edited.pendingReview,
+    pinned: edited.pinned,
+    state: edited.state,
+    collapsed: edited.collapsed,
+    bodyWithheld: edited.bodyWithheld,
+    gif: edited.gif,
+    gifUnavailable: edited.gifUnavailable,
+  );
 
   /// This comment or one of its replies, by id.
   Comment? find(String commentId) {
