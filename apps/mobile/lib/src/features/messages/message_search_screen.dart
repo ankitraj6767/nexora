@@ -16,7 +16,7 @@ import '../../widgets/states.dart';
 
 /// Searches the text of the viewer's own messages (`GET /messages/search`).
 ///
-/// Distinct from the inbox filter, which only narrows loaded conversations by name. What is findable is the
+/// Distinct from inbox conversation search, which searches current conversation titles and participants. What is findable is the
 /// server's decision entirely — see `MessageService.search` — so this screen renders what comes back and pages by
 /// the opaque cursor. A new query discards the old cursor: it is bound to the query it was issued for.
 class MessageSearchScreen extends StatefulWidget {
@@ -33,7 +33,9 @@ typedef _SearchScope = ({String actor, int epoch});
 class _MessageSearchScreenState extends State<MessageSearchScreen> {
   static const _maxQuery = 200;
 
-  late final TextEditingController _input = TextEditingController(text: widget.initialQuery ?? '');
+  late final TextEditingController _input = TextEditingController(
+    text: widget.initialQuery ?? '',
+  );
   String _query = '';
   CursorPage<Message>? _page;
   Object? _error;
@@ -201,19 +203,28 @@ class _MessageSearchScreenState extends State<MessageSearchScreen> {
                 padding: EdgeInsets.all(Space.x16),
                 child: Center(
                   child: SizedBox(
-                      width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
                 ),
               );
             }
             final message = page.items[index];
             return ListTile(
               onTap: () => context.push('/messages/${message.conversationId}'),
-              leading: Avatar(label: message.senderTitle, seed: message.senderId),
+              leading: Avatar(
+                label: message.senderTitle,
+                seed: message.senderId,
+              ),
               title: Row(
                 children: [
                   Expanded(
-                    child: Text(message.senderTitle,
-                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      message.senderTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   const SizedBox(width: Space.x8),
                   Text(
@@ -223,7 +234,9 @@ class _MessageSearchScreenState extends State<MessageSearchScreen> {
                 ],
               ),
               subtitle: Text(
-                message.body.isNotEmpty ? message.body : l10n.messageSearchMediaOnly,
+                message.body.isNotEmpty
+                    ? message.body
+                    : l10n.messageSearchMediaOnly,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
               ),

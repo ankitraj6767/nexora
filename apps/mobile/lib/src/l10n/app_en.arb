@@ -2993,11 +2993,11 @@
   "messagesEmptyBody": "Say hello.",
   "messagesLoadEarlier": "Load earlier messages",
   "messagesRemoved": "Message removed",
-  "messagesSearchHint": "Search conversations",
+  "messagesSearchHint": "Search names or conversation titles",
   "messagesSearchClear": "Clear search",
-  "messagesSearchNoMatches": "No conversation matches that name or message.",
+  "messagesSearchNoMatches": "No matching conversation titles or participants were returned.",
   "messagesSearchOnlyLoaded": "Only the conversations loaded so far were searched. Load older ones to look further back.",
-  "messagesSearchOlder": "Search older conversations",
+  "messagesSearchOlder": "Load more matching conversations",
   "messagesLoadMore": "Load more",
   "messagesRequestsWaiting": "{count, plural, =1{1 person is waiting} other{{count} people are waiting}}",
   "@messagesRequestsWaiting": {
@@ -4467,5 +4467,9 @@
   "pageCreateDiscardReviewBody": "Discard only the saved review record. This does not undo any page creation. You can revise the draft yourself afterward.",
   "pageCreateCurrentFound": "Current owned page found. Review it without assuming the earlier creation succeeded.",
   "pageCreateCurrentUnknown": "The current owned page could not be confirmed. This does not prove creation failed. Keep the draft for review.",
-  "pageCreateCategoryRequired": "Choose a category"
+  "pageCreateCategoryRequired": "Choose a category",
+  "messagesSearchUnavailableTitle": "Conversation search unavailable",
+  "messagesSearchUnavailableBody": "A current signed-in session is required. Try again when your connection and session are available.",
+  "messagesSearchTooLong": "Search term is too long",
+  "messagesSearchTooLongBody": "Use up to 200 characters."
 }

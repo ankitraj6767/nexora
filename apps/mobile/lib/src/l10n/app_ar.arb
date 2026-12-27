@@ -1621,11 +1621,11 @@
   "messagesEmptyBody": "ألقِ التحية.",
   "messagesLoadEarlier": "تحميل الرسائل السابقة",
   "messagesRemoved": "أُزيلت الرسالة",
-  "messagesSearchHint": "البحث في المحادثات",
+  "messagesSearchHint": "ابحث عن الأسماء أو عناوين المحادثات",
   "messagesSearchClear": "مسح البحث",
-  "messagesSearchNoMatches": "لا توجد محادثة تطابق هذا الاسم أو هذه الرسالة.",
+  "messagesSearchNoMatches": "لم تُرجع عناوين محادثات أو مشاركين مطابقين.",
   "messagesSearchOnlyLoaded": "شمل البحث المحادثات المحمّلة حتى الآن فقط. حمّل المحادثات الأقدم للبحث فيما سبق.",
-  "messagesSearchOlder": "البحث في المحادثات الأقدم",
+  "messagesSearchOlder": "تحميل المزيد من المحادثات المطابقة",
   "messagesLoadMore": "تحميل المزيد",
   "messagesRequestsWaiting": "{count, plural, =1{شخص واحد في الانتظار} =2{شخصان في الانتظار} few{{count} أشخاص في الانتظار} many{{count} شخصًا في الانتظار} other{{count} شخص في الانتظار}}",
   "onboardingNotNow": "ليس الآن",
@@ -2376,5 +2376,9 @@
   "pageCreateDiscardReviewBody": "تجاهل سجل المراجعة المحفوظ فقط. لن يؤدي ذلك إلى التراجع عن إنشاء أي صفحة. يمكنك تعديل المسودة بنفسك بعد ذلك.",
   "pageCreateCurrentFound": "تم العثور على صفحة تملكها حاليًا. راجعها دون افتراض نجاح الإنشاء السابق.",
   "pageCreateCurrentUnknown": "تعذر تأكيد الصفحة التي تملكها حاليًا. لا يثبت ذلك فشل الإنشاء. احتفظ بالمسودة للمراجعة.",
-  "pageCreateCategoryRequired": "اختر فئة"
+  "pageCreateCategoryRequired": "اختر فئة",
+  "messagesSearchUnavailableTitle": "البحث في المحادثات غير متاح",
+  "messagesSearchUnavailableBody": "يلزم تسجيل دخول حالي. حاول مرة أخرى عندما يتوفر اتصالك وجلستك.",
+  "messagesSearchTooLong": "عبارة البحث طويلة جدًا",
+  "messagesSearchTooLongBody": "استخدم ما يصل إلى 200 حرف."
 }

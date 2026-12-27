@@ -9,6 +9,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/conversation.dart';
 import '../../models/presence.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/l10n_format.dart';
@@ -32,7 +33,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
   bool _loading = true;
   int? _requestCount;
   late final Services _services;
-  late int _scopeSession;
+  late int _scopeSession, _scopeEpoch;
+  late bool _scopeValidated;
   String? _scopeViewer;
   StreamSubscription<void>? _scopeChanges;
   int _loadGeneration = 0;
@@ -50,7 +52,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
   DateTime? _oldestTime(List<Conversation> rows) => rows
       .map((c) => c.lastMessageAt ?? c.createdAt)
       .whereType<DateTime>()
-      .fold<DateTime?>(null, (oldest, t) => oldest == null || t.isBefore(oldest) ? t : oldest);
+      .fold<DateTime?>(
+        null,
+        (oldest, t) => oldest == null || t.isBefore(oldest) ? t : oldest,
+      );
 
   final _search = TextEditingController();
   String _query = '';
@@ -66,9 +71,13 @@ class _MessagesScreenState extends State<MessagesScreen> {
     super.initState();
     _services = NexoraScope.of(context);
     _scopeSession = _services.api.sessionGeneration;
+    _scopeEpoch = _services.api.credentialEpoch;
+    _scopeValidated = _services.session.isValidated;
     _scopeViewer = _services.session.profileCacheOwner;
     _services.session.addListener(_onScopeChanged);
-    _scopeChanges = _services.api.credentialEpochChanges.listen((_) => _onScopeChanged());
+    _scopeChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _onScopeChanged(),
+    );
     _load();
     // A message arriving anywhere reorders the inbox, so the list follows the socket.
     _frames = _services.realtime.frames.listen((frame) {
@@ -85,7 +94,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
     super.dispose();
   }
 
-  bool get _ownsScope => _scopeViewer != null &&
+  bool get _ownsScope =>
+      _scopeViewer != null &&
       _scopeViewer == _services.session.profileCacheOwner &&
       _scopeSession == _services.api.sessionGeneration;
 
@@ -93,8 +103,25 @@ class _MessagesScreenState extends State<MessagesScreen> {
     if (!mounted) return;
     final session = _services.api.sessionGeneration;
     final viewer = _services.session.profileCacheOwner;
-    if (_scopeSession == session && _scopeViewer == viewer) return;
+    final epoch = _services.api.credentialEpoch,
+        validated = _services.session.isValidated;
+    if (_scopeSession == session && _scopeViewer == viewer) {
+      if (_scopeEpoch == epoch && _scopeValidated == validated) return;
+      // Search results are live only and retire across credential/validation
+      // changes; the existing same-owner ordinary offline inbox is unchanged.
+      setState(() {
+        _scopeEpoch = epoch;
+        _scopeValidated = validated;
+        if (_query.isNotEmpty) {
+          _search.clear();
+          _query = '';
+        }
+      });
+      return;
+    }
     _scopeSession = session;
+    _scopeEpoch = epoch;
+    _scopeValidated = validated;
     _scopeViewer = viewer;
     _loadGeneration++;
     setState(() {
@@ -114,6 +141,16 @@ class _MessagesScreenState extends State<MessagesScreen> {
     });
     if (viewer != null) _load();
   }
+
+  bool _searchCurrent(String owner, int session, int epoch) =>
+      mounted &&
+      _ownsScope &&
+      _scopeViewer == owner &&
+      _services.session.isValidated &&
+      _services.session.status == AuthStatus.signedIn &&
+      _services.api.hasSession &&
+      _services.api.sessionGeneration == session &&
+      _services.api.credentialEpoch == epoch;
 
   Future<void> _load({bool quiet = false}) async {
     if (!mounted || !_ownsScope || (quiet && _loading)) return;
@@ -151,7 +188,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
         _signedInbox = signed;
         _inboxCursor = cursor;
         _legacyBefore = !signed && conversations.length >= _pageSize
-            ? _oldestTime(conversations) : null;
+            ? _oldestTime(conversations)
+            : null;
         _consumedCursors.clear();
         _hasMore = signed ? cursor != null : _legacyBefore != null;
         _requestCount = requests;
@@ -210,7 +248,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
   /// Presence for the other person in each direct conversation. Incoming
   /// requests need no presence enrichment in the ordinary inbox.
-  Future<void> _loadPresence(List<Conversation> conversations, int generation) async {
+  Future<void> _loadPresence(
+    List<Conversation> conversations,
+    int generation,
+  ) async {
     final viewerId = _scopeViewer;
     if (viewerId == null) return;
     final ids = [
@@ -242,9 +283,13 @@ class _MessagesScreenState extends State<MessagesScreen> {
       List<Conversation> rows;
       String? next;
       if (_signedInbox) {
-        final page = await _services.messages.inboxPage(cursor: cursor, limit: _pageSize);
+        final page = await _services.messages.inboxPage(
+          cursor: cursor,
+          limit: _pageSize,
+        );
         next = page.nextCursor;
-        if (next != null && (next == cursor || _consumedCursors.contains(next))) {
+        if (next != null &&
+            (next == cursor || _consumedCursors.contains(next))) {
           throw const FormatException('Inbox cursor did not advance.');
         }
         rows = page.items;
@@ -254,15 +299,22 @@ class _MessagesScreenState extends State<MessagesScreen> {
       if (!current()) return;
       setState(() {
         final known = _conversations.map((c) => c.id).toSet();
-        _conversations = [..._conversations, ...rows.where((c) => known.add(c.id))];
+        _conversations = [
+          ..._conversations,
+          ...rows.where((c) => known.add(c.id)),
+        ];
         if (_signedInbox) {
           if (cursor != null) _consumedCursors.add(cursor);
           _inboxCursor = next;
           _hasMore = next != null;
         } else {
           final oldest = _oldestTime(rows);
-          _legacyBefore = rows.length >= _pageSize && oldest != null &&
-              oldest.isBefore(before!) ? oldest : null;
+          _legacyBefore =
+              rows.length >= _pageSize &&
+                  oldest != null &&
+                  oldest.isBefore(before!)
+              ? oldest
+              : null;
           _hasMore = _legacyBefore != null;
         }
         _loadingMore = false;
@@ -280,7 +332,10 @@ class _MessagesScreenState extends State<MessagesScreen> {
     final session = _scopeSession;
     final viewer = _scopeViewer;
     await context.push('/messages/requests');
-    if (mounted && _ownsScope && session == _scopeSession && viewer == _scopeViewer) {
+    if (mounted &&
+        _ownsScope &&
+        session == _scopeSession &&
+        viewer == _scopeViewer) {
       await _load();
     }
   }
@@ -289,8 +344,20 @@ class _MessagesScreenState extends State<MessagesScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final viewerId = NexoraScope.of(context).session.me?.userId;
-    final visible = filterInbox(_conversations, _query, viewerId: viewerId);
-    final searching = _query.trim().isNotEmpty;
+    final visible = filterInbox(_conversations, '', viewerId: viewerId);
+    final query = _query.trim(), searching = query.isNotEmpty;
+    final searchOwner = _scopeViewer,
+        searchSession = _scopeSession,
+        searchEpoch = _scopeEpoch;
+    bool searchCurrent() =>
+        searchOwner != null &&
+        _searchCurrent(searchOwner, searchSession, searchEpoch);
+    bool sameInputScope() =>
+        mounted &&
+        _ownsScope &&
+        _scopeViewer == searchOwner &&
+        _services.api.sessionGeneration == searchSession &&
+        _services.api.credentialEpoch == searchEpoch;
 
     return Scaffold(
       appBar: AppBar(
@@ -317,22 +384,34 @@ class _MessagesScreenState extends State<MessagesScreen> {
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(56),
           child: Padding(
-            padding: const EdgeInsetsDirectional.fromSTEB(Space.x12, 0, Space.x12, Space.x8),
+            padding: const EdgeInsetsDirectional.fromSTEB(
+              Space.x12,
+              0,
+              Space.x12,
+              Space.x8,
+            ),
             child: TextField(
               key: const Key('inbox-search'),
               controller: _search,
-              onChanged: (value) => setState(() => _query = value),
+              onChanged: (value) {
+                if (sameInputScope()) setState(() => _query = value);
+              },
+              maxLength: 200,
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
                 isDense: true,
+                counterText: '',
                 prefixIcon: const Icon(Icons.search, size: 20),
                 hintText: l10n.messagesSearchHint,
                 suffixIcon: searching
                     ? IconButton(
-                        onPressed: () => setState(() {
-                          _search.clear();
-                          _query = '';
-                        }),
+                        onPressed: () {
+                          if (!sameInputScope()) return;
+                          setState(() {
+                            _search.clear();
+                            _query = '';
+                          });
+                        },
                         icon: const Icon(Icons.close, size: 18),
                         tooltip: l10n.messagesSearchClear,
                       )
@@ -342,82 +421,104 @@ class _MessagesScreenState extends State<MessagesScreen> {
           ),
         ),
       ),
-      body: !_ownsScope || _loading
+      body: searching
+          ? !searchCurrent()
+                ? EmptyStateView(
+                    title: l10n.messagesSearchUnavailableTitle,
+                    message: l10n.messagesSearchUnavailableBody,
+                    icon: Icons.search_off,
+                  )
+                : query.runes.length > 200
+                ? EmptyStateView(
+                    title: l10n.messagesSearchTooLong,
+                    message: l10n.messagesSearchTooLongBody,
+                    icon: Icons.search_off,
+                  )
+                : _InboxSearchPane(
+                    key: ValueKey((
+                      searchOwner,
+                      searchSession,
+                      searchEpoch,
+                      query,
+                    )),
+                    services: _services,
+                    owner: searchOwner!,
+                    query: query,
+                    scopeCurrent: () =>
+                        searchCurrent() && _query.trim() == query,
+                  )
+          : !_ownsScope || _loading
           ? const SkeletonFeed(rows: 5)
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : RefreshIndicator(
-                  onRefresh: _load,
-                  child: ListView(
-                    children: [
-                      // The request queue is deliberately prominent rather than tucked behind a filter: a
-                      // pending request produces no notification at all, so this row is the only place it
-                      // is ever surfaced.
-                      if (_offlineCopy)
-                        NoticeBanner(
-                          key: const Key('inbox-offline-copy'),
-                          message: l10n.messagesInboxOfflineCopy,
-                          icon: Icons.cloud_off_outlined,
-                          onAction: _load,
-                          actionLabel: l10n.actionRetry,
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : RefreshIndicator(
+              onRefresh: _load,
+              child: ListView(
+                children: [
+                  // The request queue is deliberately prominent rather than tucked behind a filter: a
+                  // pending request produces no notification at all, so this row is the only place it
+                  // is ever surfaced.
+                  if (_offlineCopy)
+                    NoticeBanner(
+                      key: const Key('inbox-offline-copy'),
+                      message: l10n.messagesInboxOfflineCopy,
+                      icon: Icons.cloud_off_outlined,
+                      onAction: _load,
+                      actionLabel: l10n.actionRetry,
+                    ),
+                  _requestsRow(context, l10n),
+                  if (visible.isEmpty && !_hasMore)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: Space.x48),
+                      child: EmptyStateView(
+                        title: l10n.emptyMessagesTitle,
+                        message: l10n.emptyMessagesBody,
+                        icon: Icons.forum_outlined,
+                        action: FilledButton(
+                          onPressed: () => context.push('/messages/new'),
+                          child: Text(l10n.messagesNewConversation),
                         ),
-                      if (!searching) _requestsRow(context, l10n),
-                      if (searching && visible.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: Space.x32),
-                          child: EmptyStateView(
-                            title: l10n.emptySearchNoResults(_query.trim()),
-                            // Honest about scope: the filter only sees what has been loaded, and says
-                            // so while there is more to load.
-                            message: _hasMore ? l10n.messagesSearchOnlyLoaded : l10n.messagesSearchNoMatches,
-                            icon: Icons.search_off,
-                          ),
-                        )
-                      else if (visible.isEmpty && !_hasMore)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: Space.x48),
-                          child: EmptyStateView(
-                            title: l10n.emptyMessagesTitle,
-                            message: l10n.emptyMessagesBody,
-                            icon: Icons.forum_outlined,
-                            action: FilledButton(
-                              onPressed: () => context.push('/messages/new'),
-                              child: Text(l10n.messagesNewConversation),
-                            ),
-                          ),
-                        )
-                      else
-                        for (final conversation in visible)
-                          _ConversationRow(
-                            conversation: conversation,
-                            viewerId: viewerId,
-                            online: !conversation.isGroup &&
-                                _presence[conversation.counterpart(viewerId: viewerId ?? '')?.userId]
-                                        ?.online ==
-                                    true,
-                          ),
-                      if (_hasMore)
-                        Padding(
-                          padding: const EdgeInsets.all(Space.x16),
-                          child: Center(
-                            child: _loadingMore
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(strokeWidth: 2),
-                                  )
-                                : OutlinedButton(
-                                    key: const Key('inbox-load-more'),
-                                    onPressed: _loadMore,
-                                    style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
-                                    child: Text(searching ? l10n.messagesSearchOlder : l10n.messagesLoadMore),
-                                  ),
-                          ),
-                        ),
-                      const SizedBox(height: Space.x24),
-                    ],
-                  ),
-                ),
+                      ),
+                    )
+                  else
+                    for (final conversation in visible)
+                      _ConversationRow(
+                        conversation: conversation,
+                        viewerId: viewerId,
+                        online:
+                            !conversation.isGroup &&
+                            _presence[conversation
+                                        .counterpart(viewerId: viewerId ?? '')
+                                        ?.userId]
+                                    ?.online ==
+                                true,
+                      ),
+                  if (_hasMore)
+                    Padding(
+                      padding: const EdgeInsets.all(Space.x16),
+                      child: Center(
+                        child: _loadingMore
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : OutlinedButton(
+                                key: const Key('inbox-load-more'),
+                                onPressed: _loadMore,
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(0, 44),
+                                ),
+                                child: Text(l10n.messagesLoadMore),
+                              ),
+                      ),
+                    ),
+                  const SizedBox(height: Space.x24),
+                ],
+              ),
+            ),
     );
   }
 
@@ -430,10 +531,20 @@ class _MessagesScreenState extends State<MessagesScreen> {
         width: 40,
         height: 40,
         alignment: Alignment.center,
-        decoration: BoxDecoration(color: colors.accentSubtle, shape: BoxShape.circle),
-        child: Icon(Icons.mark_email_unread_outlined, size: 18, color: colors.accent),
+        decoration: BoxDecoration(
+          color: colors.accentSubtle,
+          shape: BoxShape.circle,
+        ),
+        child: Icon(
+          Icons.mark_email_unread_outlined,
+          size: 18,
+          color: colors.accent,
+        ),
       ),
-      title: Text(l10n.messagesRequests, style: const TextStyle(fontWeight: FontWeight.w600)),
+      title: Text(
+        l10n.messagesRequests,
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
       subtitle: _requestCount != null && _requestCount! > 0
           ? Text(
               l10n.messagesRequestsWaiting(_requestCount!),
@@ -445,11 +556,177 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 }
 
+/// A query owns a fresh opaque cursor chain. No cached inbox fallback,
+/// presence lookup or message-text search is performed here.
+class _InboxSearchPane extends StatefulWidget {
+  const _InboxSearchPane({
+    super.key,
+    required this.services,
+    required this.owner,
+    required this.query,
+    required this.scopeCurrent,
+  });
+  final Services services;
+  final String owner, query;
+  final bool Function() scopeCurrent;
+  @override
+  State<_InboxSearchPane> createState() => _InboxSearchPaneState();
+}
+
+class _InboxSearchPaneState extends State<_InboxSearchPane> {
+  List<Conversation> _rows = const [];
+  String? _next;
+  final _consumed = <String>{};
+  Object? _error, _moreError;
+  bool _loading = true, _more = false;
+  int _generation = 0;
+  Timer? _debounce;
+  bool _current(int generation) =>
+      mounted && widget.scopeCurrent() && generation == _generation;
+  bool _denied(Object e) =>
+      e is ApiException && (e.isForbidden || e.isNotFound);
+  @override
+  void initState() {
+    super.initState();
+    _debounce = Timer(const Duration(milliseconds: 350), _load);
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (!widget.scopeCurrent() || !mounted) return;
+    final generation = ++_generation;
+    setState(() {
+      _loading = true;
+      _rows = const [];
+      _next = null;
+      _error = null;
+      _moreError = null;
+      _more = false;
+      _consumed.clear();
+    });
+    try {
+      final page = await widget.services.messages.searchInboxExact(
+        widget.owner,
+        widget.query,
+      );
+      if (!_current(generation)) return;
+      setState(() {
+        _rows = page.items;
+        _next = page.nextCursor;
+        _loading = false;
+      });
+    } catch (e) {
+      if (_current(generation)) {
+        setState(() {
+          _error = e;
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final cursor = _next, generation = _generation;
+    if (cursor == null || _more || !_current(generation)) return;
+    setState(() {
+      _more = true;
+      _moreError = null;
+    });
+    try {
+      final page = await widget.services.messages.searchInboxExact(
+        widget.owner,
+        widget.query,
+        cursor: cursor,
+      );
+      if (!_current(generation)) return;
+      final ids = _rows.map((row) => row.id).toSet();
+      if ((page.nextCursor != null && _consumed.contains(page.nextCursor)) ||
+          page.items.any((row) => ids.contains(row.id))) {
+        throw const FormatException(
+          'Unconfirmed conversation search continuation',
+        );
+      }
+      setState(() {
+        _consumed.add(cursor);
+        _rows = List.unmodifiable([..._rows, ...page.items]);
+        _next = page.nextCursor;
+      });
+    } catch (e) {
+      if (!_current(generation)) return;
+      if (_denied(e)) {
+        setState(() {
+          _rows = const [];
+          _next = null;
+          _error = e;
+        });
+      } else {
+        setState(() => _moreError = e);
+      }
+    } finally {
+      if (_current(generation)) setState(() => _more = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = L10n.of(context), generation = _generation;
+    if (_loading) return const SkeletonFeed(rows: 5);
+    if (_error != null) return ErrorStateView(error: _error!, onRetry: _load);
+    if (_rows.isEmpty && _next == null) {
+      return EmptyStateView(
+        title: l.emptySearchNoResults(widget.query),
+        message: l.messagesSearchNoMatches,
+        icon: Icons.search_off,
+        action: OutlinedButton(onPressed: _load, child: Text(l.actionRetry)),
+      );
+    }
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        children: [
+          for (final row in _rows)
+            _ConversationRow(
+              conversation: row,
+              viewerId: widget.owner,
+              scopeCurrent: () => _current(generation) && _rows.contains(row),
+            ),
+          if (_next != null)
+            Padding(
+              padding: const EdgeInsets.all(Space.x16),
+              child: OutlinedButton(
+                key: const Key('inbox-search-load-more'),
+                onPressed: _more ? null : _loadMore,
+                child: Text(
+                  _moreError != null
+                      ? l.stateLoadMoreFailed
+                      : l.messagesSearchOlder,
+                ),
+              ),
+            ),
+          if (_more) const LoadingState(),
+        ],
+      ),
+    );
+  }
+}
+
 class _ConversationRow extends StatelessWidget {
-  const _ConversationRow({required this.conversation, required this.viewerId, this.online = false});
+  const _ConversationRow({
+    required this.conversation,
+    required this.viewerId,
+    this.online = false,
+    this.scopeCurrent,
+  });
 
   final Conversation conversation;
   final String? viewerId;
+  final bool Function()? scopeCurrent;
 
   /// The other person is online and lets the viewer see it.
   final bool online;
@@ -463,14 +740,24 @@ class _ConversationRow extends StatelessWidget {
     final preview = conversation.lastMessage;
 
     return ListTile(
-      onTap: () => context.push('/messages/${conversation.id}'),
+      onTap: () {
+        if (scopeCurrent?.call() == false) return;
+        context.push('/messages/${conversation.id}');
+      },
       leading: conversation.isGroup
           ? Container(
               width: 40,
               height: 40,
               alignment: Alignment.center,
-              decoration: BoxDecoration(color: colors.surfaceSunken, shape: BoxShape.circle),
-              child: Icon(Icons.groups_outlined, size: 20, color: colors.textMuted),
+              decoration: BoxDecoration(
+                color: colors.surfaceSunken,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.groups_outlined,
+                size: 20,
+                color: colors.textMuted,
+              ),
             )
           : Semantics(
               label: online ? l10n.presenceOnline : null,
@@ -478,8 +765,13 @@ class _ConversationRow extends StatelessWidget {
                 clipBehavior: Clip.none,
                 children: [
                   Avatar(
-                      label: title,
-                      seed: conversation.counterpart(viewerId: viewerId ?? '')?.userId ?? conversation.id),
+                    label: title,
+                    seed:
+                        conversation
+                            .counterpart(viewerId: viewerId ?? '')
+                            ?.userId ??
+                        conversation.id,
+                  ),
                   if (online)
                     PositionedDirectional(
                       end: -1,
@@ -532,10 +824,13 @@ class _ConversationRow extends StatelessWidget {
               preview == null
                   ? l10n.messagesEmptyTitle
                   : preview.deletedForEveryone
-                      ? l10n.messagesRemoved
-                      : preview.body.isEmpty
-                          ? l10n.messagesAttachment
-                          : preview.body,
+                  ? l10n.messagesRemoved
+                  : viewerId != null &&
+                        preview.collapsesAsBlocked(viewerId: viewerId!)
+                  ? l10n.messagesFromBlockedAccount
+                  : preview.body.isEmpty
+                  ? l10n.messagesAttachment
+                  : preview.body,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -572,21 +867,35 @@ class _ConversationRow extends StatelessWidget {
 }
 
 /// The inbox narrowed to [query]: conversation title, any participant's name or handle, or the last
-/// message's text. Case-insensitive, and client-side over what is loaded — there is no inbox search
-/// endpoint, so the screen pages further back when asked rather than pretending to search the server.
-List<Conversation> filterInbox(List<Conversation> conversations, String query, {String? viewerId}) {
-  final inbox = conversations.where((conversation) => !conversation.isIncomingRequest);
+/// message's text. Local helper retained for existing local consumers.
+/// The current inbox search screen uses the separate authenticated server endpoint.
+List<Conversation> filterInbox(
+  List<Conversation> conversations,
+  String query, {
+  String? viewerId,
+}) {
+  final inbox = conversations.where(
+    (conversation) => !conversation.isIncomingRequest,
+  );
   final needle = query.trim().toLowerCase();
   if (needle.isEmpty) return inbox.toList(growable: false);
   final bare = needle.startsWith('@') ? needle.substring(1) : needle;
-  bool matches(String? value) => value != null && value.toLowerCase().contains(bare);
-  return inbox.where((conversation) {
-    if (matches(conversation.displayTitle(viewerId: viewerId)) || matches(conversation.title)) return true;
-    for (final participant in conversation.participants) {
-      if (participant.userId == viewerId) continue;
-      if (matches(participant.displayName) || matches(participant.handle)) return true;
-    }
-    final last = conversation.lastMessage;
-    return last != null && !last.deletedForEveryone && matches(last.body);
-  }).toList(growable: false);
+  bool matches(String? value) =>
+      value != null && value.toLowerCase().contains(bare);
+  return inbox
+      .where((conversation) {
+        if (matches(conversation.displayTitle(viewerId: viewerId)) ||
+            matches(conversation.title)) {
+          return true;
+        }
+        for (final participant in conversation.participants) {
+          if (participant.userId == viewerId) continue;
+          if (matches(participant.displayName) || matches(participant.handle)) {
+            return true;
+          }
+        }
+        final last = conversation.lastMessage;
+        return last != null && !last.deletedForEveryone && matches(last.body);
+      })
+      .toList(growable: false);
 }
