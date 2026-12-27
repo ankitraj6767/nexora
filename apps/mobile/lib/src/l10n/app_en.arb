@@ -4498,5 +4498,14 @@
   "eventCohostNoRosterTitle": "Attendee roster unavailable",
   "eventCohostNoRosterBody": "You no longer have confirmed access to the attendee roster. Review the current event.",
   "eventCohostBackToEvent": "Back to event",
-  "eventCohostRoleLabel": "Co-host"
+  "eventCohostRoleLabel": "Co-host",
+  "eventInviteAction": "Invite someone",
+  "eventInviteChoose": "Choose someone to invite",
+  "eventInviteConfirmTitle": "Send event invitation?",
+  "eventInviteConfirmBody": "The server will check this person’s current invitation eligibility. An invitation may be skipped.",
+  "eventInviteSent": "Invitation created",
+  "eventInviteSkipped": "No invitation was created by this request.",
+  "eventInviteReviewTitle": "Invitation outcome unconfirmed",
+  "eventInviteReviewBody": "Review the current event. The attendee list does not prove whether an invitation was created. An unconfirmed request is not automatically repeated.",
+  "eventInviteContextChanged": "The event changed. No invitation was created. Review its current details before inviting someone."
 }

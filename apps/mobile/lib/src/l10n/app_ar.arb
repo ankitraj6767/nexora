@@ -2405,5 +2405,14 @@
   "eventCohostNoRosterTitle": "قائمة الحضور غير متاحة",
   "eventCohostNoRosterBody": "لم يعد لديك وصول مؤكد إلى قائمة الحضور. راجع الفعالية الحالية.",
   "eventCohostBackToEvent": "العودة إلى الفعالية",
-  "eventCohostRoleLabel": "مضيف مشارك"
+  "eventCohostRoleLabel": "مضيف مشارك",
+  "eventInviteAction": "دعوة شخص",
+  "eventInviteChoose": "اختر شخصاً لدعوته",
+  "eventInviteConfirmTitle": "إرسال دعوة إلى الفعالية؟",
+  "eventInviteConfirmBody": "سيتحقق الخادم من أهلية هذا الشخص الحالية لتلقي الدعوة. قد يتم تخطي إرسالها.",
+  "eventInviteSent": "أُنشئت الدعوة",
+  "eventInviteSkipped": "لم تُنشأ أي دعوة بهذا الطلب.",
+  "eventInviteReviewTitle": "نتيجة الدعوة غير مؤكدة",
+  "eventInviteReviewBody": "راجع الفعالية الحالية. لا تثبت قائمة الحضور ما إذا كانت الدعوة قد أُنشئت. لا يُعاد الطلب غير المؤكد تلقائياً.",
+  "eventInviteContextChanged": "تغيرت الفعالية. لم تُنشأ أي دعوة. راجع تفاصيلها الحالية قبل دعوة شخص."
 }

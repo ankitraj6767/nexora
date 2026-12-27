@@ -2001,9 +2001,47 @@ class EventService {
     );
   }
 
+  /// A single explicit current manager invitation. The native receipt
+  /// identifies only the invited subset and skipped count; it does not reveal
+  /// the reason for a skip. Return counts only to the caller.
+  Future<({int invited, int skipped})> inviteOneExact(
+    Event baseline, {
+    required String actor,
+    required String inviteeId,
+  }) async {
+    if (!validCohostStanding(baseline, actor) ||
+        baseline.state != 'SCHEDULED' ||
+        !_cohostUuid.hasMatch(inviteeId) ||
+        inviteeId == actor) {
+      throw const FormatException('Invalid current event invitation');
+    }
+    var whole = false;
+    final raw = await _api.postExactSession(
+      '/api/v1/events/${Uri.encodeComponent(baseline.id)}/invites',
+      expectedStatus: 200,
+      body: {
+        'inviteeIds': [inviteeId],
+      },
+      onHeaders: (h) => whole = _wholeEventJson(h),
+    );
+    if (!whole ||
+        raw is! Map<String, dynamic> ||
+        raw['invited'] is! List ||
+        raw['skipped'] is! int) {
+      throw const FormatException('Unconfirmed event invitation receipt');
+    }
+    final invited = raw['invited'] as List, skipped = raw['skipped'] as int;
+    if (invited.length > 1 ||
+        invited.any((id) => id != inviteeId) ||
+        skipped != 1 - invited.length) {
+      throw const FormatException('Unconfirmed event invitation subset');
+    }
+    return (invited: invited.length, skipped: skipped);
+  }
+
   Future<void> invite(String eventId, List<String> userIds) => _api.post(
     '/api/v1/events/${Uri.encodeComponent(eventId)}/invites',
-    body: {'userIds': userIds},
+    body: {'inviteeIds': userIds},
   );
 
   static final _cohostUuid = RegExp(

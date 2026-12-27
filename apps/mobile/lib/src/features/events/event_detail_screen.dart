@@ -8,12 +8,14 @@ import 'package:intl/intl.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/event.dart';
 import '../../services/services.dart';
+import '../../services/community_service.dart';
 import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/states.dart';
+import '../../widgets/user_picker.dart';
 import 'event_discussion_section.dart';
 
 /// An event, with RSVP.
@@ -43,7 +45,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   List<EventAttendee> _attendees = const [];
   Object? _error;
   bool _loading = true, _busy = false, _review = false, _copying = false;
-  bool _linkReady = false, _rosterFailed = false;
+  bool _linkReady = false, _rosterFailed = false, _inviteUnknown = false;
   final _scroll = ScrollController();
   var _discussionKey = GlobalKey();
   bool _discussionRevealed = false;
@@ -128,6 +130,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       _loading = false;
       _busy = false;
       _review = false;
+      _inviteUnknown = false;
       _copying = false;
       _linkReady = false;
       _rosterFailed = false;
@@ -186,8 +189,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     _rosterFailed = false;
   }
 
-  Future<void> _load() async {
-    if (!_ownsScope) return;
+  Future<void> _load({bool internal = false}) async {
+    if (!_ownsScope || (_busy && !internal)) return;
     _retireProjection();
     final generation = _generation, target = _target;
     setState(() {
@@ -196,6 +199,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       _error = null;
       _busy = false;
       _review = false;
+      _inviteUnknown = false;
       _retireSensitive();
     });
     try {
@@ -219,6 +223,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       _loading = false;
       _busy = false;
       _review = false;
+      _inviteUnknown = false;
       _error = null;
       _linkReady = true;
       _copying = false;
@@ -245,7 +250,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     }
   }
 
-  void _unconfirmed(int generation, String target) {
+  void _unconfirmed(int generation, String target, {bool invitation = false}) {
     if (!_current(generation, target)) return;
     setState(() {
       _event = null;
@@ -253,6 +258,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       _busy = false;
       _error = null;
       _review = true;
+      _inviteUnknown = invitation;
       _retireSensitive();
     });
   }
@@ -262,6 +268,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     setState(() {
       _busy = true;
       _review = false;
+      _inviteUnknown = false;
       _retireSensitive();
     });
     return _generation;
@@ -328,9 +335,124 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     final attempt = _beginChange();
     try {
       await context.push('/e/${event.id}/attendees');
-      if (_current(attempt, event.id)) await _load();
+      if (_current(attempt, event.id)) await _load(internal: true);
     } catch (_) {
       _unconfirmed(attempt, event.id);
+    }
+  }
+
+  bool _canInvite(Event event) =>
+      _owner != null &&
+      event.state == 'SCHEDULED' &&
+      EventService.validCohostStanding(event, _owner!);
+  bool _sameInviteContext(Event old, Event current) =>
+      old.id == current.id &&
+      old.hostId == current.hostId &&
+      old.title == current.title &&
+      old.visibility == current.visibility &&
+      old.communityId == current.communityId &&
+      old.pageId == current.pageId &&
+      old.startsAt == current.startsAt &&
+      old.endsAt == current.endsAt &&
+      old.timezone == current.timezone &&
+      old.online == current.online &&
+      old.locationName == current.locationName;
+
+  Future<void> _invite(Event event, int generation) async {
+    final actor = _owner;
+    bool current() =>
+        _selected(event, generation) &&
+        !_busy &&
+        _canInvite(event) &&
+        _owner == actor;
+    if (actor == null || !current()) return;
+    final l = L10n.of(context), signal = _retired;
+    final person = await showUserPicker(
+      context,
+      title: l.eventInviteChoose,
+      excludeUserId: actor,
+      scopeCurrent: current,
+      scopeRetired: signal,
+      exactLoader: (q) => _services.discovery.suggestUsersExact(q),
+    );
+    if (person == null ||
+        !mounted ||
+        !current() ||
+        person.kind != 'USER' ||
+        person.id == actor ||
+        person.handle == null ||
+        person.handle!.trim().isEmpty) {
+      return;
+    }
+    final label = person.title == '@${person.handle}'
+        ? person.title
+        : '${person.title} · @${person.handle}';
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => ValueListenableBuilder<bool>(
+        valueListenable: signal,
+        builder: (context, retired, _) {
+          if (retired || !current()) {
+            return AlertDialog(
+              title: Text(L10n.of(context).eventDetailUnavailableTitle),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child: Text(L10n.of(context).actionCancel),
+                ),
+              ],
+            );
+          }
+          return AlertDialog(
+            title: Text(l.eventInviteConfirmTitle),
+            content: Text('$label\n\n${l.eventInviteConfirmBody}'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: Text(l.actionCancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                child: Text(l.actionConfirm),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirm != true || !current()) return;
+    final attempt = _beginChange();
+    var attempted = false;
+    try {
+      final fresh = await _services.events.byIdExact(event.id);
+      if (!mounted || !_current(attempt, event.id)) return;
+      if (!_canInvite(fresh) || !_sameInviteContext(event, fresh)) {
+        _adopt(fresh, attempt);
+        showMessage(
+          context,
+          L10n.of(context).eventInviteContextChanged,
+          isError: true,
+        );
+        return;
+      }
+      attempted = true;
+      final receipt = await _services.events.inviteOneExact(
+        fresh,
+        actor: actor,
+        inviteeId: person.id,
+      );
+      if (!mounted || !_current(attempt, event.id)) return;
+      // Counts only. A skip is not evidence of the invitee's settings or
+      // whether they already had an invitation.
+      showMessage(
+        context,
+        receipt.invited == 1
+            ? L10n.of(context).eventInviteSent
+            : L10n.of(context).eventInviteSkipped,
+      );
+      await _load(internal: true);
+    } catch (_) {
+      _unconfirmed(attempt, event.id, invitation: attempted);
     }
   }
 
@@ -393,6 +515,13 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       appBar: AppBar(
         title: Text(event?.title ?? l10n.eventsTitle),
         actions: [
+          if (event != null && _canInvite(event) && !_review)
+            IconButton(
+              key: const Key('event-invite'),
+              onPressed: _busy ? null : () => _invite(event, generation),
+              icon: const Icon(Icons.person_add_alt_outlined),
+              tooltip: l10n.eventInviteAction,
+            ),
           if (event != null &&
               event.canManage &&
               event.state == 'SCHEDULED' &&
@@ -439,8 +568,12 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             )
           : _review
           ? EmptyStateView(
-              title: l10n.eventDetailReviewTitle,
-              message: l10n.eventDetailReviewBody,
+              title: _inviteUnknown
+                  ? l10n.eventInviteReviewTitle
+                  : l10n.eventDetailReviewTitle,
+              message: _inviteUnknown
+                  ? l10n.eventInviteReviewBody
+                  : l10n.eventDetailReviewBody,
               icon: Icons.info_outline,
               action: FilledButton(
                 onPressed: _load,

@@ -2406,5 +2406,14 @@
   "eventCohostNoRosterTitle": "सहभागियों की सूची उपलब्ध नहीं",
   "eventCohostNoRosterBody": "सहभागियों की सूची तक आपकी पुष्टि की गई पहुँच नहीं रही। मौजूदा इवेंट की समीक्षा करें।",
   "eventCohostBackToEvent": "इवेंट पर वापस जाएँ",
-  "eventCohostRoleLabel": "सह-मेज़बान"
+  "eventCohostRoleLabel": "सह-मेज़बान",
+  "eventInviteAction": "किसी को आमंत्रित करें",
+  "eventInviteChoose": "आमंत्रित करने के लिए व्यक्ति चुनें",
+  "eventInviteConfirmTitle": "इवेंट का आमंत्रण भेजें?",
+  "eventInviteConfirmBody": "सर्वर इस व्यक्ति की मौजूदा आमंत्रण पात्रता जाँचेगा। आमंत्रण छोड़ा जा सकता है।",
+  "eventInviteSent": "आमंत्रण बनाया गया",
+  "eventInviteSkipped": "इस अनुरोध से कोई आमंत्रण नहीं बनाया गया।",
+  "eventInviteReviewTitle": "आमंत्रण का परिणाम अपुष्ट है",
+  "eventInviteReviewBody": "मौजूदा इवेंट की समीक्षा करें। सहभागियों की सूची से यह सिद्ध नहीं होता कि आमंत्रण बनाया गया था। अपुष्ट अनुरोध अपने आप दोहराया नहीं जाता।",
+  "eventInviteContextChanged": "इवेंट बदल गया है। कोई आमंत्रण नहीं बनाया गया। किसी को आमंत्रित करने से पहले मौजूदा विवरण देखें।"
 }

@@ -21,6 +21,7 @@ Future<SearchResult?> showUserPicker(
   String? excludeUserId,
   bool Function()? scopeCurrent,
   ValueListenable<bool>? scopeRetired,
+  Future<List<SearchResult>> Function(String)? exactLoader,
 }) {
   return showModalBottomSheet<SearchResult>(
     context: context,
@@ -30,6 +31,7 @@ Future<SearchResult?> showUserPicker(
       excludeUserId: excludeUserId,
       scopeCurrent: scopeCurrent,
       scopeRetired: scopeRetired,
+      exactLoader: exactLoader,
     ),
   );
 }
@@ -40,12 +42,14 @@ class _UserPicker extends StatefulWidget {
     this.excludeUserId,
     this.scopeCurrent,
     this.scopeRetired,
+    this.exactLoader,
   });
 
   final String title;
   final String? excludeUserId;
   final bool Function()? scopeCurrent;
   final ValueListenable<bool>? scopeRetired;
+  final Future<List<SearchResult>> Function(String)? exactLoader;
 
   @override
   State<_UserPicker> createState() => _UserPickerState();
@@ -137,9 +141,12 @@ class _UserPickerState extends State<_UserPicker> {
       _error = null;
     });
     try {
-      final results = await NexoraScope.of(
-        context,
-      ).discovery.suggestUsers(query, limit: 12);
+      final loader = widget.exactLoader;
+      final results = loader != null
+          ? await loader(query)
+          : await NexoraScope.of(
+              context,
+            ).discovery.suggestUsers(query, limit: 12);
       if (!current()) return;
       setState(() {
         _results = results

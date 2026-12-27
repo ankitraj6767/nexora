@@ -46,6 +46,88 @@ class DiscoveryService {
   Future<List<SearchResult>> suggestUsers(String query, {int limit = 8}) =>
       _results('/api/v1/search/users/suggest', query, limit);
 
+  /// Explicit current-session handle suggestions for sensitive selection.
+  /// Never adopt a bare/aliased result or anonymously fall back.
+  Future<List<SearchResult>> suggestUsersExact(
+    String query, {
+    int limit = 10,
+  }) async {
+    final owner = _viewerId(),
+        generation = _api.sessionGeneration,
+        epoch = _api.credentialEpoch;
+    final q = query.trim();
+    if (owner == null ||
+        !_api.hasSession ||
+        q.length < 2 ||
+        q.length > 200 ||
+        limit < 1 ||
+        limit > 10) {
+      throw const FormatException('Invalid current user suggestions');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/search/users/suggest?q=${Uri.encodeQueryComponent(q)}&limit=$limit',
+      fresh: true,
+      onHeaders: (headers) {
+        final h = {
+          for (final e in headers.entries) e.key.toLowerCase(): e.value,
+        };
+        final type = h['content-type'];
+        complete =
+            type != null &&
+            !type.contains(',') &&
+            type.split(';').first.trim().toLowerCase() == 'application/json' &&
+            !h.containsKey('content-range') &&
+            !h.containsKey('x-next-cursor');
+      },
+    );
+    if (!complete ||
+        owner != _viewerId() ||
+        generation != _api.sessionGeneration ||
+        epoch != _api.credentialEpoch ||
+        raw is! Map<String, dynamic> ||
+        raw['results'] is! List ||
+        raw['hasMore'] is! bool ||
+        raw['degraded'] is! bool ||
+        raw['nextCursor'] != null) {
+      throw const FormatException('Unconfirmed current user suggestions');
+    }
+    final rows = raw['results'] as List;
+    if (rows.length > limit) {
+      throw const FormatException('Invalid current user suggestion size');
+    }
+    final ids = <String>{}, items = <SearchResult>[];
+    final uuid = RegExp(
+      r'^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$',
+    );
+    for (final row in rows) {
+      if (row is! Map<String, dynamic> ||
+          row['type'] != 'USER' ||
+          row['id'] is! String ||
+          !uuid.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['id'] == owner ||
+          row['handle'] is! String ||
+          (row['handle'] as String).trim().isEmpty ||
+          (row['title'] != null && row['title'] is! String) ||
+          row['verified'] is! bool) {
+        throw const FormatException('Unconfirmed current user suggestion');
+      }
+      final title = (row['title'] as String?)?.trim(),
+          handle = row['handle'] as String;
+      items.add(
+        SearchResult(
+          kind: 'USER',
+          id: row['id'] as String,
+          title: title == null || title.isEmpty ? '@$handle' : title,
+          handle: handle,
+          verified: row['verified'] as bool,
+        ),
+      );
+    }
+    return List.unmodifiable(items);
+  }
+
   /// People search with its envelope: `GET /search/users`, or `GET /search/creators` for creator and business
   /// accounts only. Same profile gate and `PROFILE_SEARCHABILITY` either way. One page by design: the response
   /// carries `hasMore` and no cursor.
