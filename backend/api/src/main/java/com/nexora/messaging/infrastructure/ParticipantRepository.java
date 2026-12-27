@@ -150,6 +150,26 @@ public interface ParticipantRepository
     List<InboxActivityRow> findVisibleInboxAfter(@Param("userId") UUID userId, @Param("before") Instant before,
                                                 @Param("beforeId") UUID beforeId, @Param("size") int size);
 
+    // Incoming unaccepted requests belong to the caller's request tray, not normal inbox search.
+    // The requester must not receive the recipient's silent decision in either result or cursor.
+    String VISIBLE_SEARCH_FROM = VISIBLE_INBOX_FROM + """
+             AND NOT EXISTS (SELECT 1 FROM messaging_request r
+                              WHERE r.conversation_id=p.conversation_id
+                                AND r.recipient_id=p.user_id AND r.state<>'ACCEPTED')
+            """;
+
+    @Query(value = VISIBLE_SEARCH_FROM + """
+            ORDER BY "activityAt" DESC, "conversationId" DESC LIMIT :size
+            """, nativeQuery = true)
+    List<InboxActivityRow> findVisibleSearchFirst(@Param("userId") UUID userId, @Param("size") int size);
+
+    @Query(value = VISIBLE_SEARCH_FROM + """
+             AND (COALESCE(t.created_at,GREATEST(c.created_at,p.joined_at)),p.conversation_id)<(:before,:beforeId)
+            ORDER BY "activityAt" DESC, "conversationId" DESC LIMIT :size
+            """, nativeQuery = true)
+    List<InboxActivityRow> findVisibleSearchAfter(@Param("userId") UUID userId, @Param("before") Instant before,
+                                                 @Param("beforeId") UUID beforeId, @Param("size") int size);
+
     /**
      * Conversation ids the user shares with a given other account.
      *

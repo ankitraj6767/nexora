@@ -421,6 +421,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | POST   | `/api/v1/conversations/direct`                                          | `messaging:conversation:create`                                      |
 | POST   | `/api/v1/conversations/group`                                           | `messaging:conversation:create`                                      |
 | GET    | `/api/v1/conversations/page`                                            | `messaging:conversation:list:own`                                    |
+| GET    | `/api/v1/conversations/search`                                          | `messaging:conversation:list:own`                                    |
 | GET    | `/api/v1/conversations/unread-count`                                    | `messaging:conversation:list:own`                                    |
 | GET    | `/api/v1/conversations/{conversationId}`                                | `messaging:conversation:read:member`                                 |
 | PATCH  | `/api/v1/conversations/{conversationId}`                                | `messaging:group:manage:admin`                                       |
@@ -728,7 +729,7 @@ Every path is prefixed `/api/v1`. `_anonymous_` means the route carries an expli
 | GET    | `/api/v1/users/me/preferences`                                          | `users:account:read:own`                                             |
 | PATCH  | `/api/v1/users/me/preferences`                                          | `users:profile:write:own`                                            |
 
-**501 routes.** Regenerate with `scripts/list-routes.sh`.
+**502 routes.** Regenerate with `scripts/list-routes.sh`.
 
 <!-- END GENERATED ROUTES -->
 

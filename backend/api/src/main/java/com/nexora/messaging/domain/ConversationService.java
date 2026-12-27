@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -469,6 +470,100 @@ public class ConversationService {
         var rows = more ? fetched.subList(0, capped) : fetched;
         if (rows.isEmpty()) return com.nexora.platform.pagination.Page.empty();
 
+        var items = projectInboxWindow(actor, rows);
+        String next = null;
+        if (more) {
+            var last = rows.getLast();
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getActivityAt().toString(),
+                    last.getConversationId(), actor.userId(), INBOX_ENDPOINT, filter, clock.instant()));
+        }
+        return com.nexora.platform.pagination.Page.of(items, next);
+    }
+
+    private static final String CONVERSATION_SEARCH_ENDPOINT = "messaging.conversation-search";
+    private static final int CONVERSATION_SEARCH_QUERY_MAX = 200;
+    /** Bound expensive conversation projection independently of the number of matching results. */
+    private static final int CONVERSATION_SEARCH_SCAN = 50;
+
+    /**
+     * Search current normal inbox conversations by their rendered title or participant name. Never search raw
+     * account details or message content. Results have the same current membership and visible-tail validation
+     * as the inbox. A short or empty page may have a continuation; null alone means the examined tail is exhausted.
+     */
+    // Current membership and request-tray authorization must be checked on the primary.
+    @Transactional
+    public com.nexora.platform.pagination.Page<ConversationView> searchInbox(NexoraPrincipal actor,
+            String rawQuery, String encodedCursor, int limit) {
+        String query = rawQuery == null ? "" : rawQuery.strip();
+        if (query.isEmpty()) {
+            throw NexoraException.validation("q", "REQUIRED", "Type something to search for.");
+        }
+        if (query.codePointCount(0, query.length()) > CONVERSATION_SEARCH_QUERY_MAX) {
+            throw NexoraException.validation("q", "TOO_LONG",
+                    "Searches can be up to %d characters.".formatted(CONVERSATION_SEARCH_QUERY_MAX));
+        }
+        query = query.toLowerCase(Locale.ROOT);
+        rateLimiter.consumeOrThrow(RateLimitPolicy.MESSAGE_SEARCH, RateLimiter.userKey(actor.userId()));
+        int capped = Math.min(Math.max(limit, 1), Math.min(limits.pageSizeMax(), INBOX_PAGE_MAX));
+        String filter = com.nexora.platform.pagination.SignedCursor.filterHash("visible-names-v1", query);
+        var after = cursors.decode(encodedCursor, actor.userId(), CONVERSATION_SEARCH_ENDPOINT, filter);
+        var fetched = after.isEmpty()
+                ? participants.findVisibleSearchFirst(actor.userId(), CONVERSATION_SEARCH_SCAN + 1)
+                : participants.findVisibleSearchAfter(actor.userId(),
+                        com.nexora.platform.pagination.CursorKeys.instant(after.get().sortKey()),
+                        after.get().lastId(), CONVERSATION_SEARCH_SCAN + 1);
+        boolean more = fetched.size() > CONVERSATION_SEARCH_SCAN;
+        var rows = more ? fetched.subList(0, CONVERSATION_SEARCH_SCAN) : fetched;
+        if (rows.isEmpty()) return com.nexora.platform.pagination.Page.empty();
+
+        var visible = projectInboxWindow(actor, rows);
+        List<ConversationView> matches = new ArrayList<>();
+        int boundary = rows.size() - 1;
+        int lastMatchIndex = -1;
+        for (int i = 0; i < visible.size(); i++) {
+            ConversationView item = visible.get(i);
+            // The recipient may have moved a thread back to the request tray during projection.
+            if (item.request() != null && item.request().incoming()
+                    && !MessageRequestState.ACCEPTED.name().equals(item.request().state())) {
+                throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+            if (matchesConversation(item, actor.userId(), query)) {
+                if (matches.size() == capped) {
+                    // Re-read from the last returned match next time, retaining the unreturned match.
+                    more = true;
+                    boundary = lastMatchIndex;
+                    break;
+                }
+                matches.add(item);
+                lastMatchIndex = i;
+            }
+        }
+        // If an additional match did not fit, use the last returned match; otherwise advance over the whole
+        // projected normal window, even when nothing matched. No withheld/request row anchors the cursor.
+        String next = null;
+        if (more) {
+            var last = rows.get(boundary);
+            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getActivityAt().toString(),
+                    last.getConversationId(), actor.userId(), CONVERSATION_SEARCH_ENDPOINT, filter, clock.instant()));
+        }
+        return com.nexora.platform.pagination.Page.of(matches, next);
+    }
+
+    private static boolean matchesConversation(ConversationView item, UUID viewer, String query) {
+        if (containsSearchText(item.title(), query)) return true;
+        return item.participants().stream()
+                .filter(p -> !p.left() && !viewer.equals(p.userId()))
+                .anyMatch(p -> containsSearchText(p.displayName(), query)
+                        || containsSearchText(p.handle(), query)
+                        || p.handle() != null && containsSearchText("@" + p.handle(), query));
+    }
+
+    private static boolean containsSearchText(String value, String query) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(query);
+    }
+
+    private List<ConversationView> projectInboxWindow(NexoraPrincipal actor,
+            List<ParticipantRepository.InboxActivityRow> rows) {
         var ids = rows.stream().map(ParticipantRepository.InboxActivityRow::getConversationId).toList();
         var active = participants.findOwnActiveIn(actor.userId(), ids).stream().collect(
                 java.util.stream.Collectors.toMap(ParticipantEntity::getConversationId, member -> member));
@@ -496,13 +591,7 @@ public class ConversationService {
                 throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
             }
         }
-        String next = null;
-        if (more) {
-            var last = rows.getLast();
-            next = cursors.encode(new com.nexora.platform.pagination.Cursor(last.getActivityAt().toString(),
-                    last.getConversationId(), actor.userId(), INBOX_ENDPOINT, filter, clock.instant()));
-        }
-        return com.nexora.platform.pagination.Page.of(items, next);
+        return items;
     }
 
     /** One conversation. */

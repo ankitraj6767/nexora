@@ -72,6 +72,16 @@ public class ConversationController {
         return conversations.inboxPage(CurrentPrincipal.require(), cursor, limit);
     }
 
+    /** Search current normal inbox conversation titles and rendered participant names, not message text. */
+    @GetMapping("/conversations/search")
+    @RequiresPermission(Permission.MESSAGING_CONVERSATION_LIST_OWN)
+    public com.nexora.platform.pagination.Page<ConversationView> searchInbox(
+            @RequestParam(name = "q") String query,
+            @RequestParam(name = "cursor", required = false) String cursor,
+            @RequestParam(name = "limit", defaultValue = "20") int limit) {
+        return conversations.searchInbox(CurrentPrincipal.require(), query, cursor, limit);
+    }
+
     @GetMapping("/conversations/{conversationId}")
     @RequiresPermission(Permission.MESSAGING_CONVERSATION_READ_MEMBER)
     public ConversationView get(@PathVariable UUID conversationId) {

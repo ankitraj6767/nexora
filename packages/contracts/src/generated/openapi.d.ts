@@ -2724,6 +2724,22 @@ export interface paths {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/api/v1/conversations/search": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get: operations["searchInbox"];
+        readonly put?: never;
+        readonly post?: never;
+        readonly delete?: never;
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/api/v1/conversations/unread-count": {
         readonly parameters: {
             readonly query?: never;
@@ -15663,6 +15679,30 @@ export interface operations {
     readonly inboxPage: {
         readonly parameters: {
             readonly query?: {
+                readonly cursor?: string;
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description OK */
+            readonly 200: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "*/*": components["schemas"]["PageConversationView"];
+                };
+            };
+        };
+    };
+    readonly searchInbox: {
+        readonly parameters: {
+            readonly query: {
+                readonly q: string;
                 readonly cursor?: string;
                 readonly limit?: number;
             };
