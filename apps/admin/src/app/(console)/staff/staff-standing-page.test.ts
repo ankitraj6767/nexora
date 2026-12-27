@@ -13,6 +13,7 @@ import { checkedSelfId, checkedRoleGrants } from '../users/[userId]/account-deta
 import type { RoleDescription } from '@/lib/types';
 import * as standing from './standing';
 import { checkedStaffRoster } from './staff-roster-read';
+import { checkedStaffInvitations } from './staff-invitations-read';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
   compilerOptions: {
@@ -91,6 +92,7 @@ function setup(
   matrix: Fixture,
   grants: Fixture,
   rosterFixture: Fixture = { status: 'ok', raw: roster },
+  invitationsFixture: Fixture = { status: 'ok', raw: [] },
 ) {
   const readAccountSelf = vi.fn(() => Promise.resolve(checked(self, checkedSelfId)));
   const readRoleMatrix = vi.fn(() => Promise.resolve(checked(matrix, checkedRoleMatrix)));
@@ -98,7 +100,9 @@ function setup(
     Promise.resolve(current.status === 'ok' ? checked(grants, checkedRoleGrants) : current),
   );
   const readStaffRoster = vi.fn(() => Promise.resolve(checked(rosterFixture, checkedStaffRoster)));
-  const read = vi.fn().mockResolvedValue({ status: 'ok', data: [] });
+  const readStaffInvitations = vi.fn((filter?: 'PENDING' | 'ACCEPTED' | 'REVOKED') =>
+    Promise.resolve(checked(invitationsFixture, (raw) => checkedStaffInvitations(raw, filter))),
+  );
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -108,7 +112,8 @@ function setup(
     './staff-roster-read': { readStaffRoster },
     '@/lib/format': format,
     '@/lib/limits': limits,
-    '@/lib/read': { param, queryOf, read },
+    '@/lib/read': { param, queryOf },
+    './staff-invitations-read': { readStaffInvitations },
     '@/lib/role-matrix-read': { readRoleMatrix },
     '../users/[userId]/account-detail-read': { readAccountSelf, readOwnRoleGrants },
     './standing': standing,
@@ -147,8 +152,18 @@ function setup(
         createElement('p', { 'data-invite': 'yes' }, invitable.map((role) => role.role).join(',')),
     },
     './InvitationList': {
-      InvitationList: ({ meId }: { meId?: string }) =>
-        createElement('p', { 'data-invitations': meId ?? 'unknown' }),
+      InvitationList: ({
+        meId,
+        rows,
+      }: {
+        meId?: string;
+        rows: { emailHint: string; status: string }[];
+      }) =>
+        createElement(
+          'p',
+          { 'data-invitations': meId ?? 'unknown' },
+          rows.map((row) => row.emailHint + ':' + row.status).join(','),
+        ),
     },
     './StaffAccessControls': {
       StaffAccessControls: ({ userId, self }: { userId: string; self: boolean }) =>
@@ -160,9 +175,18 @@ function setup(
     if (!(name in deps)) throw Error('Unexpected fixture dependency ' + name);
     return deps[name];
   });
-  const render = () =>
-    out.default({ searchParams: Promise.resolve({}) }).then((tree) => renderToStaticMarkup(tree));
-  return { render, readAccountSelf, readOwnRoleGrants, readRoleMatrix, readStaffRoster };
+  const render = (searchParams: Record<string, string> = {}) =>
+    out
+      .default({ searchParams: Promise.resolve(searchParams) })
+      .then((tree) => renderToStaticMarkup(tree));
+  return {
+    render,
+    readAccountSelf,
+    readOwnRoleGrants,
+    readRoleMatrix,
+    readStaffRoster,
+    readStaffInvitations,
+  };
 }
 const confirmed = { status: 'ok', raw: { userId: selfId, isSelf: true } } as const;
 const validMatrix = { status: 'ok', raw: catalogue } as const;
@@ -241,4 +265,50 @@ it('roster true empty, malformed and native denial remain independent of existin
   expect(html).toContain('data-invite="yes"');
   const denied = setup(confirmed, validMatrix, own, { status: 'forbidden' });
   expect(await denied.render()).toContain('Denied admin:staff:read');
+});
+
+const invite = {
+  id: '00000000-0000-4000-8000-000000000005',
+  emailHint: 's•••@example.invalid',
+  role: 'MODERATOR',
+  invitedBy: selfId,
+  justification: 'Synthetic invitation',
+  status: 'PENDING',
+  createdAt: '2026-12-20T12:00:00Z',
+  expiresAt: '2026-12-27T12:00:00Z',
+};
+it('server PENDING filter retains derived expired rows then exact UI filter, no whole-history claim', async () => {
+  const expired = {
+    ...invite,
+    id: '00000000-0000-4000-8000-000000000004',
+    emailHint: 'e•••@example.invalid',
+    status: 'EXPIRED',
+  };
+  const fixture = setup(
+    confirmed,
+    validMatrix,
+    own,
+    { status: 'ok', raw: roster },
+    { status: 'ok', raw: [invite, expired] },
+  );
+  const html = await fixture.render({ status: 'EXPIRED' });
+  expect(fixture.readStaffInvitations).toHaveBeenCalledWith('PENDING');
+  expect(html).toContain('e•••@example.invalid:EXPIRED');
+  expect(html).not.toContain('s•••@example.invalid:PENDING');
+  expect(html).toContain('up to 100 from the selected server list');
+});
+it('unmasked or malformed list never enters invitation controls and preserves independent confirmed roster/standing', async () => {
+  const fixture = setup(
+    confirmed,
+    validMatrix,
+    own,
+    { status: 'ok', raw: roster },
+    { status: 'ok', raw: [{ ...invite, emailHint: 'synthetic_full@example.invalid' }] },
+  );
+  const html = await fixture.render();
+  expect(html).toContain('Synthetic unconfirmed current receipt');
+  expect(html).not.toContain('synthetic_full@example.invalid');
+  expect(html).not.toContain('data-invitations=');
+  expect(html).toContain('data-access=');
+  expect(html).toContain('data-invite="yes"');
 });

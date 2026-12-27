@@ -2,13 +2,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { accountStatePill, humanise, timestamp } from '@/lib/format';
 import { INVITATION_TTL_DAYS } from '@/lib/limits';
-import { param, queryOf, read, type Read } from '@/lib/read';
-import type {
-  RoleDescription,
-  RoleGrant,
-  StaffInvitation,
-  StaffInvitationStatus,
-} from '@/lib/types';
+import { param, type Read } from '@/lib/read';
+import type { RoleDescription, RoleGrant, StaffInvitationStatus } from '@/lib/types';
 import { Panel, NoAccess, Empty, ReadFailure, ErrorState } from '../Panel';
 import { InviteForm } from './InviteForm';
 import { InvitationList } from './InvitationList';
@@ -17,6 +12,7 @@ import { activeStaffRoles, invitationStanding } from './standing';
 import { readRoleMatrix } from '@/lib/role-matrix-read';
 import { readAccountSelf, readOwnRoleGrants } from '../users/[userId]/account-detail-read';
 import { readStaffRoster } from './staff-roster-read';
+import { readStaffInvitations } from './staff-invitations-read';
 
 export const metadata: Metadata = { title: 'Staff & roles' };
 
@@ -62,7 +58,7 @@ export default async function StaffPage({
     readStaffRoster(),
     readRoleMatrix(),
     readAccountSelf(),
-    read<StaffInvitation[]>(`/api/v1/admin/staff/invitations${queryOf({ status: serverStatus })}`),
+    readStaffInvitations(serverStatus),
   ]);
   const ownGrants = await readOwnRoleGrants(me);
   const meId = me.status === 'ok' ? me.data : undefined;
@@ -181,7 +177,7 @@ export default async function StaffPage({
 
       <Panel
         title="Invitations"
-        description="Newest first, up to 100. Masked addresses only; the link itself is never shown to anybody."
+        description="Newest first, up to 100 from the selected server list. Masked addresses only; the link itself is never shown to anybody."
         action={
           <form method="GET" className="flex flex-wrap items-end gap-8">
             <div>

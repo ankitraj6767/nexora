@@ -39,8 +39,10 @@ export function InvitationList({
         </div>
       ) : null}
       {shown.length === 0 ? (
-        <Empty hint="Invitations are sent from the form above.">
-          {filter ? `No ${filter.toLowerCase()} invitations.` : 'No invitations.'}
+        <Empty hint="This view shows at most 100 from the selected server list, not a full history.">
+          {filter
+            ? `No ${filter.toLowerCase()} invitations among the returned entries.`
+            : 'No invitations returned.'}
         </Empty>
       ) : (
         <ul className="divide-y divide-border">
@@ -135,7 +137,7 @@ function InvitationRow({
         ) : null}
         {invitation.approvalId ? (
           <div>
-            <dt className="inline">Waiting on approval: </dt>
+            <dt className="inline">Approval request: </dt>
             <dd className="inline">
               <Link
                 href={`/approvals?status=ALL${
