@@ -27,6 +27,8 @@ import { JsonLd } from '@/app/JsonLd';
 import type { FriendView, MetaConfig, PostView } from '@/lib/types';
 import { EventDiscussion } from './EventDiscussion';
 import { DISCUSSION_PAGE_SIZE, discussionStanding } from './discussion-config';
+import { exactDiscussionPage } from '@/lib/event-discussion-receipt';
+import { isEventViewerId } from '@/lib/event-list-position';
 
 /**
  * A single event.
@@ -114,10 +116,25 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
    * than take the page down: a failed thread renders its own error with a retry, and a missing config falls
    * back to the thread's own 5000-character cap.
    */
+  const discussionViewer =
+    viewer.kind === 'signed-in'
+      ? isEventViewerId(viewer.me.userId)
+        ? viewer.me.userId
+        : undefined
+      : viewer.kind === 'anonymous'
+        ? null
+        : undefined;
   const [discussion, meta] = await Promise.all([
-    api<Page<PostView>>(`/api/v1/events/${eventId}/discussion?limit=${DISCUSSION_PAGE_SIZE}`, {
-      anonymous,
-    }).catch(() => null),
+    discussionViewer === undefined
+      ? Promise.resolve(null)
+      : api<Page<PostView>>(`/api/v1/events/${eventId}/discussion?limit=${DISCUSSION_PAGE_SIZE}`, {
+          anonymous,
+          expectedStatus: 200,
+          rejectRedirect: true,
+          noRetry: true,
+        })
+          .then((page) => exactDiscussionPage(page, discussionViewer))
+          .catch(() => null),
     api<MetaConfig>('/api/v1/meta/config', { anonymous: true }).catch(() => null),
   ]);
   const venue = venueSummary(event);
@@ -518,13 +535,29 @@ export default async function EventPage({ params }: { params: Promise<{ eventId:
           </section>
         ) : null}
         {/* ------------------------------------------------------------- discussion */}
-        <EventDiscussion
-          eventId={event.id}
-          initial={discussion}
-          standing={discussionStanding(event)}
-          anonymous={anonymous}
-          bodyMaxChars={Math.min(meta?.postBodyMaxChars ?? 5000, 5000)}
-        />
+        {discussionViewer === undefined ? (
+          <section aria-labelledby="discussion-heading" className="nx-card space-y-8 p-16">
+            <h2 id="discussion-heading">{t('events.discussion.title')}</h2>
+            <p role="alert">{t('events.discussion.scopeChanged')}</p>
+            <a
+              href={`/e/${event.id}#discussion-heading`}
+              target="_blank"
+              rel="noreferrer"
+              className="nx-focusable underline"
+            >
+              {t('events.discussion.reviewThread')}
+            </a>
+          </section>
+        ) : (
+          <EventDiscussion
+            key={JSON.stringify([event.id, discussionViewer, discussionStanding(event)])}
+            eventId={event.id}
+            initial={discussion}
+            standing={discussionStanding(event)}
+            viewer={discussionViewer}
+            bodyMaxChars={Math.min(meta?.postBodyMaxChars ?? 5000, 5000)}
+          />
+        )}
       </div>
     </CohostRosterProvider>
   );

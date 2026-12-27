@@ -135,6 +135,8 @@ const renderOnly = new Set([
   '@/lib/people',
   './EventDiscussion',
   './discussion-config',
+  '@/lib/event-discussion-receipt',
+  '@/lib/event-list-position',
   '@/app/(app)/pages/FollowPageButton',
   '@/lib/page-contact',
   '@/lib/page-timeline',

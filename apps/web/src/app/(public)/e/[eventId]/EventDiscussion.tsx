@@ -1,10 +1,10 @@
 'use client';
-
-import { useRef, useState, useTransition } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useT } from '@/i18n/client';
 import type { Page, PostView } from '@/lib/types';
 import { PostCard } from '@/app/(app)/PostCard';
+import { useReactionViewer } from '@/app/_post/reactions';
 import {
   deleteOwnDiscussionEntry,
   loadDiscussionPage,
@@ -12,63 +12,146 @@ import {
   removeDiscussionEntry,
 } from './discussion-actions';
 import type { DiscussionStanding } from './discussion-config';
-
-/**
- * The event's discussion thread: composer, entries newest first, and "load more" by the server's cursor.
- *
- * <h2>Entries are ordinary posts</h2>
- * Each one renders through the same `PostCard` the feed and communities use, so reactions, comments and reports
- * work exactly as they do everywhere else. The only additions here are the two ways an entry leaves the thread:
- * its author deleting it (the ordinary post delete), and a host or co-host removing it.
- *
- * <h2>The list is local state after the first render</h2>
- * The first page is server-rendered and handed in; later pages are appended, and a new entry is prepended from
- * the server's 201 response rather than by re-fetching. A removal is applied only after the server confirms it —
- * showing a post as gone before the delete lands would leave somebody believing it was removed when it was not.
- */
+import {
+  confirmedDiscussionPost,
+  discussionText,
+  exactDiscussionPage,
+  type DiscussionViewer,
+} from '@/lib/event-discussion-receipt';
+type Entry = { post: PostView; origin?: string };
+type Thread = {
+  source: string;
+  rows: Entry[];
+  cursor?: string;
+  initialUnavailable: boolean;
+  loadedOlder: boolean;
+};
+function initialThread(source: string, initial: Page<PostView> | null): Thread {
+  return {
+    source,
+    rows: initial?.items.map((post) => ({ post })) ?? [],
+    cursor: initial?.nextCursor ?? undefined,
+    initialUnavailable: initial === null,
+    loadedOlder: false,
+  };
+}
+function ReviewDiscussion({ eventId }: { eventId: string }) {
+  const t = useT();
+  return (
+    <a
+      href={`/e/${eventId}#discussion-heading`}
+      target="_blank"
+      rel="noreferrer"
+      className="nx-focusable text-xs underline"
+    >
+      {t('events.discussion.reviewThread')}
+    </a>
+  );
+}
+function useDiscussionScope(eventId: string, viewer: DiscussionViewer) {
+  const active = useReactionViewer();
+  const initial = useRef({ eventId, viewer });
+  const retired = useRef(false);
+  const mounted = useRef(false);
+  if (
+    active !== (viewer ?? undefined) ||
+    initial.current.eventId !== eventId ||
+    initial.current.viewer !== viewer
+  )
+    retired.current = true;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return { mounted, retired, ownerMatches: !retired.current };
+}
 export function EventDiscussion({
   eventId,
   initial,
   standing,
-  anonymous,
+  viewer,
   bodyMaxChars,
 }: {
   eventId: string;
-  /** Null when the first page failed to load; the section then shows an error with a retry link. */
   initial: Page<PostView> | null;
   standing: DiscussionStanding;
-  anonymous: boolean;
+  viewer: DiscussionViewer;
   bodyMaxChars: number;
 }) {
   const t = useT();
-  const [items, setItems] = useState<PostView[]>(initial?.items ?? []);
-  const [cursor, setCursor] = useState<string | undefined>(initial?.nextCursor ?? undefined);
+  const scope = useDiscussionScope(eventId, viewer);
+  const source = JSON.stringify([eventId, viewer, standing, initial]);
+  const currentSource = useRef(source);
+  currentSource.current = source;
+  const [thread, setThread] = useState<Thread>(() => initialThread(source, initial));
+  const activeThread = thread.source === source ? thread : initialThread(source, initial);
+  if (thread.source !== source) setThread(activeThread);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loadingMore, startLoading] = useTransition();
+  const [scopeChanged, setScopeChanged] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadLock = useRef(false);
+  const anonymous = viewer === null;
   const canPost = !anonymous && (standing === 'manage' || standing === 'post');
-  const canRemove = standing === 'manage';
-
-  function loadMore() {
-    if (!cursor) {
-      return;
-    }
-    setLoadError(null);
-    startLoading(async () => {
-      const result = await loadDiscussionPage(eventId, cursor);
-      if (!result.ok || !result.page) {
-        setLoadError(result.error ?? t('events.discussion.loadMoreError'));
-        return;
-      }
-      const page = result.page;
-      // An entry posted meanwhile can shift the window; never render one twice.
-      setItems((current) => {
-        const seen = new Set(current.map((post) => post.id));
-        return [...current, ...page.items.filter((post) => !seen.has(post.id))];
-      });
-      setCursor(page.nextCursor ?? undefined);
-    });
+  const canRemove = !anonymous && standing === 'manage';
+  function retireThread() {
+    setScopeChanged(true);
   }
-
+  function loadMore() {
+    const cursor = activeThread.cursor,
+      capturedSource = source;
+    if (!cursor || loadLock.current || scopeChanged || !scope.ownerMatches) return;
+    loadLock.current = true;
+    setLoadingMore(true);
+    setLoadError(null);
+    void (async () => {
+      try {
+        const result = await loadDiscussionPage(eventId, cursor, viewer);
+        if (
+          !scope.mounted.current ||
+          scope.retired.current ||
+          currentSource.current !== capturedSource
+        )
+          return;
+        if (result.code === 'DISCUSSION_SCOPE_CHANGED') {
+          retireThread();
+          return;
+        }
+        const page = result.ok ? exactDiscussionPage(result.page, viewer, cursor) : null;
+        if (!page) {
+          setLoadError(result.error ?? t('events.discussion.loadMoreError'));
+          return;
+        }
+        setThread((current) => {
+          if (current.source !== capturedSource || current.cursor !== cursor) return current;
+          const seen = new Set(current.rows.map((row) => row.post.id));
+          return {
+            ...current,
+            rows: [
+              ...current.rows,
+              ...page.items
+                .filter((post) => !seen.has(post.id))
+                .map((post) => ({ post, origin: cursor })),
+            ],
+            cursor: page.nextCursor ?? undefined,
+            loadedOlder: true,
+          };
+        });
+      } catch {
+        if (
+          scope.mounted.current &&
+          !scope.retired.current &&
+          currentSource.current === capturedSource
+        )
+          setLoadError(t('events.discussion.loadMoreError'));
+      } finally {
+        loadLock.current = false;
+        if (scope.mounted.current && !scope.retired.current) setLoadingMore(false);
+      }
+    })();
+  }
+  if (!scope.ownerMatches) return null;
   return (
     <section aria-labelledby="discussion-heading" className="space-y-12">
       <div>
@@ -77,127 +160,174 @@ export function EventDiscussion({
         </h2>
         <p className="mt-2 text-xs text-text-subtle">{t('events.discussion.intro')}</p>
       </div>
-      {anonymous ? (
-        <div className="nx-card flex flex-wrap items-center justify-between gap-8 p-12">
-          <p className="text-sm text-text-muted">{t('events.discussion.signInPrompt')}</p>
-          <Link href="/login" className="nx-btn-primary">
-            {t('events.discussion.signIn')}
-          </Link>
+      {scopeChanged ? (
+        <div role="alert" className="nx-card space-y-4 p-16">
+          <p className="text-sm text-text">{t('events.discussion.scopeChanged')}</p>
+          <ReviewDiscussion eventId={eventId} />
         </div>
-      ) : canPost ? (
-        <DiscussionComposer
-          eventId={eventId}
-          bodyMaxChars={bodyMaxChars}
-          onPosted={(post) =>
-            setItems((current) => [post, ...current.filter((item) => item.id !== post.id)])
-          }
-        />
       ) : (
-        /*
-          An explanation instead of a composer that would fail on submit. Said in full, because "why can't I
-          post?" is exactly the question somebody who can read the thread will have.
-        */
-        <p className="nx-card p-12 text-xs text-text-muted">
-          {standing === 'cancelled'
-            ? t('events.discussion.cancelledOnlyHosts')
-            : t('events.discussion.whoCanPost')}
-        </p>
+        <>
+          {anonymous ? (
+            <div className="nx-card flex flex-wrap items-center justify-between gap-8 p-12">
+              <p className="text-sm text-text-muted">{t('events.discussion.signInPrompt')}</p>
+              <Link href="/login" className="nx-btn-primary">
+                {t('events.discussion.signIn')}
+              </Link>
+            </div>
+          ) : canPost ? (
+            <DiscussionComposer
+              eventId={eventId}
+              viewerId={viewer}
+              bodyMaxChars={bodyMaxChars}
+              onScopeChanged={retireThread}
+              onPosted={(post) =>
+                setThread((current) => ({
+                  ...current,
+                  rows: [{ post }, ...current.rows.filter((item) => item.post.id !== post.id)],
+                }))
+              }
+            />
+          ) : (
+            <p className="nx-card p-12 text-xs text-text-muted">
+              {standing === 'cancelled'
+                ? t('events.discussion.cancelledOnlyHosts')
+                : t('events.discussion.whoCanPost')}
+            </p>
+          )}
+          {activeThread.initialUnavailable ? (
+            <div role="alert" className="nx-card space-y-8 p-24 text-center">
+              <p className="text-sm text-text">{t('events.discussion.loadError')}</p>
+              <ReviewDiscussion eventId={eventId} />
+            </div>
+          ) : activeThread.rows.length === 0 && !activeThread.cursor ? (
+            <p className="nx-card p-24 text-center text-sm text-text-muted">
+              {t('events.discussion.empty')}
+              {canPost ? ` ${t('events.discussion.startIt')}` : ''}
+            </p>
+          ) : null}
+          {activeThread.rows.length > 0 ? (
+            <ul className="space-y-16" aria-busy={loadingMore}>
+              {activeThread.rows.map(({ post, origin }) => (
+                <li key={post.id} className="space-y-4">
+                  <PostCard post={post} interactive={!anonymous} />
+                  {viewer !== null && (post.isOwn || canRemove) ? (
+                    <EntryRemoval
+                      key={JSON.stringify([eventId, viewer, post.id, origin, post.isOwn])}
+                      eventId={eventId}
+                      postId={post.id}
+                      viewerId={viewer}
+                      origin={origin}
+                      own={post.isOwn}
+                      onScopeChanged={retireThread}
+                      onRemoved={() =>
+                        setThread((current) => ({
+                          ...current,
+                          rows: current.rows.filter((item) => item.post.id !== post.id),
+                        }))
+                      }
+                    />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {loadError ? (
+            <p role="alert" className="text-center text-xs text-danger">
+              {loadError}
+            </p>
+          ) : null}
+          {activeThread.cursor ? (
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={loadMore}
+                disabled={loadingMore}
+                className="nx-btn-secondary"
+              >
+                <span aria-live="polite">
+                  {loadingMore
+                    ? t('events.discussion.loadingMore')
+                    : t('events.discussion.loadMore')}
+                </span>
+              </button>
+            </div>
+          ) : !activeThread.initialUnavailable && activeThread.loadedOlder ? (
+            <p className="text-center text-xs text-text-subtle">{t('events.discussion.end')}</p>
+          ) : null}
+        </>
       )}
-      {initial === null ? (
-        <div role="alert" className="nx-card p-24 text-center">
-          <p className="text-sm text-text">{t('events.discussion.loadError')}</p>
-          <a href={`/e/${eventId}#discussion-heading`} className="nx-btn-secondary mt-12">
-            {t('common.retry')}
-          </a>
-        </div>
-      ) : items.length === 0 ? (
-        <p className="nx-card p-24 text-center text-sm text-text-muted">
-          {t('events.discussion.empty')}
-          {canPost ? ` ${t('events.discussion.startIt')}` : ''}
-        </p>
-      ) : (
-        <ul className="space-y-16" aria-busy={loadingMore}>
-          {items.map((post) => (
-            <li key={post.id} className="space-y-4">
-              <PostCard post={post} interactive={!anonymous} />
-              {!anonymous && (post.isOwn || canRemove) ? (
-                <EntryRemoval
-                  eventId={eventId}
-                  postId={post.id}
-                  own={post.isOwn}
-                  onRemoved={() =>
-                    setItems((current) => current.filter((item) => item.id !== post.id))
-                  }
-                />
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      )}
-      {loadError ? (
-        <p role="alert" className="text-center text-xs text-danger">
-          {loadError}
-        </p>
-      ) : null}
-      {initial !== null && cursor ? (
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={loadMore}
-            disabled={loadingMore}
-            className="nx-btn-secondary"
-          >
-            <span aria-live="polite">
-              {loadingMore ? t('events.discussion.loadingMore') : t('events.discussion.loadMore')}
-            </span>
-          </button>
-        </div>
-      ) : initial !== null && items.length > 0 && initial.nextCursor ? (
-        <p className="text-center text-xs text-text-subtle">{t('events.discussion.end')}</p>
-      ) : null}
     </section>
   );
 }
-
-/** Text only: the thread takes attachments on the API, but this surface does not offer an upload. */
 function DiscussionComposer({
   eventId,
+  viewerId,
   bodyMaxChars,
   onPosted,
+  onScopeChanged,
 }: {
   eventId: string;
+  viewerId: string;
   bodyMaxChars: number;
   onPosted: (post: PostView) => void;
+  onScopeChanged: () => void;
 }) {
-  const t = useT();
+  const t = useT(),
+    scope = useDiscussionScope(eventId, viewerId);
   const [body, setBody] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [posted, setPosted] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [pending, setPending] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const locked = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-
+  const text = discussionText(body),
+    length = Array.from(body).length,
+    frozen = pending || unconfirmed || !scope.ownerMatches;
+  if (!scope.ownerMatches) return null;
+  function submit() {
+    if (!text || length > bodyMaxChars || locked.current || frozen) return;
+    locked.current = true;
+    setPending(true);
+    setError(null);
+    setPosted(false);
+    void (async () => {
+      try {
+        const result = await postToDiscussion(eventId, body, viewerId);
+        if (!scope.mounted.current || scope.retired.current) return;
+        if (result.ok && confirmedDiscussionPost(result.post, viewerId, body)) {
+          setBody('');
+          setPosted(true);
+          locked.current = false;
+          try {
+            onPosted(result.post);
+          } catch {
+            /* Exact receipt remains confirmed. */
+          }
+        } else if (result.code === 'DISCUSSION_SCOPE_CHANGED') {
+          onScopeChanged();
+        } else if (result.ok || result.code === 'DISCUSSION_WRITE_UNCONFIRMED') {
+          setUnconfirmed(true);
+        } else {
+          setError(result.error ?? t('events.discussion.postError'));
+          locked.current = false;
+        }
+      } catch {
+        if (scope.mounted.current && !scope.retired.current) setUnconfirmed(true);
+      } finally {
+        if (scope.mounted.current && !scope.retired.current) {
+          setPending(false);
+          inputRef.current?.focus();
+        }
+      }
+    })();
+  }
   return (
     <form
       className="nx-card space-y-8 p-12"
       onSubmit={(event) => {
         event.preventDefault();
-        if (body.trim() === '' || pending) {
-          return;
-        }
-        setError(null);
-        setPosted(false);
-        startTransition(async () => {
-          const result = await postToDiscussion(eventId, body);
-          if (result.ok && result.post) {
-            // Cleared only once the server has the post: a failure must not destroy what somebody wrote.
-            setBody('');
-            setPosted(true);
-            onPosted(result.post);
-          } else {
-            setError(result.error ?? t('events.discussion.postError'));
-          }
-          inputRef.current?.focus();
-        });
+        submit();
       }}
     >
       <label htmlFor="discussion-body" className="nx-label">
@@ -207,25 +337,30 @@ function DiscussionComposer({
         id="discussion-body"
         ref={inputRef}
         value={body}
+        readOnly={frozen}
         onChange={(event) => {
-          setBody(event.target.value);
-          setPosted(false);
+          if (!locked.current && !frozen) {
+            setBody(event.target.value);
+            setPosted(false);
+          }
         }}
         rows={3}
-        maxLength={bodyMaxChars}
         placeholder={t('events.discussion.placeholder')}
         aria-describedby={error ? 'discussion-error' : undefined}
         className="nx-input resize-none"
       />
       <div className="flex flex-wrap items-center gap-8">
-        {body.length > bodyMaxChars - 200 ? (
-          <p aria-live="polite" className="text-2xs text-text-muted">
-            {t('messages.charsLeft', { count: bodyMaxChars - body.length })}
+        {length > bodyMaxChars - 200 ? (
+          <p
+            aria-live="polite"
+            className={`text-xs ${length > bodyMaxChars ? 'text-danger' : 'text-text-muted'}`}
+          >
+            {t('messages.charsLeft', { count: bodyMaxChars - length })}
           </p>
         ) : null}
         <button
           type="submit"
-          disabled={pending || body.trim() === ''}
+          disabled={frozen || !text || length > bodyMaxChars}
           className="nx-btn-primary ms-auto px-16"
         >
           {pending ? t('composer.posting') : t('composer.post')}
@@ -241,31 +376,49 @@ function DiscussionComposer({
           {error} {t('events.discussion.textKept')}
         </p>
       ) : null}
+      {unconfirmed ? (
+        <div className="space-y-4">
+          <p role="alert" className="text-xs text-danger">
+            {t('events.discussion.writeUnconfirmed')} {t('events.discussion.textKept')}
+          </p>
+          <ReviewDiscussion eventId={eventId} />
+        </div>
+      ) : null}
     </form>
   );
 }
-
-/**
- * Delete (the author) or remove (a host or co-host). Confirmed first: both are irreversible, and an entry in a
- * shared thread is visible to everyone going.
- */
 function EntryRemoval({
   eventId,
   postId,
+  viewerId,
+  origin,
   own,
   onRemoved,
+  onScopeChanged,
 }: {
   eventId: string;
   postId: string;
+  viewerId: string;
+  origin?: string;
   own: boolean;
   onRemoved: () => void;
+  onScopeChanged: () => void;
 }) {
-  const t = useT();
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
-
-  if (!confirming) {
+  const t = useT(),
+    scope = useDiscussionScope(eventId, viewerId);
+  const selected = useRef({ postId, origin, own }),
+    selectedMatches =
+      selected.current.postId === postId &&
+      selected.current.origin === origin &&
+      selected.current.own === own;
+  const [confirming, setConfirming] = useState(false),
+    [error, setError] = useState<string | null>(null),
+    [pending, setPending] = useState(false),
+    [unconfirmed, setUnconfirmed] = useState(false);
+  const locked = useRef(false);
+  const frozen = pending || unconfirmed || !scope.ownerMatches || !selectedMatches;
+  if (!scope.ownerMatches || !selectedMatches) return null;
+  if (!confirming)
     return (
       <div className="flex justify-end">
         <button
@@ -277,6 +430,35 @@ function EntryRemoval({
         </button>
       </div>
     );
+  function submit() {
+    if (frozen || locked.current) return;
+    locked.current = true;
+    setPending(true);
+    setError(null);
+    void (async () => {
+      try {
+        const result = own
+          ? await deleteOwnDiscussionEntry(eventId, postId, viewerId, origin)
+          : await removeDiscussionEntry(eventId, postId, viewerId, origin);
+        if (!scope.mounted.current || scope.retired.current) return;
+        if (result.ok) {
+          try {
+            onRemoved();
+          } catch {
+            /* Exact receipt confirmed. */
+          }
+        } else if (result.code === 'DISCUSSION_SCOPE_CHANGED') onScopeChanged();
+        else if (result.code === 'DISCUSSION_WRITE_UNCONFIRMED') setUnconfirmed(true);
+        else {
+          setError(result.error ?? t('events.discussion.removeError'));
+          locked.current = false;
+        }
+      } catch {
+        if (scope.mounted.current && !scope.retired.current) setUnconfirmed(true);
+      } finally {
+        if (scope.mounted.current && !scope.retired.current) setPending(false);
+      }
+    })();
   }
   return (
     <div className="space-y-4 rounded-md border border-danger p-8">
@@ -286,21 +468,9 @@ function EntryRemoval({
       <div className="flex items-center gap-4">
         <button
           type="button"
-          disabled={pending}
+          disabled={frozen}
           className="nx-btn-danger px-8 text-2xs"
-          onClick={() => {
-            setError(null);
-            startTransition(async () => {
-              const result = own
-                ? await deleteOwnDiscussionEntry(eventId, postId)
-                : await removeDiscussionEntry(eventId, postId);
-              if (result.ok) {
-                onRemoved();
-              } else {
-                setError(result.error ?? t('events.discussion.removeError'));
-              }
-            });
-          }}
+          onClick={submit}
         >
           {pending
             ? t('events.discussion.removing')
@@ -310,9 +480,9 @@ function EntryRemoval({
         </button>
         <button
           type="button"
-          disabled={pending}
-          onClick={() => setConfirming(false)}
+          disabled={frozen}
           className="nx-btn-ghost px-8 text-2xs"
+          onClick={() => setConfirming(false)}
         >
           {t('events.discussion.keep')}
         </button>
@@ -321,6 +491,14 @@ function EntryRemoval({
         <p role="alert" className="text-2xs text-danger">
           {error}
         </p>
+      ) : null}
+      {unconfirmed ? (
+        <div className="space-y-4">
+          <p role="alert" className="text-xs text-danger">
+            {t('events.discussion.writeUnconfirmed')}
+          </p>
+          <ReviewDiscussion eventId={eventId} />
+        </div>
       ) : null}
     </div>
   );

@@ -3165,6 +3165,9 @@
     "nobodyAnswered": "Nobody has answered yet.",
     "cohostBadge": "Co-host",
     "discussion": {
+      "writeUnconfirmed": "We couldn’t confirm this discussion change.",
+      "reviewThread": "Review the current discussion (opens in a new tab)",
+      "scopeChanged": "We couldn’t confirm your current access to this discussion. Review it before trying again.",
       "title": "Discussion",
       "intro": "Questions, updates and plans for this event.",
       "signInPrompt": "Sign in to join the discussion.",
