@@ -245,8 +245,17 @@ test.describe('stories, media and messages', () => {
       const page = await context.newPage();
       await signIn(page, author);
       await page.goto(`/stories/${story.authorId}`);
-      await page.getByRole('button', { name: /1 view/ }).click();
+      // The native watch aggregate includes past watches, while the private list is a
+      // current authorized projection; do not infer one from the other.
+      const selected = await apiAs<{ id: string; authorId: string; viewCount: number }>(
+        authorToken,
+        'GET',
+        `/api/v1/stories/${story.id}`,
+      );
+      expect(selected).toMatchObject({ id: story.id, authorId: story.authorId, viewCount: 1 });
+      await page.locator('main#main').getByRole('button', { name: 'Viewers', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Who viewed this story' });
+      await expect(dialog.getByRole('listitem')).toHaveCount(1);
       await expect(
         dialog.getByRole('link', { name: new RegExp(viewer.displayName) }),
       ).toBeVisible();
