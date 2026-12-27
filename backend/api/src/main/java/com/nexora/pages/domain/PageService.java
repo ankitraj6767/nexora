@@ -400,6 +400,11 @@ public class PageService implements PageAccess {
         }
         if (command.ctaType() != null) {
             applyCallToAction(page, command.ctaType(), command.ctaUrl());
+        } else if (("CALL".equals(page.getCtaType()) && command.contactPhone() != null)
+                || ("EMAIL".equals(page.getCtaType()) && command.contactEmail() != null)) {
+            // A sparse contact edit keeps the current CTA. Validate the merged state while holding
+            // the same page lock, rather than silently clearing a selection another admin may have made.
+            requireCtaContact(page, page.getCtaType());
         }
 
         pages.save(page);
@@ -436,15 +441,19 @@ public class PageService implements PageAccess {
                     NexoraException.validation("ctaUrl", "INVALID_URL",
                             "Button links must be a full https:// address."));
         }
-        if (cta == PageEntity.CallToAction.CALL && page.getContactPhone() == null) {
+        requireCtaContact(page, cta.name());
+        page.setCallToAction(cta, url);
+    }
+
+    private static void requireCtaContact(PageEntity page, String type) {
+        if ("CALL".equals(type) && page.getContactPhone() == null) {
             throw NexoraException.validation("ctaType", "NEEDS_CONTACT_PHONE",
                     "Add a contact number before using a Call button.");
         }
-        if (cta == PageEntity.CallToAction.EMAIL && page.getContactEmail() == null) {
+        if ("EMAIL".equals(type) && page.getContactEmail() == null) {
             throw NexoraException.validation("ctaType", "NEEDS_CONTACT_EMAIL",
                     "Add a contact address before using an Email button.");
         }
-        page.setCallToAction(cta, url);
     }
 
     /**
