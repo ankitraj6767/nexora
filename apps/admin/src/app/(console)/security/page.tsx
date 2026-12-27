@@ -1,34 +1,17 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { exactCount, humanise, relativeTime, shortId, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { Page, SecuritySignal, SecuritySummary } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
+import { param, queryOf } from '@/lib/read';
+import { Empty, Panel, ReadFailure } from '../Panel';
 import { SignalList } from './SignalList';
+import {
+  readSecuritySummary,
+  readSecuritySignals,
+  REVIEW_SIGNAL_TYPES,
+  REVIEW_WINDOWS,
+} from './security-review-read';
 
 export const metadata: Metadata = { title: 'Security review' };
-
-/** `platform.security.signal.SignalType`. */
-const SIGNAL_TYPES = [
-  'SUSPICIOUS_LOGIN',
-  'LOGIN_FAILURE_BURST',
-  'CREDENTIAL_STUFFING',
-  'ATO_SEQUENCE',
-  'ACCOUNT_SECURITY_CHANGE',
-  'REGISTRATION_CLUSTER',
-  'SIGNUP_VELOCITY_DEVICE',
-  'DUPLICATE_CONTENT',
-  'FOLLOW_CHURN',
-  'SUSPICIOUS_LINK',
-  'BLOCKED_LINK',
-  'RATE_LIMIT_VIOLATION',
-] as const;
-
-const WINDOWS = [
-  { value: 'P1D', label: 'Last 24 hours' },
-  { value: 'P7D', label: 'Last 7 days' },
-  { value: 'P30D', label: 'Last 30 days' },
-] as const;
 
 const GROUP_LABELS: Record<string, string> = {
   SUSPICIOUS_LOGINS: 'Suspicious logins',
@@ -59,20 +42,10 @@ export default async function SecurityPage({
   const subjectUserId = param(raw.subjectUserId);
   const minScore = param(raw.minScore);
   const cursor = param(raw.cursor);
-  const statusFilter = status === 'ALL' ? undefined : status;
-
+  const filters = { type, status, subjectUserId, minScore };
   const [summary, signals] = await Promise.all([
-    read<SecuritySummary>(`/api/v1/admin/security/summary${queryOf({ window, top: '5' })}`),
-    read<Page<SecuritySignal>>(
-      `/api/v1/admin/security/signals${queryOf({
-        type,
-        status: statusFilter,
-        subjectUserId,
-        minScore,
-        cursor,
-        limit: '50',
-      })}`,
-    ),
+    readSecuritySummary(window),
+    readSecuritySignals(filters, cursor),
   ]);
 
   return (
@@ -88,17 +61,27 @@ export default async function SecurityPage({
         title="Summary"
         description={
           summary.status === 'ok'
-            ? `Since ${timestamp(summary.data.windowStart)}. Generated ${relativeTime(summary.data.generatedAt)}.`
+            ? `Since ${timestamp(summary.data.windowStart)}. Generated ${relativeTime(summary.data.generatedAt)}. Window applies to signals last seen since then; occurrence counts are accumulated on those rows, not events within the window.`
             : undefined
         }
         action={
           <form method="GET" className="flex items-end gap-8">
+            {Object.entries({ ...filters, cursor }).map(([name, value]) =>
+              value !== undefined ? (
+                <input key={name} type="hidden" name={name} value={value} />
+              ) : null,
+            )}
             <div>
               <label htmlFor="window" className="nx-label">
                 Window
               </label>
               <select id="window" name="window" className="nx-input" defaultValue={window}>
-                {WINDOWS.map((option) => (
+                {!REVIEW_WINDOWS.some((option) => option.value === window) ? (
+                  <option value={window} disabled>
+                    Invalid window
+                  </option>
+                ) : null}
+                {REVIEW_WINDOWS.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
                   </option>
@@ -139,6 +122,8 @@ export default async function SecurityPage({
                       <li key={row.type}>
                         <Link
                           href={`/security${queryOf({ window, type: row.type, status: 'ALL' })}`}
+                          prefetch={false}
+                          title="Filter the signal list by type across all dates"
                           className="nx-focusable rounded-sm underline"
                         >
                           {humanise(row.type)}
@@ -150,18 +135,22 @@ export default async function SecurityPage({
                 ) : null}
                 {group.topAccounts.length > 0 ? (
                   <>
-                    <h4 className="mt-12 text-xs font-semibold text-text">Most signalled</h4>
+                    <h4 className="mt-12 text-xs font-semibold text-text">
+                      Most recorded occurrences
+                    </h4>
                     <ul className="mt-4 space-y-2 text-xs">
                       {group.topAccounts.map((account) => (
                         <li key={account.userId}>
                           <Link
                             href={`/security/accounts/${account.userId}`}
+                            prefetch={false}
                             className="nx-focusable rounded-sm text-accent-text underline"
                             title={account.userId}
                           >
                             {shortId(account.userId)}
                           </Link>{' '}
                           <span className="text-text-muted">
+                            {exactCount(account.occurrences)} occurrence(s) across{' '}
                             {exactCount(account.signals)} signal(s)
                           </span>
                         </li>
@@ -177,7 +166,7 @@ export default async function SecurityPage({
 
       <Panel
         title="Signals"
-        description="Most recently seen first."
+        description="Most recently seen first. The summary window does not filter this list."
         action={
           <form method="GET" className="flex flex-wrap items-end gap-8">
             <input type="hidden" name="window" value={window} />
@@ -187,7 +176,12 @@ export default async function SecurityPage({
               </label>
               <select id="type" name="type" className="nx-input" defaultValue={type ?? ''}>
                 <option value="">Any</option>
-                {SIGNAL_TYPES.map((value) => (
+                {type && !(REVIEW_SIGNAL_TYPES as readonly string[]).includes(type) ? (
+                  <option value={type} disabled>
+                    Invalid type
+                  </option>
+                ) : null}
+                {REVIEW_SIGNAL_TYPES.map((value) => (
                   <option key={value} value={value}>
                     {humanise(value)}
                   </option>
@@ -199,6 +193,11 @@ export default async function SecurityPage({
                 Status
               </label>
               <select id="status" name="status" className="nx-input" defaultValue={status}>
+                {!['OPEN', 'ACKNOWLEDGED', 'DISMISSED', 'ALL'].includes(status) ? (
+                  <option value={status} disabled>
+                    Invalid status
+                  </option>
+                ) : null}
                 <option value="OPEN">Open</option>
                 <option value="ACKNOWLEDGED">Acknowledged</option>
                 <option value="DISMISSED">Dismissed</option>
@@ -241,26 +240,59 @@ export default async function SecurityPage({
           <ReadFailure result={signals} permission="security:alert:read" />
         ) : signals.data.items.length === 0 ? (
           <Empty hint="Detectors write signals as they fire. Widen the status or clear the filters.">
-            No signals match.
+            No signals available on this page.
           </Empty>
         ) : (
           <>
             <SignalList signals={signals.data.items} />
-            <CursorPager
-              path="/security"
-              params={{
-                window,
-                type,
-                status,
-                subjectUserId,
-                minScore,
-                cursor,
-              }}
-              nextCursor={signals.data.nextCursor}
-            />
           </>
         )}
+        {signals.status !== 'forbidden' ? (
+          <SignalPager
+            filters={{ window, ...filters }}
+            cursor={cursor}
+            next={signals.status === 'ok' ? signals.data.nextCursor : null}
+          />
+        ) : null}
       </Panel>
     </>
+  );
+}
+function SignalPager({
+  filters,
+  cursor,
+  next,
+}: {
+  filters: Record<string, string | undefined>;
+  cursor?: string;
+  next: string | null;
+}) {
+  if (!cursor && !next) return null;
+  const fields = Object.entries(filters)
+    .filter(([, v]) => v !== undefined)
+    .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
+  return (
+    <nav
+      aria-label="Signal pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {cursor ? (
+        <form action="/security" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {next ? (
+        <form action="/security" method="get" className="ml-auto">
+          {fields}
+          <input type="hidden" name="cursor" value={next} />
+          <button type="submit" className="nx-btn-secondary">
+            Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }

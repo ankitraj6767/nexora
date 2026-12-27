@@ -42,6 +42,7 @@ export function SignalList({
             {linkSubject && signal.subjectUserId ? (
               <Link
                 href={`/security/accounts/${signal.subjectUserId}`}
+                prefetch={false}
                 className="nx-focusable rounded-sm text-accent-text underline"
                 title={signal.subjectUserId}
               >
