@@ -2433,5 +2433,9 @@
   "eventPrivateWidenConfirm": "تأكيد تغيير مستوى الظهور",
   "onboardingPeopleReview": "مراجعة",
   "onboardingPeopleNoConfirmedFollow": "لم تُؤكَّد المتابعة",
-  "onboardingPeopleEmpty": "لا يوجد أشخاص متاحون للاقتراح الآن. يمكنك البحث عن أشخاص تعرفهم بدلاً من ذلك."
+  "onboardingPeopleEmpty": "لا يوجد أشخاص متاحون للاقتراح الآن. يمكنك البحث عن أشخاص تعرفهم بدلاً من ذلك.",
+  "languageRegionReviewChanged": "تغيّرت تفضيلات حسابك الحالية أو تعذّر التحقق منها. راجعها قبل التعديل مجددًا.",
+  "languageRegionReviewUnknown": "لم تُؤكَّد تفضيلات الحساب المطلوبة. راجع القيم الحالية؛ لن يتكرر أي طلب تلقائيًا.",
+  "languageRegionReviewCurrent": "مراجعة تفضيلات اللغة الحالية",
+  "languageRegionDeviceUnconfirmed": "حُفظت تفضيلات حسابك، ولكن تعذّر تأكيد حفظ لغة عرض الجهاز. يمكنك تغييرها لاحقًا في المظهر."
 }

@@ -36,16 +36,89 @@ class AccountPreferences {
 
   final bool translateAutomatically;
 
-  factory AccountPreferences.fromJson(Map<String, dynamic> json) => AccountPreferences(
-        locale: json['locale'] as String? ?? 'en',
-        timezone: json['timezone'] as String? ?? 'UTC',
-        countryCode: json['countryCode'] as String?,
-        region: json['region'] as String?,
-        contentLanguages: (json['contentLanguages'] as List<dynamic>? ?? const [])
-            .whereType<String>()
-            .toList(growable: false),
-        translateAutomatically: json['translateAutomatically'] as bool? ?? false,
-      );
+  /// The current native self receipt. A default or a missing list is never
+  /// evidence that the owner chose that value.
+  static AccountPreferences exact(Object? raw) {
+    if (raw is! Map<String, dynamic> ||
+        raw['locale'] is! String ||
+        !validAccountLocale(raw['locale'] as String) ||
+        raw['timezone'] is! String ||
+        !validAccountTimezone(raw['timezone'] as String) ||
+        raw['region'] is! String ||
+        !const ['EU_UK', 'IN', 'US_STATE', 'ROW'].contains(raw['region']) ||
+        (raw['countryCode'] != null &&
+            (raw['countryCode'] is! String ||
+                !RegExp(
+                  r'^[A-Z]{2}$',
+                ).hasMatch(raw['countryCode'] as String))) ||
+        raw['contentLanguages'] is! List<dynamic> ||
+        raw['translateAutomatically'] is! bool) {
+      throw const FormatException('Unconfirmed account preferences');
+    }
+    final languages = raw['contentLanguages'] as List<dynamic>;
+    if (!validReadingLanguages(languages)) {
+      throw const FormatException('Unconfirmed reading languages');
+    }
+    return AccountPreferences(
+      locale: raw['locale'] as String,
+      timezone: raw['timezone'] as String,
+      countryCode: raw['countryCode'] as String?,
+      region: raw['region'] as String,
+      contentLanguages: List<String>.unmodifiable(languages.cast<String>()),
+      translateAutomatically: raw['translateAutomatically'] as bool,
+    );
+  }
+
+  Object? field(String key) => switch (key) {
+    'locale' => locale,
+    'timezone' => timezone,
+    'contentLanguages' => contentLanguages,
+    'translateAutomatically' => translateAutomatically,
+    _ => throw const FormatException('Unknown preference field'),
+  };
+
+  bool matches(Map<String, Object?> requested) => requested.entries.every(
+    (entry) => preferenceValueEquals(field(entry.key), entry.value),
+  );
+  bool sameFields(AccountPreferences other, Iterable<String> fields) => fields
+      .every((key) => preferenceValueEquals(field(key), other.field(key)));
+
+  factory AccountPreferences.fromJson(
+    Map<String, dynamic> json,
+  ) => AccountPreferences(
+    locale: json['locale'] as String? ?? 'en',
+    timezone: json['timezone'] as String? ?? 'UTC',
+    countryCode: json['countryCode'] as String?,
+    region: json['region'] as String?,
+    contentLanguages: (json['contentLanguages'] as List<dynamic>? ?? const [])
+        .whereType<String>()
+        .toList(growable: false),
+    translateAutomatically: json['translateAutomatically'] as bool? ?? false,
+  );
+}
+
+final _localeTag = RegExp(r'^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$');
+final _zoneId = RegExp(r'^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*$');
+bool validAccountLocale(String tag) =>
+    tag.length <= 10 && _localeTag.firstMatch(tag)?.end == tag.length;
+bool validAccountTimezone(String zone) =>
+    zone.length <= 64 && _zoneId.firstMatch(zone)?.end == zone.length;
+
+bool validReadingLanguages(List<dynamic> languages) =>
+    languages.length <= maxContentLanguages &&
+    languages.toSet().length == languages.length &&
+    languages.every(
+      (value) =>
+          value is String &&
+          contentLanguageCodes.any((option) => option.$1 == value),
+    );
+
+bool preferenceValueEquals(Object? a, Object? b) {
+  if (a is List && b is List) {
+    return a.length == b.length &&
+        a.asMap().entries.every((entry) => entry.value == b[entry.key]);
+  }
+  return a == b;
 }
 
 /// The server's `ContentLanguages.MAX`.
@@ -106,7 +179,8 @@ String contentLanguageName(String code) {
 }
 
 /// `hi-IN` → `hi`, lower-cased: the comparison the server makes (`ContentLanguages.primarySubtag`).
-String primaryLanguageSubtag(String tag) => tag.trim().split(RegExp('[-_]')).first.toLowerCase();
+String primaryLanguageSubtag(String tag) =>
+    tag.trim().split(RegExp('[-_]')).first.toLowerCase();
 
 /// [tags] as the server would store them: primary subtags, supported codes only, first occurrence kept, at
 /// most [maxContentLanguages]. Seeds a picker from an arbitrary value (the account language, say) without
@@ -115,7 +189,10 @@ List<String> normaliseContentLanguages(Iterable<String> tags) {
   final out = <String>[];
   for (final tag in tags) {
     final code = primaryLanguageSubtag(tag);
-    if (contentLanguageCodes.any((option) => option.$1 == code) && !out.contains(code)) out.add(code);
+    if (contentLanguageCodes.any((option) => option.$1 == code) &&
+        !out.contains(code)) {
+      out.add(code);
+    }
     if (out.length == maxContentLanguages) break;
   }
   return out;
@@ -125,7 +202,12 @@ List<String> normaliseContentLanguages(Iterable<String> tags) {
 List<T> moveListItem<T>(List<T> list, int index, int delta) {
   final next = [...list];
   final target = index + delta;
-  if (index < 0 || index >= next.length || target < 0 || target >= next.length) return next;
+  if (index < 0 ||
+      index >= next.length ||
+      target < 0 ||
+      target >= next.length) {
+    return next;
+  }
   final item = next.removeAt(index);
   next.insert(target, item);
   return next;
@@ -216,4 +298,5 @@ const commonTimezones = <String>[
 ];
 
 /// A zone id for display: `America/Argentina/Buenos_Aires` → `America / Argentina / Buenos Aires`.
-String timezoneLabel(String zone) => zone.replaceAll('_', ' ').replaceAll('/', ' / ');
+String timezoneLabel(String zone) =>
+    zone.replaceAll('_', ' ').replaceAll('/', ' / ');

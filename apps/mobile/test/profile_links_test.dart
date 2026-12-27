@@ -591,6 +591,8 @@ void main() {
             'locale': 'hi-IN',
             'timezone': 'Asia/Kolkata',
             'region': 'IN',
+            'contentLanguages': <String>[],
+            'translateAutomatically': false,
           },
         )
         ..on(
@@ -601,6 +603,7 @@ void main() {
             'timezone': 'Asia/Kolkata',
             'region': 'IN',
             'contentLanguages': ['hi'],
+            'translateAutomatically': false,
           },
         );
       await harness.boot();

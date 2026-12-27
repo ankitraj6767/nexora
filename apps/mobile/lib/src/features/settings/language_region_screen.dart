@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/account_preferences.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../util/translation_rules.dart';
@@ -31,38 +34,111 @@ class LanguageRegionScreen extends StatefulWidget {
 
 class _LanguageRegionScreenState extends State<LanguageRegionScreen> {
   AccountPreferences? _saved;
-  String? _locale;
-  String? _timezone;
+  String? _locale, _timezone;
   List<String> _reading = const [];
   bool _translate = false;
   Object? _error;
-  bool _loading = true;
-  bool _saving = false;
+  String? _review;
+  bool _loading = true, _saving = false, _retired = false;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  late int _epoch;
+  int _revision = 0;
+  StreamSubscription<void>? _credentials;
+
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
+  bool get _owns =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _actor == _owner &&
+      _session == _services.api.sessionGeneration &&
+      _epoch == _services.api.credentialEpoch;
+  bool _current(int revision) => _owns && _revision == revision;
+  bool get _editable =>
+      _owns &&
+      !_loading &&
+      !_saving &&
+      _review == null &&
+      _error == null &&
+      _saved != null;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _session = _services.api.sessionGeneration;
+    _epoch = _services.api.credentialEpoch;
+    _services.session.addListener(_sync);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _sync());
+    if (_owns) _load();
+  }
+
+  void _clear() {
+    _revision++;
+    _saved = null;
+    _locale = _timezone = null;
+    _reading = const [];
+    _translate = false;
+    _error = _review = null;
+    _loading = _saving = false;
+  }
+
+  void _sync() {
+    if (!mounted || _retired) return;
+    if (_actor != _owner || _session != _services.api.sessionGeneration) {
+      setState(() {
+        _retired = true;
+        _clear();
+      });
+      return;
+    }
+    final epoch = _services.api.credentialEpoch;
+    if (epoch != _epoch) {
+      _epoch = epoch;
+      setState(_clear);
+      if (_owns) _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_sync);
+    _credentials?.cancel();
+    super.dispose();
+  }
+
+  void _adopt(AccountPreferences preferences) {
+    _saved = preferences;
+    _locale = preferences.locale;
+    _timezone = preferences.timezone;
+    _reading = preferences.contentLanguages;
+    _translate = preferences.translateAutomatically;
   }
 
   Future<void> _load() async {
+    if (!_owns) return;
     setState(() {
+      _clear();
       _loading = true;
-      _error = null;
     });
+    final revision = _revision;
     try {
-      final preferences = await NexoraScope.of(context).account.preferences();
-      if (!mounted) return;
+      final preferences = await _services.account.preferencesExact();
+      if (!_current(revision)) return;
       setState(() {
-        _saved = preferences;
-        _locale = preferences.locale;
-        _timezone = preferences.timezone;
-        _reading = preferences.contentLanguages;
-        _translate = preferences.translateAutomatically;
+        _adopt(preferences);
         _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!_current(revision)) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -70,44 +146,58 @@ class _LanguageRegionScreenState extends State<LanguageRegionScreen> {
     }
   }
 
-  bool get _readingChanged => !_sameList(_reading, _saved?.contentLanguages ?? const []);
-
-  bool get _dirty {
+  Map<String, Object?> get _changes {
     final saved = _saved;
-    return saved != null &&
-        (_locale != saved.locale ||
-            _timezone != saved.timezone ||
-            _readingChanged ||
-            _translate != saved.translateAutomatically);
+    if (saved == null) return const {};
+    return {
+      if (_locale != saved.locale) 'locale': _locale,
+      if (_timezone != saved.timezone) 'timezone': _timezone,
+      if (!preferenceValueEquals(_reading, saved.contentLanguages))
+        'contentLanguages': List<String>.unmodifiable(_reading),
+      if (_translate != saved.translateAutomatically)
+        'translateAutomatically': _translate,
+    };
   }
+
+  bool get _dirty => _changes.isNotEmpty;
 
   Future<void> _save() async {
     final saved = _saved;
-    if (saved == null || !_dirty) return;
-    final l10n = L10n.of(context);
+    if (!_editable || saved == null || !_dirty) return;
+    final changes = Map<String, Object?>.unmodifiable(_changes),
+        revision = ++_revision,
+        l = L10n.of(context);
     setState(() => _saving = true);
+    var attempted = false;
     try {
-      final next = await NexoraScope.of(context).account.updatePreferences(
-            locale: _locale != saved.locale ? _locale : null,
-            timezone: _timezone != saved.timezone ? _timezone : null,
-            contentLanguages: _readingChanged ? _reading : null,
-            translateAutomatically: _translate != saved.translateAutomatically ? _translate : null,
-          );
-      if (!mounted) return;
-      setState(() {
-        _saved = next;
-        _locale = next.locale;
-        _timezone = next.timezone;
-        _reading = next.contentLanguages;
-        _translate = next.translateAutomatically;
-      });
-      // "See translation" reads the reader's languages once per session; this is the moment they changed.
-      NexoraScope.of(context).translation.invalidateReader();
-      showMessage(context, l10n.languageRegionSaved);
-    } catch (error) {
-      if (mounted) showMessage(context, describeError(error), isError: true);
+      final fresh = await _services.account.preferencesExact();
+      if (!_current(revision)) return;
+      if (!saved.sameFields(fresh, changes.keys)) {
+        setState(() {
+          _adopt(fresh);
+          _review = l.languageRegionReviewChanged;
+        });
+        return;
+      }
+      attempted = true;
+      final receipt = await _services.account.updatePreferencesExact(changes);
+      if (!_current(revision)) return;
+      setState(() => _adopt(receipt));
+      // This is an account preference, not this device's display language.
+      _services.translation.invalidateReader();
+      if (mounted && _current(revision)) {
+        showMessage(context, l.languageRegionSaved);
+      }
+    } catch (_) {
+      if (_current(revision)) {
+        setState(() {
+          _review = attempted
+              ? l.languageRegionReviewUnknown
+              : l.languageRegionReviewChanged;
+        });
+      }
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (_current(revision)) setState(() => _saving = false);
     }
   }
 
@@ -116,7 +206,9 @@ class _LanguageRegionScreenState extends State<LanguageRegionScreen> {
     final config = NexoraScope.of(context).config.config;
     final provider = config.translationProvider;
     return config.translationAvailable && provider != null
-        ? l10n.contentLanguagesTranslateHelpAvailable(translationProviderName(provider))
+        ? l10n.contentLanguagesTranslateHelpAvailable(
+            translationProviderName(provider),
+          )
         : l10n.contentLanguagesTranslateHelp;
   }
 
@@ -125,23 +217,43 @@ class _LanguageRegionScreenState extends State<LanguageRegionScreen> {
     final l10n = L10n.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(l10n.languageRegionTitle)),
-      body: _loading
+      body: !_owns
+          ? EmptyStateView(
+              title: l10n.editProfileScopeUnavailable,
+              message: l10n.editProfileScopeUnavailableBody,
+            )
+          : _loading
           ? const LoadingState()
+          : _review != null
+          ? EmptyStateView(
+              title: l10n.stateErrorTitle,
+              message: _review!,
+              action: OutlinedButton(
+                onPressed: _saving ? null : _load,
+                child: Text(l10n.languageRegionReviewCurrent),
+              ),
+            )
           : _error != null
-              ? ErrorStateView(error: _error!, onRetry: _load)
-              : _form(context, l10n),
+          ? ErrorStateView(error: _error!, onRetry: _load)
+          : _saved == null
+          ? ErrorStateView(
+              error: const FormatException('Language preferences unavailable'),
+              onRetry: _load,
+            )
+          : _form(context, l10n),
     );
   }
 
   Widget _form(BuildContext context, L10n l10n) {
     final colors = context.colors;
-    final saved = _saved!;
+    final saved = _saved!, revision = _revision;
     final locale = _locale ?? saved.locale;
     final timezone = _timezone ?? saved.timezone;
     // A stored value this list does not offer (set by another client) stays selectable rather than being
     // silently replaced by the first option.
     final locales = [
-      if (!accountLocales.any((option) => option.$1 == locale)) (locale, accountLocaleName(locale)),
+      if (!accountLocales.any((option) => option.$1 == locale))
+        (locale, accountLocaleName(locale)),
       ...accountLocales,
     ];
     final zones = [
@@ -159,12 +271,22 @@ class _LanguageRegionScreenState extends State<LanguageRegionScreen> {
           decoration: InputDecoration(labelText: l10n.languageRegionLanguage),
           items: [
             for (final (value, name) in locales)
-              DropdownMenuItem(value: value, child: Text(name, overflow: TextOverflow.ellipsis)),
+              DropdownMenuItem(
+                value: value,
+                child: Text(name, overflow: TextOverflow.ellipsis),
+              ),
           ],
-          onChanged: _saving ? null : (value) => setState(() => _locale = value),
+          onChanged: _editable
+              ? (value) {
+                  if (_current(revision)) setState(() => _locale = value);
+                }
+              : null,
         ),
         const SizedBox(height: Space.x6),
-        Text(l10n.languageRegionLanguageHelp, style: TextStyle(color: colors.textMuted, fontSize: 12)),
+        Text(
+          l10n.languageRegionLanguageHelp,
+          style: TextStyle(color: colors.textMuted, fontSize: 12),
+        ),
         Align(
           alignment: AlignmentDirectional.centerStart,
           child: TextButton(
@@ -181,24 +303,46 @@ class _LanguageRegionScreenState extends State<LanguageRegionScreen> {
           decoration: InputDecoration(labelText: l10n.languageRegionTimezone),
           items: [
             for (final zone in zones)
-              DropdownMenuItem(value: zone, child: Text(timezoneLabel(zone), overflow: TextOverflow.ellipsis)),
+              DropdownMenuItem(
+                value: zone,
+                child: Text(
+                  timezoneLabel(zone),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
           ],
-          onChanged: _saving ? null : (value) => setState(() => _timezone = value),
+          onChanged: _editable
+              ? (value) {
+                  if (_current(revision)) setState(() => _timezone = value);
+                }
+              : null,
         ),
         const SizedBox(height: Space.x6),
-        Text(l10n.languageRegionTimezoneHelp, style: TextStyle(color: colors.textMuted, fontSize: 12)),
+        Text(
+          l10n.languageRegionTimezoneHelp,
+          style: TextStyle(color: colors.textMuted, fontSize: 12),
+        ),
         const SizedBox(height: Space.x24),
         ContentLanguagesEditor(
           value: _reading,
-          enabled: !_saving,
-          onChanged: (next) => setState(() => _reading = next),
+          enabled: _editable,
+          scopeCurrent: () => _editable && _current(revision),
+          onChanged: (next) {
+            if (_editable && _current(revision)) {
+              setState(() => _reading = next);
+            }
+          },
         ),
         const SizedBox(height: Space.x8),
         SwitchListTile(
           key: const Key('language-translate'),
           contentPadding: EdgeInsets.zero,
           value: _translate,
-          onChanged: _saving ? null : (value) => setState(() => _translate = value),
+          onChanged: _editable
+              ? (value) {
+                  if (_current(revision)) setState(() => _translate = value);
+                }
+              : null,
           title: Text(l10n.contentLanguagesTranslate),
           subtitle: Text(
             _translationHelp(l10n),
@@ -208,45 +352,48 @@ class _LanguageRegionScreenState extends State<LanguageRegionScreen> {
         const SizedBox(height: Space.x20),
         FilledButton(
           key: const Key('language-save'),
-          onPressed: _saving || !_dirty ? null : _save,
+          onPressed: _editable && _dirty ? _save : null,
           child: _saving
               ? const SizedBox(
                   width: 18,
                   height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
                 )
               : Text(l10n.actionSave),
         ),
         const SizedBox(height: Space.x32),
         Semantics(
           header: true,
-          child: Text(l10n.languageRegionRegionTitle, style: Theme.of(context).textTheme.titleMedium),
+          child: Text(
+            l10n.languageRegionRegionTitle,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
         ),
         const SizedBox(height: Space.x8),
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(l10n.languageRegionCountry),
-          subtitle: Text(saved.countryCode == null
-              ? l10n.languageRegionNotProvided
-              : _countryLabel(saved.countryCode!)),
+          subtitle: Text(
+            saved.countryCode == null
+                ? l10n.languageRegionNotProvided
+                : _countryLabel(saved.countryCode!),
+          ),
         ),
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(l10n.languageRegionPrivacyRegion),
           subtitle: Text(_regionLabel(l10n, saved.region)),
         ),
-        Text(l10n.languageRegionRegionHelp, style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4)),
+        Text(
+          l10n.languageRegionRegionHelp,
+          style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4),
+        ),
       ],
     );
   }
-}
-
-bool _sameList(List<String> a, List<String> b) {
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
 }
 
 /// A country code with its flag, e.g. `🇮🇳 IN`. Dart has no bundled country names to localise, and the
@@ -254,14 +401,16 @@ bool _sameList(List<String> a, List<String> b) {
 String _countryLabel(String code) {
   final upper = code.toUpperCase();
   if (!RegExp(r'^[A-Z]{2}$').hasMatch(upper)) return upper;
-  final flag = String.fromCharCodes(upper.codeUnits.map((unit) => 0x1F1E6 + unit - 0x41));
+  final flag = String.fromCharCodes(
+    upper.codeUnits.map((unit) => 0x1F1E6 + unit - 0x41),
+  );
   return '$flag $upper';
 }
 
 String _regionLabel(L10n l10n, String? region) => switch (region) {
-      'EU_UK' => l10n.languageRegionRegionEuUk,
-      'IN' => l10n.languageRegionRegionIn,
-      'US_STATE' => l10n.languageRegionRegionUs,
-      'ROW' => l10n.languageRegionRegionRow,
-      _ => l10n.languageRegionNotProvided,
-    };
+  'EU_UK' => l10n.languageRegionRegionEuUk,
+  'IN' => l10n.languageRegionRegionIn,
+  'US_STATE' => l10n.languageRegionRegionUs,
+  'ROW' => l10n.languageRegionRegionRow,
+  _ => l10n.languageRegionNotProvided,
+};

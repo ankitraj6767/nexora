@@ -741,6 +741,70 @@ class AccountService {
     return AccountPreferences.fromJson(json as Map<String, dynamic>);
   }
 
+  Future<AccountPreferences> preferencesExact() async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current()) {
+      throw const FormatException('Account preferences scope unavailable');
+    }
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/users/me/preferences',
+      fresh: true,
+      onHeaders: (h) =>
+          whole = _completeDeviceResponse(h) && !h.containsKey('x-next-cursor'),
+    );
+    if (!current() || !whole) {
+      throw const FormatException('Unconfirmed account preferences');
+    }
+    return AccountPreferences.exact(raw);
+  }
+
+  /// Sparse current-session native HTTP 200 receipt. No authentication
+  /// refresh, redirect, automatic replay, or unrelated region mutation.
+  Future<AccountPreferences> updatePreferencesExact(
+    Map<String, Object?> changes,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() ||
+        changes.isEmpty ||
+        !changes.entries.every((entry) {
+          final value = entry.value;
+          return switch (entry.key) {
+            'locale' => value is String && validAccountLocale(value),
+            'timezone' => value is String && validAccountTimezone(value),
+            'contentLanguages' =>
+              value is List<dynamic> && validReadingLanguages(value),
+            'translateAutomatically' => value is bool,
+            _ => false,
+          };
+        })) {
+      throw const FormatException('Invalid account preference edit');
+    }
+    var whole = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/users/me/preferences',
+      body: changes,
+      onHeaders: (h) =>
+          whole = _completeDeviceResponse(h) && !h.containsKey('x-next-cursor'),
+    );
+    if (!current() || !whole) {
+      throw const FormatException('Unconfirmed account preference edit');
+    }
+    final receipt = AccountPreferences.exact(raw);
+    if (!receipt.matches(changes)) {
+      throw const FormatException('Unconfirmed account preference values');
+    }
+    return receipt;
+  }
+
   /// `PATCH /users/me/preferences`. An absent field is left alone, so only what changed is sent.
   ///
   /// [contentLanguages] replaces the reading languages in the order given (an empty list clears them); the

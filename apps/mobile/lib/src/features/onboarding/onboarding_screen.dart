@@ -352,7 +352,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         onNext: _next,
         skip: notNow,
       ),
-      OnboardingStep.languages => _LanguagesStep(onNext: _next, skip: notNow),
+      OnboardingStep.languages => _LanguagesStep(
+        active: _progress.current == OnboardingStep.languages && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.languages,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.languages, value),
+        onNext: _next,
+        skip: notNow,
+      ),
       OnboardingStep.people => OnboardingPeopleStep(
         active: _progress.current == OnboardingStep.people && !_syncing,
         scopeCurrent: () =>
@@ -953,112 +964,251 @@ class _OnboardingProfileTextStepState
 /// stored. The translation choice is left to Settings: nothing translates yet, and a first-run step is not
 /// the place to ask about a feature that does not exist.
 class _LanguagesStep extends StatefulWidget {
-  const _LanguagesStep({required this.onNext, required this.skip});
+  const _LanguagesStep({
+    required this.onNext,
+    required this.skip,
+    required this.active,
+    required this.scopeCurrent,
+    required this.onAttempting,
+  });
 
   final VoidCallback onNext;
   final Widget skip;
+  final bool active;
+  final bool Function() scopeCurrent;
+  final ValueChanged<bool> onAttempting;
 
   @override
   State<_LanguagesStep> createState() => _LanguagesStepState();
 }
 
 class _LanguagesStepState extends State<_LanguagesStep> {
-  String? _saved;
+  AccountPreferences? _saved;
   String? _chosen;
-  List<String> _storedReading = const [];
   List<String> _reading = const [];
-  bool _loading = true;
-  bool _saving = false;
+  bool _loading = false,
+      _saving = false,
+      _attempted = false,
+      _review = false,
+      _retired = false,
+      _deviceWarning = false;
   String? _error;
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  late int _epoch;
+  int _revision = 0;
+  StreamSubscription<void>? _credentials;
+
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
+  bool get _owns =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _actor == _owner &&
+      _session == _services.api.sessionGeneration &&
+      _epoch == _services.api.credentialEpoch;
+  bool get _active => _owns && widget.active && widget.scopeCurrent();
+  bool _current(int revision) => _active && revision == _revision;
+  bool get _editable =>
+      _active && !_loading && !_saving && !_review && _saved != null;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _session = _services.api.sessionGeneration;
+    _epoch = _services.api.credentialEpoch;
+    _services.session.addListener(_sync);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _sync());
+    if (_active) _load();
   }
 
-  /// The closest offered tag to [tag]: exact, then same language.
-  static String? _closest(String tag) {
-    final lower = tag.toLowerCase().replaceAll('_', '-');
-    for (final (value, _) in accountLocales) {
-      if (value.toLowerCase() == lower) return value;
+  @override
+  void didUpdateWidget(_LanguagesStep oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) {
+      _reset();
+    } else if (!oldWidget.active && widget.active && _active) {
+      _load();
     }
-    final language = lower.split('-').first;
-    for (final (value, _) in accountLocales) {
-      if (value.toLowerCase().split('-').first == language) return value;
+  }
+
+  void _reset() {
+    final pending = _saving && _attempted;
+    _revision++;
+    _saved = null;
+    _chosen = null;
+    _reading = const [];
+    _loading = _saving = _attempted = _review = _deviceWarning = false;
+    _error = null;
+    if (pending) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !(_saving && _attempted)) widget.onAttempting(false);
+      });
     }
-    return null;
+  }
+
+  void _sync() {
+    if (!mounted || _retired) return;
+    if (_actor != _owner || _session != _services.api.sessionGeneration) {
+      setState(() {
+        _retired = true;
+        _reset();
+      });
+      return;
+    }
+    final epoch = _services.api.credentialEpoch;
+    if (epoch != _epoch) {
+      _epoch = epoch;
+      setState(_reset);
+      if (_active) _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_sync);
+    _credentials?.cancel();
+    super.dispose();
+  }
+
+  void _adopt(AccountPreferences saved, {bool suggestReading = false}) {
+    _saved = saved;
+    _chosen = saved.locale;
+    _reading = suggestReading && saved.contentLanguages.isEmpty
+        ? normaliseContentLanguages([saved.locale])
+        : saved.contentLanguages;
   }
 
   Future<void> _load() async {
-    final services = NexoraScope.of(context);
-    final device =
-        (services.settings.locale ??
-                WidgetsBinding.instance.platformDispatcher.locale)
-            .toLanguageTag();
-    String? saved;
-    var storedReading = const <String>[];
-    try {
-      final preferences = await services.account.preferences();
-      saved = preferences.locale;
-      storedReading = preferences.contentLanguages;
-    } catch (_) {
-      // Without the saved value the device's language is the default; saving still works.
-    }
-    if (!mounted) return;
-    final chosen =
-        (saved == null ? null : _closest(saved)) ??
-        _closest(device) ??
-        accountLocales.first.$1;
+    if (!_active) return;
     setState(() {
-      _saved = saved;
-      _chosen = chosen;
-      _storedReading = storedReading;
-      _reading = storedReading.isNotEmpty
-          ? storedReading
-          : normaliseContentLanguages([chosen]);
-      _loading = false;
+      _reset();
+      _loading = true;
     });
+    final revision = _revision;
+    try {
+      final saved = await _services.account.preferencesExact();
+      if (!_current(revision)) return;
+      setState(() {
+        _adopt(saved, suggestReading: true);
+        _loading = false;
+      });
+    } catch (_) {
+      if (!_current(revision)) return;
+      setState(() {
+        _review = true;
+        _loading = false;
+        _error = L10n.of(context).languageRegionReviewChanged;
+      });
+    }
   }
 
   Future<void> _save() async {
-    final chosen = _chosen;
-    if (chosen == null) return;
-    final services = NexoraScope.of(context);
-    final current = services.settings.locale ?? Localizations.localeOf(context);
+    final saved = _saved, chosen = _chosen;
+    if (!_editable || saved == null || chosen == null) return;
+    final reading = List<String>.unmodifiable(_reading),
+        changes = Map<String, Object?>.unmodifiable({
+          if (chosen != saved.locale) 'locale': chosen,
+          if (!preferenceValueEquals(reading, saved.contentLanguages))
+            'contentLanguages': reading,
+        }),
+        revision = ++_revision,
+        l = L10n.of(context);
+    final current =
+        _services.settings.locale ?? Localizations.localeOf(context);
     setState(() {
       _saving = true;
+      _attempted = false;
       _error = null;
     });
     try {
-      final readingChanged = !listEquals(_reading, _storedReading);
-      if (chosen != _saved || readingChanged) {
-        await services.account.updatePreferences(
-          locale: chosen != _saved ? chosen : null,
-          contentLanguages: readingChanged ? _reading : null,
-        );
-        _saved = chosen;
-        _storedReading = _reading;
+      final fresh = await _services.account.preferencesExact();
+      if (!_current(revision)) return;
+      // Both shown choices were accepted by Next, including unchanged ones.
+      if (!saved.sameFields(fresh, const ['locale', 'contentLanguages'])) {
+        setState(() {
+          _adopt(fresh);
+          _review = true;
+          _error = l.languageRegionReviewChanged;
+        });
+        return;
       }
-      final language = chosen.split('-').first;
+      AccountPreferences receipt = fresh;
+      if (changes.isNotEmpty) {
+        _attempted = true;
+        widget.onAttempting(true);
+        receipt = await _services.account.updatePreferencesExact(changes);
+        if (!_current(revision)) return;
+        _services.translation.invalidateReader();
+      }
+      if (!_current(revision)) return;
+      setState(() => _adopt(receipt));
+      final language = primaryLanguageSubtag(receipt.locale);
       final hasScreens = L10n.supportedLocales.any(
         (locale) => locale.languageCode == language,
       );
-      if (hasScreens && current.languageCode != language) {
-        await services.settings.setLocale(Locale(language));
+      if (!_deviceWarning && hasScreens && current.languageCode != language) {
+        try {
+          await _services.settings.setLocale(Locale(language));
+        } catch (_) {
+          if (_current(revision)) {
+            // Account receipt is already confirmed. Keep it; only the device
+            // display preference is uncertain, and Next may continue without a repeat PATCH.
+            setState(() {
+              _deviceWarning = true;
+              _error = l.languageRegionDeviceUnconfirmed;
+            });
+          }
+          return;
+        }
       }
-      if (mounted) widget.onNext();
-    } catch (error) {
-      if (mounted) setState(() => _error = describeError(error));
+      if (!_current(revision)) return;
+      if (_attempted) widget.onAttempting(false);
+      setState(() => _saving = false);
+      if (_current(revision)) widget.onNext();
+    } catch (_) {
+      if (!_current(revision)) return;
+      setState(() {
+        _review = true;
+        _error = _attempted
+            ? l.languageRegionReviewUnknown
+            : l.languageRegionReviewChanged;
+      });
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (_current(revision)) {
+        if (_attempted) widget.onAttempting(false);
+        setState(() => _saving = false);
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
+    final l10n = L10n.of(context),
+        colors = context.colors,
+        revision = _revision;
+    if (!_owns) {
+      return EmptyStateView(
+        title: l10n.editProfileScopeUnavailable,
+        message: l10n.editProfileScopeUnavailableBody,
+      );
+    }
+    if (!widget.active) return const SizedBox.shrink();
+    final chosen = _chosen;
+    final locales = [
+      if (chosen != null &&
+          !accountLocales.any((option) => option.$1 == chosen))
+        (chosen, accountLocaleName(chosen)),
+      ...accountLocales,
+    ];
     return Padding(
       padding: const EdgeInsets.all(Space.x24),
       child: Column(
@@ -1078,46 +1228,67 @@ class _LanguagesStepState extends State<_LanguagesStep> {
           Expanded(
             child: _loading
                 ? const LoadingState()
+                : _review || _saved == null
+                ? EmptyStateView(
+                    title: l10n.stateErrorTitle,
+                    message: _error ?? l10n.languageRegionReviewChanged,
+                    action: OutlinedButton(
+                      onPressed: _active && !_saving ? _load : null,
+                      child: Text(l10n.languageRegionReviewCurrent),
+                    ),
+                  )
                 : RadioGroup<String>(
-                    groupValue: _chosen,
+                    groupValue: chosen,
                     onChanged: (value) {
-                      if (_saving || value == null) return;
-                      setState(() => _chosen = value);
+                      if (!_editable || !_current(revision) || value == null) {
+                        return;
+                      }
+                      setState(() {
+                        _chosen = value;
+                        _deviceWarning = false;
+                        _error = null;
+                      });
                     },
                     child: ListView(
                       children: [
-                        for (final (value, name) in accountLocales)
+                        for (final (value, name) in locales)
                           RadioListTile<String>(
                             value: value,
                             title: Text(name),
                             contentPadding: EdgeInsets.zero,
+                            enabled: _editable,
                           ),
                         const SizedBox(height: Space.x16),
                         ContentLanguagesEditor(
                           key: const Key('onboarding-content-languages'),
                           value: _reading,
-                          enabled: !_saving,
+                          enabled: _editable,
+                          scopeCurrent: () => _editable && _current(revision),
                           help: l10n.contentLanguagesOnboardingHelp,
-                          onChanged: (next) => setState(() => _reading = next),
+                          onChanged: (next) {
+                            if (_editable && _current(revision)) {
+                              setState(() => _reading = next);
+                            }
+                          },
                         ),
                       ],
                     ),
                   ),
           ),
-          if (_error != null)
+          if (_deviceWarning && _error != null)
             Padding(
               padding: const EdgeInsetsDirectional.only(bottom: Space.x8),
               child: Semantics(
                 liveRegion: true,
                 child: Text(
                   _error!,
-                  style: TextStyle(color: colors.danger, fontSize: 13),
+                  style: TextStyle(color: colors.textMuted, fontSize: 13),
                 ),
               ),
             ),
           FilledButton(
             key: const Key('onboarding-languages-next'),
-            onPressed: _saving || _loading ? null : _save,
+            onPressed: _editable ? _save : null,
             child: _saving
                 ? const SizedBox(
                     width: 18,
@@ -1127,7 +1298,7 @@ class _LanguagesStepState extends State<_LanguagesStep> {
                       color: Colors.white,
                     ),
                   )
-                : Text(_error != null ? l10n.actionRetry : l10n.actionNext),
+                : Text(l10n.actionNext),
           ),
           widget.skip,
         ],

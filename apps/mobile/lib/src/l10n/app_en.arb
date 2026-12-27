@@ -4526,5 +4526,9 @@
   "eventPrivateWidenConfirm": "Confirm visibility change",
   "onboardingPeopleReview": "Review",
   "onboardingPeopleNoConfirmedFollow": "No follow confirmed",
-  "onboardingPeopleEmpty": "No people are available to suggest right now. You can search for people you know instead."
+  "onboardingPeopleEmpty": "No people are available to suggest right now. You can search for people you know instead.",
+  "languageRegionReviewChanged": "Your current account preferences changed or could not be checked. Review them before editing again.",
+  "languageRegionReviewUnknown": "Your requested account preferences are unconfirmed. Review the current values; no request is automatically repeated.",
+  "languageRegionReviewCurrent": "Review current language preferences",
+  "languageRegionDeviceUnconfirmed": "Your account preferences were saved, but saving the device display language could not be confirmed. You can change it later in Appearance."
 }
