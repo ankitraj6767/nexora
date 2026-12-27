@@ -570,6 +570,29 @@ The dated follow-ups below record V1085 and V1086 separately.
   No new schema migration, live erasure or historical counter repair was
   performed. These aggregates are not viewer-visible counts or historical repairs.
 
+### Synthetic mail and push delivery — local qualification only
+
+- **28 December 2026 (IST).** Local guarded delivery smoke completed 24/24 assertions,
+  process exit 0, on exact CI 674 executable artifact at
+  [0a9a64f](https://github.com/ankitraj6767/nexora/commit/0a9a64f01f2fb347de74163890276bf71b1fbf81)
+  with a fresh disposable PostgreSQL 16.16 database (all 89 migrations through V1096),
+  Redis 8 and the pinned official Mailpit 1.21.8 image binary plus local FCM/APNs
+  stand-ins. The exact synthetic SMTP challenge, both push HTTP calls, own-device
+  receipts/refusals, provider-rejected-token disablement, ledger results and recipient
+  preference suppression were verified. No real mail, push or account data was used.
+- The normal hosted verification lane must exercise the same exact current artifact and
+  separate disposable services, without substituting a skipped provider fixture for
+  evidence or replacing the existing log-mail/SMS and OAuth lanes. Local Redis 8
+  evidence is not a hosted Redis 7 result. Test actual password-reset-link and phone
+  recovery transport as appropriate; preserve external delivery/installed-device gates.
+- **Do not infer real delivery from the fixture.** During the manual staging window
+  configure authorized SMTP, SMS, FCM/APNs credentials and app associations through
+  the chosen secret system. Test real authorized staging accounts/devices, permission,
+  opt-out and critical alerts, retry/backoff/dead-token handling, recovery links,
+  retention and failure observability before an approved launch. Never use production
+  credentials or real recipients in synthetic CI. No provider activation or deployment
+  occurred.
+
 ### External dependencies that cannot be closed by coding alone
 
 - AWS or chosen deployment environment, separate data stores, object storage, private secrets,

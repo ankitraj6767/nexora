@@ -209,3 +209,26 @@ This supplements the historical baselines above. Do not transfer earlier job res
 - No current exact integrated all-green/freeze claim. Installed Android/iOS runtime, synthetic
   SMTP/push and video/provider fixtures, broader cross-client acceptance, signed stores, protected
   staging deployment/restore, measured load/capacity and legal/operator approval remain open as applicable.
+
+## 9. Interim synthetic delivery fixture — 28 December 2026, 00:23 IST
+
+- Actual local isolated delivery smoke passed **24/24 assertions**, zero failures, with process
+  exit 0 and every fixture process stopped. This execution used the executable API artifact from
+  [CI 674 at 0a9a64f](https://github.com/ankitraj6767/nexora/actions/runs/52149165675)
+  (verified SHA-256 `d4af79a3bed4f6db23d2add5dec2176ab4d54b2a654938574734b2f708494d4f`),
+  fresh PostgreSQL 16.16 with all 89 migrations through V1096, checksum-verified Redis 8
+  (the planned hosted lane uses Redis 7), and immutable Mailpit 1.21.8 from the official image
+  `sha256:b68fac5c01d90c31cd2dcabed60bec3ca0c9680dadac87c527c6a43c85e5b814`.
+  All endpoints and recipients were disposable loopback fixtures; no actual provider credentials,
+  real addresses, real device tokens, or deployed services were used.
+- The guarded launcher and smoke use exact native responses and SMTP receipt from Mailpit, not
+  log-mail fallback. Actual registration challenge delivery, both mock FCM and APNs HTTP sends,
+  unauthenticated/malformed/foreign device refusals, idempotent registration, no raw device-token
+  echo, explicit own unregister, provider-rejected token disablement, exact delivery ledger outcomes,
+  default follow-email suppression and user push-preference suppression all passed.
+- This proves the isolated mail/push transport and notification behavior on that exact artifact,
+  not installed-device push delivery, real SMTP/FCM/APNs, password-reset-link transport, or a
+  current hosted CI pass. The separate strict synthetic delivery lane is being integrated; retain
+  the existing log-mail/SMS and OAuth lanes independently. Real provider credentials, live
+  configured staging and device acceptance remain operator gates. No deployment or release
+  activation occurred.
