@@ -7,7 +7,6 @@ import type {
   MediaView,
   ProfileView,
   ReactionState,
-  StoryHighlightView,
   StoryPollResults,
   StoryView,
 } from '@/lib/types';
@@ -530,25 +529,6 @@ export async function setStoryReaction(
 function revalidateHighlights() {
   revalidatePath('/stories/archive');
   revalidatePath('/u/[handle]', 'page');
-}
-
-/** Sets the profile order. Must list every one of the caller's highlights once. */
-export async function reorderHighlights(
-  highlightIds: string[],
-): Promise<Result<{ items: StoryHighlightView[] }>> {
-  if (!highlightIds.every((id) => UUID.test(id))) {
-    return { ok: false, error: (await getT())('stories.highlights.saveFailed') };
-  }
-  try {
-    const items = await api<StoryHighlightView[]>('/api/v1/stories/highlights/order', {
-      method: 'PUT',
-      body: { highlightIds },
-    });
-    revalidateHighlights();
-    return { ok: true, items };
-  } catch (error) {
-    return failure(error, 'stories.highlights.saveFailed');
-  }
 }
 
 /** Deletes a highlight. The stories in it are untouched. */

@@ -19,7 +19,8 @@ import { absoluteTime } from '@/lib/format';
 import type { Audience, StoryHighlightView, StoryView } from '@/lib/types';
 import { Dialog } from '../../../_ui/Dialog';
 import { StoryThumb } from '../../../_stories/StoryThumb';
-import { deleteHighlight, reorderHighlights } from '../../stories-actions';
+import { deleteHighlight } from '../../stories-actions';
+import { reorderOwnHighlights, type HighlightReorderReceipt } from './highlight-reorder-action';
 
 const AUDIENCES: { value: Audience; label: MessageKey }[] = [
   { value: 'PUBLIC', label: 'composer.audiences.PUBLIC' },
@@ -100,7 +101,7 @@ export function ArchiveManager({
     return true;
   };
   const finishScopedChange = (
-    receipt: HighlightRemoveReceipt | HighlightUpdateReceipt,
+    receipt: HighlightRemoveReceipt | HighlightUpdateReceipt | HighlightReorderReceipt,
     success: MessageKey,
     unknown: MessageKey,
   ) => {
@@ -131,6 +132,12 @@ export function ArchiveManager({
     );
   const finishUpdate = (receipt: HighlightUpdateReceipt) =>
     finishScopedChange(receipt, 'stories.highlights.saved', 'stories.highlights.updateUnconfirmed');
+  const finishReorder = (receipt: HighlightReorderReceipt) =>
+    finishScopedChange(
+      receipt,
+      'stories.highlights.reordered',
+      'stories.highlights.reorderUnconfirmed',
+    );
   const seenCursors = useRef(new Set(initialCursor ? [initialCursor] : []));
 
   const loadMore = () => {
@@ -351,6 +358,7 @@ export function ArchiveManager({
         beginScopedWrite={beginScopedWrite}
         finishRemoval={finishRemoval}
         finishUpdate={finishUpdate}
+        finishReorder={finishReorder}
         canAct={canAct}
         onRetired={retire}
         highlights={highlights}
@@ -641,6 +649,7 @@ function HighlightsManager({
   beginScopedWrite,
   finishRemoval,
   finishUpdate,
+  finishReorder,
   ownerId,
   canAct,
   onRetired,
@@ -656,6 +665,7 @@ function HighlightsManager({
   beginScopedWrite: () => boolean;
   finishRemoval: (receipt: HighlightRemoveReceipt) => void;
   finishUpdate: (receipt: HighlightUpdateReceipt) => void;
+  finishReorder: (receipt: HighlightReorderReceipt) => void;
   ownerId: string;
   canAct: () => boolean;
   onRetired: () => void;
@@ -668,26 +678,37 @@ function HighlightsManager({
   onStatus: (message: string) => void;
 }) {
   const { t } = useLocale();
-  const [pending, startTransition] = useTransition();
+  const [reorderReview, setReorderReview] = useState(false);
 
   const move = (index: number, delta: number) => {
-    if (!canAct() || !highlights) return;
+    if (busy || !canAct() || !highlights) return;
     const target = index + delta;
     if (target < 0 || target >= highlights.length) return;
-    const order = highlights.map((highlight) => highlight.id);
-    const [moved] = order.splice(index, 1);
+    const baseline = highlights.map((row) => row.id),
+      desired = [...baseline];
+    const [moved] = desired.splice(index, 1);
     if (!moved) return;
-    order.splice(target, 0, moved);
-    startTransition(async () => {
-      const result = await reorderHighlights(order);
-      if (!canAct()) return;
-      if (!result.ok || !result.items) {
-        onStatus(result.error ?? t('stories.highlights.saveFailed'));
-        return;
+    desired.splice(target, 0, moved);
+    if (!beginScopedWrite()) return;
+    void (async () => {
+      let result: HighlightReorderReceipt;
+      try {
+        result = await reorderOwnHighlights({ owner: ownerId, baseline, desired });
+      } catch {
+        result = { kind: 'review' };
       }
-      onChange(result.items);
-      onStatus(t('stories.highlights.reordered'));
-    });
+      if (!ownerCurrent()) return;
+      if (
+        result.kind === 'confirmed' &&
+        (result.items.length !== desired.length ||
+          result.items.some(
+            (row, i) => row.ownerId !== ownerId || row.id !== desired[i] || row.position !== i,
+          ))
+      )
+        result = { kind: 'review' };
+      setReorderReview(result.kind === 'review');
+      finishReorder(result);
+    })();
   };
 
   return (
@@ -703,6 +724,19 @@ function HighlightsManager({
         ) : null}
       </div>
 
+      {reorderReview ? (
+        <div role="alert" className="nx-card space-y-4 p-12 text-sm text-text">
+          <p>{t('stories.highlights.reorderUnconfirmed')}</p>
+          <a
+            href={CURRENT_ARCHIVE}
+            target="_blank"
+            rel="noreferrer"
+            className="nx-focusable underline"
+          >
+            {t('stories.highlights.reviewArchive')}
+          </a>
+        </div>
+      ) : null}
       {error || highlights === null ? (
         <div role="alert" className="nx-card space-y-8 p-16 text-center">
           <p className="text-sm text-text">{error ?? t('stories.highlights.loadError')}</p>
@@ -729,7 +763,7 @@ function HighlightsManager({
               highlight={highlight}
               first={index === 0}
               last={index === highlights.length - 1}
-              busy={busy || pending}
+              busy={busy}
               onMove={(delta) => move(index, delta)}
               onDeleted={() => onChange(highlights.filter((item) => item.id !== highlight.id))}
               onStatus={onStatus}

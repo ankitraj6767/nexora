@@ -1340,6 +1340,7 @@
       "addToHighlight": "Add to highlight"
     },
     "highlights": {
+      "reorderUnconfirmed": "We couldn’t confirm this highlight order. Review your archive before trying again.",
       "updateUnconfirmed": "We couldn’t confirm this highlight change. Review your archive before trying again.",
       "removeUnconfirmed": "We couldn’t confirm that the selected story was removed from this highlight. Review your archive before trying again.",
       "addUnconfirmed": "We couldn’t confirm every selected story in this highlight. Review your archive before trying again.",

@@ -54,6 +54,7 @@ type Props = {
   onChange?: (event: { target: { value: string } }) => void;
   onSubmit?: (event: { preventDefault: () => void }) => void;
   highlight?: StoryHighlightView;
+  onMove?: (delta: number) => void;
 };
 const source = ts.transpileModule(
   readFileSync(new URL('./ArchiveManager.tsx', import.meta.url), 'utf8'),
@@ -100,6 +101,7 @@ function fixture(
   const create = vi.fn<typeof import('./highlight-create-action').createOwnHighlight>();
   const add = vi.fn<typeof import('./highlight-add-action').addOwnHighlightSelection>();
   const update = vi.fn<typeof import('./highlight-update-action').updateOwnHighlightField>();
+  const reorder = vi.fn<typeof import('./highlight-reorder-action').reorderOwnHighlights>();
   const deps: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -156,9 +158,9 @@ function fixture(
     './highlight-add-action': { addOwnHighlightSelection: add },
     './highlight-remove-action': { removeOwnHighlightStory: vi.fn() },
     './highlight-update-action': { updateOwnHighlightField: update },
+    './highlight-reorder-action': { reorderOwnHighlights: reorder },
     '../../stories-actions': {
       deleteHighlight: writes,
-      reorderHighlights: writes,
     },
   };
   const target = {} as typeof import('./ArchiveManager');
@@ -180,12 +182,14 @@ function fixture(
       initialHighlights: highlights,
     });
   }
-  function row() {
+  function managed() {
     const manager = find(render(), (e) => typeof e.props.beginScopedWrite === 'function');
     if (!manager || typeof manager.type !== 'function')
       throw Error('Missing synthetic highlight manager');
-    const managed = (manager.type as (props: Props) => ReactNode)(manager.props);
-    const selected = find(managed, (e) => e.props.highlight?.id === highlight.id);
+    return (manager.type as (props: Props) => ReactNode)(manager.props);
+  }
+  function row() {
+    const selected = find(managed(), (e) => e.props.highlight?.id === highlight.id);
     if (!selected || typeof selected.type !== 'function')
       throw Error('Missing synthetic highlight row');
     return (selected.type as (props: Props) => ReactNode)(selected.props);
@@ -193,12 +197,14 @@ function fixture(
   return {
     render,
     row,
+    managed,
     read,
     list,
     writes,
     create,
     add,
     update,
+    reorder,
     select: () =>
       find(
         render(),
@@ -410,4 +416,36 @@ it('confirmed audience update preserves unrelated unsaved title and original fie
   await settle();
   expect(f.html()).toContain('stories.highlights.updateUnconfirmed');
   expect(find(f.row(), (e) => e.type === 'input')?.props.value).toBe('My unsaved title');
+});
+
+it('one current complete reorder captures baseline and desired, unknown keeps prior order and locks stale callbacks', async () => {
+  const second = {
+    ...highlight,
+    id: '55555555-5555-4555-8555-555555555555',
+    title: 'Second fixture',
+    position: 1,
+  };
+  const f = fixture([story], [highlight, second]);
+  const pending =
+    deferred<
+      Awaited<ReturnType<typeof import('./highlight-reorder-action').reorderOwnHighlights>>
+    >();
+  f.reorder.mockReturnValueOnce(pending.promise);
+  f.html();
+  f.hydrate();
+  const move = find(f.managed(), (e) => e.props.highlight?.id === highlight.id)?.props.onMove;
+  move?.(1);
+  move?.(1);
+  expect(f.reorder).toHaveBeenCalledExactlyOnceWith({
+    owner,
+    baseline: [highlight.id, second.id],
+    desired: [second.id, highlight.id],
+  });
+  pending.resolve({ kind: 'review' });
+  await settle();
+  expect(f.management()?.highlights).toEqual([highlight, second]);
+  expect(f.html()).toContain('stories.highlights.reorderUnconfirmed');
+  expect(f.html()).toContain('stories.highlights.reviewArchive');
+  move?.(1);
+  expect(f.reorder).toHaveBeenCalledTimes(1);
 });
