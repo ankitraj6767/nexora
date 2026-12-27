@@ -115,6 +115,9 @@ public class DecisionService {
      */
     @Transactional
     public Outcome decide(NexoraPrincipal reviewer, UUID caseId, Command command) {
+        // Match preference mutation and claim lock order. A stale held case is not authority
+        // to continue review after this reviewer has opted out of any attached report category.
+        wellbeing.lockReviewer(reviewer.userId());
         CaseEntity moderationCase = cases.findByIdForUpdate(caseId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
 
@@ -144,6 +147,8 @@ public class DecisionService {
             log.info("Reviewer {} refused case {} because of a conflict of interest", reviewer.userId(), caseId);
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
+
+        requireCurrentWellbeingScope(reviewer, moderationCase);
 
         DecisionEntity.Action action = parseAction(command.action());
         String policyRule = requirePolicyRule(command.policyRule());
@@ -397,7 +402,7 @@ public class DecisionService {
         throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
     }
 
-    private Set<String> excludedConfirmationReasons(NexoraPrincipal reviewer) {
+    private Set<String> excludedReviewReasons(NexoraPrincipal reviewer) {
         Set<String> excluded = new java.util.HashSet<>(wellbeing.activeCategoriesFor(reviewer.userId(), clock.instant()));
         excluded.add("__NONE__");
         return excluded;
@@ -409,7 +414,12 @@ public class DecisionService {
                 || cases.hasReporterConflict(moderationCase.getId(), reviewer.userId())) {
             throw NexoraException.forbidden(ErrorCode.FORBIDDEN);
         }
-        Set<String> excluded = excludedConfirmationReasons(reviewer);
+        requireCurrentWellbeingScope(reviewer, moderationCase);
+    }
+
+    /** Whole-case current preference, evaluated while both reviewer and case locks are held. */
+    private void requireCurrentWellbeingScope(NexoraPrincipal reviewer, CaseEntity moderationCase) {
+        Set<String> excluded = excludedReviewReasons(reviewer);
         if (excluded.contains(moderationCase.getReason().name())
                 || (excluded.size() > 1 && cases.hasOptedOutReport(moderationCase.getId(), excluded))) {
             throw NexoraException.notFound(ErrorCode.CASE_NOT_FOUND);
@@ -486,7 +496,7 @@ public class DecisionService {
         Role role = currentConfirmationRole(reviewer, false);
         boolean allowCommunity = role == Role.TRUST_SAFETY_ADMIN && hasQuarantineAuthority(reviewer);
         return decisions.findAwaitingConfirmation(allowCommunity, reviewer.userId(),
-                CaseService.queuesDeniedToRoles(Set.of(role)), excludedConfirmationReasons(reviewer),
+                CaseService.queuesDeniedToRoles(Set.of(role)), excludedReviewReasons(reviewer),
                 Limit.of(Math.max(1, Math.min(limit, 100)))).stream()
                 .map(decision -> new Pending(
                         decision.getId(),

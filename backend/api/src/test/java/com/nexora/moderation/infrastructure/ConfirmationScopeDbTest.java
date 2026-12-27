@@ -167,6 +167,66 @@ class ConfirmationScopeDbTest {
         }
     }
 
+    @Test
+    void staleHeldDecisionCannotProceedAfterCommittedOwnPreferenceButSafeReleaseAndOtherCaseRemain() throws Exception {
+        try (var f = new Fixture(); var pool = Executors.newFixedThreadPool(2)) {
+            var reviewer = f.staff(Role.SENIOR_MODERATOR);
+            var mixed = f.claimed(reviewer);
+            var safe = f.claimed(reviewer);
+            f.report(new Pending(mixed.caseId(), null, mixed.target()), UUID.randomUUID(),
+                    ReportReason.GRAPHIC_VIOLENCE, true);
+            var preferenceWritten = new CountDownLatch(1);
+            var preferenceCommit = new CountDownLatch(1);
+            var waitingPid = new AtomicInteger();
+            var setting = pool.submit(() -> f.tx.executeWithoutResult(s -> {
+                f.wellbeing.optOut(reviewer, WellbeingService.Category.GRAPHIC_VIOLENCE);
+                preferenceWritten.countDown();
+                await(preferenceCommit);
+            }));
+            try {
+                assertThat(preferenceWritten.await(30, TimeUnit.SECONDS)).isTrue();
+                var deciding = pool.submit(() -> {
+                    try {
+                        f.tx.executeWithoutResult(s -> {
+                            waitingPid.set(f.jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                            f.service.decide(reviewer, mixed.caseId(), warning(mixed));
+                        });
+                        return null;
+                    } catch (NexoraException error) {
+                        return error.code();
+                    }
+                });
+                f.awaitBlocked(waitingPid);
+                preferenceCommit.countDown();
+                setting.get(30, TimeUnit.SECONDS);
+                assertThat(deciding.get(30, TimeUnit.SECONDS)).isEqualTo(ErrorCode.CASE_NOT_FOUND);
+            } finally {
+                preferenceCommit.countDown();
+            }
+            assertThat(f.jdbc.queryForObject("SELECT count(*) FROM moderation_decision WHERE case_id=?",
+                    Integer.class, mixed.caseId())).isZero();
+            assertThat(f.jdbc.queryForObject("SELECT status FROM moderation_case WHERE id=?",
+                    String.class, mixed.caseId())).isEqualTo("IN_REVIEW");
+            verifyNoInteractions(f.enforcement, f.audit);
+            // Opt-out does not silently release a claim; the explicit safe release remains available.
+            f.tx.executeWithoutResult(s -> f.caseService.release(reviewer, mixed.caseId()));
+            assertThat(f.jdbc.queryForObject("SELECT status FROM moderation_case WHERE id=?",
+                    String.class, mixed.caseId())).isEqualTo("OPEN");
+            var outcome = f.tx.execute(s -> f.service.decide(reviewer, safe.caseId(), warning(safe)));
+            assertThat(outcome.awaitingConfirmation()).isFalse();
+            assertThat(f.jdbc.queryForObject("SELECT count(*) FROM moderation_decision WHERE case_id=?",
+                    Integer.class, safe.caseId())).isOne();
+            assertThat(f.jdbc.queryForObject("SELECT status FROM moderation_case WHERE id=?",
+                    String.class, safe.caseId())).isEqualTo("DECIDED");
+            verify(f.enforcement, times(1)).apply(any(), any(), any());
+        }
+    }
+
+    private static DecisionService.Command warning(Claimed claimed) {
+        return new DecisionService.Command("WARNING", claimed.lockToken(), "spam.synthetic-rule",
+                "Synthetic decision", null, 0, null);
+    }
+
     private static void await(CountDownLatch latch) {
         try {
             if (!latch.await(30, TimeUnit.SECONDS)) throw new AssertionError("Synthetic fixture timeout");
@@ -185,13 +245,16 @@ class ConfirmationScopeDbTest {
     }
 
     private record Pending(UUID caseId, UUID decisionId, UUID target) {}
+    private record Claimed(UUID caseId, UUID target, UUID lockToken) {}
 
     private static final class Fixture implements AutoCloseable {
         final JdbcTemplate jdbc;
         final EntityManagerFactory emf;
         final TransactionTemplate tx;
+        final CaseRepository cases;
         final DecisionRepository decisions;
         final ReportRepository reports;
+        final CaseService caseService;
         final DecisionService service;
         final WellbeingService wellbeing;
         final EnforcementService enforcement = mock(EnforcementService.class);
@@ -213,13 +276,17 @@ class ConfirmationScopeDbTest {
             manager.afterPropertiesSet();
             tx = new TransactionTemplate(manager);
             var factory = new JpaRepositoryFactory(SharedEntityManagerCreator.createSharedEntityManager(emf));
+            cases = factory.getRepository(CaseRepository.class);
             decisions = factory.getRepository(DecisionRepository.class);
             reports = factory.getRepository(ReportRepository.class);
             var preferences = new WellbeingOptOutStore(jdbc);
             wellbeing = new WellbeingService(preferences, CLOCK);
-            service = new DecisionService(factory.getRepository(CaseRepository.class), decisions, enforcement,
+            service = new DecisionService(cases, decisions, enforcement,
                     audit, CLOCK, () -> false, mock(com.nexora.communities.api.CommunityAccess.class),
                     new CurrentRoleAuthorityService(jdbc, CLOCK), preferences);
+            caseService = new CaseService(cases, reports, decisions, mock(StrikeRepository.class),
+                    preferences, mock(com.nexora.identity.api.AccountDirectory.class),
+                    new ModerationQueryStore(jdbc), mock(com.nexora.platform.security.audit.AuditRecorder.class), CLOCK);
             when(enforcement.apply(any(), any(), any()))
                     .thenReturn(new EnforcementService.Applied(List.of(), List.of(), null, null));
         }
@@ -247,6 +314,18 @@ class ConfirmationScopeDbTest {
 
         void revoke(NexoraPrincipal actor) {
             jdbc.update("DELETE FROM identity_user_role WHERE user_id=? AND role='SENIOR_MODERATOR'", actor.userId());
+        }
+
+        Claimed claimed(NexoraPrincipal reviewer) {
+            UUID id = UUID.randomUUID(), target = UUID.randomUUID(), subject = UUID.randomUUID();
+            caseIds.add(id);
+            jdbc.update("""
+                    INSERT INTO moderation_case(id,reason,severity,queue_name,status,subject_user_id,
+                                                target_type,target_id,sla_deadline,created_at)
+                    VALUES (?,'SPAM',2,'SEV_HIGH','OPEN',?,'POST',?,?,?)
+                    """, id, subject, target, Timestamp.from(NOW.plusSeconds(3600)), Timestamp.from(NOW));
+            UUID token = tx.execute(s -> cases.findByIdForUpdate(id).orElseThrow().claim(reviewer.userId(), NOW));
+            return new Claimed(id, target, token);
         }
 
         Pending pending(String queue, UUID issuer, UUID subject) {
