@@ -1,25 +1,24 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { api, ApiError } from '@/lib/api';
-import type { ActionResult } from '../actions';
+import { api } from '@/lib/api';
+import { currentSearchOwner, recentSearchOwner } from './search-recent';
 
-/**
- * Clears the caller's own search history.
- *
- * A dedicated endpoint on the server (`DELETE /api/v1/search/recent`) rather than a side effect of
- * account deletion, because erasing a search history must not require erasing everything else.
- */
-export async function clearSearchHistory(): Promise<ActionResult> {
+export type ClearHistoryReceipt = { kind: 'confirmed' | 'unconfirmed' | 'scope-changed' };
+
+/** Only the owner captured by the currently rendered private history can clear it. */
+export async function clearSearchHistory(expectedOwner: string): Promise<ClearHistoryReceipt> {
+  if (!recentSearchOwner(expectedOwner) || (await currentSearchOwner()) !== expectedOwner)
+    return { kind: 'scope-changed' };
   try {
-    await api<void>('/api/v1/search/recent', { method: 'DELETE' });
-  } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false, error: 'We could not clear your history.' };
+    await api<void>('/api/v1/search/recent', {
+      method: 'DELETE',
+      expectedStatus: 204,
+      noRetry: true,
+      rejectRedirect: true,
+    });
+    return { kind: 'confirmed' };
+  } catch {
+    // A transport loss is not a known failure. The user can explicitly review, never replay here.
+    return { kind: 'unconfirmed' };
   }
-
-  revalidatePath('/search');
-  return { ok: true };
 }

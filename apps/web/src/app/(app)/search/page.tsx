@@ -13,7 +13,6 @@ import type {
   EventView,
   Page,
   PageView,
-  RecentSearch,
   SearchHit,
   SearchResults,
   Trending,
@@ -25,7 +24,8 @@ import { getFormatLocale, getT } from '@/i18n/server';
 import type { MessageKey, Translator } from '@/i18n/translate';
 import { Avatar } from '../Avatar';
 import { SearchBox } from './SearchBox';
-import { ClearHistory } from './ClearHistory';
+import { RecentHistory } from './ClearHistory';
+import { loadOwnRecentSearches } from './search-recent';
 import { SearchResultClicks, TrackEvent } from '@/app/_analytics/TrackEvent';
 import { isUuid } from '@/lib/analytics/catalogue';
 import { EventCard } from '../events/EventCard';
@@ -232,7 +232,7 @@ export default async function SearchPage({
   // No query: the discovery surface. Recent searches and trending, both allowed to fail alone.
   if (query === '') {
     const [recent, trending] = await Promise.all([
-      api<RecentSearch[]>('/api/v1/search/recent').catch(() => null),
+      loadOwnRecentSearches(),
       api<Trending>('/api/v1/search/trending?limit=10').catch(() => null),
     ]);
 
@@ -248,17 +248,15 @@ export default async function SearchPage({
         {origin ? <BackToOnboarding t={t} /> : null}
         <SearchBox initialQuery="" tab={active.key} origin={origin} />
 
-        {recent && recent.length > 0 ? (
-          <section aria-labelledby="recent-heading" className="space-y-8">
-            <div className="flex items-center justify-between">
-              <h2 id="recent-heading" className="text-base font-semibold">
-                {t('search.recent')}
-              </h2>
-              <ClearHistory />
-            </div>
+        {recent.kind === 'ready' ? (
+          <RecentHistory
+            owner={recent.owner}
+            reviewHref={searchPath(new URLSearchParams(), origin)}
+            hasRows={recent.items.length > 0}
+          >
             <ul className="nx-card divide-y divide-border">
-              {recent.map((entry) => (
-                <li key={`${entry.query}-${entry.searchedAt}`}>
+              {recent.items.map((entry) => (
+                <li key={entry.query}>
                   <Link
                     href={searchPath(new URLSearchParams({ q: entry.query }), origin)}
                     className="nx-focusable flex min-h-tap items-center justify-between gap-8 px-12 hover:bg-surface-hover"
@@ -271,8 +269,20 @@ export default async function SearchPage({
                 </li>
               ))}
             </ul>
+          </RecentHistory>
+        ) : (
+          <section aria-labelledby="recent-heading" className="space-y-8">
+            <h2 id="recent-heading" className="text-base font-semibold">
+              {t('search.recent')}
+            </h2>
+            <div role="alert" className="nx-card space-y-8 p-16 text-sm text-text">
+              <p>{t('search.historyUnavailable')}</p>
+              <a href={searchPath(new URLSearchParams(), origin)} className="nx-btn-secondary">
+                {t('search.reviewHistory')}
+              </a>
+            </div>
           </section>
-        ) : null}
+        )}
 
         <section aria-labelledby="trending-heading" className="space-y-8">
           <h2 id="trending-heading" className="text-base font-semibold">

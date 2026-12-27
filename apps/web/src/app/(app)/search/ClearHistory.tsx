@@ -1,78 +1,138 @@
 'use client';
 
-import { useState, useTransition } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useT } from '@/i18n/client';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { clearSearchHistory } from './search-actions';
 
-/**
- * Clears the caller's search history.
- *
- * <h2>Why this is a first-class control and not buried in settings</h2>
- * A search history is frequently the most sensitive thing this platform holds about somebody — people
- * search for illnesses, for lawyers, for their exes. The server treats it accordingly: no staff role can
- * read one, and clearing it is its own endpoint rather than a side effect of deleting the account. Putting
- * the control next to the list it erases is the interface honouring that.
- *
- * Confirmed before acting, because it is irreversible and the list it destroys is the only copy.
- */
-export function ClearHistory() {
+type Phase = 'idle' | 'confirm' | 'working' | 'confirmed' | 'unconfirmed';
+
+/** Own private recent-search section. Once a clear is attempted, the old private list is retired
+ * until a fresh authorized document read, even if the destructive receipt was lost. */
+export function RecentHistory({
+  owner,
+  reviewHref,
+  hasRows,
+  children,
+}: {
+  owner: string;
+  reviewHref: string;
+  hasRows: boolean;
+  children: ReactNode;
+}) {
   const t = useT();
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isPending, startTransition] = useTransition();
+  const currentViewer = useReactionViewer();
+  const initialOwner = useRef(owner);
+  const retired = useRef(false);
+  if (initialOwner.current !== owner || currentViewer !== owner) retired.current = true;
+  const [mounted, setMounted] = useState(false);
+  const alive = useRef(false);
+  const lock = useRef(false);
+  const [phase, setPhase] = useState<Phase>('idle');
+  useEffect(() => {
+    alive.current = true;
+    setMounted(true);
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   function clear() {
-    setError(null);
-    startTransition(async () => {
-      const result = await clearSearchHistory();
-      if (result.ok) {
-        setConfirming(false);
-      } else {
-        setError(result.error ?? t('search.clearFailed'));
+    if (!mounted || retired.current || lock.current || phase !== 'confirm') return;
+    lock.current = true;
+    setPhase('working');
+    void (async () => {
+      try {
+        const receipt = await clearSearchHistory(owner);
+        if (!alive.current || retired.current) return;
+        if (receipt?.kind === 'scope-changed') {
+          retired.current = true;
+          setPhase('unconfirmed');
+        } else {
+          setPhase(receipt?.kind === 'confirmed' ? 'confirmed' : 'unconfirmed');
+        }
+      } catch {
+        if (alive.current && !retired.current) setPhase('unconfirmed');
       }
-    });
+    })();
   }
-
-  if (confirming) {
-    return (
-      <div className="flex flex-col items-end gap-4">
-        <p aria-live="polite" className="text-xs text-text">
-          {t('search.clearConfirm')}
-        </p>
-        <div className="flex items-center gap-4">
+  const showRows = !retired.current && (phase === 'idle' || phase === 'confirm');
+  return (
+    <section aria-labelledby="recent-heading" className="space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-8">
+        <h2 id="recent-heading" className="text-base font-semibold">
+          {t('search.recent')}
+        </h2>
+        {showRows && hasRows && phase === 'idle' ? (
           <button
             type="button"
-            onClick={() => setConfirming(false)}
-            disabled={isPending}
+            disabled={!mounted}
+            onClick={() => {
+              if (mounted && !retired.current && !lock.current) setPhase('confirm');
+            }}
             className="nx-btn-ghost px-12 text-xs"
           >
-            {t('search.keepIt')}
+            {t('search.clearHistory')}
           </button>
-          <button
-            type="button"
-            onClick={clear}
-            disabled={isPending}
-            className="nx-btn-danger px-12 text-xs"
-          >
-            <span aria-live="polite">{isPending ? t('search.clearing') : t('search.clear')}</span>
-          </button>
-        </div>
-        {error ? (
-          <p role="alert" className="text-xs text-danger">
-            {error}
-          </p>
         ) : null}
       </div>
-    );
-  }
-
-  return (
-    <button
-      type="button"
-      onClick={() => setConfirming(true)}
-      className="nx-btn-ghost px-12 text-xs"
-    >
-      {t('search.clearHistory')}
-    </button>
+      {showRows && phase === 'confirm' ? (
+        <div className="nx-card space-y-8 p-12">
+          <p className="text-sm text-text">{t('search.clearConfirm')}</p>
+          <div className="flex flex-wrap justify-end gap-4">
+            <button
+              type="button"
+              onClick={() => {
+                if (!retired.current && !lock.current) setPhase('idle');
+              }}
+              className="nx-btn-ghost px-12 text-xs"
+            >
+              {t('search.keepIt')}
+            </button>
+            <button
+              type="button"
+              onClick={clear}
+              disabled={!mounted}
+              className="nx-btn-danger px-12 text-xs"
+            >
+              {t('search.clear')}
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {showRows ? (
+        hasRows ? (
+          children
+        ) : (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {t('search.historyEmpty')}
+          </p>
+        )
+      ) : (
+        <div
+          role={
+            !retired.current && (phase === 'working' || phase === 'confirmed') ? 'status' : 'alert'
+          }
+          className="nx-card space-y-8 p-16"
+        >
+          <p className="text-sm text-text">
+            {t(
+              retired.current
+                ? 'search.historyUnavailable'
+                : phase === 'working'
+                  ? 'search.clearing'
+                  : phase === 'confirmed'
+                    ? 'search.historyClearConfirmed'
+                    : 'search.historyClearUnconfirmed',
+            )}
+          </p>
+          {phase !== 'working' || retired.current ? (
+            <a href={reviewHref} className="nx-btn-secondary">
+              {t('search.reviewHistory')}
+            </a>
+          ) : null}
+        </div>
+      )}
+    </section>
   );
 }
