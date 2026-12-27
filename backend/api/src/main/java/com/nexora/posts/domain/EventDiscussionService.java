@@ -216,16 +216,12 @@ public class EventDiscussionService {
      */
     @Transactional
     public void remove(NexoraPrincipal actor, UUID eventId, UUID postId) {
-        EventDiscussionStanding standing = visibility.eventStanding(eventId, actor);
-        if (!standing.canRead()) {
-            throw NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND);
-        }
-        if (!standing.canManage()) {
-            throw new NexoraException(ErrorCode.FORBIDDEN);
-        }
-        PostEntity post = posts.findLive(postId)
-                .filter(candidate -> eventId.equals(candidate.getEventId()))
-                .orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
+        requireManager(actor, eventId);
+        Optional<PostEntity> locked = posts.findEventLiveForUpdate(postId, eventId);
+        // The event's authority can change while we wait on the same row as an author deletion.
+        // Recheck it before interpreting a missing row or applying any effects.
+        requireManager(actor, eventId);
+        PostEntity post = locked.orElseThrow(() -> NexoraException.notFound(ErrorCode.POST_NOT_FOUND));
 
         Instant now = clock.instant();
         post.softDelete(now);
@@ -233,6 +229,16 @@ public class EventDiscussionService {
         mediaAccess.detachAll(MediaAccess.AttachmentTarget.POST, postId);
         events.publish(new PostDeleted(Uuid7.generate(), postId, post.getAuthorId(), actor.userId(), true, now));
         log.info("Event {} discussion post {} removed by host {}", eventId, postId, actor.userId());
+    }
+
+    private void requireManager(NexoraPrincipal actor, UUID eventId) {
+        EventDiscussionStanding standing = visibility.eventStanding(eventId, actor);
+        if (!standing.canRead()) {
+            throw NexoraException.notFound(ErrorCode.EVENT_NOT_FOUND);
+        }
+        if (!standing.canManage()) {
+            throw new NexoraException(ErrorCode.FORBIDDEN);
+        }
     }
 
     static int clamp(Integer limit) {

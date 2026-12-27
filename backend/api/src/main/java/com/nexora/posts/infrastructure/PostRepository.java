@@ -41,6 +41,11 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             """, nativeQuery = true)
     List<UUID> lockCommunityPost(@Param("communityId") UUID communityId, @Param("id") UUID id);
 
+    /** Event managers share the author's post row lock, scoped to this live discussion entry. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.eventId = :eventId AND p.deletedAt IS NULL")
+    Optional<PostEntity> findEventLiveForUpdate(@Param("id") UUID id, @Param("eventId") UUID eventId);
+
     /** Load the author's current live post under the same row lock as scheduler and community decisions. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT p FROM PostEntity p WHERE p.id = :id AND p.authorId = :authorId AND p.deletedAt IS NULL")
