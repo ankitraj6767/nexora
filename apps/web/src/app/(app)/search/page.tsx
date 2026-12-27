@@ -25,7 +25,8 @@ import type { MessageKey, Translator } from '@/i18n/translate';
 import { Avatar } from '../Avatar';
 import { SearchBox } from './SearchBox';
 import { RecentHistory } from './ClearHistory';
-import { loadOwnRecentSearches } from './search-recent';
+import { currentSearchOwner, loadOwnRecentSearches, ownSearchScope } from './search-recent';
+import { resolveSearchHitVisibility, type SearchCommunity } from './search-hit-visibility';
 import { SearchResultClicks, TrackEvent } from '@/app/_analytics/TrackEvent';
 import { isUuid } from '@/lib/analytics/catalogue';
 import { EventCard } from '../events/EventCard';
@@ -70,8 +71,8 @@ export async function generateMetadata(): Promise<Metadata> {
  * and Top are single pages by design, and say so when more exist. Pages are not appended: each "More results"
  * is the next page, with a link back to the first.
  *
- * Any `PAGE`/`EVENT`/`COMMUNITY` hit the universal index does return is rendered and linked (see `SearchRow`),
- * rather than being shown as unbrowsable text.
+ * A community hit from a universal index must pass its current shell read before UI/count/analytics,
+ * never publish a stale raw title when the shell is denied or unavailable.
  *
  * <h2>No result count</h2>
  * The API deliberately omits a total, because the number of index matches is not the number of results
@@ -109,7 +110,7 @@ const TABS = [
 const PAGE_SIZE = 25;
 
 type Outcome =
-  | { kind: 'hits'; results: SearchResults; communities: Map<string, CommunityView> }
+  | { kind: 'hits'; results: SearchResults; communities: Map<string, SearchCommunity> }
   | { kind: 'communities'; items: CommunityView[] }
   | { kind: 'pages'; items: PageView[] }
   | { kind: 'events'; page: Page<EventView> };
@@ -335,41 +336,27 @@ export default async function SearchPage({
   let error: string | null = null;
   const apiParams = apiQuery(query, active.key, filters, cursor);
   try {
+    // This signed-in surface requires exact current actor proof before any result query.
+    // Native gates, not an anonymous fallback, remain the source of visibility.
+    if (!(await currentSearchOwner())) throw new Error(t('search.failed'));
     if (active.key === 'communities') {
       outcome = {
         kind: 'communities',
-        items: await api<CommunityView[]>(`${active.path}?${apiParams}`),
+        items: await api<CommunityView[]>(`${active.path}?${apiParams}`, ownSearchScope),
       };
     } else if (active.key === 'pages') {
       outcome = {
         kind: 'pages',
-        items: await api<PageView[]>(`${active.path}?${apiParams}`),
+        items: await api<PageView[]>(`${active.path}?${apiParams}`, ownSearchScope),
       };
     } else if (active.key === 'events') {
       outcome = {
         kind: 'events',
-        page: await api<Page<EventView>>(`${active.path}?${apiParams}`),
+        page: await api<Page<EventView>>(`${active.path}?${apiParams}`, ownSearchScope),
       };
     } else {
-      const results = await api<SearchResults>(`${active.path}?${apiParams}`);
-      // A community hit carries an id and no slug, and the community page routes on the slug — so the few
-      // community hits are resolved through the community's own endpoint (which re-applies its gate). One read
-      // per hit, bounded by the page size; a hit that does not resolve is dropped, which is what the gate says.
-      const communityIds = results.results
-        .filter((hit) => hit.type === 'COMMUNITY')
-        .map((hit) => hit.id);
-      const resolved = await Promise.all(
-        communityIds.map((id) => api<CommunityView>(`/api/v1/communities/${id}`).catch(() => null)),
-      );
-      outcome = {
-        kind: 'hits',
-        results,
-        communities: new Map(
-          resolved
-            .filter((community): community is CommunityView => community !== null)
-            .map((community) => [community.id, community]),
-        ),
-      };
+      const results = await api<SearchResults>(`${active.path}?${apiParams}`, ownSearchScope);
+      outcome = { kind: 'hits', ...(await resolveSearchHitVisibility(results)) };
     }
   } catch (caught) {
     error = caught instanceof Error ? caught.message : t('search.failed');
@@ -383,7 +370,8 @@ export default async function SearchPage({
         : outcome.kind === 'events'
           ? outcome.page.items.length
           : outcome.items.length;
-  const empty = outcome !== null && resultCount === 0;
+  const empty =
+    outcome !== null && resultCount === 0 && !(outcome.kind === 'hits' && outcome.results.degraded);
   // A signed continuation from a cursor-paged surface; null everywhere else and at the end.
   const nextCursor =
     outcome?.kind === 'hits'
@@ -476,7 +464,7 @@ export default async function SearchPage({
         <p className="nx-card p-12 text-xs text-warning">{t('search.partial')}</p>
       ) : null}
 
-      {empty && !cursor ? (
+      {empty && !cursor && !nextCursor ? (
         <div className="nx-card p-32 text-center">
           <h2 className="text-lg">{t('search.noResults', { query })}</h2>
           <p className="mx-auto mt-8 max-w-prose text-sm text-text-muted">
@@ -756,7 +744,7 @@ function EventsWhen({
   );
 }
 
-function CommunityRow({ community }: { community: CommunityView }) {
+function CommunityRow({ community }: { community: SearchCommunity }) {
   return (
     <Link
       href={`/c/${community.slug}`}
@@ -786,7 +774,7 @@ function SearchRow({
   hit: SearchHit;
   t: Translator;
   locale: string;
-  community: CommunityView | undefined;
+  community: SearchCommunity | undefined;
 }) {
   if (hit.type === 'USER') {
     const name = hit.title ?? hit.handle ?? t('search.account');
@@ -860,34 +848,7 @@ function SearchRow({
     );
   }
 
-  /*
-   * PAGE, EVENT and COMMUNITY: declared hit types that the universal index does not write today — events,
-   * communities and pages are searched by their own modules (the tabs above). When one does appear it is linked
-   * to its real route — `/pages/{id}` and `/e/{id}` take the id the hit carries; a community needs its slug,
-   * resolved above through the community's own gated read.
-   */
-  if (hit.type === 'COMMUNITY') {
-    return community ? (
-      <CommunityRow community={community} />
-    ) : (
-      // Not resolvable for this viewer: the community's own gate said no, so it is named but not linked.
-      <div className="p-12">
-        <p className="text-sm text-text">{hit.title ?? t('search.communityLabel')}</p>
-        <p className="mt-4 text-xs text-text-subtle">{t('search.communityLabel')}</p>
-      </div>
-    );
-  }
-
-  const href = hit.type === 'PAGE' ? `/pages/${hit.id}` : `/e/${hit.id}`;
-  return (
-    <Link href={href} className="nx-focusable block p-12 hover:bg-surface-hover">
-      <p className="text-sm font-medium text-text">{hit.title ?? hit.snippet ?? ''}</p>
-      {hit.title && hit.snippet ? (
-        <p className="mt-2 line-clamp-2 text-xs text-text-muted">{hit.snippet}</p>
-      ) : null}
-      <p className="mt-4 text-xs text-text-subtle">
-        {hit.type === 'PAGE' ? t('search.pageLabel') : t('search.eventLabel')}
-      </p>
-    </Link>
-  );
+  // Only the independently verified current community shell can render here.
+  if (hit.type === 'COMMUNITY') return community ? <CommunityRow community={community} /> : null;
+  return null;
 }
