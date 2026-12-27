@@ -3299,7 +3299,8 @@
       "refusedAdmin": "Only an admin of this page can do this.",
       "loading": "Loading page tools…",
       "refusedRole": "Only people with a role on this page can see this.",
-      "publication": "Publication"
+      "publication": "Publication",
+      "verification": "Verification"
     },
     "edit": {
       "scopeChanged": "Your current admin access to this page could not be confirmed. Review the page settings.",
@@ -3368,6 +3369,33 @@
       "deleted": "The page deletion was confirmed. Review your current managed pages.",
       "deleteUnconfirmed": "We couldn’t confirm this page deletion. Review your current managed pages before taking another action.",
       "reviewManaged": "Review your managed pages"
+    },
+    "verification": {
+      "title": "Page verification",
+      "lead": "Request a review for the verification badge and check recent request history.",
+      "request": "Request verification",
+      "alreadyVerified": "This page currently has a verification badge.",
+      "publishFirst": "Publish this page before requesting verification.",
+      "alreadyPending": "A verification request is currently pending in this view.",
+      "requestHint": "Verification is a staff review, not a guaranteed badge. The server checks current eligibility when you submit.",
+      "evidence": "Evidence references (optional)",
+      "evidenceHint": "One reference per line, up to 10 references of 500 characters each. Share only public information or material you have permission to share. Do not include passwords, private identity documents or payment details.",
+      "invalidEvidence": "Use no more than 10 references of 500 characters each.",
+      "submit": "Submit verification request",
+      "submitted": "Your verification request was submitted and is pending review.",
+      "unconfirmed": "We couldn’t confirm this verification request. Your draft is still here. Review the current requests before trying again.",
+      "review": "Review current requests",
+      "reviewNew": "Review current requests (opens in a new tab)",
+      "error": "That verification request did not work.",
+      "loadError": "We could not load the current page verification requests.",
+      "history": "Recent verification requests",
+      "bounded": "This current view contains up to 20 recent requests. It may not include all history.",
+      "empty": "No requests were returned in this view.",
+      "pending": "Pending review",
+      "approved": "Approved",
+      "rejected": "Rejected",
+      "requestedAt": "Requested:",
+      "decidedAt": "Decided:"
     },
     "roles": {
       "title": "Page roles",

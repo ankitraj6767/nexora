@@ -244,6 +244,14 @@ export default async function PageDetail({
                       {t('pages.manage.publication')}
                     </Link>
                   ) : null}
+                  {viewer.kind === 'signed-in' && page.viewerRole === 'ADMIN' ? (
+                    <Link
+                      href={`/pages/${page.id}/verification`}
+                      className="nx-btn-ghost px-12 text-xs"
+                    >
+                      {t('pages.manage.verification')}
+                    </Link>
+                  ) : null}
                   <Link href={`/pages/${page.id}/insights`} className="nx-btn-ghost px-12 text-xs">
                     {t('pages.manage.insights')}
                   </Link>
