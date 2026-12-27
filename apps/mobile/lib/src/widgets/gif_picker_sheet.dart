@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../l10n/generated/app_localizations.dart';
 import '../models/gif.dart';
@@ -32,20 +33,39 @@ class GifPickResult extends GifPick {
 /// Searches through the API (debounced; every request spends the deployment's provider quota and the caller's
 /// hourly budget), shows trending for an empty box, and pages by the provider's cursor. Previews are the
 /// provider's own thumbnails; the posted GIF is imported by id and served from our storage.
-Future<GifPick?> showGifPicker(BuildContext context, {String? provider}) {
+Future<GifPick?> showGifPicker(
+  BuildContext context, {
+  String? provider,
+  bool Function()? scopeCurrent,
+  ValueListenable<bool>? retired,
+  bool allowFile = true,
+}) {
   return showModalBottomSheet<GifPick>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (context) => _GifPickerSheet(provider: provider),
+    builder: (context) => _GifPickerSheet(
+      provider: provider,
+      scopeCurrent: scopeCurrent,
+      retired: retired,
+      allowFile: allowFile,
+    ),
   );
 }
 
 class _GifPickerSheet extends StatefulWidget {
-  const _GifPickerSheet({this.provider});
+  const _GifPickerSheet({
+    this.provider,
+    this.scopeCurrent,
+    this.retired,
+    required this.allowFile,
+  });
 
   final String? provider;
+  final bool Function()? scopeCurrent;
+  final ValueListenable<bool>? retired;
+  final bool allowFile;
 
   @override
   State<_GifPickerSheet> createState() => _GifPickerSheetState();
@@ -62,27 +82,57 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
   bool _loadingMore = false;
   Object? _error;
 
+  bool get _current =>
+      mounted &&
+      widget.retired?.value != true &&
+      widget.scopeCurrent?.call() != false;
+
+  void _scopeRetired() {
+    if (!mounted || _current) return;
+    _debounce?.cancel();
+    _seq++;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _current) return;
+      final route = ModalRoute.of(context);
+      final navigator = Navigator.of(context);
+      if (route == null || !route.isActive) return;
+      if (route.isCurrent) {
+        navigator.pop();
+      } else {
+        navigator.removeRoute(route);
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.retired?.addListener(_scopeRetired);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _load();
+      if (_current) {
+        _load();
+      } else {
+        _scopeRetired();
+      }
     });
   }
 
   @override
   void dispose() {
+    widget.retired?.removeListener(_scopeRetired);
     _debounce?.cancel();
     _query.dispose();
     super.dispose();
   }
 
   void _onQueryChanged(String _) {
+    if (!_current) return;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 350), _load);
   }
 
   Future<void> _load() async {
+    if (!_current) return;
     final media = NexoraScope.of(context).media;
     final seq = ++_seq;
     setState(() {
@@ -92,14 +142,14 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
     try {
       final page = await media.gifs(query: _query.text);
       // A slow answer for "ca" must not overwrite the answer for "cat".
-      if (!mounted || seq != _seq) return;
+      if (!mounted || !_current || seq != _seq) return;
       setState(() {
         _items = page.items;
         _cursor = page.nextCursor;
         _loading = false;
       });
     } catch (error) {
-      if (!mounted || seq != _seq) return;
+      if (!mounted || !_current || seq != _seq) return;
       setState(() {
         _error = error;
         _loading = false;
@@ -109,21 +159,24 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
 
   Future<void> _loadMore() async {
     final cursor = _cursor;
-    if (cursor == null || _loadingMore) return;
+    if (!_current || cursor == null || _loadingMore) return;
     final media = NexoraScope.of(context).media;
     final seq = _seq;
     setState(() => _loadingMore = true);
     try {
       final page = await media.gifs(query: _query.text, cursor: cursor);
-      if (!mounted || seq != _seq) return;
+      if (!mounted || !_current || seq != _seq) return;
       final seen = _items.map((gif) => gif.id).toSet();
       setState(() {
-        _items = [..._items, ...page.items.where((gif) => !seen.contains(gif.id))];
+        _items = [
+          ..._items,
+          ...page.items.where((gif) => !seen.contains(gif.id)),
+        ];
         _cursor = page.nextCursor;
         _loadingMore = false;
       });
     } catch (error) {
-      if (!mounted || seq != _seq) return;
+      if (!mounted || !_current || seq != _seq) return;
       setState(() => _loadingMore = false);
       showMessage(context, describeError(error), isError: true);
     }
@@ -131,6 +184,7 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_current) return const SizedBox.shrink();
     final l10n = L10n.of(context);
     final colors = context.colors;
     final provider = switch (widget.provider) {
@@ -154,21 +208,36 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
                   Expanded(
                     child: Semantics(
                       header: true,
-                      child: Text(l10n.gifPickerTitle, style: Theme.of(context).textTheme.titleMedium),
+                      child: Text(
+                        l10n.gifPickerTitle,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
                     ),
                   ),
-                  TextButton.icon(
-                    key: const Key('gif-picker-file'),
-                    onPressed: () => Navigator.of(context).pop(const GifPickFile()),
-                    icon: const Icon(Icons.photo_library_outlined, size: 18),
-                    label: Text(l10n.gifPickerChooseFile),
-                    style: TextButton.styleFrom(minimumSize: const Size(0, kTapTarget)),
-                  ),
+                  if (widget.allowFile)
+                    TextButton.icon(
+                      key: const Key('gif-picker-file'),
+                      onPressed: () {
+                        if (_current) {
+                          Navigator.of(context).pop(const GifPickFile());
+                        }
+                      },
+                      icon: const Icon(Icons.photo_library_outlined, size: 18),
+                      label: Text(l10n.gifPickerChooseFile),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, kTapTarget),
+                      ),
+                    ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(Space.x16, Space.x4, Space.x16, Space.x8),
+              padding: const EdgeInsets.fromLTRB(
+                Space.x16,
+                Space.x4,
+                Space.x16,
+                Space.x8,
+              ),
               child: TextField(
                 key: const Key('gif-picker-search'),
                 controller: _query,
@@ -190,7 +259,9 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
                 child: Semantics(
                   liveRegion: true,
                   child: Text(
-                    _query.text.trim().isEmpty ? l10n.gifPickerTrending : l10n.gifPickerResults,
+                    _query.text.trim().isEmpty
+                        ? l10n.gifPickerTrending
+                        : l10n.gifPickerResults,
                     style: TextStyle(color: colors.textMuted, fontSize: 12),
                   ),
                 ),
@@ -215,11 +286,17 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
     final l10n = L10n.of(context);
     final colors = context.colors;
     if (_loading) {
-      return Semantics(label: l10n.gifPickerLoading, child: const LoadingState());
+      return Semantics(
+        label: l10n.gifPickerLoading,
+        child: const LoadingState(),
+      );
     }
     final error = _error;
     if (error != null) {
-      return ListView(controller: scrollController, children: [ErrorStateView(error: error, onRetry: _load)]);
+      return ListView(
+        controller: scrollController,
+        children: [ErrorStateView(error: error, onRetry: _load)],
+      );
     }
     if (_items.isEmpty) {
       return ListView(
@@ -252,18 +329,23 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
           final title = gif.title?.trim() ?? '';
           return Semantics(
             button: true,
-            label: l10n.gifPickerSelect(title.isEmpty ? l10n.composerGifBadge : title),
+            label: l10n.gifPickerSelect(
+              title.isEmpty ? l10n.composerGifBadge : title,
+            ),
             excludeSemantics: true,
             child: Material(
               color: colors.surfaceSunken,
               borderRadius: BorderRadius.circular(Radii.md),
               clipBehavior: Clip.antiAlias,
               child: InkWell(
-                onTap: () => Navigator.of(context).pop(GifPickResult(gif)),
+                onTap: () {
+                  if (_current) Navigator.of(context).pop(GifPickResult(gif));
+                },
                 child: CachedNetworkImage(
                   imageUrl: gif.previewUrl,
                   fit: BoxFit.cover,
-                  errorWidget: (context, url, error) => Icon(Icons.gif_box_outlined, color: colors.textSubtle),
+                  errorWidget: (context, url, error) =>
+                      Icon(Icons.gif_box_outlined, color: colors.textSubtle),
                 ),
               ),
             ),

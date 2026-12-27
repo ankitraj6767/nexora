@@ -2311,5 +2311,9 @@
   "onboardingCommunityMoreMayExist": "قد تتوفر مجتمعات أخرى. حدّث الاقتراحات الحالية أو تخطَّ هذه الخطوة الآن.",
   "onboardingCommunityPartial": "تعذر التحقق من بعض الاقتراحات الحالية. يمكنك التحديث أو المتابعة بالاقتراحات الظاهرة.",
   "commentGifAttachment": "صورة GIF مرفقة",
-  "commentGifUnavailable": "صورة GIF غير متاحة"
+  "commentGifUnavailable": "صورة GIF غير متاحة",
+  "commentGifWriteUnavailable": "يتعذر إرفاق صورة GIF الآن. تم الاحتفاظ بمسودة تعليقك.",
+  "commentGifPreparing": "جارٍ إعداد صورة GIF…",
+  "commentGifCheckStatus": "التحقق من الحالة",
+  "commentGifOnlineOnly": "اتصل بالإنترنت لإرسال تعليق GIF. لن يُضاف إلى قائمة الانتظار."
 }

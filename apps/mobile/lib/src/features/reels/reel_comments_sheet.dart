@@ -8,11 +8,13 @@ import '../../models/comment.dart';
 import '../../models/cursor_page.dart';
 import '../../models/post.dart';
 import '../../services/outbox.dart';
+import '../../services/comment_service.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/states.dart';
+import '../../widgets/comment_gif_composer.dart';
 import '../home/post_detail_screen.dart'
     show CommentTile, QueuedCommentTile, commentSortLabel;
 
@@ -109,6 +111,15 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
   bool? _canComment;
   Comment? _replyTo;
   bool _sending = false;
+  CommentGif? _draftGif;
+  int? _draftGifEpoch;
+  bool _gifPending = false;
+
+  void _clearGif() {
+    _draftGif = null;
+    _draftGifEpoch = null;
+    _gifPending = false;
+  }
 
   /// Bumped per first-page read, so a slow answer for one sort cannot land under another.
   int _seq = 0;
@@ -133,6 +144,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     _retired = true;
     _seq++;
     _composer.clear();
+    _clearGif();
     _focus.unfocus();
     _comments = const [];
     _commentPageCursors.clear();
@@ -169,6 +181,22 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadFirst();
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant ReelCommentsSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.postId == widget.postId || !_current) return;
+    _seq++;
+    _composer.clear();
+    _clearGif();
+    _comments = const [];
+    _commentPageCursors.clear();
+    _nextCursor = null;
+    _replyTo = null;
+    _canComment = null;
+    _sending = false;
+    _loadFirst();
   }
 
   @override
@@ -231,6 +259,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         _rememberPage(page.items, null, reset: true);
         _nextCursor = page.nextCursor;
         _canComment = post.canReply;
+        if (!post.canReply) _clearGif();
         _loading = false;
       });
     } catch (error) {
@@ -288,14 +317,33 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
 
   void _startReply(Comment comment) {
     if (!mounted || !_current || _sending || !comment.canReply) return;
-    setState(() => _replyTo = comment);
+    setState(() {
+      if (_replyTo?.id != comment.id) _clearGif();
+      _replyTo = comment;
+    });
     _focus.requestFocus();
   }
 
   Future<void> _send() async {
-    if (!_current || _canComment != true || _loading || _sending) return;
+    if (!_current ||
+        _canComment != true ||
+        _loading ||
+        _sending ||
+        _gifPending) {
+      return;
+    }
     final text = _composer.text.trim();
-    if (text.isEmpty) return;
+    final gifId = _draftGif?.id;
+    if (text.isEmpty && gifId == null) return;
+    if (gifId != null && _draftGifEpoch != _services.api.credentialEpoch) {
+      setState(_clearGif);
+      showMessage(
+        context,
+        L10n.of(context).commentGifWriteUnavailable,
+        isError: true,
+      );
+      return;
+    }
     final postId = widget.postId;
     final parentId = _replyTo?.id;
     final epoch = _services.api.credentialEpoch;
@@ -306,12 +354,21 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         _services.api.credentialEpoch == epoch;
     final offlineBeforeDispatch =
         _services.network.deviceOffline || !_services.session.isValidated;
+    if (gifId != null && offlineBeforeDispatch) {
+      showMessage(context, l10n.commentGifOnlineOnly, isError: true);
+      return;
+    }
     OutboxEntry? review;
     setState(() => _sending = true);
     void clearCompose() {
-      if (_composer.text.trim() == text && _replyTo?.id == parentId) {
+      if (_composer.text.trim() == text &&
+          _replyTo?.id == parentId &&
+          _draftGif?.id == gifId) {
         _composer.clear();
-        setState(() => _replyTo = null);
+        setState(() {
+          _replyTo = null;
+          _clearGif();
+        });
       }
     }
 
@@ -333,6 +390,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         body: text,
         parentCommentId: parentId,
         expectedOwner: _owner!,
+        gifMediaId: gifId,
       );
       if (!current() || !_outbox.mayDispatchComment(review)) return;
       final created = await _services.comments.createExact(
@@ -341,6 +399,7 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
         parentCommentId: parentId,
         owner: _owner,
         idempotencyKey: review.key,
+        gifMediaId: gifId,
       );
       if (!current()) return;
       if (!await _outbox.completeComment(review, created)) {
@@ -364,7 +423,8 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       }
     } catch (error) {
       if (!current()) return;
-      final refused = reactionDefiniteRefusal(error);
+      final preflight = error is CommentGifPreflightUnavailable;
+      final refused = preflight || reactionDefiniteRefusal(error);
       if (review != null) {
         if (refused) {
           try {
@@ -378,7 +438,11 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       if (review != null && !refused) clearCompose();
       showMessage(
         context,
-        refused ? describeError(error) : l10n.commentCreateUnconfirmed,
+        preflight
+            ? l10n.commentGifWriteUnavailable
+            : refused
+            ? describeError(error)
+            : l10n.commentCreateUnconfirmed,
         isError: true,
       );
     } finally {
@@ -582,6 +646,12 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
       );
     }
     final replyTo = _replyTo;
+    final selectedPost = widget.postId, selectedParent = replyTo?.id;
+    bool gifScope() =>
+        _current &&
+        widget.postId == selectedPost &&
+        _canComment == true &&
+        _replyTo?.id == selectedParent;
     return SafeArea(
       top: false,
       child: Padding(
@@ -608,12 +678,34 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                   IconButton(
                     onPressed: _sending
                         ? null
-                        : () => setState(() => _replyTo = null),
+                        : () => setState(() {
+                            _replyTo = null;
+                            _clearGif();
+                          }),
                     icon: const Icon(Icons.close, size: 18),
                     tooltip: l10n.commentCancelReply,
                   ),
                 ],
               ),
+            CommentGifComposer(
+              key: ValueKey('reel-gif-$selectedPost-${selectedParent ?? ""}'),
+              scopeCurrent: gifScope,
+              selected: _draftGif,
+              sending: _sending || _loading,
+              onSelected: (gif) {
+                if (gifScope()) {
+                  setState(() {
+                    _draftGif = gif;
+                    _draftGifEpoch = gif == null
+                        ? null
+                        : _services.api.credentialEpoch;
+                  });
+                }
+              },
+              onPending: (pending) {
+                if (gifScope()) setState(() => _gifPending = pending);
+              },
+            ),
             Row(
               children: [
                 Expanded(
@@ -636,7 +728,10 @@ class _ReelCommentsSheetState extends State<ReelCommentsSheet> {
                 IconButton(
                   key: const Key('reel-comments-send'),
                   onPressed:
-                      _sending || _loading || _composer.text.trim().isEmpty
+                      _sending ||
+                          _loading ||
+                          _gifPending ||
+                          (_composer.text.trim().isEmpty && _draftGif == null)
                       ? null
                       : _send,
                   icon: _sending

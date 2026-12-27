@@ -8,6 +8,7 @@ import '../../models/comment.dart';
 import '../../models/cursor_page.dart';
 import '../../models/post.dart';
 import '../../services/outbox.dart';
+import '../../services/comment_service.dart';
 import '../../services/reaction_intent.dart';
 import '../../services/services.dart';
 import '../../services/session_controller.dart';
@@ -16,6 +17,7 @@ import '../../theme/tokens.dart';
 import '../../util/format.dart';
 import '../../widgets/avatar.dart';
 import '../../widgets/comment_gif_view.dart';
+import '../../widgets/comment_gif_composer.dart';
 import '../../widgets/emoji_picker.dart';
 import '../../widgets/reaction_bar.dart';
 import '../../widgets/states.dart';
@@ -72,6 +74,16 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   Object? _error;
   bool _loading = true;
   bool _sending = false;
+  CommentGif? _draftGif;
+  int? _draftGifEpoch;
+  bool _gifPending = false;
+
+  void _clearGif() {
+    _draftGif = null;
+    _draftGifEpoch = null;
+    _gifPending = false;
+  }
+
   CommentSort _sort = CommentSort.relevant;
 
   /// Set when replying to a specific comment, so the composer knows its parent.
@@ -127,6 +139,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     if (oldWidget.postId == widget.postId || !_current) return;
     _readGeneration++;
     _composer.clear();
+    _clearGif();
     _post = null;
     _comments = const [];
     _nextCursor = null;
@@ -145,6 +158,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     _retired.value = true;
     _readGeneration++;
     _composer.clear();
+    _clearGif();
     _composerFocus.unfocus();
     setState(() {
       _post = null;
@@ -210,6 +224,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
       if (post.id != id) throw StateError('Unexpected post receipt');
       setState(() {
         _post = post;
+        if (!post.canReply) _clearGif();
         final page = results[1] as CursorPage<Comment>;
         _comments = page.items;
         _nextCursor = page.nextCursor;
@@ -359,7 +374,21 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   Future<void> _submitComment() async {
     final body = _composer.text.trim();
-    if (!_current || body.isEmpty || _sending || _post?.canReply != true) {
+    final gifId = _draftGif?.id;
+    if (!_current ||
+        (body.isEmpty && gifId == null) ||
+        _sending ||
+        _gifPending ||
+        _post?.canReply != true) {
+      return;
+    }
+    if (gifId != null && _draftGifEpoch != _services.api.credentialEpoch) {
+      setState(_clearGif);
+      showMessage(
+        context,
+        L10n.of(context).commentGifWriteUnavailable,
+        isError: true,
+      );
       return;
     }
     final id = widget.postId;
@@ -372,12 +401,21 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         _services.api.credentialEpoch == epoch;
     final offlineBeforeDispatch =
         _services.network.deviceOffline || !_services.session.isValidated;
+    if (gifId != null && offlineBeforeDispatch) {
+      showMessage(context, l10n.commentGifOnlineOnly, isError: true);
+      return;
+    }
     OutboxEntry? review;
     setState(() => _sending = true);
     void clearOwnCompose() {
-      if (_composer.text.trim() == body && _replyingTo?.id == parentId) {
+      if (_composer.text.trim() == body &&
+          _replyingTo?.id == parentId &&
+          _draftGif?.id == gifId) {
         _composer.clear();
-        setState(() => _replyingTo = null);
+        setState(() {
+          _replyingTo = null;
+          _clearGif();
+        });
       }
     }
 
@@ -399,6 +437,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         body: body,
         parentCommentId: parentId,
         expectedOwner: _owner!,
+        gifMediaId: gifId,
       );
       if (!current() || !_outbox.mayDispatchComment(review)) return;
       final created = await _services.comments.createExact(
@@ -407,6 +446,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         parentCommentId: parentId,
         owner: _owner,
         idempotencyKey: review.key,
+        gifMediaId: gifId,
       );
       if (!current()) return;
       if (!await _outbox.completeComment(review, created)) {
@@ -430,7 +470,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
       }
     } catch (error) {
       if (!current()) return;
-      final refused = reactionDefiniteRefusal(error);
+      final preflight = error is CommentGifPreflightUnavailable;
+      final refused = preflight || reactionDefiniteRefusal(error);
       if (review != null) {
         if (refused) {
           try {
@@ -444,7 +485,11 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
       if (review != null && !refused) clearOwnCompose();
       showMessage(
         context,
-        refused ? describeError(error) : l10n.commentCreateUnconfirmed,
+        preflight
+            ? l10n.commentGifWriteUnavailable
+            : refused
+            ? describeError(error)
+            : l10n.commentCreateUnconfirmed,
         isError: true,
       );
     } finally {
@@ -480,7 +525,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
 
   void _startReply(Comment comment) {
     if (!_current || _sending || !comment.canReply) return;
-    setState(() => _replyingTo = comment);
+    setState(() {
+      if (_replyingTo?.id != comment.id) _clearGif();
+      _replyingTo = comment;
+    });
     _composerFocus.requestFocus();
   }
 
@@ -663,6 +711,12 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
       );
     }
 
+    final selectedParent = _replyingTo?.id;
+    bool gifScope() =>
+        _current &&
+        widget.postId == post.id &&
+        _post?.canReply == true &&
+        _replyingTo?.id == selectedParent;
     return SafeArea(
       child: Container(
         decoration: BoxDecoration(
@@ -694,7 +748,10 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                     IconButton(
                       onPressed: _sending
                           ? null
-                          : () => setState(() => _replyingTo = null),
+                          : () => setState(() {
+                              _replyingTo = null;
+                              _clearGif();
+                            }),
                       icon: const Icon(Icons.close),
                       iconSize: 16,
                       visualDensity: VisualDensity.compact,
@@ -703,6 +760,25 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                   ],
                 ),
               ),
+            CommentGifComposer(
+              key: ValueKey('post-gif-${post.id}-${selectedParent ?? ""}'),
+              scopeCurrent: gifScope,
+              selected: _draftGif,
+              sending: _sending,
+              onSelected: (gif) {
+                if (gifScope()) {
+                  setState(() {
+                    _draftGif = gif;
+                    _draftGifEpoch = gif == null
+                        ? null
+                        : _services.api.credentialEpoch;
+                  });
+                }
+              },
+              onPending: (pending) {
+                if (gifScope()) setState(() => _gifPending = pending);
+              },
+            ),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
@@ -732,7 +808,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                 ),
                 const SizedBox(width: Space.x8),
                 IconButton(
-                  onPressed: _sending ? null : _submitComment,
+                  onPressed: _sending || _gifPending ? null : _submitComment,
                   icon: _sending
                       ? const SizedBox(
                           width: 18,
@@ -1391,10 +1467,25 @@ class _CommentTileState extends State<CommentTile> {
                           padding: const EdgeInsetsDirectional.only(
                             top: Space.x6,
                           ),
-                          child: Pill(
-                            label: l10n.postCommentHeld,
-                            color: colors.warning,
-                            background: colors.warningSubtle,
+                          // This explanatory badge is intentionally
+                          // allowed to wrap at narrow reel/indented widths.
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: Space.x8,
+                              vertical: Space.x2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.warningSubtle,
+                              borderRadius: BorderRadius.circular(Radii.sm),
+                            ),
+                            child: Text(
+                              l10n.postCommentHeld,
+                              style: TextStyle(
+                                color: colors.warning,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
                           ),
                         ),
                       Row(
@@ -1535,6 +1626,11 @@ class QueuedCommentTile extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (entry.commentGifMediaId != null)
+                  Text(
+                    l10n.commentGifAttachment,
+                    style: TextStyle(color: colors.textMuted),
+                  ),
                 Text(
                   entry.body,
                   style: TextStyle(color: colors.textMuted, height: 1.4),

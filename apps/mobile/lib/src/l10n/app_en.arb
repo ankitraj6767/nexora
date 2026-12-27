@@ -4401,5 +4401,9 @@
   "onboardingCommunityMoreMayExist": "More communities may be available. Refresh the current suggestions or skip for now.",
   "onboardingCommunityPartial": "Some current suggestions could not be checked. You can refresh or continue with those shown.",
   "commentGifAttachment": "GIF attachment",
-  "commentGifUnavailable": "GIF unavailable"
+  "commentGifUnavailable": "GIF unavailable",
+  "commentGifWriteUnavailable": "This GIF cannot be attached right now. Your comment draft is kept.",
+  "commentGifPreparing": "Preparing GIF…",
+  "commentGifCheckStatus": "Check status",
+  "commentGifOnlineOnly": "Connect to send this GIF comment. It won’t be queued."
 }

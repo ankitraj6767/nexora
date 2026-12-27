@@ -2312,5 +2312,9 @@
   "onboardingCommunityMoreMayExist": "और समुदाय उपलब्ध हो सकते हैं। वर्तमान सुझाव रीफ़्रेश करें या अभी छोड़ें।",
   "onboardingCommunityPartial": "कुछ वर्तमान सुझावों की पुष्टि नहीं हो सकी। रीफ़्रेश करें या दिखाए गए सुझावों के साथ जारी रखें।",
   "commentGifAttachment": "GIF अटैचमेंट",
-  "commentGifUnavailable": "GIF उपलब्ध नहीं है"
+  "commentGifUnavailable": "GIF उपलब्ध नहीं है",
+  "commentGifWriteUnavailable": "अभी यह GIF अटैच नहीं हो सकता। आपकी टिप्पणी का ड्राफ़्ट सुरक्षित है।",
+  "commentGifPreparing": "GIF तैयार हो रहा है…",
+  "commentGifCheckStatus": "स्थिति देखें",
+  "commentGifOnlineOnly": "GIF वाली टिप्पणी भेजने के लिए इंटरनेट से जुड़ें। इसे कतार में नहीं रखा जाएगा।"
 }
