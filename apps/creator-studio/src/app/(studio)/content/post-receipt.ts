@@ -1,4 +1,5 @@
 import type { Audience } from '@/lib/types';
+import type { PostPrivacy } from './post-privacy';
 import { exactPollReceipt, type PollDraft } from './poll-draft';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -25,6 +26,7 @@ export type ExpectedPost = {
   scheduledFor?: string;
   mediaIds?: readonly string[];
   poll?: PollDraft;
+  privacy?: PostPrivacy;
 } & ({ authorId: string; authorPageId?: never } | { authorPageId: string; authorId?: never });
 
 /**
@@ -66,6 +68,13 @@ export function checkedPostReceipt(
     expected.poll
       ? !exactPollReceipt(post, expected.poll)
       : post.poll != null || post.kind === 'POLL'
+  )
+    return null;
+
+  if (
+    expected.privacy &&
+    (post.replySettings !== expected.privacy.replySettings ||
+      post.allowReshare !== expected.privacy.allowReshare)
   )
     return null;
 

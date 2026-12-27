@@ -4,6 +4,7 @@ import { api, ApiError } from '@/lib/api';
 import { formString } from '@/lib/form';
 import type { Audience } from '@/lib/types';
 import { checkedPostReceipt, isUuid, ownAuthorId, type ExpectedPost } from './post-receipt';
+import { pageReplyScopeAllowed, privacyFormValue } from './post-privacy';
 import { pollFormValue, pollOptionsLimit } from './poll-draft';
 import { SCHEDULE_FORBIDDEN } from './schedule-copy';
 import {
@@ -133,6 +134,15 @@ export async function createPost(
     return { error: 'Choose a valid audience before posting. No new post was attempted.' };
   }
   const audience: Audience = identity === 'page' ? 'PUBLIC' : (audienceRaw as Audience);
+  const requestedPrivacy = privacyFormValue(formData);
+  if (requestedPrivacy.status === 'invalid')
+    return { error: 'Choose valid reply and sharing settings. No post was attempted.' };
+  const privacy = requestedPrivacy.status === 'ready' ? requestedPrivacy.privacy : undefined;
+  if (identity === 'page' && privacy && !pageReplyScopeAllowed(privacy.replySettings))
+    return {
+      error:
+        'Choose a reply setting available for page posts. Your draft is still here; no post was attempted.',
+    };
 
   // A missing or invalid scheduled instant must never silently become a post published now.
   const scheduledRaw = formString(formData, 'scheduledFor');
@@ -190,7 +200,14 @@ export async function createPost(
 
   let expected: ExpectedPost;
   if (identity === 'page') {
-    expected = { body, audience, authorPageId, mediaIds, ...(poll ? { poll } : {}) };
+    expected = {
+      body,
+      audience,
+      authorPageId,
+      mediaIds,
+      ...(poll ? { poll } : {}),
+      ...(privacy ? { privacy } : {}),
+    };
   } else {
     // Use the authenticated profile rather than a client-controlled account identifier to check
     // the create response. A failed identity read has not attempted a post.
@@ -207,6 +224,7 @@ export async function createPost(
         mediaIds,
         ...(scheduledFor ? { scheduledFor } : {}),
         ...(poll ? { poll } : {}),
+        ...(privacy ? { privacy } : {}),
       };
     } catch (error) {
       return {
@@ -222,7 +240,7 @@ export async function createPost(
   try {
     created = await api<unknown>('/api/v1/posts', {
       method: 'POST',
-      ...(poll ? { expectedStatus: 201 } : {}),
+      ...(poll || privacy ? { expectedStatus: 201 } : {}),
       body:
         identity === 'page'
           ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,
@@ -233,12 +251,14 @@ export async function createPost(
               authorPageId,
               ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
               ...(poll ? { poll } : {}),
+              ...(privacy ?? {}),
             }
           : {
               ...(body ? { body } : {}),
               audience,
               ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
               ...(poll ? { poll } : {}),
+              ...(privacy ?? {}),
               ...(scheduledFor ? { scheduledFor } : {}),
             },
     });

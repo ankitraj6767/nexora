@@ -5,6 +5,13 @@ import { useActionState, useCallback, useEffect, useRef, useState } from 'react'
 import { createPost, type ComposerState } from './actions';
 import { OwnedMediaPicker } from './OwnedMediaPicker';
 import { useComposerSuggestions } from './useComposerSuggestions';
+import {
+  checkedPrivacy,
+  DEFAULT_PRIVACY,
+  REPLY_OPTIONS,
+  pageReplyScopeAllowed,
+  type PostPrivacy,
+} from './post-privacy';
 import { finalizedPoll, newPollDraft, pollOptionsLimit, type PollDraft } from './poll-draft';
 import type { OwnedMediaChoice } from './owned-media';
 import {
@@ -87,6 +94,8 @@ export function Composer({
   const [readbackChecked, setReadbackChecked] = useState(false);
   const [selectedMedia, setSelectedMedia] = useState<OwnedMediaChoice[]>([]);
   const [poll, setPoll] = useState<PollDraft | null>(null);
+  const [privacy, setPrivacy] = useState<PostPrivacy | null>(null);
+  const selectedPrivacy = privacy ?? DEFAULT_PRIVACY;
   const [pickerEpoch, setPickerEpoch] = useState('draft');
   const storageKey = draftStorageKey(draftOwner);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
@@ -134,6 +143,7 @@ export function Composer({
   const suggestionListId = 'studio-composer-suggestions';
   const mediaMax = Number.isSafeInteger(maxMedia) && maxMedia > 0 ? maxMedia : 0;
   const pollLimit = pollOptionsLimit({ pollOptionsMax: maxPollOptions });
+  const privacyAvailable = !asPage || pageReplyScopeAllowed(selectedPrivacy.replySettings);
   const pollAvailable =
     !poll || (!scheduling && selectedMedia.length === 0 && Boolean(finalizedPoll(poll, pollLimit)));
   const remaining = maxChars - [...body].length;
@@ -148,6 +158,7 @@ export function Composer({
     timeNeedsReview ||
     over ||
     !pollAvailable ||
+    !privacyAvailable ||
     (body.trim().length === 0 && selectedMedia.length === 0 && !poll) ||
     selectedMedia.length > mediaMax ||
     (schedule && !scheduleInstant) ||
@@ -161,6 +172,7 @@ export function Composer({
         t = restoredTime(d);
       setBody(d.body);
       setPoll(d.poll ?? null);
+      setPrivacy(d.privacy ?? null);
       setAudience(d.audience);
       setAuthorPageId(d.authorPageId);
       setScheduling(d.scheduling);
@@ -198,6 +210,7 @@ export function Composer({
         selectedMedia,
         false,
         poll,
+        privacy,
       );
       if (
         !attempted ||
@@ -208,6 +221,7 @@ export function Composer({
           setStorageProblem(true);
         setBody('');
         setPoll(null);
+        setPrivacy(null);
         setSelectedMedia([]);
         setPickerEpoch(state.createdId);
         setAudience('PUBLIC');
@@ -227,6 +241,7 @@ export function Composer({
     when,
     selectedMedia,
     poll,
+    privacy,
     storageKey,
     storageDisabled,
   ]);
@@ -234,7 +249,7 @@ export function Composer({
   useEffect(() => {
     if (!storageKey || restoredKey !== storageKey || invalidDraft || storageDisabled) return;
     if (clearing.current) {
-      if (body !== '' || selectedMedia.length > 0 || poll) return;
+      if (body !== '' || selectedMedia.length > 0 || poll || privacy) return;
       clearing.current = false;
     }
     const draft = createDraft(
@@ -246,6 +261,7 @@ export function Composer({
       selectedMedia,
       reviewRequired || submitGate.current,
       poll,
+      privacy,
     );
     const retained =
       draft && timeNeedsReview ? { ...draft, scheduledFor: savedInstant.current } : draft;
@@ -264,6 +280,7 @@ export function Composer({
     when,
     selectedMedia,
     poll,
+    privacy,
     reviewRequired,
   ]);
 
@@ -273,6 +290,7 @@ export function Composer({
       setStorageProblem(true);
     setBody('');
     setPoll(null);
+    setPrivacy(null);
     setAudience('PUBLIC');
     setAuthorPageId('');
     setScheduling(false);
@@ -305,6 +323,7 @@ export function Composer({
           selectedMedia,
           true,
           poll,
+          privacy,
         );
         submitted.current = draft;
         if (storageKey && !storageDisabled && !saveDraft(tabDraftStorage(), storageKey, draft))
@@ -328,7 +347,12 @@ export function Composer({
         </p>
       ) : null}
       {storageKey &&
-      (invalidDraft || body !== '' || selectedMedia.length > 0 || poll || restoredReview) ? (
+      (invalidDraft ||
+        body !== '' ||
+        selectedMedia.length > 0 ||
+        poll ||
+        privacy ||
+        restoredReview) ? (
         <button
           type="button"
           className="nx-btn-ghost text-xs"
@@ -406,6 +430,7 @@ export function Composer({
           </label>
         </div>
       ) : null}
+      {privacy ? <input type="hidden" name="postPrivacy" value={JSON.stringify(privacy)} /> : null}
       {poll ? <input type="hidden" name="pollDraft" value={JSON.stringify(poll)} /> : null}
       {selectedMedia.map((choice) => (
         <div key={choice.assetId}>
@@ -719,6 +744,63 @@ export function Composer({
             </select>
           </div>
         )}
+        <fieldset
+          className="basis-full space-y-8 rounded-md border border-border p-12"
+          disabled={editingBlocked}
+        >
+          <legend className="nx-label">Replies and sharing</legend>
+          <label className="block">
+            <span className="nx-label">Who can reply?</span>
+            <select
+              id="studio-reply-settings"
+              className="nx-input"
+              value={selectedPrivacy.replySettings}
+              onChange={(event) => {
+                const next = checkedPrivacy({
+                  ...selectedPrivacy,
+                  replySettings: event.target.value,
+                });
+                if (next && (!asPage || pageReplyScopeAllowed(next.replySettings)))
+                  setPrivacy(next);
+              }}
+            >
+              {!privacyAvailable ? (
+                <option value={selectedPrivacy.replySettings} disabled>
+                  Personal reply setting unavailable for pages
+                </option>
+              ) : null}
+              {REPLY_OPTIONS.filter((option) => !asPage || pageReplyScopeAllowed(option.value)).map(
+                (option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          {!privacyAvailable ? (
+            <p role="alert" className="text-sm text-danger">
+              Choose a page reply setting deliberately or return to your personal post. Your
+              selection has not changed.
+            </p>
+          ) : null}
+          <p className="text-xs text-text-muted">
+            The audience and account restrictions still apply. The post author can reply to their
+            own post.
+          </p>
+          <label className="flex items-start gap-8 text-sm">
+            <input
+              id="studio-allow-reshare"
+              type="checkbox"
+              checked={selectedPrivacy.allowReshare}
+              onChange={(event) =>
+                setPrivacy({ ...selectedPrivacy, allowReshare: event.target.checked })
+              }
+            />
+            <span>Allow other people to reshare when otherwise permitted</span>
+          </label>
+          <p className="text-xs text-text-muted">This does not expand who can view your post.</p>
+        </fieldset>
         {canSchedule && !asPage ? (
           <label className="flex min-h-tap items-center gap-8 text-sm text-text">
             <input

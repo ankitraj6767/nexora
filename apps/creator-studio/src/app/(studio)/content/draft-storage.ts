@@ -1,5 +1,6 @@
 import { isUuid } from './post-receipt';
 import type { OwnedMediaChoice } from './owned-media';
+import { checkedPrivacy, type PostPrivacy } from './post-privacy';
 import { checkedPollDraft, type PollDraft } from './poll-draft';
 import { localToInstant, toLocalInput } from './schedule-copy';
 
@@ -21,6 +22,7 @@ export type StudioDraft = {
   scheduledFor: string;
   media: MediaRef[];
   poll?: PollDraft;
+  privacy?: PostPrivacy;
   reviewRequired: boolean;
 };
 const KEY_PREFIX = 'nx_studio_draft:v1:';
@@ -77,6 +79,8 @@ export function checkedDraft(raw: unknown): StudioDraft | null {
     media.push({ assetId: r.assetId, kind: r.kind });
   }
   const poll = v.poll === undefined ? undefined : checkedPollDraft(v.poll);
+  const privacy = v.privacy === undefined ? undefined : checkedPrivacy(v.privacy);
+  if (privacy === null) return null;
   if (poll === null || (poll && (v.scheduling || media.length > 0))) return null;
   return {
     body: v.body,
@@ -87,6 +91,7 @@ export function checkedDraft(raw: unknown): StudioDraft | null {
     scheduledFor: v.scheduledFor,
     media,
     ...(poll ? { poll } : {}),
+    ...(privacy ? { privacy } : {}),
     reviewRequired: v.reviewRequired,
   };
 }
@@ -99,6 +104,7 @@ export function createDraft(
   media: readonly OwnedMediaChoice[],
   reviewRequired: boolean,
   poll?: PollDraft | null,
+  privacy?: PostPrivacy | null,
 ): StudioDraft | null {
   return checkedDraft({
     body,
@@ -109,6 +115,7 @@ export function createDraft(
     scheduledFor: scheduling ? localToInstant(when) : '',
     media,
     ...(poll ? { poll } : {}),
+    ...(privacy ? { privacy } : {}),
     reviewRequired,
   });
 }
@@ -155,7 +162,13 @@ export function saveDraft(
   try {
     const value = checkedDraft(draft);
     if (!storage || !value) return false;
-    if (value.body === '' && value.media.length === 0 && !value.poll && !value.reviewRequired)
+    if (
+      value.body === '' &&
+      value.media.length === 0 &&
+      !value.poll &&
+      !value.privacy &&
+      !value.reviewRequired
+    )
       storage.removeItem(key);
     else storage.setItem(key, JSON.stringify(value));
     return true;

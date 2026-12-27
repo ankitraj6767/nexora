@@ -8,6 +8,7 @@ import { ApiError, api } from '@/lib/api';
 import { createPost, type ComposerState } from './actions';
 import * as scheduleCopy from './schedule-copy';
 import * as storageHelpers from './draft-storage';
+import * as privacyHelpers from './post-privacy';
 import * as pollHelpers from './poll-draft';
 import type { OwnedMediaChoice } from './owned-media';
 
@@ -139,6 +140,7 @@ function fixture(owner?: string, storage?: Storage) {
     './OwnedMediaPicker': { OwnedMediaPicker: 'fixture-media-picker' },
     './schedule-copy': scheduleCopy,
     './poll-draft': pollHelpers,
+    './post-privacy': privacyHelpers,
     './draft-storage': { ...storageHelpers, tabDraftStorage: () => storage ?? null },
     './useComposerSuggestions': {
       useComposerSuggestions: () => ({
@@ -207,6 +209,16 @@ function fixture(owner?: string, storage?: Storage) {
     };
     return {
       beginSubmit,
+      privacy: nodes.find(({ props }) => props.name === 'postPrivacy')?.props.value,
+      reply: (value: string) =>
+        nodes
+          .find(({ props }) => props.id === 'studio-reply-settings')
+          ?.props.onChange?.({ target: { value } }),
+      reshare: (checked: boolean) =>
+        nodes
+          .find(({ props }) => props.id === 'studio-allow-reshare')
+          ?.props.onChange?.({ target: { value: '', checked } }),
+      replyOptions: nodes.filter(({ type }) => type === 'option').map(({ props }) => props.value),
       poll: nodes.find(({ props }) => props.name === 'pollDraft')?.props.value,
       addPoll: () => nodes.find(({ props }) => props.children === 'Add poll')?.props.onClick?.(),
       removePoll: () =>
@@ -693,4 +705,35 @@ it('enables publication only for a deliberate valid immediate poll and retains p
   restored.setCanSchedule(true);
   restored.render().schedule(true);
   expect(restored.render().pollAddDisabled).toBe(true);
+});
+
+it('preserves explicit personal reply and reshare draft on identity switch without widening', () => {
+  const storage = tabStorage();
+  const f = fixture(ACCOUNT_ID, storage);
+  f.render().enter('Synthetic private post');
+  f.render().choose('PRIVATE');
+  expect(f.render().privacy).toBeUndefined();
+  f.render().reply('FRIENDS');
+  f.render().reshare(false);
+  expect(JSON.parse(f.render().privacy ?? '{}')).toEqual({
+    replySettings: 'FRIENDS',
+    allowReshare: false,
+  });
+  f.render().author(PAGE_ID);
+  expect(f.render().submitDisabled).toBe(true);
+  expect(f.render().replyOptions).not.toContain('FOLLOWERS');
+  expect(JSON.parse(f.render().privacy ?? '{}')).toEqual({
+    replySettings: 'FRIENDS',
+    allowReshare: false,
+  });
+  const reloaded = fixture(ACCOUNT_ID, storage);
+  expect(reloaded.render().submitDisabled).toBe(true);
+  reloaded.render().reply('NO_ONE');
+  expect(reloaded.render().submitDisabled).toBe(false);
+  expect(JSON.parse(reloaded.render().privacy ?? '{}')).toEqual({
+    replySettings: 'NO_ONE',
+    allowReshare: false,
+  });
+  reloaded.render().author('');
+  expect(reloaded.render().selectedAudience).toBe('PRIVATE');
 });
