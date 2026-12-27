@@ -608,7 +608,7 @@ public class EventService implements EventAccess {
      */
     @Transactional
     public EventView update(NexoraPrincipal actor, UUID eventId, UpdateCommand command) {
-        EventEntity event = requireManageable(actor, eventId);
+        EventEntity event = requireLockedManageable(actor, eventId);
         if (event.isCancelled()) {
             throw NexoraException.validation("state", "CANCELLED",
                     "A cancelled event can't be edited.");
@@ -711,7 +711,7 @@ public class EventService implements EventAccess {
      */
     @Transactional
     public EventView cancel(NexoraPrincipal actor, UUID eventId, String reason) {
-        EventEntity event = requireManageable(actor, eventId);
+        EventEntity event = requireLockedManageable(actor, eventId);
         if (event.isCancelled()) {
             return projector.project(actor, event);
         }
@@ -987,6 +987,17 @@ public class EventService implements EventAccess {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** Lock the current host/cohost event before loading its mutable entity and checking authority. */
+    private EventEntity requireLockedManageable(NexoraPrincipal actor, UUID eventId) {
+        boolean locked = !events.lockCohostMutation(eventId, actor.userId(), true).isEmpty();
+        EventEntity event = requireManageable(actor, eventId);
+        if (!locked) {
+            // A role acquired between the two reads is not permission to mutate an unlocked event.
+            throw NexoraException.conflict(ErrorCode.CONFLICT);
+        }
+        return event;
+    }
 
     private EventEntity requireManageable(NexoraPrincipal actor, UUID eventId) {
         EventEntity event = events.findAnyById(eventId)
