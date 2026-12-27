@@ -2426,5 +2426,9 @@
   "editProfileNoChanges": "لا توجد تغييرات لحفظها.",
   "editProfilePhotoCheckUnknown": "حالة الصورة المحددة الحالية غير مؤكدة. تحقق من هذا الملف قبل بدء تحميل آخر.",
   "editProfilePhotoProcessing": "لا تزال الصورة قيد المعالجة. لم يتغير الملف الشخصي.",
-  "editProfilePhotoCheckAction": "التحقق من حالة الصورة"
+  "editProfilePhotoCheckAction": "التحقق من حالة الصورة",
+  "eventCreatePrivateBody": "يمكن للمضيف والمضيفين المشاركين والمدعوين فقط رؤيتها وفق قواعد الخصوصية الحالية. أضف الدعوات بعد الحفظ.",
+  "eventPrivateWidenTitle": "هل تريد توسيع نطاق ظهور هذه الفعالية الخاصة؟",
+  "eventPrivateWidenBody": "قد يرى الجمهور المختار الفعالية خارج قائمة الدعوات الحالية، بما في ذلك عنوانها ووصفها ووقتها ومكانها. تابع فقط إذا كنت تقصد توسيع نطاق الظهور.",
+  "eventPrivateWidenConfirm": "تأكيد تغيير مستوى الظهور"
 }

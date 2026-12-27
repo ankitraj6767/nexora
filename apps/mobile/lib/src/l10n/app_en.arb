@@ -4519,5 +4519,9 @@
   "editProfileNoChanges": "No changes to save.",
   "editProfilePhotoCheckUnknown": "The selected photo’s current status is unconfirmed. Check this asset before trying another upload.",
   "editProfilePhotoProcessing": "Photo is still being processed. The profile has not been changed.",
-  "editProfilePhotoCheckAction": "Check photo status"
+  "editProfilePhotoCheckAction": "Check photo status",
+  "eventCreatePrivateBody": "Only the host, co-hosts and invited people can view it, subject to current privacy rules. Add invitations after saving.",
+  "eventPrivateWidenTitle": "Widen this private event’s visibility?",
+  "eventPrivateWidenBody": "The selected audience may see this event beyond its existing invitation list, including its title, description, time and venue. Continue only if you intended to widen visibility.",
+  "eventPrivateWidenConfirm": "Confirm visibility change"
 }
