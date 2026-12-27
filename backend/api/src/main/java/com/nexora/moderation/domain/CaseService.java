@@ -216,7 +216,9 @@ public class CaseService {
 
         // A reviewer who has opted out of this category must not reach it by id either. The queue predicate
         // is not the only way in, and an opt-out that only applied to the queue would be defeated by a link.
-        if (excludedReasonsFor(reviewer).contains(moderationCase.getReason().name())) {
+        Set<String> excluded = excludedReasonsFor(reviewer);
+        if (excluded.contains(moderationCase.getReason().name())
+                || (excluded.size() > 1 && cases.hasOptedOutReport(caseId, excluded))) {
             throw NexoraException.notFound(ErrorCode.CASE_NOT_FOUND);
         }
         return moderationCase;
@@ -438,6 +440,18 @@ public class CaseService {
     }
 
     /**
+     * Before projecting a list of current attached reports (including withdrawn reports, whose words
+     * remain in the case), refuse the complete case if any selected report is in the reviewer's
+     * opted-out categories. No partial case or reason is disclosed.
+     */
+    void requireReportCategoriesVisible(NexoraPrincipal reviewer, List<ReportEntity> reports) {
+        Set<String> excluded = excludedReasonsFor(reviewer);
+        if (reports.stream().anyMatch(report -> excluded.contains(report.getReason().name()))) {
+            throw NexoraException.notFound(ErrorCode.CASE_NOT_FOUND);
+        }
+    }
+
+    /**
      * The full case, with the context a reviewer needs to decide.
      *
      * <p>Includes the subject's strike history and prior case count, because a decision without history is a
@@ -449,6 +463,9 @@ public class CaseService {
         Instant now = clock.instant();
 
         List<ReportEntity> caseReports = reports.findByCase(moderationCase.getId());
+        // A secondary report joins an existing case without replacing its primary reason. The read gate
+        // may have run before a concurrent append committed; recheck the exact rows about to be exposed.
+        requireReportCategoriesVisible(reviewer, caseReports);
         List<ReportedDetail> details = new ArrayList<>(caseReports.size());
         for (ReportEntity report : caseReports) {
             details.add(new ReportedDetail(

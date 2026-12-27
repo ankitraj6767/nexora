@@ -60,6 +60,8 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
               AND (c.subjectUserId IS NULL OR c.subjectUserId <> :reviewerId)
               AND NOT EXISTS (SELECT r.id FROM ReportEntity r
                               WHERE r.caseId = c.id AND r.reporterId = :reviewerId)
+              AND NOT EXISTS (SELECT opted.id FROM ReportEntity opted
+                              WHERE opted.caseId = c.id AND opted.reason IN :excludedReasons)
             ORDER BY c.escalationRank ASC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC, c.id ASC
             """)
     List<CaseEntity> claimNext(@Param("queueName") String queueName,
@@ -82,6 +84,8 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
               AND (c.subjectUserId IS NULL OR c.subjectUserId <> :reviewerId)
               AND NOT EXISTS (SELECT r.id FROM ReportEntity r
                               WHERE r.caseId = c.id AND r.reporterId = :reviewerId)
+              AND NOT EXISTS (SELECT opted.id FROM ReportEntity opted
+                              WHERE opted.caseId = c.id AND opted.reason IN :excludedReasons)
             ORDER BY c.escalationRank ASC, c.priorityScore DESC, c.slaDeadline ASC, c.createdAt ASC, c.id ASC
             """)
     List<CaseEntity> peekQueue(@Param("queueName") String queueName,
@@ -135,9 +139,19 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
             """)
     boolean hasReporterConflict(@Param("caseId") UUID caseId, @Param("reviewerId") UUID reviewerId);
 
+    /** An attached report may have a different reason from the case's original reason. */
+    @Query("""
+            SELECT CASE WHEN COUNT(r) > 0 THEN true ELSE false END FROM ReportEntity r
+            WHERE r.caseId = :caseId AND r.reason IN :excludedReasons
+            """)
+    boolean hasOptedOutReport(@Param("caseId") UUID caseId,
+                              @Param("excludedReasons") java.util.Collection<String> excludedReasons);
+
     /** The reviewer's own current claims, excluding opted-out categories before projection. */
     @Query("SELECT c FROM CaseEntity c WHERE c.assigneeId = :reviewerId AND c.status = 'IN_REVIEW' "
-            + "AND c.reason NOT IN :excludedReasons ORDER BY c.slaDeadline")
+            + "AND c.reason NOT IN :excludedReasons "
+            + "AND NOT EXISTS (SELECT r.id FROM ReportEntity r WHERE r.caseId = c.id "
+            + "AND r.reason IN :excludedReasons) ORDER BY c.slaDeadline")
     List<CaseEntity> findClaimedBy(@Param("reviewerId") UUID reviewerId,
                                   @Param("excludedReasons") java.util.Collection<String> excludedReasons);
 
@@ -187,6 +201,8 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
               AND (c.subjectUserId IS NULL OR c.subjectUserId <> :reviewerId)
               AND NOT EXISTS (SELECT r.id FROM ReportEntity r
                               WHERE r.caseId = c.id AND r.reporterId = :reviewerId)
+              AND NOT EXISTS (SELECT opted.id FROM ReportEntity opted
+                              WHERE opted.caseId = c.id AND opted.reason IN :excludedReasons)
             GROUP BY c.queueName
             """)
     List<QueueDepth> queueDepths(@Param("now") Instant now,

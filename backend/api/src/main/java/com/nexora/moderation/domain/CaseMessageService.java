@@ -102,6 +102,7 @@ public class CaseMessageService {
         }
 
         List<ReportEntity> caseReports = reports.findByCase(caseId);
+        caseService.requireReportCategoriesVisible(reviewer, caseReports);
         Instant reportedAt = caseReports.stream().map(ReportEntity::getCreatedAt).max(Instant::compareTo)
                 .orElseThrow(() -> new NexoraException(ErrorCode.FORBIDDEN,
                         "Messages are only shown on a case opened from a participant's report of a message."));

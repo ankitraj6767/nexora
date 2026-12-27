@@ -1,6 +1,7 @@
 package com.nexora.moderation.infrastructure;
 
 import com.nexora.identity.api.AccountDirectory;
+import com.nexora.moderation.api.ReportReason;
 import com.nexora.moderation.domain.AppealEntity;
 import com.nexora.moderation.domain.CaseEntity;
 import com.nexora.moderation.domain.CaseService;
@@ -206,6 +207,158 @@ class WellbeingOptOutDbTest {
             }
             jdbc.update("DELETE FROM moderation_wellbeing_optout WHERE user_id=?", actor.userId());
         }
+    }
+
+    @Test
+    void mixedSecondaryReasonIsExcludedBeforeEveryCaseProjectionAndConcurrentAppendCannotBeClaimed() throws Exception {
+        var source = ThrowawayPostgres.dataSource();
+        var jdbc = new JdbcTemplate(source);
+        var preferences = new WellbeingOptOutStore(jdbc);
+        var wellbeing = new WellbeingService(preferences, CLOCK);
+        var actor = reviewer(true);
+        var other = reviewer(true);
+        List<UUID> ids = new ArrayList<>();
+        var workers = Executors.newSingleThreadExecutor();
+        CountDownLatch attached = new CountDownLatch(1);
+        CountDownLatch commit = new CountDownLatch(1);
+        var config = new Configuration().addAnnotatedClass(CaseEntity.class)
+                .addAnnotatedClass(DecisionEntity.class).addAnnotatedClass(AppealEntity.class)
+                .addAnnotatedClass(ReportEntity.class);
+        config.getProperties().put("hibernate.connection.datasource", source);
+        config.setProperty("hibernate.hbm2ddl.auto", "validate");
+
+        try (EntityManagerFactory emf = config.buildSessionFactory()) {
+            var manager = new JpaTransactionManager(emf);
+            manager.setJpaDialect(new HibernateJpaDialect());
+            manager.setDataSource(source);
+            manager.afterPropertiesSet();
+            var tx = new TransactionTemplate(manager);
+            var em = SharedEntityManagerCreator.createSharedEntityManager(emf);
+            var factory = new JpaRepositoryFactory(em);
+            var cases = factory.getRepository(CaseRepository.class);
+            var reports = factory.getRepository(ReportRepository.class);
+            var decisions = factory.getRepository(DecisionRepository.class);
+            var store = new ModerationQueryStore(jdbc);
+            var service = new CaseService(cases, reports, decisions, mock(StrikeRepository.class),
+                    preferences, mock(AccountDirectory.class), store, mock(AuditRecorder.class), CLOCK);
+            tx.executeWithoutResult(status -> wellbeing.optOut(actor, Category.GRAPHIC_VIOLENCE));
+
+            UUID mixed = fixture(jdbc, ids, "SPAM", 100);
+            UUID held = fixture(jdbc, ids, "SPAM", 100);
+            UUID safe = fixture(jdbc, ids, "SPAM", 99);
+            UUID mixedTarget = UUID.randomUUID();
+            UUID heldTarget = UUID.randomUUID();
+            jdbc.update("UPDATE moderation_case SET target_type='POST', target_id=? WHERE id=?", mixedTarget, mixed);
+            jdbc.update("UPDATE moderation_case SET target_type='POST', target_id=? WHERE id=?", heldTarget, held);
+            tx.executeWithoutResult(status -> {
+                cases.findByIdForUpdate(held).orElseThrow().claim(actor.userId(), NOW);
+                attachSecondary(cases, reports, mixed, mixedTarget, true);
+                attachSecondary(cases, reports, held, heldTarget, false);
+                // A safe report sibling and an older decision must also not reopen a link to the mixed case.
+                reports.save(new ReportEntity(UUID.randomUUID(), mixed, UUID.randomUUID(), ReportReason.SPAM,
+                        "POST", mixedTarget, null, "Synthetic safe sibling", false, null, NOW));
+                decisions.save(new DecisionEntity(UUID.randomUUID(), mixed, other.userId(),
+                        DecisionEntity.Action.NO_ACTION, 1, "spam.synthetic", "Synthetic prior decision",
+                        null, 0, null, null, NOW));
+            });
+
+            assertThat(tx.execute(status -> service.read(other, mixed)).reports())
+                    .extracting(CaseService.ReportedDetail::reason).containsExactlyInAnyOrder("SPAM", "GRAPHIC_VIOLENCE");
+            assertThatThrownBy(() -> tx.execute(status -> service.read(actor, mixed)))
+                    .isInstanceOfSatisfying(NexoraException.class,
+                            error -> assertThat(error.code()).isEqualTo(ErrorCode.CASE_NOT_FOUND));
+            assertThatThrownBy(() -> tx.execute(status -> service.read(actor, held)))
+                    .isInstanceOfSatisfying(NexoraException.class,
+                            error -> assertThat(error.code()).isEqualTo(ErrorCode.CASE_NOT_FOUND));
+            var mine = tx.execute(status -> service.claimedBy(actor));
+            assertThat(mine).isEmpty();
+            var actorDepths = tx.execute(status -> service.queueSummaries(actor));
+            var otherDepths = tx.execute(status -> service.queueSummaries(other));
+            assertThat(actorDepths).filteredOn(q -> q.queueName().equals("COMMUNITY_ESCALATION"))
+                    .singleElement().satisfies(q -> assertThat(q.depth()).isEqualTo(1));
+            assertThat(otherDepths).filteredOn(q -> q.queueName().equals("COMMUNITY_ESCALATION"))
+                    .singleElement().satisfies(q -> assertThat(q.depth()).isEqualTo(2));
+
+            Set<String> denied = Set.of("__NONE__");
+            Set<String> excluded = Set.of("__NONE__", "GRAPHIC_VIOLENCE");
+            var filter = ModerationQueryStore.CaseFilter.forTarget("POST", mixedTarget, null);
+            assertThat(store.cases(denied, excluded, filter, null, null, 10)).isEmpty();
+            assertThat(store.cases(denied, denied, filter, null, null, 10))
+                    .extracting(ModerationQueryStore.Keyed::id).containsExactly(mixed);
+            assertThat(store.queuePage("COMMUNITY_ESCALATION", actor.userId(), excluded, null, 0, 20))
+                    .containsExactly(safe);
+            assertThat(store.queueCases("COMMUNITY_ESCALATION", actor.userId(), excluded, null, null, 20))
+                    .extracting(ModerationQueryStore.QueueKeyed::id).containsExactly(safe);
+            var safeReport = new ModerationQueryStore.ReportFilter(null, null, "SPAM", "POST");
+            assertThat(store.reports(denied, excluded, safeReport, null, null, 50))
+                    .noneMatch(row -> row.caseId().equals(mixed));
+            assertThat(store.reports(denied, denied, safeReport, null, null, 50))
+                    .anyMatch(row -> row.caseId().equals(mixed));
+            var decisionFilter = new ModerationQueryStore.DecisionFilter(mixed, null, null, null, null, null);
+            assertThat(store.decisions(denied, excluded, decisionFilter, null, null, 10)).isEmpty();
+            assertThat(store.decisions(denied, denied, decisionFilter, null, null, 10)).hasSize(1);
+            var peek = tx.execute(status -> service.peek(actor, "COMMUNITY_ESCALATION", 20));
+            assertThat(peek).extracting(CaseService.CaseSummary::caseId).containsExactly(safe);
+            var firstClaim = tx.execute(status -> service.claimNext(actor, "COMMUNITY_ESCALATION"));
+            assertThat(firstClaim).isPresent().get().satisfies(receipt -> assertThat(receipt.detail().summary().caseId()).isEqualTo(safe));
+            assertThat(jdbc.queryForObject("SELECT status FROM moderation_case WHERE id=?", String.class, held))
+                    .isEqualTo("IN_REVIEW");
+            tx.executeWithoutResult(status -> service.release(actor, held));
+            assertThat(jdbc.queryForObject("SELECT status FROM moderation_case WHERE id=?", String.class, held))
+                    .isEqualTo("OPEN");
+
+            UUID race = fixture(jdbc, ids, "SPAM", 100);
+            UUID fallback = fixture(jdbc, ids, "SPAM", 99);
+            UUID raceTarget = UUID.randomUUID();
+            jdbc.update("UPDATE moderation_case SET target_type='POST', target_id=? WHERE id=?", raceTarget, race);
+            var append = workers.submit(() -> tx.executeWithoutResult(status -> {
+                attachSecondary(cases, reports, race, raceTarget, false);
+                reports.flush();
+                attached.countDown();
+                try {
+                    if (!commit.await(30, TimeUnit.SECONDS)) throw new AssertionError("Append not released");
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(ex);
+                }
+            }));
+            assertThat(attached.await(30, TimeUnit.SECONDS)).isTrue();
+            try {
+                // The actual intake lock is held. SKIP LOCKED must not assign the mixed row even
+                // before its added reason is visible to another transaction.
+                var claim = tx.execute(status -> service.claimNext(actor, "COMMUNITY_ESCALATION"));
+                assertThat(claim).isPresent().get()
+                        .satisfies(receipt -> assertThat(receipt.detail().summary().caseId()).isEqualTo(fallback));
+            } finally {
+                commit.countDown();
+            }
+            append.get(30, TimeUnit.SECONDS);
+            var after = tx.execute(status -> service.peek(actor, "COMMUNITY_ESCALATION", 20));
+            var otherAfter = tx.execute(status -> service.peek(other, "COMMUNITY_ESCALATION", 20));
+            assertThat(after).isEmpty();
+            assertThat(otherAfter).extracting(CaseService.CaseSummary::caseId).contains(race, mixed, held);
+            assertThat(jdbc.queryForObject("SELECT assignee_id IS NULL FROM moderation_case WHERE id=?",
+                    Boolean.class, race)).isTrue();
+        } finally {
+            commit.countDown();
+            workers.shutdownNow();
+            workers.awaitTermination(30, TimeUnit.SECONDS);
+            for (UUID fixtureId : ids) jdbc.update("DELETE FROM moderation_case WHERE id=?", fixtureId);
+            jdbc.update("DELETE FROM moderation_wellbeing_optout WHERE user_id=?", actor.userId());
+        }
+    }
+
+    private static void attachSecondary(CaseRepository cases, ReportRepository reports,
+                                        UUID caseId, UUID targetId, boolean withdrawn) {
+        // Real report intake uses the canonical target advisory lock followed by the existing open case lock.
+        cases.lockTargetCase("POST", targetId);
+        var current = cases.findOpenForTarget("POST", targetId).orElseThrow();
+        assertThat(current.getId()).isEqualTo(caseId);
+        assertThat(current.getReason()).isEqualTo(ReportReason.SPAM);
+        var report = new ReportEntity(UUID.randomUUID(), caseId, UUID.randomUUID(), ReportReason.GRAPHIC_VIOLENCE,
+                "POST", targetId, null, "Synthetic opted-out secondary report", false, null, NOW);
+        if (withdrawn) report.withdraw(NOW);
+        reports.save(report);
     }
 
     private static void awaitAdvisoryWait(JdbcTemplate jdbc, java.util.concurrent.atomic.AtomicInteger pid)

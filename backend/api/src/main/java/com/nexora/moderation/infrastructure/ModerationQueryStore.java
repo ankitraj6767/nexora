@@ -52,6 +52,21 @@ public class ModerationQueryStore {
         this.jdbc = jdbc;
     }
 
+    /**
+     * A case keeps its original reason even when another report adds a more sensitive reason.
+     * Exclude the whole case before selecting metadata, including for a withdrawn secondary
+     * report whose text remains visible in the case. The parameter is a reviewer preference set,
+     * never a collected list of reasons or reporters exposed to the caller.
+     */
+    private static void appendReportCategoryExclusion(StringBuilder sql, List<Object> args,
+                                                       Collection<String> excludedReasons) {
+        // The only sentinel means there is no active preference; avoid an unnecessary subquery.
+        if (excludedReasons.size() == 1 && excludedReasons.contains("__NONE__")) return;
+        sql.append(" AND NOT EXISTS (SELECT 1 FROM moderation_report opted_report"
+                + " WHERE opted_report.case_id = c.id AND opted_report.reason = ANY (?))");
+        args.add(excludedReasons.toArray(String[]::new));
+    }
+
     // ------------------------------------------------------------------ cases
 
     /** Cases newest first, as ids with their sort key. */
@@ -62,6 +77,7 @@ public class ModerationQueryStore {
         List<Object> args = new ArrayList<>();
         args.add(deniedQueues.toArray(String[]::new));
         args.add(excludedReasons.toArray(String[]::new));
+        appendReportCategoryExclusion(sql, args, excludedReasons);
         appendFilter(sql, args, filter);
         appendKeyset(sql, args, "c", cursorAt, cursorId);
         sql.append(" ORDER BY c.created_at DESC, c.id DESC LIMIT ?");
@@ -88,6 +104,7 @@ public class ModerationQueryStore {
         args.add(excludedReasons.toArray(String[]::new));
         args.add(reviewerId);
         args.add(reviewerId);
+        appendReportCategoryExclusion(sql, args, excludedReasons);
         appendFilter(sql, args, filter);
         sql.append(" ORDER BY ").append(CLAIM_ORDER).append(" OFFSET ? LIMIT ?");
         args.add(Math.max(0, offset));
@@ -121,6 +138,7 @@ public class ModerationQueryStore {
         args.add(excludedReasons.toArray(String[]::new));
         args.add(reviewerId);
         args.add(reviewerId);
+        appendReportCategoryExclusion(sql, args, excludedReasons);
         if (criteria != null) {
             appendFilter(sql, args, new CaseFilter(null, criteria.reason(), null, criteria.minSeverity(),
                     criteria.targetType(), null, criteria.overdue() ? Boolean.TRUE : null,
@@ -228,6 +246,7 @@ public class ModerationQueryStore {
         String[] excluded = excludedReasons.toArray(String[]::new);
         args.add(excluded);
         args.add(excluded);
+        appendReportCategoryExclusion(sql, args, excludedReasons);
         if (f.withdrawn() != null) {
             sql.append(f.withdrawn() ? " AND r.withdrawn_at IS NOT NULL" : " AND r.withdrawn_at IS NULL");
         }
@@ -285,6 +304,7 @@ public class ModerationQueryStore {
         List<Object> args = new ArrayList<>();
         args.add(deniedQueues.toArray(String[]::new));
         args.add(excludedReasons.toArray(String[]::new));
+        appendReportCategoryExclusion(sql, args, excludedReasons);
         if (f.caseId() != null) {
             sql.append(" AND d.case_id = ?");
             args.add(f.caseId());
