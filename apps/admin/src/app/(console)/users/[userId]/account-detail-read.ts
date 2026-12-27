@@ -43,7 +43,7 @@ const text = (value: unknown, max: number): value is string =>
 const optionalString = (value: unknown): value is string | null | undefined =>
   value == null || typeof value === 'string';
 
-function checkedAccount(raw: unknown, userId: string): AdminAccount | null {
+export function checkedAdminAccount(raw: unknown, userId: string): AdminAccount | null {
   const row = object(raw);
   if (
     !row ||
@@ -117,7 +117,7 @@ export function checkedAccountDetail(raw: unknown, userId: string): AccountDetai
   if (!uuid(userId)) return null;
   const row = object(raw);
   if (!row) return null;
-  const account = checkedAccount(row.account, userId);
+  const account = checkedAdminAccount(row.account, userId);
   if (!account) return null;
   const roles = checkedRoleGrants(row.roles);
   const sessions = liveSessions(raw, account.userId);

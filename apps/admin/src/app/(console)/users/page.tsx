@@ -1,21 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
 import { accountStatePill, humanise, shortTimestamp } from '@/lib/format';
-import type { AccountState, AdminAccount } from '@/lib/types';
-import { Panel, NoAccess, Empty } from '../Panel';
+import { param } from '@/lib/read';
+import { Panel, Empty, ReadFailure } from '../Panel';
+import {
+  ACCOUNT_SEARCH_PAGE_SIZE,
+  SEARCH_STATES,
+  readAccountSearch,
+  validSearchState,
+} from './account-search-read';
 
 export const metadata: Metadata = { title: 'Accounts' };
-
-const STATES: AccountState[] = [
-  'ACTIVE',
-  'PENDING_VERIFICATION',
-  'DEACTIVATED',
-  'SUSPENDED',
-  'BANNED',
-  'DELETION_PENDING',
-  'DELETED',
-];
 
 /**
  * Account search.
@@ -34,20 +29,14 @@ const STATES: AccountState[] = [
 export default async function UsersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; state?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { q, state } = await searchParams;
-  const term = (q ?? '').trim();
-  const stateFilter = STATES.includes(state as AccountState) ? (state as AccountState) : undefined;
-
-  const results =
-    term.length >= 2
-      ? await apiOrForbidden<AdminAccount[]>(
-          `/api/v1/admin/users?q=${encodeURIComponent(term)}` +
-            (stateFilter ? `&state=${stateFilter}` : '') +
-            '&limit=25',
-        )
-      : undefined;
+  const raw = await searchParams;
+  const term = (param(raw.q) ?? '').trim();
+  const state = param(raw.state);
+  const before = param(raw.before);
+  const stateValid = validSearchState(state);
+  const results = term.length >= 2 ? await readAccountSearch(term, state, before) : undefined;
 
   return (
     <>
@@ -83,9 +72,14 @@ export default async function UsersPage({
             <label htmlFor="state" className="nx-label">
               State
             </label>
-            <select id="state" name="state" className="nx-input" defaultValue={stateFilter ?? ''}>
+            <select id="state" name="state" className="nx-input" defaultValue={state ?? ''}>
               <option value="">Any</option>
-              {STATES.map((candidate) => (
+              {!stateValid ? (
+                <option value={state} disabled>
+                  Invalid state filter
+                </option>
+              ) : null}
+              {SEARCH_STATES.map((candidate) => (
                 <option key={candidate} value={candidate}>
                   {humanise(candidate)}
                 </option>
@@ -104,18 +98,21 @@ export default async function UsersPage({
             Enter at least two characters to search.
           </Empty>
         </Panel>
-      ) : results === null ? (
+      ) : results.status !== 'ok' ? (
         <Panel title="Results">
-          <NoAccess permission="admin:user:search" />
+          <ReadFailure result={results} permission="admin:user:search" />
+          {before && stateValid && results.status !== 'forbidden' ? (
+            <SearchPager term={term} state={state} before={before} nextBefore={null} />
+          ) : null}
         </Panel>
       ) : (
         <Panel
           title="Results"
-          description={`${results.length} account(s)${results.length === 25 ? ', showing the first 25' : ''}`}
+          description={`Showing ${results.data.items.length} account(s) on this page (up to ${ACCOUNT_SEARCH_PAGE_SIZE}).`}
         >
-          {results.length === 0 ? (
+          {results.data.items.length === 0 ? (
             <Empty hint="Wildcards are escaped, so % and _ match themselves.">
-              Nothing matched “{term}”.
+              {before ? 'No accounts matched on this page.' : <>Nothing matched “{term}”.</>}
             </Empty>
           ) : (
             <table className="nx-table">
@@ -130,11 +127,12 @@ export default async function UsersPage({
                 </tr>
               </thead>
               <tbody>
-                {results.map((account) => (
+                {results.data.items.map((account) => (
                   <tr key={account.userId}>
                     <td>
                       <Link
                         href={`/users/${account.userId}`}
+                        prefetch={false}
                         className="nx-focusable rounded-sm font-medium text-accent-text underline"
                       >
                         @{account.handle}
@@ -167,8 +165,59 @@ export default async function UsersPage({
               </tbody>
             </table>
           )}
+          <SearchPager
+            term={term}
+            state={state}
+            before={before}
+            nextBefore={results.data.nextBefore}
+          />
         </Panel>
       )}
     </>
+  );
+}
+
+/** Explicit search continuation preserves term and state; never a bare list-all or guessed total. */
+function SearchPager({
+  term,
+  state,
+  before,
+  nextBefore,
+}: {
+  term: string;
+  state?: string;
+  before?: string;
+  nextBefore: string | null;
+}) {
+  if (!before && !nextBefore) return null;
+  const fields = (
+    <>
+      <input type="hidden" name="q" value={term} />
+      {state ? <input type="hidden" name="state" value={state} /> : null}
+    </>
+  );
+  return (
+    <nav
+      aria-label="Account search pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {before ? (
+        <form method="get" action="/users">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {nextBefore ? (
+        <form method="get" action="/users" className="ml-auto">
+          {fields}
+          <input type="hidden" name="before" value={nextBefore} />
+          <button type="submit" className="nx-btn-secondary">
+            Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }
