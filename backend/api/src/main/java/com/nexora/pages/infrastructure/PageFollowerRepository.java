@@ -55,6 +55,23 @@ public interface PageFollowerRepository
     @Query("SELECT f FROM PageFollowerEntity f WHERE f.userId = :userId ORDER BY f.createdAt DESC")
     List<PageFollowerEntity> findByUser(@Param("userId") UUID userId, Limit limit);
 
+    /** Stable scalar membership order for the caller's own list; projection rechecks the current edge. */
+    @Query("""
+            SELECT f.pageId AS pageId, f.createdAt AS createdAt FROM PageFollowerEntity f
+             WHERE f.userId = :userId
+             ORDER BY f.createdAt DESC, f.pageId DESC
+            """)
+    List<OwnPageEdge> findOwnPageFirst(@Param("userId") UUID userId, Limit limit);
+
+    @Query("""
+            SELECT f.pageId AS pageId, f.createdAt AS createdAt FROM PageFollowerEntity f
+             WHERE f.userId = :userId
+               AND (f.createdAt < :before OR (f.createdAt = :before AND f.pageId < :beforePageId))
+             ORDER BY f.createdAt DESC, f.pageId DESC
+            """)
+    List<OwnPageEdge> findOwnPageAfter(@Param("userId") UUID userId, @Param("before") Instant before,
+                                       @Param("beforePageId") UUID beforePageId, Limit limit);
+
     /**
      * Follower ids for fan-out, keyset-paged by user id.
      *

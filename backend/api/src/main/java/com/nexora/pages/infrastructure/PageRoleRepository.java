@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -33,6 +34,23 @@ public interface PageRoleRepository extends JpaRepository<PageRoleEntity, PageRo
      */
     @Query("SELECT r FROM PageRoleEntity r WHERE r.userId = :userId ORDER BY r.createdAt DESC")
     List<PageRoleEntity> findByUser(@Param("userId") UUID userId, Limit limit);
+
+    /** Stable scalar membership order for the caller's own list; projection rechecks the current edge. */
+    @Query("""
+            SELECT r.pageId AS pageId, r.createdAt AS createdAt FROM PageRoleEntity r
+             WHERE r.userId = :userId
+             ORDER BY r.createdAt DESC, r.pageId DESC
+            """)
+    List<OwnPageEdge> findOwnPageFirst(@Param("userId") UUID userId, Limit limit);
+
+    @Query("""
+            SELECT r.pageId AS pageId, r.createdAt AS createdAt FROM PageRoleEntity r
+             WHERE r.userId = :userId
+               AND (r.createdAt < :before OR (r.createdAt = :before AND r.pageId < :beforePageId))
+             ORDER BY r.createdAt DESC, r.pageId DESC
+            """)
+    List<OwnPageEdge> findOwnPageAfter(@Param("userId") UUID userId, @Param("before") Instant before,
+                                       @Param("beforePageId") UUID beforePageId, Limit limit);
 
     /** The caller's roles across a specific set of pages, in one query. Keeps a discovery page from being N+1. */
     @Query("SELECT r FROM PageRoleEntity r WHERE r.userId = :userId AND r.pageId IN :pageIds")

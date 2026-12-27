@@ -10,6 +10,7 @@ import com.nexora.pages.api.PageMemberView;
 import com.nexora.pages.api.PageRole;
 import com.nexora.pages.api.PageState;
 import com.nexora.pages.api.PageView;
+import com.nexora.pages.infrastructure.OwnPageEdge;
 import com.nexora.pages.infrastructure.PageFollowerRepository;
 import com.nexora.pages.infrastructure.PageRepository;
 import com.nexora.pages.infrastructure.PageRoleRepository;
@@ -20,6 +21,7 @@ import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.CursorKeys;
 import com.nexora.platform.pagination.Page;
 import com.nexora.platform.pagination.PageRequest;
 import com.nexora.platform.pagination.SignedCursor;
@@ -275,44 +277,90 @@ public class PageService implements PageAccess {
         return projector.projectAll(viewer, merged);
     }
 
-    /** Pages the caller holds a role on, newest first. Includes drafts, which is the point of the surface. */
+    /** Pages the caller holds a role on, newest membership first. Includes drafts. */
     @Transactional(readOnly = true)
     public Page<PageView> mine(NexoraPrincipal actor, Integer limit, String cursor) {
         UUID viewerId = actor.userId();
         PageRequest request = PageRequest.of(limit, cursor, limits);
         int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
-        String filterHash = SignedCursor.filterHash(ENDPOINT_MINE);
-
-        // Bounded rather than keyset-paged: an account's page count is small by construction, so one bounded read
-        // is cheaper than a keyset walk and cannot skip a row. The cursor is still decoded so a stale one errors
-        // rather than silently restarting the list.
-        cursors.decode(cursor, viewerId, ENDPOINT_MINE, filterHash);
-
-        List<UUID> ids = roles.findByUser(viewerId, Limit.of(size)).stream()
-                .map(PageRoleEntity::getPageId)
-                .toList();
-        if (ids.isEmpty()) {
-            return Page.empty();
-        }
-        return Page.last(projector.projectAll(actor, pages.findAllLiveByIdIn(ids)));
+        return ownMembershipPage(actor, size, cursor, ENDPOINT_MINE,
+                (after, fetch) -> after == null ? roles.findOwnPageFirst(viewerId, fetch)
+                        : roles.findOwnPageAfter(viewerId, after.at(), after.id(), fetch),
+                view -> view.viewerRole() != null);
     }
 
-    /** Pages the caller follows, newest first. */
+    /** Pages the caller follows, newest membership first. */
     @Transactional(readOnly = true)
     public Page<PageView> following(NexoraPrincipal actor, Integer limit, String cursor) {
         UUID viewerId = actor.userId();
         PageRequest request = PageRequest.of(limit, cursor, limits);
         int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
-        cursors.decode(cursor, viewerId, ENDPOINT_FOLLOWING,
-                SignedCursor.filterHash(ENDPOINT_FOLLOWING));
+        return ownMembershipPage(actor, size, cursor, ENDPOINT_FOLLOWING,
+                (after, fetch) -> after == null ? followers.findOwnPageFirst(viewerId, fetch)
+                        : followers.findOwnPageAfter(viewerId, after.at(), after.id(), fetch),
+                PageView::viewerFollows);
+    }
 
-        List<UUID> ids = followers.findByUser(viewerId, Limit.of(size)).stream()
-                .map(PageFollowerEntity::getPageId)
-                .toList();
-        if (ids.isEmpty()) {
-            return Page.empty();
+    private static final int OWN_PAGE_SCAN_MAX = 500;
+    private static final int OWN_PAGE_SCAN_BATCH = 50;
+
+    private record MembershipBoundary(Instant at, UUID id) {
+    }
+
+    private record MembershipView(PageView view, MembershipBoundary boundary) {
+    }
+
+    /** Read ordered own edges, then recheck the current projected role/follow and ordinary page visibility. */
+    private Page<PageView> ownMembershipPage(NexoraPrincipal actor, int size, String cursor, String endpoint,
+            java.util.function.BiFunction<MembershipBoundary, Limit, List<OwnPageEdge>> fetch,
+            java.util.function.Predicate<PageView> belongs) {
+        UUID viewerId = actor.userId();
+        String filter = SignedCursor.filterHash(endpoint, "v2");
+        MembershipBoundary after = cursors.decode(cursor, viewerId, endpoint, filter)
+                .map(c -> new MembershipBoundary(CursorKeys.instant(c.sortKey()), c.lastId())).orElse(null);
+        List<MembershipView> visible = new ArrayList<>(size + 1);
+        int scanned = 0;
+        while (scanned < OWN_PAGE_SCAN_MAX) {
+            int take = Math.min(OWN_PAGE_SCAN_BATCH, OWN_PAGE_SCAN_MAX - scanned);
+            List<OwnPageEdge> fetched = fetch.apply(after, Limit.of(take + 1));
+            boolean more = fetched.size() > take;
+            List<OwnPageEdge> window = more ? fetched.subList(0, take) : fetched;
+            if (window.isEmpty()) {
+                return Page.last(visible.stream().map(MembershipView::view).toList());
+            }
+            List<UUID> pageIds = window.stream().map(OwnPageEdge::getPageId).toList();
+            Map<UUID, PageView> projected = new LinkedHashMap<>();
+            projector.projectAll(actor, pages.findAllLiveByIdIn(pageIds))
+                    .forEach(view -> projected.put(view.id(), view));
+            // IN queries are unordered. Restore the owner's edge order, not the page's creation order.
+            for (OwnPageEdge edge : window) {
+                PageView view = projected.get(edge.getPageId());
+                if (view != null && belongs.test(view)) {
+                    visible.add(new MembershipView(view,
+                            new MembershipBoundary(edge.getCreatedAt(), edge.getPageId())));
+                    if (visible.size() > size) {
+                        return ownMembershipContinuation(visible.subList(0, size), viewerId, endpoint, filter);
+                    }
+                }
+            }
+            if (!more) {
+                return Page.last(visible.stream().map(MembershipView::view).toList());
+            }
+            OwnPageEdge last = window.getLast();
+            after = new MembershipBoundary(last.getCreatedAt(), last.getPageId());
+            scanned += window.size();
         }
-        return Page.last(projector.projectAll(actor, pages.findAllLiveByIdIn(ids)));
+        if (visible.isEmpty()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return ownMembershipContinuation(visible, viewerId, endpoint, filter);
+    }
+
+    private Page<PageView> ownMembershipContinuation(List<MembershipView> visible, UUID viewerId,
+                                                      String endpoint, String filter) {
+        MembershipBoundary last = visible.getLast().boundary();
+        return Page.of(visible.stream().map(MembershipView::view).toList(), cursors.encode(
+                new Cursor(last.at().toString(), last.id(), viewerId, endpoint, filter, clock.instant())));
     }
 
     /** The role roster. Role holders only. */
