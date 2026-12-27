@@ -61,6 +61,24 @@ test('own current archive renders live undeleted synthetic story, never a foreig
     }),
   ).toBeVisible();
   await expect(main.getByRole('button', { name: /Story from/ })).toHaveCount(1);
+  // Selection and viewing are distinct controls. Opening a current own frame does not add it
+  // to a highlight or alter the archive.
+  const tile = main.getByRole('button', { name: /Story from/ });
+  await expect(tile).toBeEnabled();
+  await tile.click();
+  await expect(tile).toHaveAttribute('aria-pressed', 'true');
+  await main
+    .locator('section[aria-labelledby=archive-stories]')
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click();
+  await expect(tile).toHaveAttribute('aria-pressed', 'false');
+  const open = main.getByRole('link', { name: new RegExp('View story from .+ ' + ownText) });
+  await expect(open).toHaveCount(1);
+  await expect(open).toHaveAttribute('href', '/stories/view/' + own.id);
+  await open.click();
+  await expect(page).toHaveURL(new RegExp('/stories/view/' + own.id + '$'));
+  await expect(main.getByText(ownText, { exact: true })).toBeVisible();
+  await expect(main.getByRole('button', { name: 'Delete story', exact: true })).toBeEnabled();
   expect(await archive(token)).toMatchObject({
     items: [{ id: own.id, authorId: ownerId, textBody: ownText }],
     nextCursor: null,

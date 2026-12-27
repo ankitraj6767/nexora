@@ -478,6 +478,18 @@ export function ArchiveManager({
                       </span>
                     ) : null}
                   </button>
+                  {mounted && !selectionBusy && !selectionReview && story.authorId === ownerId ? (
+                    <a
+                      href={`/stories/view/${story.id}`}
+                      aria-label={
+                        t('stories.archive.viewStoryLabel', { date }) +
+                        (story.kind === 'TEXT' && story.textBody ? ': ' + story.textBody : '')
+                      }
+                      className="nx-focusable mt-4 flex min-h-tap items-center justify-center rounded-sm px-4 text-center text-xs font-medium text-accent-text hover:bg-surface-hover"
+                    >
+                      {t('stories.archive.viewStory')}
+                    </a>
+                  ) : null}
                 </li>
               );
             })}

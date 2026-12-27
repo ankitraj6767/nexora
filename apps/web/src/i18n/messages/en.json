@@ -1333,6 +1333,8 @@
       }
     },
     "archive": {
+      "viewStory": "View story",
+      "viewStoryLabel": "View story from {date}",
       "title": "Story archive",
       "lead": "Stories you share appear here, including ones that have not expired. Only you can see your archive.",
       "loadError": "We could not load your story archive.",

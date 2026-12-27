@@ -488,3 +488,18 @@ it('explicit selected delete confirmation captures immutable current own row, st
   confirm?.props.onClick?.();
   expect(f.removeHighlight).toHaveBeenCalledTimes(1);
 });
+
+it('current own archive row has distinct exact view link after mount, never an old owner navigation', () => {
+  const f = fixture();
+  expect(f.html()).not.toContain('/stories/view/' + story.id);
+  f.hydrate();
+  expect(f.html()).toContain('href="/stories/view/' + story.id + '"');
+  expect(f.html()).toContain('stories.archive.viewStoryLabel: ' + story.textBody);
+  expect(f.html()).toContain('stories.archive.viewStory');
+  f.select();
+  expect(f.dialog()?.count).toBe(1);
+  expect(f.html()).toContain('href="/stories/view/' + story.id + '"');
+  f.viewer(other);
+  expect(f.html()).not.toContain('/stories/view/' + story.id);
+  expect(f.html()).not.toContain(story.textBody);
+});
