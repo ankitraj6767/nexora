@@ -247,12 +247,20 @@ public interface EventRepository extends JpaRepository<EventEntity, UUID> {
      * has no {@code COALESCE} that the query planner will index here.
      */
     @Query(value = """
-            SELECT * FROM events_event
+            SELECT id FROM events_event
              WHERE state = 'SCHEDULED' AND COALESCE(ends_at, starts_at) < :before
              ORDER BY COALESCE(ends_at, starts_at) ASC
              LIMIT :batch
             """, nativeQuery = true)
-    List<EventEntity> findCompletable(@Param("before") Instant before, @Param("batch") int batch);
+    List<UUID> findCompletable(@Param("before") Instant before, @Param("batch") int batch);
+
+    /** Change only the current state, with the due predicate repeated after any concurrent row writer. */
+    @Modifying
+    @Query(value = """
+            UPDATE events_event SET state = 'COMPLETED'
+             WHERE id = :id AND state = 'SCHEDULED' AND COALESCE(ends_at, starts_at) < :before
+            """, nativeQuery = true)
+    int completeIfDue(@Param("id") UUID id, @Param("before") Instant before);
 
     /**
      * Adjusts the attendance counters by deltas, in one statement.

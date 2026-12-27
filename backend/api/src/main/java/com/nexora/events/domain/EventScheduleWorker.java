@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Fires reminders and marks finished events complete.
@@ -161,20 +162,23 @@ public class EventScheduleWorker {
      * Moves finished events to {@code COMPLETED}.
      *
      * <p>One transaction per batch rather than per event: the batch is bounded and each row is one write, so a
-     * batch transaction is short. A per-event transaction would be 500 commits a minute for no isolation benefit,
-     * because nothing else writes {@code state} for a finished event.
+     * batch transaction is short. Each write repeats the current due/state predicates, so a concurrently
+     * rescheduled or cancelled event is not completed using a stale managed snapshot.
      *
      * <p>The transaction is opened by {@link #run} through {@link #passTransaction}, not by an annotation here —
      * see the field's comment.
      */
     public void completeFinishedEvents() {
         Instant now = clock.instant();
-        List<EventEntity> finished = events.findCompletable(now, COMPLETION_BATCH);
+        List<UUID> finished = events.findCompletable(now, COMPLETION_BATCH);
         if (finished.isEmpty()) {
             return;
         }
-        finished.forEach(EventEntity::complete);
-        events.saveAll(finished);
-        log.info("Marked {} event(s) complete", finished.size());
+        int completed = 0;
+        // Same deterministic event order as the reminder worker; update only state, never stale fields.
+        for (UUID id : finished.stream().sorted().toList()) {
+            completed += events.completeIfDue(id, now);
+        }
+        log.info("Marked {} event(s) complete", completed);
     }
 }
