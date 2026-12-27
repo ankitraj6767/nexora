@@ -1,20 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { humanise, shortId, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import {
-  LIST_TARGET_TYPES,
-  LOOKUP_TARGET_TYPES,
-  REPORT_STATUSES,
-  type Page,
-  type ReasonOption,
-  type ReportView,
-} from '@/lib/types';
+import { param, queryOf } from '@/lib/read';
+import { LIST_TARGET_TYPES, LOOKUP_TARGET_TYPES, REPORT_STATUSES } from '@/lib/types';
 import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
+import { checkedReasons } from '../queues/queue-read';
+import { checkedReports, readReportSection, REPORT_PAGE_SIZE } from './report-read';
 
 export const metadata: Metadata = { title: 'Reports' };
-
-const PAGE_SIZE = 50;
 
 function statusPill(status: string): string {
   switch (status) {
@@ -58,16 +51,17 @@ export default async function ReportsPage({
   const cursor = param(raw.cursor);
 
   const [list, reasons] = await Promise.all([
-    read<Page<ReportView>>(
+    readReportSection(
       `/api/v1/moderation/reports${queryOf({
         status,
         reason,
         targetType,
         cursor,
-        limit: String(PAGE_SIZE),
+        limit: String(REPORT_PAGE_SIZE),
       })}`,
+      (raw) => checkedReports(raw, { status, reason, targetType }, cursor),
     ),
-    read<ReasonOption[]>('/api/v1/reports/reasons'),
+    readReportSection('/api/v1/reports/reasons', checkedReasons),
   ]);
   // The catch-all last, as the server's flag asks, rather than alphabetically among the specific reasons.
   const reasonOptions =
@@ -100,7 +94,13 @@ export default async function ReportsPage({
               <label htmlFor="reason" className="nx-label">
                 Reason
               </label>
-              <select id="reason" name="reason" className="nx-input" defaultValue={reason ?? ''}>
+              <select
+                id="reason"
+                name="reason"
+                disabled={reasons.status !== 'ok'}
+                className="nx-input"
+                defaultValue={reason ?? ''}
+              >
                 <option value="">Any</option>
                 {reasonOptions.map((option) => (
                   <option key={option.reason} value={option.reason}>
@@ -113,6 +113,9 @@ export default async function ReportsPage({
                   <option value={reason}>{humanise(reason)}</option>
                 ) : null}
               </select>
+              {reasons.status !== 'ok' && reason ? (
+                <input type="hidden" name="reason" value={reason} />
+              ) : null}
             </div>
             <div>
               <label htmlFor="targetType" className="nx-label">
@@ -140,95 +143,111 @@ export default async function ReportsPage({
       >
         {reasons.status !== 'ok' ? (
           <p className="border-b border-border px-16 py-8 text-xs text-text-subtle">
-            The reason list could not be loaded, so the reason filter offers only “Any”.
+            {reasons.status === 'forbidden'
+              ? 'The reason catalogue is not available to this account.'
+              : 'The reason catalogue could not be confirmed. Try again.'}{' '}
+            The existing reason filter is preserved.
           </p>
         ) : null}
         {list.status !== 'ok' ? (
-          <ReadFailure result={list} permission="reports:report:read:any" />
-        ) : list.data.items.length === 0 ? (
-          <Empty hint="Specialist queues your roles do not admit, and categories you have opted out of, are excluded by the server.">
-            No reports match.
-          </Empty>
+          <>
+            <ReadFailure result={list} permission="reports:report:read:any" />
+            {cursor && list.status === 'error' ? (
+              <CursorPager
+                path="/reports"
+                params={{ status, reason, targetType, cursor }}
+                nextCursor={null}
+              />
+            ) : null}
+          </>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="nx-table">
-                <caption className="sr-only">Reports</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Filed</th>
-                    <th scope="col">Reason</th>
-                    <th scope="col">Target</th>
-                    <th scope="col">Subject</th>
-                    <th scope="col">Case</th>
-                    <th scope="col">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {list.data.items.map((report) => (
-                    <tr key={report.reportId}>
-                      <td className="text-xs">{timestamp(report.createdAt)}</td>
-                      <td>{humanise(report.reason)}</td>
-                      <td>
-                        {lookupable(report.targetType) ? (
-                          <Link
-                            href={`/content${queryOf({
-                              targetType: report.targetType,
-                              targetId: report.targetId,
-                            })}`}
-                            className="nx-focusable rounded-sm text-accent-text underline"
-                            title={report.targetId}
-                          >
-                            {humanise(report.targetType)} {shortId(report.targetId)}
-                          </Link>
-                        ) : (
-                          <span title={report.targetId}>
-                            {humanise(report.targetType)} {shortId(report.targetId)}
-                          </span>
-                        )}
-                      </td>
-                      <td>
-                        {report.subjectUserId ? (
-                          <Link
-                            href={`/users/${report.subjectUserId}`}
-                            className="nx-focusable rounded-sm text-accent-text underline"
-                            title={report.subjectUserId}
-                          >
-                            {shortId(report.subjectUserId)}
-                          </Link>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>
-                        {report.caseId ? (
-                          <Link
-                            href={`/cases/${report.caseId}`}
-                            className="nx-focusable rounded-sm text-accent-text underline"
-                            title={report.caseId}
-                          >
-                            {shortId(report.caseId)}
-                          </Link>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                      <td>
-                        <span className={statusPill(report.status)}>{humanise(report.status)}</span>
-                        {report.withdrawn && report.withdrawnAt ? (
-                          <span className="block text-xs text-text-subtle">
-                            {timestamp(report.withdrawnAt)}
-                            {report.caseStatus
-                              ? ` · case ${humanise(report.caseStatus).toLowerCase()}`
-                              : ''}
-                          </span>
-                        ) : null}
-                      </td>
+            {list.data.items.length === 0 ? (
+              <Empty hint="Specialist queues your roles do not admit, and categories you have opted out of, are excluded by the server.">
+                No visible reports match on this page.
+              </Empty>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="nx-table">
+                  <caption className="sr-only">Reports</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Filed</th>
+                      <th scope="col">Reason</th>
+                      <th scope="col">Target</th>
+                      <th scope="col">Subject</th>
+                      <th scope="col">Case</th>
+                      <th scope="col">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {list.data.items.map((report) => (
+                      <tr key={report.reportId}>
+                        <td className="text-xs">{timestamp(report.createdAt)}</td>
+                        <td>{humanise(report.reason)}</td>
+                        <td>
+                          {lookupable(report.targetType) ? (
+                            <Link
+                              href={`/content${queryOf({
+                                targetType: report.targetType,
+                                targetId: report.targetId,
+                              })}`}
+                              className="nx-focusable rounded-sm text-accent-text underline"
+                              title={report.targetId}
+                            >
+                              {humanise(report.targetType)} {shortId(report.targetId)}
+                            </Link>
+                          ) : (
+                            <span title={report.targetId}>
+                              {humanise(report.targetType)} {shortId(report.targetId)}
+                            </span>
+                          )}
+                        </td>
+                        <td>
+                          {report.subjectUserId ? (
+                            <Link
+                              href={`/users/${report.subjectUserId}`}
+                              className="nx-focusable rounded-sm text-accent-text underline"
+                              title={report.subjectUserId}
+                            >
+                              {shortId(report.subjectUserId)}
+                            </Link>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          {report.caseId ? (
+                            <Link
+                              href={`/cases/${report.caseId}`}
+                              className="nx-focusable rounded-sm text-accent-text underline"
+                              title={report.caseId}
+                            >
+                              {shortId(report.caseId)}
+                            </Link>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <span className={statusPill(report.status)}>
+                            {humanise(report.status)}
+                          </span>
+                          {report.withdrawn && report.withdrawnAt ? (
+                            <span className="block text-xs text-text-subtle">
+                              {timestamp(report.withdrawnAt)}
+                              {report.caseStatus
+                                ? ` · case ${humanise(report.caseStatus).toLowerCase()}`
+                                : ''}
+                            </span>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <CursorPager
               path="/reports"
               params={{ status, reason, targetType, cursor }}
