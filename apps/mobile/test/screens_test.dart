@@ -10,6 +10,7 @@ import 'package:nexora_mobile/src/features/settings/standing_screen.dart';
 import 'package:nexora_mobile/src/widgets/post_media.dart';
 
 import 'support/harness.dart';
+import 'support/own_profile_fixture.dart';
 
 Map<String, Object?> limitedStatus() => {
   'inGoodStanding': false,
@@ -357,6 +358,11 @@ void main() {
       harness.backend
         ..on(
           'GET',
+          '/api/v1/users/me',
+          (_) => ownProfile({'bio': null, 'locationText': null}),
+        )
+        ..on(
+          'GET',
           '/api/v1/users/me/notification-preferences',
           (_) => preferences(),
         )
@@ -401,9 +407,18 @@ void main() {
         ); // keep the handle chosen at registration
         await tester.pumpAndSettle();
         expect(find.text(l10n.onboardingProfileTitle), findsOneWidget);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.byKey(const Key('onboarding-profile-next')),
+              )
+              .onPressed,
+          isNull,
+          reason: 'empty optional details are skipped, not falsely completed',
+        );
         await tester.tap(
-          find.text(l10n.actionNext),
-        ); // empty profile → next without a request
+          find.text(l10n.onboardingNotNow),
+        ); // explicit optional empty skip
         await tester.pumpAndSettle();
         expect(find.text(l10n.onboardingInterestsTitle), findsOneWidget);
         await tester.tap(find.text(l10n.onboardingNotNow));
@@ -464,17 +479,28 @@ void main() {
         final l10n = await english();
         await pumpScreen(tester, harness, const OnboardingScreen());
         await tester.pumpAndSettle();
-        for (final label in [
+        for (final (index, label) in [
           l10n.actionNext, // welcome
           l10n.onboardingNotNow, // display name
           l10n.onboardingNotNow, // photo
           l10n.onboardingNotNow, // username
-          l10n.actionNext, // profile
+          l10n.onboardingNotNow, // empty optional profile: explicit skip
           l10n.onboardingNotNow, // interests
           l10n.onboardingNotNow, // languages
           l10n.actionNext, // people
           l10n.onboardingNotNow, // communities
-        ]) {
+        ].indexed) {
+          if (index == 4) {
+            expect(find.text(l10n.onboardingProfileTitle), findsOneWidget);
+            expect(
+              tester
+                  .widget<FilledButton>(
+                    find.byKey(const Key('onboarding-profile-next')),
+                  )
+                  .onPressed,
+              isNull,
+            );
+          }
           await tester.tap(find.text(label).first);
           await tester.pumpAndSettle();
         }
