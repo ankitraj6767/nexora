@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { API_URL, createVerifiedAccount, signIn } from './helpers/account';
 import { apiAs } from './helpers/api';
@@ -10,6 +12,42 @@ const syntheticGif = Buffer.from(
   'base64',
 );
 
+// Wrapper-only fixed diagnostic. No assertion values, URLs, account ids or response data are written.
+type PositiveStage =
+  | 'CONFIG'
+  | 'ACCOUNT'
+  | 'POST'
+  | 'SIGN_IN'
+  | 'POST_DOCUMENT'
+  | 'COMPOSER'
+  | 'OPEN_PICKER'
+  | 'FILE_CHOOSER'
+  | 'SELECT_FILE'
+  | 'READY_READ'
+  | 'SUBMIT'
+  | 'CONFIRMED_ROW'
+  | 'NATIVE_READ'
+  | 'NATIVE_RECEIPT'
+  | 'NATIVE_RENDITIONS'
+  | 'RELOAD'
+  | 'STATIC_PREVIEW'
+  | 'PLAY'
+  | 'ORIGINAL_SRC'
+  | 'ORIGINAL_DECODE'
+  | 'PAUSE'
+  | 'PAUSED_SRC'
+  | 'COMPLETE';
+
+function markStage(stage: PositiveStage) {
+  const scratch = process.env.NEXORA_GIF_POSITIVE_SCRATCH;
+  if (scratch && isAbsolute(scratch)) {
+    writeFileSync(join(scratch, 'gif-positive-stage'), stage + '\n', {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  }
+}
+
 test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment and manual original playback', async ({
   page,
 }) => {
@@ -20,27 +58,36 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
     'Explicit opt-in disposable loopback GIF-storage fixture only; never enables the capability',
   );
   test.slow();
+  markStage('CONFIG');
   const config = await apiAs<MetaConfig>(null, 'GET', '/api/v1/meta/config');
   expect(config.capabilities?.gifComments).toBe(true);
+  markStage('ACCOUNT');
   const writer = await createVerifiedAccount('e2egifcomment');
   const token = await tokenFor(writer);
   const ownerId = await userIdFor(token);
+  markStage('POST');
   const post = await apiAs<{ id: string }>(token, 'POST', '/api/v1/posts', {
     body: 'Synthetic GIF-only comment post',
     audience: 'PUBLIC',
   });
+  markStage('SIGN_IN');
   await signIn(page, writer);
+  markStage('POST_DOCUMENT');
   await page.goto(`/p/${post.id}`);
   const main = page.locator('main#main');
+  markStage('COMPOSER');
   const field = main.getByRole('textbox', { name: 'Write a comment', exact: true });
   await expect(field).toBeVisible();
   await expect(field).toHaveValue('');
+  markStage('OPEN_PICKER');
   await main.getByRole('button', { name: 'Add GIF', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Add a GIF', exact: true });
   await expect(dialog).toBeVisible();
+  markStage('FILE_CHOOSER');
   const filePromise = page.waitForEvent('filechooser');
   await dialog.getByRole('button', { name: 'Upload a GIF file', exact: true }).click();
   const chooser = await filePromise;
+  markStage('SELECT_FILE');
   await chooser.setFiles({
     name: 'synthetic-two-frames.gif',
     mimeType: 'image/gif',
@@ -48,6 +95,7 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   });
   // Completion/processing is not a second upload: the only polling operation is the user's
   // explicit read-only readiness check. Never replay a ticket, complete, provider import or post.
+  markStage('READY_READ');
   const playPreview = main.getByRole('button', { name: 'Play GIF', exact: true });
   const check = main.getByRole('button', { name: 'Check GIF readiness', exact: true });
   await expect
@@ -61,18 +109,22 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
     )
     .toBe(true);
   await expect(field).toHaveValue('');
+  markStage('SUBMIT');
   const send = main.getByRole('button', { name: 'Comment', exact: true });
   await expect(send).toBeEnabled();
   await send.click();
+  markStage('CONFIRMED_ROW');
   const rows = main
     .getByRole('article')
     .filter({ has: page.getByRole('button', { name: 'Play GIF', exact: true }) });
   await expect(rows).toHaveCount(1);
+  markStage('NATIVE_READ');
   const current = await apiAs<CommentView[]>(
     token,
     'GET',
     `/api/v1/posts/${post.id}/comments?sort=OLDEST`,
   );
+  markStage('NATIVE_RECEIPT');
   expect(current).toHaveLength(1);
   const comment = current[0];
   expect(comment).toMatchObject({
@@ -86,6 +138,7 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   });
   expect(comment?.gifUnavailable).not.toBe(true);
   expect(comment?.gif?.id).toMatch(/^[0-9a-f-]{36}$/i);
+  markStage('NATIVE_RENDITIONS');
   const original = comment?.gif?.renditions?.find((r) => r.variant === 'ORIGINAL');
   const thumb = comment?.gif?.renditions?.find((r) => r.variant === 'THUMB');
   expect(original?.contentType).toBe('image/gif');
@@ -94,7 +147,9 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   expect(new URL(original.url).pathname).not.toBe(new URL(thumb.url).pathname);
   // An independent current document must still display the actual viewer-authorized GIF,
   // without an animated source until the viewer explicitly asks it to play.
+  markStage('RELOAD');
   await page.reload();
+  markStage('STATIC_PREVIEW');
   const row = main
     .getByRole('article')
     .filter({ has: page.getByRole('button', { name: 'Play GIF', exact: true }) });
@@ -106,19 +161,25 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
       async () => new URL((await image.getAttribute('src')) ?? 'https://fixture.invalid').pathname,
     )
     .toBe(new URL(thumb.url).pathname);
+  markStage('PLAY');
   await row.getByRole('button', { name: 'Play GIF', exact: true }).click();
+  markStage('ORIGINAL_SRC');
   await expect
     .poll(
       async () => new URL((await image.getAttribute('src')) ?? 'https://fixture.invalid').pathname,
     )
     .toBe(new URL(original.url).pathname);
+  markStage('ORIGINAL_DECODE');
   await expect
     .poll(() => image.evaluate((img) => (img as HTMLImageElement).naturalWidth))
     .toBeGreaterThan(0);
+  markStage('PAUSE');
   await row.getByRole('button', { name: 'Pause GIF', exact: true }).click();
+  markStage('PAUSED_SRC');
   await expect
     .poll(
       async () => new URL((await image.getAttribute('src')) ?? 'https://fixture.invalid').pathname,
     )
     .toBe(new URL(thumb.url).pathname);
+  markStage('COMPLETE');
 });

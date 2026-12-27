@@ -87,6 +87,16 @@ if not discovery and scenario == "raw-error": report["errors"] = [{"message":"SY
 if not discovery and scenario == "missing": sys.exit(0)
 pathlib.Path(os.environ["PLAYWRIGHT_JSON_OUTPUT_FILE"]).write_text(json.dumps(report))
 if discovery and scenario == "discovery-failure": sys.exit(7)
+if not discovery and scenario.startswith("stage-"):
+    stage = pathlib.Path(os.environ["NEXORA_GIF_POSITIVE_SCRATCH"]) / "gif-positive-stage"
+    if scenario == "stage-valid": stage.write_text("NATIVE_RECEIPT\n")
+    if scenario == "stage-complete": stage.write_text("COMPLETE\n")
+    if scenario == "stage-malicious": stage.write_text("SYNTHETIC_PRIVATE_REPORT_MARKER\n")
+    if scenario == "stage-multiline": stage.write_text("PLAY\nPAUSE\n")
+    if scenario == "stage-no-newline": stage.write_text("PLAY")
+    if scenario == "stage-large": stage.write_text("PLAY\n" + "x"*100)
+    if scenario == "stage-symlink": stage.symlink_to(os.environ["PLAYWRIGHT_JSON_OUTPUT_FILE"])
+    sys.exit(9)
 if not discovery and scenario == "suite-failure": sys.exit(9)
 '''
 
@@ -149,6 +159,19 @@ class PositiveWrapperTest(unittest.TestCase):
             result, calls = self.run_wrapper(scenario)
             self.assertEqual(result.returncode, code)
             self.assertEqual(len(calls), 2)
+
+    def test_failure_stage_is_closed_bounded_and_never_changes_exit(self):
+        for scenario, expected in (
+            ("stage-valid", "NATIVE_RECEIPT"), ("stage-complete", "COMPLETE"),
+            ("suite-failure", "RUNNER_BOOTSTRAP"), ("stage-malicious", "RUNNER_BOOTSTRAP"),
+            ("stage-multiline", "RUNNER_BOOTSTRAP"), ("stage-no-newline", "RUNNER_BOOTSTRAP"),
+            ("stage-large", "RUNNER_BOOTSTRAP"), ("stage-symlink", "RUNNER_BOOTSTRAP"),
+        ):
+            with self.subTest(scenario=scenario):
+                result, calls = self.run_wrapper(scenario)
+                self.assertEqual(result.returncode, 9)
+                self.assertEqual(len(calls), 2)
+                self.assertIn("positive GIF browser execution failed (" + expected + ").", result.stderr)
 
     def test_fixture_guard_refuses_non_ci_external_or_shared_service(self):
         for env in ({"GITHUB_ACTIONS":"false"}, {"NEXORA_GIF_COMMENTS_E2E":"0"},

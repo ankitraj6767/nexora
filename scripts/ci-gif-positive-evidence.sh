@@ -35,11 +35,25 @@ if (( status != 0 )); then
 fi
 python3 "$root/scripts/ci_gif_positive_evidence.py" "$scratch/inventory.json"
 set +e
-PLAYWRIGHT_JSON_OUTPUT_FILE="$scratch/execution.json" pnpm "${args[@]}" --output="$scratch/test-results" >"$scratch/execution.log" 2>&1
+NEXORA_GIF_POSITIVE_SCRATCH="$scratch" PLAYWRIGHT_JSON_OUTPUT_FILE="$scratch/execution.json" pnpm "${args[@]}" --output="$scratch/test-results" >"$scratch/execution.log" 2>&1
 status=$?
 set -e
 if (( status != 0 )); then
-  echo '::error::positive GIF browser execution failed' >&2
+  # Only a fixed marker may escape private diagnostics. Unknown, oversized,
+  # non-regular or multi-line markers are never printed, even on failure.
+  stage=RUNNER_BOOTSTRAP
+  marker="$scratch/gif-positive-stage"
+  if [[ -f "$marker" && ! -L "$marker" ]] &&
+     bytes="$(stat -c '%s' -- "$marker" 2>/dev/null)" &&
+     [[ "$bytes" =~ ^[1-9][0-9]?$ ]] && (( bytes <= 32 )) &&
+     IFS= read -r candidate < "$marker" &&
+     [[ "$bytes" == "$(( ${#candidate} + 1 ))" ]]; then
+    case "$candidate" in
+      CONFIG|ACCOUNT|POST|SIGN_IN|POST_DOCUMENT|COMPOSER|OPEN_PICKER|FILE_CHOOSER|SELECT_FILE|READY_READ|SUBMIT|CONFIRMED_ROW|NATIVE_READ|NATIVE_RECEIPT|NATIVE_RENDITIONS|RELOAD|STATIC_PREVIEW|PLAY|ORIGINAL_SRC|ORIGINAL_DECODE|PAUSE|PAUSED_SRC|COMPLETE)
+        stage="$candidate" ;;
+    esac
+  fi
+  printf '::error::positive GIF browser execution failed (%s).\n' "$stage" >&2
   exit "$status"
 fi
 python3 "$root/scripts/ci_gif_positive_evidence.py" "$scratch/inventory.json" "$scratch/execution.json"
