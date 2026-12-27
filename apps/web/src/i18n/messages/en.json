@@ -1224,6 +1224,14 @@
     "contentLanguagesHelp": "Choose the languages you’d like to read posts in, most preferred first. Discover suggests those first and never hides the rest. You can change this in Settings."
   },
   "stories": {
+    "storyScopeChanged": "This story view belongs to an earlier session. Open your current Stories again.",
+    "deleteStory": "Delete story",
+    "deleteStoryTitle": "Delete this story?",
+    "deleteStoryDetail": "This story will no longer appear in Stories, your archive or highlights where it appears. Other stories and highlights are not deleted.",
+    "deleteStoryConfirm": "Yes, delete story",
+    "deletingStory": "Removing this story…",
+    "storyDeleted": "Story removed. Review your current Stories or archive.",
+    "storyDeleteUnconfirmed": "We couldn’t confirm that this story was removed. Review your current Stories or archive before trying again.",
     "viewers": "Viewers",
     "viewersTitle": "Who viewed this story",
     "viewersEmpty": "Nobody has viewed this story yet.",

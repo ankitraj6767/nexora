@@ -16,6 +16,14 @@ import { StoryStickers } from './StoryStickers';
 import { StoryInteractions } from './StoryInteractions';
 import { useAnalytics } from '../../../_analytics/AnalyticsProvider';
 import { useDataSaver } from '../../../_data-saver/DataSaverProvider';
+import { useReactionViewer } from '@/app/_post/reactions';
+import { storyArchiveOwner } from '@/lib/story-archive-receipt';
+import { canonicalInboxBefore } from '@/lib/inbox-navigation';
+import { Dialog } from '../../../_ui/Dialog';
+import { deleteOwnStory } from './story-delete-action';
+
+const CURRENT_STORIES = '/stories';
+const CURRENT_ARCHIVE = '/stories/archive';
 
 /**
  * A photo frame: the largest web-sized rendition, covering the frame — or, under data saver, the medium one, which
@@ -71,6 +79,110 @@ export function StoryViewer({
   const [viewersOpen, setViewersOpen] = useState(false);
 
   const frame = frames[index];
+  const activeViewer = useReactionViewer();
+  const originalViewer = useRef(viewerId);
+  const previouslyCurrent = useRef(activeViewer === viewerId && storyArchiveOwner(viewerId));
+  const scopeRetired = useRef(false);
+  if (
+    originalViewer.current !== viewerId ||
+    (storyArchiveOwner(originalViewer.current) &&
+      activeViewer !== undefined &&
+      activeViewer !== originalViewer.current) ||
+    (previouslyCurrent.current && activeViewer !== originalViewer.current)
+  )
+    scopeRetired.current = true;
+  if (!scopeRetired.current && activeViewer === viewerId && storyArchiveOwner(viewerId))
+    previouslyCurrent.current = true;
+  const alive = useRef(false);
+  const [mounted, setMounted] = useState(false);
+  const currentFrame = useRef(frame?.id);
+  currentFrame.current = frame?.id;
+  const currentViewer = useRef(activeViewer);
+  currentViewer.current = activeViewer;
+  const deleteLock = useRef(false);
+  type Selection = Pick<StoryView, 'id' | 'authorId' | 'createdAt' | 'kind'>;
+  const selectionRef = useRef<Selection | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [deleteState, setDeleteState] = useState<'idle' | 'pending' | 'confirmed' | 'review'>(
+    'idle',
+  );
+  useEffect(() => {
+    alive.current = true;
+    setMounted(true);
+    return () => {
+      alive.current = false;
+      selectionRef.current = null;
+    };
+  }, []);
+  const canDelete =
+    mounted &&
+    !scopeRetired.current &&
+    !deleteLock.current &&
+    storyArchiveOwner(viewerId) &&
+    activeViewer === viewerId &&
+    frame?.authorId === viewerId &&
+    storyArchiveOwner(frame.id) &&
+    Number.isSafeInteger(frame.viewCount) &&
+    frame.viewCount != null &&
+    frame.viewCount >= 0 &&
+    Boolean(canonicalInboxBefore(frame.createdAt));
+  const chooseDelete = () => {
+    if (
+      !canDelete ||
+      !alive.current ||
+      scopeRetired.current ||
+      deleteLock.current ||
+      !frame ||
+      currentFrame.current !== frame.id ||
+      currentViewer.current !== viewerId
+    )
+      return;
+    const next: Selection = {
+      id: frame.id,
+      authorId: frame.authorId,
+      createdAt: frame.createdAt,
+      kind: frame.kind,
+    };
+    selectionRef.current = next;
+    setSelection(next);
+  };
+  const cancelDelete = () => {
+    if (deleteLock.current) return;
+    selectionRef.current = null;
+    setSelection(null);
+  };
+  const confirmDelete = () => {
+    if (
+      !selection ||
+      selectionRef.current !== selection ||
+      !alive.current ||
+      scopeRetired.current ||
+      deleteLock.current ||
+      currentViewer.current !== selection.authorId ||
+      currentFrame.current !== selection.id ||
+      selection.authorId !== viewerId
+    )
+      return;
+    const captured = selection;
+    deleteLock.current = true;
+    selectionRef.current = null;
+    setSelection(null);
+    setDeleteState('pending');
+    void (async () => {
+      try {
+        const receipt = await deleteOwnStory({
+          owner: captured.authorId,
+          storyId: captured.id,
+          createdAt: captured.createdAt,
+          kind: captured.kind,
+        });
+        if (alive.current && !scopeRetired.current)
+          setDeleteState(receipt.kind === 'confirmed' ? 'confirmed' : 'review');
+      } catch {
+        if (alive.current && !scopeRetired.current) setDeleteState('review');
+      }
+    })();
+  };
   const { track } = useAnalytics();
   // When the current frame appeared, and whether it has already counted as completed.
   const shownAt = useRef(0);
@@ -78,7 +190,7 @@ export function StoryViewer({
 
   // Mark the visible frame viewed. Keyed on the frame id so each is marked once as it appears.
   useEffect(() => {
-    if (frame) {
+    if (frame && !deleteLock.current && !scopeRetired.current) {
       void markStoryViewed(frame.id, true);
       shownAt.current = performance.now();
       track('story_viewed', { storyId: frame.id, authorId: frame.authorId, position: index });
@@ -87,7 +199,7 @@ export function StoryViewer({
 
   /** A frame is complete when its video played to the end, or when the viewer moved on from a still frame. */
   const complete = (story: StoryView, position: number) => {
-    if (completed.current === story.id) {
+    if (deleteLock.current || scopeRetired.current || completed.current === story.id) {
       return;
     }
     completed.current = story.id;
@@ -98,11 +210,44 @@ export function StoryViewer({
     });
   };
 
+  if (scopeRetired.current || deleteState !== 'idle') {
+    const pending = deleteState === 'pending' && !scopeRetired.current;
+    const confirmed = deleteState === 'confirmed' && !scopeRetired.current;
+    return (
+      <div
+        role={pending || confirmed ? 'status' : 'alert'}
+        className="nx-card mx-auto max-w-message space-y-12 p-24 text-center"
+      >
+        <p>
+          {t(
+            scopeRetired.current
+              ? 'stories.storyScopeChanged'
+              : pending
+                ? 'stories.deletingStory'
+                : confirmed
+                  ? 'stories.storyDeleted'
+                  : 'stories.storyDeleteUnconfirmed',
+          )}
+        </p>
+        {!pending ? (
+          <div className="flex flex-wrap justify-center gap-8">
+            <a href={CURRENT_STORIES} className="nx-btn-primary">
+              {t('stories.backToStories')}
+            </a>
+            <a href={CURRENT_ARCHIVE} className="nx-btn-secondary">
+              {t('stories.archive.title')}
+            </a>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
   if (!frame) {
     return null;
   }
 
   function next() {
+    if (deleteLock.current || scopeRetired.current || selectionRef.current) return;
     if (frame && frame.kind !== 'VIDEO') {
       complete(frame, index);
     }
@@ -114,6 +259,7 @@ export function StoryViewer({
   }
 
   function prev() {
+    if (deleteLock.current || scopeRetired.current || selectionRef.current) return;
     if (index > 0) setIndex(index - 1);
   }
 
@@ -251,10 +397,38 @@ export function StoryViewer({
             compact
           />
         ) : null}
+        {canDelete ? (
+          <button
+            type="button"
+            onClick={chooseDelete}
+            className="nx-btn-ghost px-12 text-sm text-danger"
+            aria-haspopup="dialog"
+          >
+            {t('stories.deleteStory')}
+          </button>
+        ) : null}
         <button type="button" onClick={next} className="nx-btn-ghost px-12">
           {index + 1 < frames.length ? t('common.next') : t('common.done')}
         </button>
       </div>
+      {selection ? (
+        <Dialog
+          open
+          title={t('stories.deleteStoryTitle')}
+          description={t('stories.deleteStoryDetail')}
+          onClose={cancelDelete}
+          size="sm"
+        >
+          <div className="flex flex-wrap justify-end gap-8">
+            <button type="button" className="nx-btn-secondary" onClick={cancelDelete}>
+              {t('common.cancel')}
+            </button>
+            <button type="button" className="nx-btn-danger" onClick={confirmDelete}>
+              {t('stories.deleteStoryConfirm')}
+            </button>
+          </div>
+        </Dialog>
+      ) : null}
       {frame.viewCount != null ? (
         <StoryViewersDialog
           storyId={frame.id}
