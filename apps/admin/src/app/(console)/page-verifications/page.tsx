@@ -1,11 +1,13 @@
 import type { Metadata } from 'next';
-import { apiOrForbidden, ApiError, api } from '@/lib/api';
 import { humanise, relativeTime, shortId, timestamp } from '@/lib/format';
-import type { PageSummary, VerificationRequest } from '@/lib/types';
-import { Panel, NoAccess, Empty } from '../Panel';
+import { Panel, ReadFailure, Empty } from '../Panel';
 import { DecideVerification } from './VerificationControls';
 import RevokeVerification from './RevokeVerification';
-import { exactPage } from './verification-receipt';
+import {
+  readVerificationPage,
+  readVerificationQueue,
+  VERIFICATION_QUEUE_LIMIT,
+} from './verification-list-read';
 
 export const metadata: Metadata = { title: 'Page verification' };
 
@@ -18,56 +20,39 @@ export const metadata: Metadata = { title: 'Page verification' };
  * bias a verification process should not have.
  *
  * <h2>The page is read separately, and may not be readable</h2>
- * `VerificationRequestView` carries a page id and no name. The name comes from the public page read,
- * which answers `404` for a page in `DRAFT` — deliberately, since a draft stays secret everywhere. Such a
- * row shows the id and says why, rather than failing the whole queue.
+ * `VerificationRequestView` carries a page id and no name. The name comes from the separately authorized page read. A refused, missing or unavailable read
+ * keeps the exact pending request, without inferring a draft or other private state.
  *
  * Every route here needs `pages:verification:decide:any` (`TRUST_SAFETY_ADMIN`, `ADMIN`), both of which
  * require a passkey — so in practice this screen refuses every role that can currently sign in with an
  * authenticator code. It is built against the real routes regardless, and the refusal names the permission.
  */
 export default async function PageVerificationsPage() {
-  const queue = await apiOrForbidden<VerificationRequest[]>(
-    '/api/v1/admin/page-verifications?limit=50',
-  );
-
+  const queue = await readVerificationQueue();
   const pages =
-    queue === null
-      ? []
-      : await Promise.all(
-          queue.map(async (request) => {
-            try {
-              const raw = await api<PageSummary>(
-                `/api/v1/pages/${encodeURIComponent(request.pageId)}`,
-                { expectedStatus: 200 },
-              );
-              return typeof raw?.slug === 'string'
-                ? exactPage(raw, raw.slug, request.pageId)
-                : null;
-            } catch (error) {
-              if (error instanceof ApiError && (error.status === 404 || error.isForbidden)) {
-                return null;
-              }
-              throw error;
-            }
-          }),
-        );
+    queue.status === 'ok'
+      ? await Promise.all(queue.data.map((request) => readVerificationPage(request.pageId)))
+      : [];
 
   return (
     <>
       <h1 className="mb-16 text-xl">Page verification</h1>
 
-      <Panel title="Waiting for a decision" description="Oldest first.">
-        {queue === null ? (
-          <NoAccess permission="pages:verification:decide:any" />
-        ) : queue.length === 0 ? (
+      <Panel
+        title="Waiting for a decision"
+        description={`Oldest first. Up to ${VERIFICATION_QUEUE_LIMIT} pending requests in this view.`}
+      >
+        {queue.status !== 'ok' ? (
+          <ReadFailure result={queue} permission="pages:verification:decide:any" />
+        ) : queue.data.length === 0 ? (
           <Empty hint="A page's admins request verification from Creator Studio.">
             No verification requests are waiting.
           </Empty>
         ) : (
           <ul className="divide-y divide-border">
-            {queue.map((request, index) => {
-              const page = pages[index];
+            {queue.data.map((request, index) => {
+              const result = pages[index];
+              const page = result?.status === 'ok' ? result.data : null;
               const name = page?.name ?? `page ${shortId(request.pageId)}`;
               return (
                 <li key={request.id} className="px-16 py-12 text-sm">
@@ -79,7 +64,11 @@ export default async function PageVerificationsPage() {
                       </span>
                     ) : (
                       <span className="text-text-subtle" title={request.pageId}>
-                        not publicly readable — probably still a draft
+                        {result?.status === 'not-found'
+                          ? 'Page details were not found or are not visible.'
+                          : result?.status === 'forbidden'
+                            ? 'Page details were denied.'
+                            : 'Page details are unavailable.'}
                       </span>
                     )}
                     <span className="nx-pill-neutral">{humanise(request.state)}</span>
