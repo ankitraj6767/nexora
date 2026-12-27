@@ -1903,13 +1903,15 @@ A domain refusal — a block, a rate limit, an empty body — is an `ERROR` fram
 open. Only a protocol error closes: closing on a refused send would make one rejected message look like
 a network failure.
 
-**Restriction is re-checked per delivery, silently.** A `RECEIPT` frame is not sent to an account the reader
-restricts, and a `PRESENCE` frame is not sent to an account the presence subject restricts. The check runs when
-each frame is delivered — not only at `SUB` — so a subscription made before the restriction stops receiving them.
-The subscription is left open and no frame or close signals the change: to the restricted client it looks the same
-as the other person having read receipts or online status off, and an unrestrict takes effect on the next frame
-with nothing to resubscribe. `MSG` and `TYPING` are unaffected (a restricted sender's messages are already routed
-to requests by the send path). A later change to `SHOW_ONLINE_STATUS` is still only applied at `SUB` time.
+**Current presence authorization and restriction are re-checked per delivery, silently.** A `RECEIPT` frame is
+not sent to an account the reader restricts. For a `PRESENCE` frame, the same primary-authoritative online gate
+as `POST /presence/query` and `SUB` checks the subject's current `SHOW_ONLINE_STATUS`, bidirectional block,
+subject restriction and the viewer's own online level. A viewer who sets their own online level to `NO_ONE`
+cannot receive another account's online status. Last-active sharing is a separate subject-level setting; no
+last-active timestamp is emitted on the presence channel. The current decision is made once per viewer per
+notice, not once per socket, and requires no activity-key lookup. Existing subscriptions silently receive no
+revoked signal and may resume on a later allowed transition. The own-account presence echo is unchanged.
+`MSG` and `TYPING` are unaffected by this change.
 
 `community:{id}` is part of the namespace and is currently **refused** with `4403`. The `communities`
 module does not exist, so there is no membership to check, and an ungated channel keyed by any UUID

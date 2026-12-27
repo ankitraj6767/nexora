@@ -712,6 +712,19 @@ The dated follow-ups below record V1085 and V1086 separately.
 - Fresh and upgrade evidence is from disposable PostgreSQL only. No production index build,
   migration, feature activation, provider delivery or production-scale capacity has been verified.
 
+### Current reciprocal presence authorization
+
+- Online status now applies the documented reciprocal opt-out (`SHOW_ONLINE_STATUS=NO_ONE`)
+  to the viewer as well as the subject's current sharing, block and restriction. Last-active
+  sharing remains independent and is never sent as a realtime presence timestamp.
+- HTTP presence authorization and realtime subscription/delivery use the primary current decision;
+  authorization does not read activity keys. Previous subscriptions silently stop receiving a
+  revoked signal; a later allowed transition can resume, with own-account echo unchanged.
+- Exact isolated verification passed 84 messaging/realtime tests and nine unchanged API architecture
+  tests. No real provider, presence data, production replica behavior or deployment was exercised.
+  Verify current revocation and ordinary allowed transitions across the actual staged API/realtime
+  rollout before client acceptance.
+
 ## 4. Final acceptance evidence (fill at freeze, not before)
 
 | Evidence                                                | Final result |
