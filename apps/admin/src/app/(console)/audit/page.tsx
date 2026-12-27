@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { apiOrForbidden } from '@/lib/api';
 import { shortId, timestamp } from '@/lib/format';
-import type { AuditEntry } from '@/lib/types';
-import { Panel, NoAccess, Empty } from '../Panel';
+import { param } from '@/lib/read';
+import { Panel, ReadFailure, Empty } from '../Panel';
+import { readAuditEntries } from './audit-entries-read';
 import { VerifyChain } from './VerifyChain';
 
 export const metadata: Metadata = { title: 'Audit trail' };
@@ -46,22 +46,16 @@ const KNOWN_ACTIONS = [
 export default async function AuditPage({
   searchParams,
 }: {
-  searchParams: Promise<{ action?: string; actorId?: string; targetUserId?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { action, actorId, targetUserId } = await searchParams;
-
-  const query = new URLSearchParams({ limit: '50' });
-  if (action) {
-    query.set('action', action);
-  }
-  if (actorId) {
-    query.set('actorId', actorId);
-  }
-  if (targetUserId) {
-    query.set('targetUserId', targetUserId);
-  }
-
-  const entries = await apiOrForbidden<AuditEntry[]>(`/api/v1/admin/audit?${query.toString()}`);
+  const raw = await searchParams;
+  const action = param(raw.action),
+    actorId = param(raw.actorId),
+    targetUserId = param(raw.targetUserId);
+  const before = param(raw.before),
+    beforeId = param(raw.beforeId);
+  const filters = { action, actorId, targetUserId };
+  const entries = await readAuditEntries({ ...filters, before, beforeId });
 
   return (
     <>
@@ -126,16 +120,27 @@ export default async function AuditPage({
         </form>
       </Panel>
 
-      <Panel title="Entries" description={entries ? `${entries.length} row(s)` : undefined}>
-        {entries === null ? (
-          <NoAccess permission="audit:log:search" />
-        ) : entries.length === 0 ? (
+      <Panel
+        title="Entries"
+        description={
+          entries.status === 'ok' ? `${entries.data.items.length} row(s) on this page` : undefined
+        }
+      >
+        {before && !beforeId ? (
+          <p className="px-16 py-8 text-xs text-text-muted">
+            This older URL uses a timestamp-only boundary and excludes ties at that time. Return to
+            newest for exact row continuation.
+          </p>
+        ) : null}
+        {entries.status !== 'ok' ? (
+          <ReadFailure permission="audit:log:search" result={entries} />
+        ) : entries.data.items.length === 0 ? (
           <Empty hint="The action filter matches exactly — a partial name returns nothing rather than everything.">
-            Nothing matched.
+            Nothing matched on this page.
           </Empty>
         ) : (
           <ul className="divide-y divide-border">
-            {entries.map((entry) => (
+            {entries.data.items.map((entry) => (
               <li key={entry.id} className="px-16 py-12 text-sm">
                 <div className="flex flex-wrap items-center gap-8">
                   <code className="rounded-sm bg-surface-sunken px-4 py-2 text-xs">
@@ -160,6 +165,7 @@ export default async function AuditPage({
                     subject{' '}
                     <Link
                       href={`/users/${entry.targetUserId}`}
+                      prefetch={false}
                       className="nx-focusable rounded-sm text-accent-text underline"
                     >
                       {shortId(entry.targetUserId)}
@@ -198,7 +204,53 @@ export default async function AuditPage({
             ))}
           </ul>
         )}
+        {entries.status !== 'forbidden' ? (
+          <AuditPager
+            filters={filters}
+            later={Boolean(before ?? beforeId)}
+            next={entries.status === 'ok' ? entries.data.nextBoundary : null}
+          />
+        ) : null}
       </Panel>
     </>
+  );
+}
+function AuditPager({
+  filters,
+  later,
+  next,
+}: {
+  filters: Record<string, string | undefined>;
+  later: boolean;
+  next: { before: string; beforeId: string } | null;
+}) {
+  if (!later && !next) return null;
+  const fields = Object.entries(filters)
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
+  return (
+    <nav
+      aria-label="Audit trail pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {later ? (
+        <form action="/audit" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the newest
+          </button>
+        </form>
+      ) : null}
+      {next ? (
+        <form action="/audit" method="get" className="ml-auto">
+          {fields}
+          <input type="hidden" name="before" value={next.before} />
+          <input type="hidden" name="beforeId" value={next.beforeId} />
+          <button type="submit" className="nx-btn-secondary">
+            Older
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }
