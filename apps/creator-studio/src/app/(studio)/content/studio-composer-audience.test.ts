@@ -138,6 +138,18 @@ function fixture(owner?: string, storage?: Storage) {
     './OwnedMediaPicker': { OwnedMediaPicker: 'fixture-media-picker' },
     './schedule-copy': scheduleCopy,
     './draft-storage': { ...storageHelpers, tabDraftStorage: () => storage ?? null },
+    './useComposerSuggestions': {
+      useComposerSuggestions: () => ({
+        open: false,
+        items: [],
+        active: 0,
+        input: () => undefined,
+        onKeyDown: () => undefined,
+        close: () => undefined,
+        startComposition: () => undefined,
+        endComposition: () => undefined,
+      }),
+    },
   };
   const compiled = {} as { Composer: Component };
   load(compiled, (key) => {

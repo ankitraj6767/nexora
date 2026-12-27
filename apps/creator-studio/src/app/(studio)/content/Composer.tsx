@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useActionState, useCallback, useEffect, useRef, useState } from 'react';
 import { createPost, type ComposerState } from './actions';
 import { OwnedMediaPicker } from './OwnedMediaPicker';
+import { useComposerSuggestions } from './useComposerSuggestions';
 import type { OwnedMediaChoice } from './owned-media';
 import {
   createDraft,
@@ -116,7 +117,17 @@ export function Composer({
   const scheduleUnavailable = scheduling && (!canSchedule || asPage);
   const pageUnavailable = asPage && !pages.some((page) => page.pageId === authorPageId);
   const reviewRequired = Boolean(state.unconfirmed) || restoredReview;
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
   const editingBlocked = pending || !ready || invalidDraft || (reviewRequired && !readbackChecked);
+  const suggestions = useComposerSuggestions(
+    textRef,
+    body,
+    setBody,
+    draftOwner,
+    !editingBlocked,
+    maxChars,
+  );
+  const suggestionListId = 'studio-composer-suggestions';
   const mediaMax = Number.isSafeInteger(maxMedia) && maxMedia > 0 ? maxMedia : 0;
   const remaining = maxChars - [...body].length;
   const over = remaining < 0;
@@ -427,6 +438,7 @@ export function Composer({
           Write a post
         </label>
         <textarea
+          ref={textRef}
           id="body"
           name="body"
           rows={3}
@@ -434,9 +446,63 @@ export function Composer({
           placeholder="Share an update…"
           value={body}
           disabled={editingBlocked}
-          onChange={(event) => setBody(event.target.value)}
-          aria-describedby="composer-count"
+          onChange={(event) => {
+            setBody(event.target.value);
+            suggestions.input(event.target);
+          }}
+          onKeyDown={suggestions.onKeyDown}
+          onClick={(event) => suggestions.input(event.currentTarget)}
+          onSelect={(event) => suggestions.input(event.currentTarget)}
+          onBlur={suggestions.close}
+          onCompositionStart={suggestions.startComposition}
+          onCompositionEnd={(event) => suggestions.endComposition(event.currentTarget)}
+          aria-describedby="composer-count studio-composer-suggestion-status"
+          aria-autocomplete="list"
+          aria-controls={suggestions.open ? suggestionListId : undefined}
+          aria-activedescendant={
+            suggestions.open ? suggestionListId + '-' + String(suggestions.active) : undefined
+          }
         />
+        {suggestions.open ? (
+          <ul
+            id={suggestionListId}
+            role="listbox"
+            aria-label="Mention and hashtag suggestions"
+            className="max-h-56 overflow-y-auto rounded-md border border-border bg-surface-raised p-4 shadow-sm"
+          >
+            {suggestions.items.map((suggestion, index) => (
+              <li
+                key={suggestion.value}
+                id={suggestionListId + '-' + String(index)}
+                role="option"
+                aria-selected={index === suggestions.active}
+                onPointerDown={(event) => {
+                  if (!event.isPrimary || event.button !== 0) return;
+                  event.preventDefault();
+                  suggestions.choose(suggestion);
+                }}
+                onMouseMove={() => suggestions.setActive(index)}
+                className={`min-h-tap cursor-pointer rounded-sm px-8 py-4 text-sm ${index === suggestions.active ? 'bg-accent-subtle' : 'hover:bg-surface-hover'}`}
+              >
+                {suggestion.name ? (
+                  <span className="block font-medium">{suggestion.name}</span>
+                ) : null}
+                <span className="block text-text-muted" dir="auto">
+                  {suggestions.sigil}
+                  {suggestion.value}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {suggestions.partial ? (
+          <p className="px-8 py-4 text-xs text-text-muted">Suggestions may be incomplete.</p>
+        ) : null}
+        <p id="studio-composer-suggestion-status" className="sr-only" aria-live="polite">
+          {suggestions.open
+            ? `${suggestions.items.length} suggestions. Use arrow keys and Enter to choose.`
+            : ''}
+        </p>
         <div
           id="composer-count"
           className={`mt-4 text-right text-xs ${over ? 'text-danger' : 'text-text-subtle'}`}
