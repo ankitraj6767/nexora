@@ -95,6 +95,7 @@ public class StoryService implements StoryAccess {
 
     /** Viewer-list page ceiling, independent of the caller's requested limit. */
     private static final int VIEWERS_PAGE_MAX = 100;
+    private static final int VIEWERS_SCAN_MAX = 500;
 
     /** Archive page ceiling. */
     private static final int ARCHIVE_PAGE_MAX = 50;
@@ -549,7 +550,7 @@ public class StoryService implements StoryAccess {
 
         PageRequest request = PageRequest.of(limit, cursor, limits());
         int size = Math.min(request.limit(), VIEWERS_PAGE_MAX);
-        String filterHash = SignedCursor.filterHash(ENDPOINT_VIEWERS, storyId);
+        String filterHash = SignedCursor.filterHash(ENDPOINT_VIEWERS, "v2", storyId);
 
         Instant before = null;
         UUID beforeViewerId = null;
@@ -559,26 +560,49 @@ public class StoryService implements StoryAccess {
             beforeViewerId = decoded.get().lastId();
         }
 
-        List<StoryViewEntity> rows = views.findViewers(storyId, before, beforeViewerId,
-                Limit.of(size + 1));
-        boolean more = rows.size() > size;
-        List<StoryViewEntity> page = more ? rows.subList(0, size) : rows;
+        // Scan privately in bounded windows. Only a viewer row actually returned by the established
+        // block and account projection may supply the public continuation boundary.
+        List<StoryViewerView> visible = new ArrayList<>(size + 1);
+        int scanned = 0;
+        while (scanned < VIEWERS_SCAN_MAX) {
+            int take = Math.min(VIEWERS_PAGE_MAX, VIEWERS_SCAN_MAX - scanned);
+            List<StoryViewEntity> fetched = views.findViewers(storyId, before, beforeViewerId, Limit.of(take + 1));
+            boolean rawMore = fetched.size() > take;
+            List<StoryViewEntity> window = rawMore ? fetched.subList(0, take) : fetched;
+            if (window.isEmpty()) {
+                return Page.last(visible);
+            }
+            scanned += window.size();
 
-        // A block either way removes the viewer from the author's list at read time (PRIVACY_MODEL.md §4.1).
-        // StoryBlockPurgeHandler deletes the rows too, but only once the event drains; this is the control. The
-        // cursor still advances over the raw page, so a filtered row never re-appears on the next one.
-        Set<UUID> blockedViewers = page.isEmpty() ? Set.of() : socialGraph.blockedAmong(actor.userId(),
-                page.stream().map(StoryViewEntity::getViewerId).collect(java.util.stream.Collectors.toSet()));
-        List<StoryViewEntity> shown = blockedViewers.isEmpty() ? page : page.stream()
-                .filter(view -> !blockedViewers.contains(view.getViewerId()))
-                .toList();
+            // Preserve the existing bidirectional current block filter before account projection.
+            Set<UUID> blockedViewers = socialGraph.blockedAmong(actor.userId(), window.stream()
+                    .map(StoryViewEntity::getViewerId).collect(java.util.stream.Collectors.toSet()));
+            List<StoryViewEntity> shown = blockedViewers.isEmpty() ? window : window.stream()
+                    .filter(view -> !blockedViewers.contains(view.getViewerId()))
+                    .toList();
+            visible.addAll(projector.projectViewers(actor, shown));
 
-        List<StoryViewerView> items = projector.projectViewers(actor, shown);
-        if (!more || page.isEmpty()) {
-            return Page.last(items);
+            if (visible.size() > size) {
+                return visibleViewerPage(visible.subList(0, size), actor, filterHash);
+            }
+            if (!rawMore) {
+                return Page.last(visible);
+            }
+            StoryViewEntity scannedTail = window.getLast();
+            before = scannedTail.getViewedAt();
+            beforeViewerId = scannedTail.getViewerId();
         }
-        StoryViewEntity last = page.getLast();
-        return Page.of(items, cursors.encode(Cursor.ofInstant(last.getViewedAt(), last.getViewerId(),
+        if (visible.isEmpty()) {
+            // No visible continuation is proven and the bounded scan has not exhausted the source.
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+        }
+        return visibleViewerPage(visible, actor, filterHash);
+    }
+
+    private Page<StoryViewerView> visibleViewerPage(List<StoryViewerView> visible, NexoraPrincipal actor,
+                                                    String filterHash) {
+        StoryViewerView last = visible.getLast();
+        return Page.of(List.copyOf(visible), cursors.encode(Cursor.ofInstant(last.viewedAt(), last.userId(),
                 actor.userId(), ENDPOINT_VIEWERS, filterHash, clock.instant())));
     }
 

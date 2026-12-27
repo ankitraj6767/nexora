@@ -138,6 +138,7 @@ REQUIRED = {
     "com.nexora.stories.domain.StoryExpiryConsistencyDbTest": 10,
     "com.nexora.stories.domain.StoryHighlightConcurrencyDbTest": 12,
     "com.nexora.stories.domain.StoryInteractionConsistencyDbTest": 9,
+    "com.nexora.stories.domain.StoryViewerContinuationDbTest": 6,
     "com.nexora.testing.MigrateOnlyTaskDbTest": 2,
     "com.nexora.users.domain.DataExportClaimDbTest": 3,
     "com.nexora.users.domain.ExportRequestReceiptDbTest": 2,
