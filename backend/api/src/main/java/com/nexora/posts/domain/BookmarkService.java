@@ -203,7 +203,10 @@ public class BookmarkService {
 
         boolean defaultCollectionOnly = collection != null && collection.isBlank();
         String filter = defaultCollectionOnly ? null : normaliseCollection(collection);
-        String filterHash = SignedCursor.filterHash(ENDPOINT, defaultCollectionOnly ? "@default" : filter);
+        // Collection labels are ordinary user text, never sentinel values. Version the filter scope so
+        // an outstanding cursor from the old ambiguous scheme requires the existing reload path.
+        String mode = defaultCollectionOnly ? "DEFAULT" : filter == null ? "ALL" : "NAMED";
+        String filterHash = SignedCursor.filterHash(ENDPOINT, "v2", mode, filter);
 
         Instant before = null;
         UUID beforePostId = null;
