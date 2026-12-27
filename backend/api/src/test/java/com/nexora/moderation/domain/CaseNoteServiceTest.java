@@ -77,7 +77,7 @@ class CaseNoteServiceTest {
                 new PolicyCatalogue.ReasonPolicy(reason, 2, Duration.ofHours(24), null, null),
                 CaseEntity.SourceType.USER_REPORT, SUBJECT, "POST", Uuid7.generate(), "MODERATOR", 1,
                 NOW.minusSeconds(3600));
-        when(cases.findById(moderationCase.getId())).thenReturn(Optional.of(moderationCase));
+        when(cases.findByIdForReadScope(moderationCase.getId())).thenReturn(Optional.of(moderationCase));
         when(cases.findByIdForUpdate(moderationCase.getId())).thenReturn(Optional.of(moderationCase));
     }
 

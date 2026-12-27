@@ -194,24 +194,35 @@ public class CaseService {
                 moderationCase.getLockExpiresAt()));
     }
 
-    /** Re-reads a case the reviewer already holds, refreshing nothing. */
-    @Transactional(readOnly = true)
+    /** Reads the current authorized evidence without claiming or renewing a case. */
+    @Transactional
     public CaseDetail read(NexoraPrincipal reviewer, UUID caseId) {
         return detail(readable(reviewer, caseId), reviewer);
     }
 
     /**
-     * The case, if this reviewer may read it: the queue their roles admit and a category they have not opted out
-     * of. The one gate every per-case read goes through — the detail, its notes, its message context — so a
-     * surface added later cannot forget half of it.
+     * The direct evidence gate for detail, notes and case-bound message context. The current reviewer
+     * must not be the subject, any reporter (including withdrawn), or a different reviewer’s assignee.
+     * Independent unassigned/decided-case collaboration remains available.
      *
-     * @throws NexoraException {@code CASE_NOT_FOUND} for an unknown case and for an opted-out category (the same
-     *         answer, so a link cannot be used to learn the case exists), {@code FORBIDDEN} for a queue the
-     *         reviewer's roles do not admit
+     * <p>Call in a primary transaction: reviewer preference advisory lock first, then a shared case
+     * row lock. This matches claim/decision lock order and prevents a concurrent claim or secondary
+     * report attachment from changing the scope while the evidence is projected. It does not create
+     * or renew a persisted claim.
+     *
+     * @throws NexoraException {@code CASE_NOT_FOUND} for absent cases, participants, other assignments
+     *         or opted-out categories; {@code FORBIDDEN} for a queue the reviewer’s roles do not admit
      */
     CaseEntity readable(NexoraPrincipal reviewer, UUID caseId) {
-        CaseEntity moderationCase = cases.findById(caseId)
+        optOuts.lockReviewer(reviewer.userId());
+        CaseEntity moderationCase = cases.findByIdForReadScope(caseId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.CASE_NOT_FOUND));
+        if (reviewer.userId().equals(moderationCase.getSubjectUserId())
+                || (moderationCase.getAssigneeId() != null
+                    && !reviewer.userId().equals(moderationCase.getAssigneeId()))
+                || cases.hasReporterConflict(caseId, reviewer.userId())) {
+            throw NexoraException.notFound(ErrorCode.CASE_NOT_FOUND);
+        }
         requireQueueAccess(reviewer, moderationCase.getQueueName());
 
         // A reviewer who has opted out of this category must not reach it by id either. The queue predicate

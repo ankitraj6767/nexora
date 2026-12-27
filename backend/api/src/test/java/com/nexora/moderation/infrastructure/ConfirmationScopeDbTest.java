@@ -222,6 +222,98 @@ class ConfirmationScopeDbTest {
         }
     }
 
+    @Test
+    void documentedDirectCaseEvidenceScopeKeepsParticipantAndOtherClaimReadersOut() {
+        try (var f = new Fixture()) {
+            var holder = f.staff(Role.SENIOR_MODERATOR);
+            var independent = f.staff(Role.SENIOR_MODERATOR);
+            var reporter = f.staff(Role.SENIOR_MODERATOR);
+            var subject = f.staff(Role.SENIOR_MODERATOR);
+            var shared = f.claimed(holder);
+            f.tx.executeWithoutResult(s -> f.caseService.release(holder, shared.caseId()));
+            f.jdbc.update("UPDATE moderation_case SET subject_user_id=? WHERE id=?", subject.userId(), shared.caseId());
+            f.report(new Pending(shared.caseId(), null, shared.target()), reporter.userId(), ReportReason.SPAM, true);
+            var notes = new CaseNoteService(f.caseService, new ModerationQueryStore(f.jdbc),
+                    mock(com.nexora.identity.api.AccountDirectory.class),
+                    new com.nexora.platform.pagination.SignedCursor(com.nexora.testing.PropertiesFixture.defaults(), CLOCK),
+                    mock(com.nexora.platform.security.audit.AuditRecorder.class), CLOCK);
+            // The existing unassigned-note collaboration is deliberate and must remain.
+            f.tx.execute(s -> notes.add(independent, shared.caseId(), "Synthetic independent working note."));
+            assertThat(f.tx.execute(s -> f.caseService.read(independent, shared.caseId())).summary().caseId())
+                    .isEqualTo(shared.caseId());
+            assertThat(f.tx.execute(s -> notes.list(independent, shared.caseId(), null, 10)).items()).hasSize(1);
+
+            // Record only refusal codes for the synthetic unauthorized reads, never any private evidence.
+            org.assertj.core.api.SoftAssertions.assertSoftly(softly -> {
+                softly.assertThat(refusal(() -> f.tx.execute(s -> f.caseService.read(reporter, shared.caseId()))))
+                        .as("withdrawn reporter cannot read direct case evidence").isEqualTo(ErrorCode.CASE_NOT_FOUND);
+                softly.assertThat(refusal(() -> f.tx.execute(s -> notes.list(reporter, shared.caseId(), null, 10))))
+                        .as("withdrawn reporter cannot read internal notes").isEqualTo(ErrorCode.CASE_NOT_FOUND);
+                softly.assertThat(refusal(() -> f.tx.execute(s -> f.caseService.read(subject, shared.caseId()))))
+                        .as("subject cannot read direct case evidence").isEqualTo(ErrorCode.CASE_NOT_FOUND);
+                softly.assertThat(refusal(() -> f.tx.execute(s -> notes.list(subject, shared.caseId(), null, 10))))
+                        .as("subject cannot read internal notes").isEqualTo(ErrorCode.CASE_NOT_FOUND);
+
+                f.tx.execute(s -> f.cases.findByIdForUpdate(shared.caseId()).orElseThrow().claim(holder.userId(), NOW));
+                softly.assertThat(refusal(() -> f.tx.execute(s -> f.caseService.read(independent, shared.caseId()))))
+                        .as("another reviewer's assigned case is not independent direct evidence").isEqualTo(ErrorCode.CASE_NOT_FOUND);
+                softly.assertThat(refusal(() -> f.tx.execute(s -> notes.list(independent, shared.caseId(), null, 10))))
+                        .as("another reviewer's assigned case notes are withheld").isEqualTo(ErrorCode.CASE_NOT_FOUND);
+                softly.assertThat(f.tx.execute(s -> f.caseService.read(holder, shared.caseId())).summary().caseId())
+                        .as("assigned holder retains direct evidence").isEqualTo(shared.caseId());
+                softly.assertThat(f.tx.execute(s -> notes.list(holder, shared.caseId(), null, 10)).items()).hasSize(1);
+
+                f.tx.executeWithoutResult(s -> f.cases.findByIdForUpdate(shared.caseId()).orElseThrow().markDecided(NOW));
+                softly.assertThat(f.tx.execute(s -> f.caseService.read(independent, shared.caseId())).summary().caseId())
+                        .as("independent reader of unassigned decided case still permitted").isEqualTo(shared.caseId());
+                softly.assertThat(f.tx.execute(s -> notes.list(independent, shared.caseId(), null, 10)).items()).hasSize(1);
+            });
+        }
+    }
+
+    @Test
+    void directReadWaitsForCurrentAssignmentAndRechecksTheCommittedOwner() throws Exception {
+        try (var f = new Fixture(); var pool = Executors.newFixedThreadPool(2)) {
+            var holder = f.staff(Role.SENIOR_MODERATOR);
+            var independent = f.staff(Role.SENIOR_MODERATOR);
+            var shared = f.claimed(holder);
+            f.tx.executeWithoutResult(s -> f.caseService.release(holder, shared.caseId()));
+            var claimed = new CountDownLatch(1);
+            var claimCommit = new CountDownLatch(1);
+            var waitingPid = new AtomicInteger();
+            var claiming = pool.submit(() -> f.tx.executeWithoutResult(s -> {
+                f.cases.findByIdForUpdate(shared.caseId()).orElseThrow().claim(holder.userId(), NOW);
+                claimed.countDown();
+                await(claimCommit);
+            }));
+            try {
+                assertThat(claimed.await(30, TimeUnit.SECONDS)).isTrue();
+                var reading = pool.submit(() -> refusal(() -> f.tx.execute(s -> {
+                    waitingPid.set(f.jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+                    return f.caseService.read(independent, shared.caseId());
+                })));
+                f.awaitBlocked(waitingPid);
+                claimCommit.countDown();
+                claiming.get(30, TimeUnit.SECONDS);
+                assertThat(reading.get(30, TimeUnit.SECONDS)).isEqualTo(ErrorCode.CASE_NOT_FOUND);
+            } finally {
+                claimCommit.countDown();
+            }
+            assertThat(f.tx.execute(s -> f.caseService.read(holder, shared.caseId())).assignedToYou()).isTrue();
+            assertThat(f.jdbc.queryForObject("SELECT assignee_id FROM moderation_case WHERE id=?",
+                    UUID.class, shared.caseId())).isEqualTo(holder.userId());
+        }
+    }
+
+    private static ErrorCode refusal(Runnable read) {
+        try {
+            read.run();
+            return null;
+        } catch (NexoraException error) {
+            return error.code();
+        }
+    }
+
     private static DecisionService.Command warning(Claimed claimed) {
         return new DecisionService.Command("WARNING", claimed.lockToken(), "spam.synthetic-rule",
                 "Synthetic decision", null, 0, null);

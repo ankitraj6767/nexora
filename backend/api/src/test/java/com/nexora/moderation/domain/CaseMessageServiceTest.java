@@ -129,7 +129,7 @@ class CaseMessageServiceTest {
         void notAMessageCase() {
             CaseEntity postCase = open("POST", CaseEntity.SourceType.USER_REPORT);
             postCase.claim(REVIEWER, NOW.minusSeconds(60));
-            when(cases.findById(postCase.getId())).thenReturn(Optional.of(postCase));
+            when(cases.findByIdForReadScope(postCase.getId())).thenReturn(Optional.of(postCase));
 
             assertCode(() -> service(5).read(reviewer(), postCase.getId(), JUSTIFICATION), ErrorCode.FORBIDDEN);
             verify(context, never()).aroundReported(any(), anyInt(), anyInt(), any());
@@ -140,7 +140,7 @@ class CaseMessageServiceTest {
         void notFromAReport() {
             CaseEntity raised = open("MESSAGE", CaseEntity.SourceType.STAFF_RAISED);
             raised.claim(REVIEWER, NOW.minusSeconds(60));
-            when(cases.findById(raised.getId())).thenReturn(Optional.of(raised));
+            when(cases.findByIdForReadScope(raised.getId())).thenReturn(Optional.of(raised));
 
             assertCode(() -> service(5).read(reviewer(), raised.getId(), JUSTIFICATION), ErrorCode.FORBIDDEN);
         }
@@ -149,7 +149,7 @@ class CaseMessageServiceTest {
         @DisplayName("a reader who does not hold the case")
         void notAssigned() {
             CaseEntity unclaimed = open("MESSAGE", CaseEntity.SourceType.USER_REPORT);
-            when(cases.findById(unclaimed.getId())).thenReturn(Optional.of(unclaimed));
+            when(cases.findByIdForReadScope(unclaimed.getId())).thenReturn(Optional.of(unclaimed));
 
             assertCode(() -> service(5).read(reviewer(), unclaimed.getId(), JUSTIFICATION),
                     ErrorCode.CASE_NOT_ASSIGNED);
@@ -160,7 +160,7 @@ class CaseMessageServiceTest {
         void lockExpired() {
             CaseEntity stale = open("MESSAGE", CaseEntity.SourceType.USER_REPORT);
             stale.claim(REVIEWER, NOW.minus(CaseEntity.LOCK_DURATION).minusSeconds(1));
-            when(cases.findById(stale.getId())).thenReturn(Optional.of(stale));
+            when(cases.findByIdForReadScope(stale.getId())).thenReturn(Optional.of(stale));
 
             assertCode(() -> service(5).read(reviewer(), stale.getId(), JUSTIFICATION),
                     ErrorCode.CASE_NOT_ASSIGNED);
@@ -231,7 +231,7 @@ class CaseMessageServiceTest {
     private CaseEntity claimedMessageCase() {
         CaseEntity messageCase = open("MESSAGE", CaseEntity.SourceType.USER_REPORT);
         messageCase.claim(REVIEWER, NOW.minusSeconds(60));
-        when(cases.findById(messageCase.getId())).thenReturn(Optional.of(messageCase));
+        when(cases.findByIdForReadScope(messageCase.getId())).thenReturn(Optional.of(messageCase));
         return messageCase;
     }
 

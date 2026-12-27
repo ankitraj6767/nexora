@@ -24,6 +24,14 @@ public interface CaseRepository extends JpaRepository<CaseEntity, UUID> {
     @Query("SELECT c FROM CaseEntity c WHERE c.id = :caseId")
     Optional<CaseEntity> findByIdForUpdate(@Param("caseId") UUID caseId);
 
+    /**
+     * Current direct evidence scope, not a claim. A shared row lock serializes with report attachment,
+     * claim/release and decisions while the authorized primary transaction builds its response.
+     */
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("SELECT c FROM CaseEntity c WHERE c.id = :caseId")
+    Optional<CaseEntity> findByIdForReadScope(@Param("caseId") UUID caseId);
+
 
     /**
      * Claims the next case from a queue. <b>The most important query in this module.</b>
