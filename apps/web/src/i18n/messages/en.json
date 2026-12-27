@@ -1234,7 +1234,7 @@
     "storyDeleteUnconfirmed": "We couldn’t confirm that this story was removed. Review your current Stories or archive before trying again.",
     "viewers": "Viewers",
     "viewersTitle": "Who viewed this story",
-    "viewersEmpty": "Nobody has viewed this story yet.",
+    "viewersEmpty": "No viewers are available in this list.",
     "viewersError": "We could not load who viewed this story.",
     "viewersCount": {
       "one": "{count} view",

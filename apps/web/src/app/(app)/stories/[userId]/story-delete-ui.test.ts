@@ -127,7 +127,25 @@ function fixture(frames: StoryView[] = [first, second], viewerId = owner) {
     '../../stories-actions': { markStoryViewed: mark },
     '../../VideoPlayer': { VideoPlayer: () => null },
     '@/i18n/client': { useLocale: () => ({ t: (key: string) => key }) },
-    './StoryViewersDialog': { StoryViewersDialog: () => null },
+    './StoryViewersDialog': {
+      StoryViewersDialog: ({
+        owner,
+        storyId,
+        createdAt,
+        onClose,
+      }: {
+        owner: string;
+        storyId: string;
+        createdAt: string;
+        onClose: () => void;
+      }) =>
+        jsx('section', {
+          'data-selected-owner': owner,
+          'data-selected-story': storyId,
+          'data-selected-time': createdAt,
+          children: jsx('button', { onClick: onClose, children: 'fixture.closeViewers' }),
+        }),
+    },
     './StoryStickers': { StoryStickers: () => null },
     './StoryInteractions': { StoryInteractions: () => null },
     '../../../_analytics/AnalyticsProvider': { useAnalytics: () => ({ track }) },
@@ -228,6 +246,7 @@ it('another visible story never offers own delete; exact confirmed own deletion 
   const foreign = fixture([{ ...first, authorId: other, viewCount: undefined }], owner);
   foreign.render();
   expect(foreign.button('stories.deleteStory')).toBeUndefined();
+  expect(foreign.button('stories.viewers')).toBeUndefined();
   const own = fixture();
   own.action.mockResolvedValueOnce({ kind: 'confirmed' });
   own.render();
@@ -237,4 +256,28 @@ it('another visible story never offers own delete; exact confirmed own deletion 
   expect(own.html()).toContain('stories.storyDeleted');
   expect(own.html()).not.toContain(first.textBody);
   expect(own.button('stories.deleteStory')).toBeUndefined();
+});
+
+it('own viewers action binds selected current frame, blocks stale next/delete and retires both after account replacement', () => {
+  const f = fixture();
+  expect(
+    find(f.render(), (e) => e.type === 'button' && e.props.children === 'stories.viewers'),
+  ).toBeUndefined();
+  const next = f.button('common.next'),
+    deleteStory = f.button('stories.deleteStory');
+  f.button('stories.viewers')?.onClick?.();
+  expect(f.html()).toContain(`data-selected-owner="${owner}"`);
+  expect(f.html()).toContain(`data-selected-story="${first.id}"`);
+  expect(f.html()).toContain(`data-selected-time="${first.createdAt}"`);
+  next?.onClick?.();
+  deleteStory?.onClick?.();
+  expect(f.html()).toContain(first.textBody);
+  expect(f.html()).not.toContain('stories.deleteStoryDetail');
+  f.viewer(other);
+  expect(f.html()).not.toContain('data-selected-story');
+  expect(f.html()).not.toContain(first.textBody);
+  f.viewer(owner);
+  expect(f.html()).toContain('stories.storyScopeChanged');
+  expect(f.html()).not.toContain('data-selected-story');
+  expect(f.action).not.toHaveBeenCalled();
 });

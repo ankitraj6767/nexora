@@ -76,7 +76,16 @@ export function StoryViewer({
   const router = useRouter();
   const { t } = useLocale();
   const [index, setIndex] = useState(0);
-  const [viewersOpen, setViewersOpen] = useState(false);
+  const [viewersSelection, setViewersSelection] = useState<{
+    owner: string;
+    storyId: string;
+    createdAt: string;
+  } | null>(null);
+  const viewersSelectionRef = useRef<typeof viewersSelection>(null);
+  const closeViewers = () => {
+    viewersSelectionRef.current = null;
+    setViewersSelection(null);
+  };
 
   const frame = frames[index];
   const activeViewer = useReactionViewer();
@@ -97,6 +106,13 @@ export function StoryViewer({
   const [mounted, setMounted] = useState(false);
   const currentFrame = useRef(frame?.id);
   currentFrame.current = frame?.id;
+  if (
+    viewersSelectionRef.current &&
+    (viewersSelectionRef.current.storyId !== frame?.id ||
+      viewersSelectionRef.current.createdAt !== frame?.createdAt ||
+      viewersSelectionRef.current.owner !== viewerId)
+  )
+    viewersSelectionRef.current = null;
   const currentViewer = useRef(activeViewer);
   currentViewer.current = activeViewer;
   const deleteLock = useRef(false);
@@ -112,6 +128,7 @@ export function StoryViewer({
     return () => {
       alive.current = false;
       selectionRef.current = null;
+      viewersSelectionRef.current = null;
     };
   }, []);
   const canDelete =
@@ -126,9 +143,28 @@ export function StoryViewer({
     frame.viewCount != null &&
     frame.viewCount >= 0 &&
     Boolean(canonicalInboxBefore(frame.createdAt));
+  const chooseViewers = () => {
+    if (
+      !canDelete ||
+      !alive.current ||
+      scopeRetired.current ||
+      deleteLock.current ||
+      selectionRef.current ||
+      viewersSelectionRef.current ||
+      !frame ||
+      currentFrame.current !== frame.id ||
+      currentViewer.current !== viewerId ||
+      !viewerId
+    )
+      return;
+    const selected = { owner: viewerId, storyId: frame.id, createdAt: frame.createdAt };
+    viewersSelectionRef.current = selected;
+    setViewersSelection(selected);
+  };
   const chooseDelete = () => {
     if (
       !canDelete ||
+      viewersSelectionRef.current ||
       !alive.current ||
       scopeRetired.current ||
       deleteLock.current ||
@@ -247,7 +283,13 @@ export function StoryViewer({
   }
 
   function next() {
-    if (deleteLock.current || scopeRetired.current || selectionRef.current) return;
+    if (
+      deleteLock.current ||
+      scopeRetired.current ||
+      selectionRef.current ||
+      viewersSelectionRef.current
+    )
+      return;
     if (frame && frame.kind !== 'VIDEO') {
       complete(frame, index);
     }
@@ -259,7 +301,13 @@ export function StoryViewer({
   }
 
   function prev() {
-    if (deleteLock.current || scopeRetired.current || selectionRef.current) return;
+    if (
+      deleteLock.current ||
+      scopeRetired.current ||
+      selectionRef.current ||
+      viewersSelectionRef.current
+    )
+      return;
     if (index > 0) setIndex(index - 1);
   }
 
@@ -368,18 +416,15 @@ export function StoryViewer({
         <button type="button" onClick={prev} disabled={index === 0} className="nx-btn-ghost px-12">
           {t('common.previous')}
         </button>
-        {/*
-          `viewCount` is only sent to the story's author, so its presence is what decides whether the viewer list
-          is offered — the server would 404 anybody else.
-        */}
-        {frame.viewCount != null ? (
+        {/* An exact current own frame is necessary before exposing private viewers. */}
+        {canDelete ? (
           <button
             type="button"
-            onClick={() => setViewersOpen(true)}
+            onClick={chooseViewers}
             className="nx-btn-ghost px-12 text-xs"
             aria-haspopup="dialog"
           >
-            {t('stories.viewersCount', { count: frame.viewCount })}
+            {t('stories.viewers')}
           </button>
         ) : null}
         {viewerId &&
@@ -429,12 +474,16 @@ export function StoryViewer({
           </div>
         </Dialog>
       ) : null}
-      {frame.viewCount != null ? (
+      {canDelete &&
+      viewersSelectionRef.current === viewersSelection &&
+      viewersSelection?.owner === viewerId &&
+      viewersSelection.storyId === frame.id &&
+      viewersSelection.createdAt === frame.createdAt ? (
         <StoryViewersDialog
-          storyId={frame.id}
-          count={frame.viewCount}
-          open={viewersOpen}
-          onClose={() => setViewersOpen(false)}
+          key={`${viewersSelection.owner}:${viewersSelection.storyId}:${viewersSelection.createdAt}`}
+          {...viewersSelection}
+          open
+          onClose={closeViewers}
         />
       ) : null}
     </div>
