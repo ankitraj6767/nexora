@@ -523,6 +523,27 @@ The dated follow-ups below record V1085 and V1086 separately.
   rows from V1093 remain unchanged. Staff case media requires its existing
   permission and exact available attachment, not an unverified external image.
 
+### Video and reel pipeline — synthetic backend qualification only
+
+- **28 December 2026 (IST).** The isolated native video/reel API + storage fixture passed 90/90
+  checks on the checksum-verified CI 692 artifact, fresh PostgreSQL 16.16 (89 migrations),
+  Redis 8 and a private S3Proxy 4.4.0 loopback stand-in. It used the repository's exact
+  pinned AMD64 FFmpeg/FFprobe `n8.1.2-50-g1a748fe2cd-20260831` build, required transcoder,
+  single-worker and usual timeout/segment settings. Three unique assets from an original
+  generated silent 854×480, 3-second fixture completed the actual worker and READY projection.
+- Signed upload, poster, non-upscaled 360p/480p HLS playlists, VOD completion, signed segment
+  redirects, private actual MPEG-TS fetches, metadata removal and complete decoding with
+  the pinned FFmpeg were verified. Altered signatures and unsigned storage requests were
+  refused. The native video post and public/friends reel with canonical companion post
+  receipts correlated; a nonfriend could read/list only the public reel, with FRIENDS reel
+  and companion refused. Synthetic fixture services stopped and private data/media/logs
+  were removed.
+- The silent encoded streams contain only video, while the master currently advertises AAC.
+  Treat accurate codec signaling as a separate audit; no browser failure or successful
+  web/native playback was inferred. The local proof is not container ARM64/runtime,
+  real MinIO/AWS, configured malware scanning, browser/device playback or external provider
+  qualification. Complete those authorized staging/installation gates before release.
+
 ### V1096 reviewer wellbeing preferences — own generation and coordinated rollout
 
 - **27 December 2026 (IST).** `V1096__moderation_wellbeing_optout_generation.sql`

@@ -425,6 +425,31 @@ This is an exact-revision development observation, not a launch approval or free
   services stopped and private synthetic runtime data/logs were removed. No actual provider,
   real upload, shared capability activation or deployment occurred.
 
+## Interim synthetic video and reel backend fixture — 28 December 2026, 01:24 IST
+
+- The isolated positive video/reel fixture passed **90/90** checks, exit 0, using the exact
+  CI 692 executable API artifact (source `01bfb09bd1a384b1dbc098701bb613f0b2a3ffbd`;
+  SHA-256 `f97ad83fa39bb411b4a7caaff0622c77c3f2c9b60b160f02614f626d40c4fedf`).
+  Relevant media, short-video, post, platform storage, migrations and both container FFmpeg
+  definitions were unchanged at `851213a`. The disposable fixture used fresh PostgreSQL 16.16
+  with 89 migrations, Redis 8, a private S3Proxy 4.4.0 loopback stand-in, and the repository's
+  exact AMD64 FFmpeg/FFprobe `n8.1.2-50-g1a748fe2cd-20260831` archive (SHA-256
+  `c733b4b2951e5957e15505f788b2c65a7a41b6da4b289e295852cc38079b4d2b`) with the required
+  transcoder and usual single-worker settings.
+- Actual signed MP4 upload and completion led to READY for three assets derived from an original
+  generated silent 854×480, 3 s fixture. A real poster, both non-upscaled 360p/480p HLS rungs,
+  completed VOD playlists, signed segment redirects and MPEG-TS bytes were verified. Both
+  entire segments decoded with pinned FFmpeg; source container metadata was removed, and
+  unsigned storage and altered HLS signatures were denied. Exact native video post and
+  PUBLIC/FRIENDS reel plus companion receipts matched; the nonfriend read/list/feed included
+  only PUBLIC and refused the FRIENDS reel/companion.
+- The silent generated variants actually contain only H.264 video, while the master playlist
+  currently advertises AAC as well. This signaling mismatch is under separate audit; the
+  checks did not establish any browser playback consequence. Positive browser/installed
+  device playback, real malware scanning, configured storage and providers remain
+  separately unqualified. All fixture processes stopped and private synthetic media, data
+  and runtime logs were removed. No actual account, media, provider or deployment was used.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |
