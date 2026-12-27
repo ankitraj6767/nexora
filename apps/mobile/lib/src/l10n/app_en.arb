@@ -4530,5 +4530,9 @@
   "languageRegionReviewChanged": "Your current account preferences changed or could not be checked. Review them before editing again.",
   "languageRegionReviewUnknown": "Your requested account preferences are unconfirmed. Review the current values; no request is automatically repeated.",
   "languageRegionReviewCurrent": "Review current language preferences",
-  "languageRegionDeviceUnconfirmed": "Your account preferences were saved, but saving the device display language could not be confirmed. You can change it later in Appearance."
+  "languageRegionDeviceUnconfirmed": "Your account preferences were saved, but saving the device display language could not be confirmed. You can change it later in Appearance.",
+  "interestsReviewChanged": "Your current interests changed or could not be checked. Review the current choices before editing again.",
+  "interestsReviewUnknown": "Your requested interests are unconfirmed. Review the current choices; no request is automatically repeated.",
+  "interestsReviewRetained": "Some interests remain in your confirmed current choices. Review them before making another change.",
+  "interestsReviewCurrent": "Review current interests"
 }

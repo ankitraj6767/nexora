@@ -1310,6 +1310,94 @@ class ProfileService {
     return MyInterests.fromJson(json as Map<String, dynamic>);
   }
 
+  Future<List<InterestTopic>> interestVocabularyExact(String owner) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current()) throw const FormatException('Interest scope unavailable');
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/interests',
+      fresh: true,
+      onHeaders: (h) => whole = _wholeOwnProfile(h),
+    );
+    if (!current() || !whole) {
+      throw const FormatException('Unconfirmed interest vocabulary');
+    }
+    return InterestTopic.exactList(raw);
+  }
+
+  Future<MyInterests> myInterestsExact(
+    String owner,
+    List<InterestTopic> vocabulary,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current()) throw const FormatException('Interest scope unavailable');
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/users/me/interests',
+      fresh: true,
+      onHeaders: (h) => whole = _wholeOwnProfile(h),
+    );
+    if (!current() || !whole) {
+      throw const FormatException('Unconfirmed own interests');
+    }
+    return MyInterests.exact(raw, vocabulary);
+  }
+
+  /// Whole explicit replacement; extra authorized active rows may remain, so
+  /// return the actual current receipt instead of calling those removals done.
+  Future<MyInterests> replaceInterestsExact(
+    String owner,
+    List<InterestTopic> vocabulary,
+    Set<String> requested,
+    int maxInterests,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() ||
+        maxInterests < 1 ||
+        maxInterests > 60 ||
+        requested.length > maxInterests ||
+        !vocabulary.map((topic) => topic.key).toSet().containsAll(requested)) {
+      throw const FormatException('Interest selection unavailable');
+    }
+    var whole = false;
+    final raw = await _api.putExactSession(
+      '/api/v1/users/me/interests',
+      body: {
+        'keys': [
+          for (final topic in vocabulary)
+            if (requested.contains(topic.key)) topic.key,
+        ],
+      },
+      onHeaders: (h) => whole = _wholeOwnProfile(h),
+    );
+    if (!current() || !whole) {
+      throw const FormatException('Unconfirmed interest replacement');
+    }
+    final receipt = MyInterests.exact(raw, vocabulary);
+    if (!receipt.keys.containsAll(requested)) {
+      throw const FormatException('Unconfirmed requested interests');
+    }
+    return receipt;
+  }
+
   // ------------------------------------------------------------------ handle
 
   /// A fresh availability reply for the current request/credential owner only.

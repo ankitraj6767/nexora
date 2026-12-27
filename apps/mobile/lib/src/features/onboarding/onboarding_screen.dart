@@ -294,7 +294,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Widget _stepFor(OnboardingStep step) {
-    final notNow = _NotNow(onPressed: _skip);
+    final notNow = _NotNow(onPressed: _profileMutationPending ? null : _skip);
     return switch (step) {
       OnboardingStep.welcome => _WelcomeStep(onNext: _next, onLeave: _leave),
       OnboardingStep.displayName => _OnboardingProfileTextStep(
@@ -349,6 +349,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         onSkip: _skip,
       ),
       OnboardingStep.interests => OnboardingInterestsStep(
+        active: _progress.current == OnboardingStep.interests && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.interests,
+        onAttempting: (value) =>
+            _setProfileMutationPending(OnboardingStep.interests, value),
         onNext: _next,
         skip: notNow,
       ),
