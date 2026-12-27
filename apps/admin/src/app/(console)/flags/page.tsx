@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
-import { apiOrForbidden } from '@/lib/api';
 import { humanise, timestamp } from '@/lib/format';
-import { read, type Read } from '@/lib/read';
-import type { FlagRules, FlagView, StaleFlag } from '@/lib/types';
-import { Panel, NoAccess, Empty, ReadFailure } from '../Panel';
+import type { Read } from '@/lib/read';
+import type { FlagRules } from '@/lib/types';
+import { readFlags, readStaleFlags, readRulesByFlag } from './flags-read';
+import { Panel, Empty, ReadFailure } from '../Panel';
 import { RolloutEditor } from './RolloutEditor';
 import { RulesEditor } from './RulesEditor';
 import { describeRule } from './rules';
@@ -25,68 +25,42 @@ export const metadata: Metadata = { title: 'Feature flags' };
  * flags to find it costs the minutes a kill switch exists to save. A flag of type kill switch has no rules
  * editor: the server reads only its master switch, so a rule on it would be saved and ignored.
  *
- * <h2>Rules are read only for flags that have some</h2>
- * `ruleCount` on the list says which flags have rules, so a flag with none renders an empty editor without a
- * request, and the page makes one rules read per targeted flag rather than one per flag.
+ * <h2>Independent rules receipts</h2>
+ * The exact rule list is confirmed before mounting an editor, including an empty list. A mismatch
+ * after the catalogue snapshot is unavailable until a fresh read. Operational-type switches ignore targeting.
  */
 export default async function FlagsPage() {
-  const [flags, stale] = await Promise.all([
-    apiOrForbidden<FlagView[]>('/api/v1/admin/flags'),
-    apiOrForbidden<StaleFlag[]>('/api/v1/admin/flags/stale'),
-  ]);
+  const [flags, stale] = await Promise.all([readFlags(), readStaleFlags()]);
   const ordered =
-    flags === null
-      ? null
-      : flags
+    flags.status === 'ok'
+      ? flags.data
           .slice()
-          .sort(
-            (a, b) => Number(b.killSwitch) - Number(a.killSwitch) || a.key.localeCompare(b.key),
-          );
-  const rulesByFlag = new Map<string, Read<FlagRules>>(
-    ordered === null
-      ? []
-      : await Promise.all(
-          ordered
-            .filter((flag) => flag.ruleCount > 0)
-            .map(
-              async (flag) =>
-                [
-                  flag.key,
-                  await read<FlagRules>(
-                    `/api/v1/admin/flags/${encodeURIComponent(flag.key)}/rules`,
-                  ),
-                ] as const,
-            ),
-        ),
-  );
+          .sort((a, b) => Number(b.killSwitch) - Number(a.killSwitch) || a.key.localeCompare(b.key))
+      : null;
+  const rulesByFlag =
+    ordered === null ? new Map<string, Read<FlagRules>>() : await readRulesByFlag(ordered);
 
   return (
     <>
       <h1 className="mb-16 text-xl">Feature flags</h1>
       <Panel
         title="Flags"
-        description="Kill switches first. Changes publish to every instance before the request returns."
+        description="Kill switches first. Catalogue and targeting are separate current reads."
       >
-        {ordered === null ? (
-          <NoAccess permission="flags:read" />
-        ) : ordered.length === 0 ? (
+        {flags.status !== 'ok' ? (
+          <ReadFailure result={flags} permission="flags:read" />
+        ) : ordered?.length === 0 ? (
           <Empty hint="Flags are defined by migrations, not created from the console.">
             No flags are defined.
           </Empty>
         ) : (
           <ul className="divide-y divide-border">
-            {ordered.map((flag) => {
+            {ordered?.map((flag) => {
               const isKillSwitchType = flag.type === 'KILL_SWITCH';
-              const rules: Read<FlagRules> =
-                flag.ruleCount === 0
-                  ? {
-                      status: 'ok',
-                      data: { flagKey: flag.key, evaluable: !isKillSwitchType, rules: [] },
-                    }
-                  : (rulesByFlag.get(flag.key) ?? {
-                      status: 'error',
-                      message: 'The rules were not loaded.',
-                    });
+              const rules: Read<FlagRules> = rulesByFlag.get(flag.key) ?? {
+                status: 'error',
+                message: 'The rules were not loaded.',
+              };
               return (
                 <li
                   key={flag.key}
@@ -106,9 +80,11 @@ export default async function FlagsPage() {
                       </span>
                     )}
                     <span className="text-xs text-text-muted">
-                      {flag.ruleCount === 0
-                        ? 'no targeting rules'
-                        : `${flag.ruleCount} targeting rule(s), evaluated before the percentage`}
+                      {isKillSwitchType
+                        ? `${flag.ruleCount} stored rule(s), not evaluated`
+                        : flag.ruleCount === 0
+                          ? 'no targeting rules in the catalogue snapshot'
+                          : `${flag.ruleCount} targeting rule(s) in the catalogue snapshot`}
                     </span>
                   </div>
                   {rules.status === 'ok' && rules.data.rules.length > 0 ? (
@@ -116,7 +92,11 @@ export default async function FlagsPage() {
                       {rules.data.rules.map((rule, index) => (
                         <li key={index}>{describeRule(rule)}</li>
                       ))}
-                      <li>Otherwise → the {flag.rolloutPercent}% rollout</li>
+                      <li>
+                        {flag.enabled
+                          ? `Otherwise → the ${flag.rolloutPercent}% rollout`
+                          : 'The master switch is off; these stored rules do not enable the flag.'}
+                      </li>
                     </ol>
                   ) : null}
                   <details className="mt-8">
@@ -159,9 +139,9 @@ export default async function FlagsPage() {
         title="Stale flags"
         description="Release and experiment flags at 100% for more than 60 days. Delete them from the code."
       >
-        {stale === null ? (
-          <NoAccess permission="flags:read" />
-        ) : stale.length === 0 ? (
+        {stale.status !== 'ok' ? (
+          <ReadFailure result={stale} permission="flags:read" />
+        ) : stale.data.length === 0 ? (
           <Empty hint="Kill switches never appear here — at 100% they are doing their job.">
             No stale flags.
           </Empty>
@@ -175,7 +155,7 @@ export default async function FlagsPage() {
               </tr>
             </thead>
             <tbody>
-              {stale.map((flag) => (
+              {stale.data.map((flag) => (
                 <tr key={flag.key}>
                   <td>
                     <code>{flag.key}</code>
