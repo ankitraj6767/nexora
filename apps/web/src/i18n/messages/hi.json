@@ -67,6 +67,8 @@
     "signOut": "साइन आउट",
     "signIn": "साइन इन",
     "signUp": "खाता बनाएँ",
+    "unreadUnavailable": "अपठित सूचनाओं की संख्या उपलब्ध नहीं है",
+    "unreadLastKnown": "पिछली ज्ञात संख्या",
     "unread": {
       "one": "{count} अपठित",
       "other": "{count} अपठित"

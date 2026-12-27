@@ -9,6 +9,7 @@ import { ApiError } from '@/lib/api';
 import * as paging from './paging';
 import { absoluteTime, relativeTime } from '@/lib/format';
 import * as notificationRows from '@/lib/notification-rows';
+import { nativeUnreadCount } from '@/lib/notification-unread';
 import { createTranslator } from '@/i18n/translate';
 import en from '@/i18n/messages/en.json';
 
@@ -20,7 +21,8 @@ const outOfTab = '0191bedb-95c0-7000-8000-000000000003';
 const row = { category: 'SECURITY_ALERT', createdAt: '2026-11-01T00:00:00Z' };
 const listApi = '/api/v1/notifications/page?limit=20&tab=SECURITY';
 const countApi = '/api/v1/notifications/unread-count';
-const read = vi.fn((path: string): Promise<unknown> => {
+const countCall = [countApi, { expectedStatus: 200, noRetry: true, rejectRedirect: true }];
+const read = vi.fn((path: string, _options?: unknown): Promise<unknown> => {
   if (path === listApi) {
     return Promise.resolve({
       items: [
@@ -68,6 +70,7 @@ const dependencies: Record<string, unknown> = {
   '@/lib/api': { api: read, ApiError },
   '@/lib/format': { absoluteTime, relativeTime },
   '@/lib/notification-rows': notificationRows,
+  '@/lib/notification-unread': { nativeUnreadCount },
   '@/lib/people': {
     hydratePeople,
     personName: (person?: { displayName?: string }) => person?.displayName ?? 'Someone',
@@ -143,7 +146,7 @@ it('binds each Security row to its exact read state and a unique accessible desc
     expect(html.split(`id="${description}"`)).toHaveLength(2);
   }
   expect(html).not.toContain(outOfTab);
-  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+  expect(read.mock.calls).toEqual([[listApi], countCall]);
   expect(html.match(/href="\/settings\/security\/sessions"/g)).toHaveLength(2);
 });
 
@@ -155,7 +158,7 @@ it('shows a bulk acknowledgement error alongside the same freshly read Security 
   expect(html).toContain('Could not confirm that all notifications were marked as read.');
   expect(html).not.toContain('Could not mark this notification as read.');
   expect(html).toContain(`data-fixture-id="${ownUnread}" data-fixture-read="false"`);
-  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+  expect(read.mock.calls).toEqual([[listApi], countCall]);
 });
 
 it.each(['security', 'mentions', 'requests', 'all'] as const)(
@@ -178,7 +181,7 @@ it.each(['security', 'mentions', 'requests', 'all'] as const)(
           ? '/api/v1/notifications/page?limit=20'
           : `/api/v1/notifications/page?limit=20&tab=${tab.toUpperCase()}`,
       ],
-      [countApi],
+      countCall,
     ]);
   },
 );
@@ -202,7 +205,7 @@ it.each([502, 503, 504])(
     expect(html).not.toContain(`>${en.notifications.markAllRead}</button>`);
     expect(html).not.toContain('0 unread');
     expect(html.match(/data-fixture-refresh="true"/g)).toHaveLength(1);
-    expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+    expect(read.mock.calls).toEqual([[listApi], countCall]);
   },
 );
 
@@ -217,7 +220,7 @@ it.each([400, 401, 403, 429, 500, 501])(
     expect(html).not.toContain('data-fixture-id');
     expect(html).not.toContain(countWarning);
     expect(html).toContain('Synthetic count failure');
-    expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+    expect(read.mock.calls).toEqual([[listApi], countCall]);
   },
 );
 
@@ -237,9 +240,9 @@ it('never carries the prior tray into a fresh denied read', async () => {
   expect(html).not.toContain(countWarning);
   expect(read.mock.calls).toEqual([
     [listApi],
-    [countApi],
+    countCall,
     ['/api/v1/notifications/page?limit=20&tab=REQUESTS'],
-    [countApi],
+    countCall,
   ]);
 });
 
@@ -250,7 +253,7 @@ it('distinguishes an empty authorized tray from an unknown unread count', async 
   expect(html).toContain(en.notifications.emptySecurity);
   expect(html).toContain(countWarning);
   expect(html).not.toContain(`>${en.notifications.markAllRead}</button>`);
-  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+  expect(read.mock.calls).toEqual([[listApi], countCall]);
 });
 
 it('does not reuse a previously warm tray when its own fresh read fails', async () => {
@@ -262,7 +265,7 @@ it('does not reuse a previously warm tray when its own fresh read fails', async 
   expect(html).not.toContain('data-fixture-id');
   expect(html).not.toContain(countWarning);
   expect(html).toContain(en.notifications.loadError);
-  expect(read.mock.calls).toEqual([[listApi], [countApi]]);
+  expect(read.mock.calls).toEqual([[listApi], countCall]);
 });
 
 it('does not treat an unknown count rejection as a gateway outage', async () => {
@@ -309,7 +312,7 @@ it('offers explicit chat links only for own message rows with a canonical conver
   }
   expect(html.match(/href="\/messages\//g)).toHaveLength(2);
   expect(html).not.toContain('href="/p/');
-  expect(read.mock.calls).toEqual([['/api/v1/notifications/page?limit=20'], [countApi]]);
+  expect(read.mock.calls).toEqual([['/api/v1/notifications/page?limit=20'], countCall]);
   expect(markAllNotificationsRead).not.toHaveBeenCalled();
 });
 
@@ -344,7 +347,7 @@ it('links friend and follow request notifications only to the authenticated own 
   expect(html).not.toContain(`/requests/${withheldTarget}`);
   expect(read.mock.calls).toEqual([
     ['/api/v1/notifications/page?limit=20&tab=REQUESTS'],
-    [countApi],
+    countCall,
   ]);
   expect(markAllNotificationsRead).not.toHaveBeenCalled();
 });
@@ -370,7 +373,7 @@ it('continues across an empty filtered window and returns to the same category l
     expect(anchor).toBeDefined();
     expect(anchor).not.toContain('data-fixture-next-link');
   }
-  expect(read.mock.calls).toEqual([[listApi + '&cursor=prior_token'], [countApi]]);
+  expect(read.mock.calls).toEqual([[listApi + '&cursor=prior_token'], countCall]);
 });
 
 it('retains the opaque page cursor on the individual read control and omits older at the end', async () => {
@@ -416,7 +419,7 @@ it('never replaces an unavailable older page with the legacy first page', async 
   );
   expect(html).toContain('Missing page');
   expect(html).not.toContain(ownUnread);
-  expect(read.mock.calls).toEqual([[listApi + '&cursor=prior_token'], [countApi]]);
+  expect(read.mock.calls).toEqual([[listApi + '&cursor=prior_token'], countCall]);
 });
 
 it('supports the legacy first page only on a missing additive endpoint', async () => {
@@ -430,7 +433,7 @@ it('supports the legacy first page only on a missing additive endpoint', async (
   expect(html).not.toContain(en.notifications.older);
   expect(read.mock.calls).toEqual([
     [listApi],
-    [countApi],
+    countCall,
     ['/api/v1/notifications?limit=30&tab=SECURITY'],
   ]);
 });
@@ -477,7 +480,7 @@ it('uses accurate message and private community invite descriptions, with the ow
   expect(invite).toContain('data-fixture-no-prefetch="true"');
   expect(html.match(/href="\/communities\/invites"/g)).toHaveLength(1);
   expect(html).not.toContain(privateCommunity);
-  expect(read.mock.calls).toEqual([['/api/v1/notifications/page?limit=20'], [countApi]]);
+  expect(read.mock.calls).toEqual([['/api/v1/notifications/page?limit=20'], countCall]);
 });
 
 it('renders current authorized event and page activity, never claims a reminder is a start time', async () => {
@@ -512,7 +515,7 @@ it('renders current authorized event and page activity, never claims a reminder 
   const html = renderToStaticMarkup(await compiled.default({ searchParams: Promise.resolve({}) }));
   expect(read.mock.calls).toEqual([
     ['/api/v1/notifications/page?limit=20'],
-    [countApi],
+    countCall,
     [`/api/v1/events/${eventId}`],
     [`/api/v1/events/${deniedEventId}`],
     [`/api/v1/pages/${pageId}`],
@@ -579,5 +582,21 @@ it.each([true, false])(
     }
     expect(html).not.toContain(other);
     expect(html).not.toContain('Second fixture');
+  },
+);
+
+it.each([NaN, -1, 2.5, '2', undefined])(
+  'malformed native unread count is unknown, retains exact authorized tray %#',
+  async (unread) => {
+    read
+      .mockResolvedValueOnce({ items: [{ ...row, id: ownUnread, read: false }] })
+      .mockResolvedValueOnce({ unread });
+    const html = renderToStaticMarkup(
+      await compiled.default({ searchParams: Promise.resolve({ tab: 'security' }) }),
+    );
+    expect(html).toContain(en.notifications.unreadCountUnavailable);
+    expect(html).toContain(ownUnread);
+    expect(html).not.toContain(`>${en.notifications.markAllRead}</button>`);
+    expect(read.mock.calls).toEqual([[listApi], countCall]);
   },
 );

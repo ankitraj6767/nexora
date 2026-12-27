@@ -34,6 +34,7 @@ import {
 import { markAllNotificationsRead } from './notification-read-actions';
 import { NotificationReadSubmit } from './NotificationReadSubmit';
 import { getViewer } from '@/lib/viewer';
+import { nativeUnreadCount } from '@/lib/notification-unread';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('notifications.title') };
@@ -240,7 +241,7 @@ export default async function NotificationsPage({
   const cursor = isNotificationCursor(rawCursor) ? rawCursor : undefined;
   let notifications: NotificationView[] = [];
   let nextCursor: string | undefined;
-  let unread: number | null = 0;
+  let unread: number | null = null;
   let error: string | null = null;
 
   try {
@@ -261,8 +262,12 @@ export default async function NotificationsPage({
     });
     const [page, count] = await Promise.all([
       pagePromise,
-      api<{ unread: number }>('/api/v1/notifications/unread-count')
-        .then((r) => r.unread)
+      api<unknown>('/api/v1/notifications/unread-count', {
+        expectedStatus: 200,
+        noRetry: true,
+        rejectRedirect: true,
+      })
+        .then(nativeUnreadCount)
         .catch((caught: unknown) => {
           // Preserve only the tray authorised by this same request for a recognised gateway outage.
           // A denial or unknown failure still aborts both projections; null is not a zero count.

@@ -3,9 +3,10 @@ import { brand } from '@nexora/design-tokens';
 import { api } from '@/lib/api';
 import type { ProfileView } from '@/lib/types';
 import { getT } from '@/i18n/server';
+import { nativeUnreadCount } from '@/lib/notification-unread';
 import { signOut } from '../(auth)/actions';
 import { RealtimeProvider } from '../(app)/RealtimeProvider';
-import { NotificationsLabel } from '../(app)/NotificationsLabel';
+import { NotificationsBadgeProvider, NotificationsLabel } from '../(app)/NotificationsLabel';
 import { BarNav, RailNav, type NavItem } from './PrimaryNav';
 import { RightRail } from './RightRail';
 import { ReactionTypesProvider } from '../_post/reactions';
@@ -37,8 +38,12 @@ export async function AppShell({ me, children }: { me: ProfileView; children: Re
   // failure falls back to the picker's built-in default rather than costing the page.
   // Translation settings are off unless the deployment has a provider; a failure is also "off".
   const [unread, reactionTypes, translation] = await Promise.all([
-    api<{ unread?: number }>('/api/v1/notifications/unread-count')
-      .then((result) => result.unread ?? null)
+    api<unknown>('/api/v1/notifications/unread-count', {
+      expectedStatus: 200,
+      noRetry: true,
+      rejectRedirect: true,
+    })
+      .then(nativeUnreadCount)
       .catch(() => null),
     api<{ key?: string; sortOrder?: number }[]>('/api/v1/meta/reaction-types', {
       cache: 'force-cache',
@@ -58,7 +63,7 @@ export async function AppShell({ me, children }: { me: ProfileView; children: Re
   const messages: NavItem = { href: '/messages', label: t('nav.messages'), prefix: true };
   const notifications: NavItem = {
     href: '/notifications',
-    label: <NotificationsLabel initial={unread} label={t('nav.notifications')} />,
+    label: <NotificationsLabel label={t('nav.notifications')} />,
   };
   const communities: NavItem = { href: '/communities', label: t('nav.communities'), prefix: true };
   const saved: NavItem = { href: '/saved', label: t('nav.saved') };
@@ -84,65 +89,70 @@ export async function AppShell({ me, children }: { me: ProfileView; children: Re
   const barMore = [communities, saved, ...profile, ...secondary];
 
   return (
-    <RealtimeProvider>
-      <ReactionTypesProvider types={reactionTypes} viewerId={me.userId}>
-        <TranslationSettingsProvider settings={translation}>
-          <div className="min-h-screen bg-background">
-            <header className="sticky top-0 z-header h-header border-b border-border bg-surface/95 backdrop-blur">
-              <div className="mx-auto flex h-full max-w-content items-center gap-16 px-16">
-                <Link href="/feed" className="nx-focusable rounded-md text-lg font-bold text-text">
-                  {brand.name}
-                </Link>
-                <div className="ms-auto flex items-center gap-4">
-                  {/*
+    <RealtimeProvider key={me.userId}>
+      <NotificationsBadgeProvider owner={me.userId ?? ''} initial={unread}>
+        <ReactionTypesProvider types={reactionTypes} viewerId={me.userId}>
+          <TranslationSettingsProvider settings={translation}>
+            <div className="min-h-screen bg-background">
+              <header className="sticky top-0 z-header h-header border-b border-border bg-surface/95 backdrop-blur">
+                <div className="mx-auto flex h-full max-w-content items-center gap-16 px-16">
+                  <Link
+                    href="/feed"
+                    className="nx-focusable rounded-md text-lg font-bold text-text"
+                  >
+                    {brand.name}
+                  </Link>
+                  <div className="ms-auto flex items-center gap-4">
+                    {/*
                 Search is in the header at every width rather than in either nav: it is a tool used from
                 anywhere, not a place, and it is the one destination people reach for without knowing where
                 it lives.
               */}
-                  <Link href="/search" className="nx-btn-ghost px-12">
-                    <span aria-hidden="true">⌕</span>
-                    <span className="hidden sm:inline">{t('nav.search')}</span>
-                    <span className="sr-only sm:hidden">{t('nav.search')}</span>
-                  </Link>
-                  {/*
+                    <Link href="/search" className="nx-btn-ghost px-12">
+                      <span aria-hidden="true">⌕</span>
+                      <span className="hidden sm:inline">{t('nav.search')}</span>
+                      <span className="sr-only sm:hidden">{t('nav.search')}</span>
+                    </Link>
+                    {/*
                 Sign-out is a form POST, not a link. A GET that mutates state can be triggered by a
                 prefetch or an image tag, and "signed out by visiting a page" is a real bug class.
                 Outside any <nav> on purpose: ending a session is an action, not a destination.
               */}
-                  <form action={signOut}>
-                    <button type="submit" className="nx-btn-ghost px-12">
-                      {t('nav.signOut')}
-                    </button>
-                  </form>
+                    <form action={signOut}>
+                      <button type="submit" className="nx-btn-ghost px-12">
+                        {t('nav.signOut')}
+                      </button>
+                    </form>
+                  </div>
                 </div>
-              </div>
-            </header>
+              </header>
 
-            <div className="mx-auto flex max-w-content gap-24 px-16 py-24">
-              {/*
+              <div className="mx-auto flex max-w-content gap-24 px-16 py-24">
+                {/*
             The rail is the "Main" navigation on wide screens and the bottom bar is on narrow ones. Only one is in
             the accessibility tree at any width (the other is display:none), so a screen-reader user is never
             offered the same landmark twice.
           */}
-              <div className="hidden w-rail shrink-0 lg:block">
-                <div className="sticky top-[calc(theme(height.header)+24px)]">
-                  <RailNav primary={railPrimary} more={secondary} />
+                <div className="hidden w-rail shrink-0 lg:block">
+                  <div className="sticky top-[calc(theme(height.header)+24px)]">
+                    <RailNav primary={railPrimary} more={secondary} />
+                  </div>
                 </div>
+
+                {/* tabIndex={-1}: a <main> is not focusable by default, so the skip link would scroll
+            without moving focus. See the note in (auth)/layout.tsx. */}
+                <main id="main" tabIndex={-1} className="mx-auto w-full min-w-0 max-w-feed">
+                  {children}
+                </main>
+
+                <RightRail />
               </div>
 
-              {/* tabIndex={-1}: a <main> is not focusable by default, so the skip link would scroll
-            without moving focus. See the note in (auth)/layout.tsx. */}
-              <main id="main" tabIndex={-1} className="mx-auto w-full min-w-0 max-w-feed">
-                {children}
-              </main>
-
-              <RightRail />
+              <BarNav primary={barPrimary} more={barMore} />
             </div>
-
-            <BarNav primary={barPrimary} more={barMore} />
-          </div>
-        </TranslationSettingsProvider>
-      </ReactionTypesProvider>
+          </TranslationSettingsProvider>
+        </ReactionTypesProvider>
+      </NotificationsBadgeProvider>
     </RealtimeProvider>
   );
 }

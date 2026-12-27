@@ -67,6 +67,8 @@
     "signOut": "Sign out",
     "signIn": "Sign in",
     "signUp": "Create an account",
+    "unreadUnavailable": "Unread count unavailable",
+    "unreadLastKnown": "last known count",
     "unread": {
       "one": "{count} unread",
       "other": "{count} unread"
