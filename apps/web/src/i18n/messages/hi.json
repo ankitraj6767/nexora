@@ -507,6 +507,8 @@
     }
   },
   "comments": {
+    "gifConfirmedReading": "GIF टिप्पणी की पुष्टि हुई। वर्तमान बातचीत पढ़ी जा रही है…",
+    "gifConfirmedReview": "GIF टिप्पणी की पुष्टि हुई। नवीनतम स्थिति के लिए वर्तमान बातचीत देखें।",
     "gifUnavailable": "यह GIF उपलब्ध नहीं है।",
     "gifLabel": "एनिमेटेड GIF",
     "gifPause": "GIF रोकें",

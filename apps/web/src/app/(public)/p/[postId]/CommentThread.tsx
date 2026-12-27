@@ -22,7 +22,8 @@ import {
 } from './comment-actions';
 import { Translatable } from '@/app/_post/Translatable';
 import { commentThreadFingerprint } from './comment-thread-fingerprint';
-import { readSortedComments } from './comment-sort-actions';
+import { readConfirmedGifThread, readSortedComments } from './comment-sort-actions';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { useCommentSubmission } from './useCommentSubmission';
 import { CommentGif, CommentGifAttachment } from './CommentGif';
 import { useCommentReaction, useCommentRowOperation } from './useCommentRowOperation';
@@ -116,6 +117,7 @@ export function CommentThread({
 }) {
   const { t } = useLocale();
   const router = useRouter();
+  const activeViewer = useReactionViewer();
   const pinInFlight = useRef(false);
   const [pinning, setPinning] = useState(false);
   const query = useSearchParams();
@@ -136,6 +138,7 @@ export function CommentThread({
     // The server may catch up to an already selected local sort with the exact pre-pin rows.
     // Only this semantic handoff is compatible, not any arbitrary changed server projection.
     handoffSource?: string;
+    owner?: string;
     postId: string;
     sort: CommentSort;
     thread: CommentView[];
@@ -163,6 +166,8 @@ export function CommentThread({
   // permission change, actual acknowledgment, or route change retires the projection.
   const snapshot =
     threadSnapshot &&
+    (threadSnapshot.owner === undefined ||
+      (threadSnapshot.owner === viewerId && activeViewer === viewerId)) &&
     (threadSnapshot.source === source || threadSnapshot.handoffSource === source) &&
     threadSnapshot.postId === postId &&
     threadSnapshot.sort === routeSort
@@ -176,6 +181,89 @@ export function CommentThread({
   const activeSort = snapshot?.sort ?? sort;
   const rows = snapshot?.thread ?? comments;
   const total = countComments(rows);
+  const gifReadSequence = useRef(0);
+  const gifScope = { postId, viewerId, activeViewer, source, sort: routeSort };
+  const gifScopeRef = useRef(gifScope);
+  gifScopeRef.current = gifScope;
+  const [gifNotice, setGifNotice] = useState<
+    (typeof gifScope & { phase: 'reading' | 'review' }) | null
+  >(null);
+  const currentGifNotice =
+    gifNotice?.postId === postId &&
+    gifNotice.viewerId === viewerId &&
+    gifNotice.activeViewer === activeViewer &&
+    activeViewer === viewerId &&
+    gifNotice.source === source &&
+    gifNotice.sort === routeSort
+      ? gifNotice
+      : null;
+
+  if (gifNotice && !currentGifNotice) {
+    gifReadSequence.current++;
+    setGifNotice(null);
+  }
+
+  function retireGifRead() {
+    gifReadSequence.current++;
+    if (currentGifNotice?.phase === 'reading')
+      setGifNotice({ ...currentGifNotice, phase: 'review' });
+  }
+
+  async function reconcileGif(comment: CommentView) {
+    const assetId = comment.gif?.id;
+    if (!viewerId || activeViewer !== viewerId || !assetId || !canComment) return;
+    const captured = gifScope;
+    const sequence = ++gifReadSequence.current;
+    setGifNotice({ ...captured, phase: 'reading' });
+    if (pinInFlight.current || sorting !== null || activeSort !== routeSort) {
+      setGifNotice({ ...captured, phase: 'review' });
+      return;
+    }
+    const initialPath = window.location.pathname;
+    const current = () => {
+      const live = gifScopeRef.current;
+      return (
+        gifReadSequence.current === sequence &&
+        live.postId === captured.postId &&
+        live.viewerId === captured.viewerId &&
+        live.activeViewer === captured.viewerId &&
+        live.source === captured.source &&
+        live.sort === captured.sort &&
+        window.location.pathname === initialPath &&
+        currentRouteSort() === captured.sort &&
+        !pinInFlight.current
+      );
+    };
+    try {
+      const result = await readConfirmedGifThread(
+        {
+          postId,
+          viewerId,
+          commentId: comment.id,
+          parentCommentId: comment.parentCommentId ?? undefined,
+          body: comment.body ?? '',
+          gifMediaId: assetId,
+        },
+        activeSort,
+        pageSize,
+      );
+      if (!current()) return;
+      if (result.ok && result.sort === captured.sort) {
+        setThreadSnapshot({
+          source,
+          owner: viewerId,
+          postId,
+          sort: captured.sort,
+          thread: result.thread,
+        });
+        setGifNotice(null);
+      } else {
+        setGifNotice({ ...captured, phase: 'review' });
+      }
+    } catch {
+      if (current()) setGifNotice({ ...captured, phase: 'review' });
+    }
+  }
 
   async function selectSort(
     event: React.MouseEvent<HTMLAnchorElement>,
@@ -188,6 +276,7 @@ export function CommentThread({
     event.preventDefault();
     if (pinInFlight.current) return;
     if (candidate === activeSort && sorting === null) return;
+    retireGifRead();
     const id = ++requestId.current;
     const initialPath = window.location.pathname;
     const initialHref = window.location.href;
@@ -228,6 +317,7 @@ export function CommentThread({
   async function updatePin(commentId: string, pinned: boolean) {
     if (!viewerId) return { ok: false, code: 'COMMENT_SCOPE_CHANGED' };
     if (pinInFlight.current || sorting !== null) return { ok: false };
+    retireGifRead();
     pinInFlight.current = true;
     setPinning(true);
     const initialPath = window.location.pathname;
@@ -314,7 +404,12 @@ export function CommentThread({
       ) : null}
 
       {canComment && viewerId ? (
-        <CommentComposer postId={postId} viewerId={viewerId} gifConfig={gifConfig} />
+        <CommentComposer
+          postId={postId}
+          viewerId={viewerId}
+          gifConfig={gifConfig}
+          onConfirmedGif={reconcileGif}
+        />
       ) : (
         // Stated rather than a disabled box. A greyed-out textarea does not explain itself, and the
         // server already wrote the reason.
@@ -323,11 +418,39 @@ export function CommentThread({
         </p>
       )}
 
+      {currentGifNotice ? (
+        <div role="status" className="nx-card space-y-4 p-12 text-sm text-text-muted">
+          <p>
+            {t(
+              currentGifNotice.phase === 'reading'
+                ? 'comments.gifConfirmedReading'
+                : 'comments.gifConfirmedReview',
+            )}
+          </p>
+          {currentGifNotice.phase === 'review' ? (
+            <a
+              href={
+                activeSort === 'OLDEST'
+                  ? `/p/${postId}#comments-heading`
+                  : `/p/${postId}?sort=${activeSort}#comments-heading`
+              }
+              target="_blank"
+              rel="noreferrer"
+              className="nx-focusable text-sm underline"
+            >
+              {t('comments.reviewThread')}
+            </a>
+          ) : null}
+        </div>
+      ) : null}
+
       {rows.length === 0 ? (
-        <p className="nx-card p-24 text-center text-sm text-text-muted">
-          {t('comments.empty')}
-          {canComment ? ` ${t('comments.beFirst')}` : ''}
-        </p>
+        currentGifNotice ? null : (
+          <p className="nx-card p-24 text-center text-sm text-text-muted">
+            {t('comments.empty')}
+            {canComment ? ` ${t('comments.beFirst')}` : ''}
+          </p>
+        )
       ) : (
         <ul className="space-y-4">
           {rows.map((comment) => (
@@ -343,6 +466,7 @@ export function CommentThread({
                 interactive={interactive}
                 canPin={canPin}
                 onPin={updatePin}
+                onConfirmedGif={reconcileGif}
                 pinning={pinning || sorting !== null}
                 sort={activeSort}
                 pageSize={pageSize}
@@ -365,6 +489,7 @@ function CommentComposer({
   viewerId,
   parentCommentId,
   onDone,
+  onConfirmedGif,
   focusRequested = false,
   gifConfig,
 }: {
@@ -372,6 +497,7 @@ function CommentComposer({
   viewerId: string;
   parentCommentId?: string;
   onDone?: () => void;
+  onConfirmedGif?: (comment: CommentView) => void;
   focusRequested?: boolean;
   gifConfig?: CommentGifConfig | null;
 }) {
@@ -393,6 +519,7 @@ function CommentComposer({
         bodyLength: Array.from(comment.body ?? '').length,
         commentId: comment.id,
       });
+      if (comment.gif) onConfirmedGif?.(comment);
       if (!comment.pendingReview) onDone?.();
     },
   });
@@ -504,6 +631,7 @@ function CommentItem({
   interactive,
   canPin,
   onPin,
+  onConfirmedGif,
   pinning,
   sort,
   pageSize,
@@ -521,6 +649,7 @@ function CommentItem({
     commentId: string,
     pinned: boolean,
   ) => Promise<{ ok: boolean; error?: string; code?: string }>;
+  onConfirmedGif: (comment: CommentView) => void;
   pinning: boolean;
   sort: CommentSort;
   pageSize: number;
@@ -903,6 +1032,7 @@ function CommentItem({
                     viewerId={viewerId}
                     parentCommentId={comment.id}
                     onDone={() => setReplying(false)}
+                    onConfirmedGif={onConfirmedGif}
                     focusRequested={replying}
                   />
                 </div>
@@ -927,6 +1057,7 @@ function CommentItem({
                 interactive={interactive}
                 canPin={canPin}
                 onPin={onPin}
+                onConfirmedGif={onConfirmedGif}
                 pinning={pinning}
                 sort={sort}
                 pageSize={pageSize}

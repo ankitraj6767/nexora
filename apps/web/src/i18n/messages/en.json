@@ -507,6 +507,8 @@
     }
   },
   "comments": {
+    "gifConfirmedReading": "GIF comment confirmed. Reading the current thread…",
+    "gifConfirmedReview": "GIF comment confirmed. Review the current thread for the latest view.",
     "gifUnavailable": "This GIF isn’t available.",
     "gifLabel": "Animated GIF",
     "gifPause": "Pause GIF",

@@ -48,6 +48,9 @@ function fixture() {
     }),
   };
   const pending: ((result: Result) => void)[] = [];
+  const pendingGif: ((result: Result) => void)[] = [];
+  const gifRead = vi.fn(() => new Promise<Result>((resolve) => pendingGif.push(resolve)));
+  let currentViewer = '11111111-1111-4111-8111-111111111111';
   const read = vi.fn(() => new Promise<Result>((resolve) => pending.push(resolve)));
   const pin = vi.fn(() =>
     Promise.resolve({
@@ -92,10 +95,11 @@ function fixture() {
     '@/lib/format': {},
     '@/app/(app)/Avatar': {},
     '@/app/_analytics/AnalyticsProvider': {},
+    '@/app/_post/reactions': { useReactionViewer: () => currentViewer },
     '@/i18n/client': { useLocale: () => ({ t: (key: string) => key }) },
     './comment-actions': { pinComment: pin },
     './comment-thread-fingerprint': { commentThreadFingerprint },
-    './comment-sort-actions': { readSortedComments: read },
+    './comment-sort-actions': { readSortedComments: read, readConfirmedGifThread: gifRead },
     '@/app/_post/Translatable': {},
     '@/app/(app)/ReportDialog': { ReportDialog: () => null },
     './useCommentSubmission': {},
@@ -153,6 +157,17 @@ function fixture() {
         });
       },
       selected: links.find((n) => n.props['aria-current'] === 'true')?.props.children,
+      confirmedGif: (comment: CommentView) => {
+        const composer = nodes.find(
+          (n) => typeof n.type === 'function' && n.type.name === 'CommentComposer',
+        );
+        return (composer?.props.onConfirmedGif as (comment: CommentView) => Promise<void>)(comment);
+      },
+      gifNotice: nodes.find((n) => n.props.role === 'status')?.props,
+      emptyNotice: nodes.some(
+        (n) => Array.isArray(n.props.children) && n.props.children.includes('comments.empty'),
+      ),
+
       pin: async () => {
         const item = nodes.find(
           (n) => typeof n.type === 'function' && n.type.name === 'CommentItem',
@@ -175,6 +190,14 @@ function fixture() {
     render,
     read,
     pin,
+    gifRead,
+    viewer: (id: string) => {
+      currentViewer = id;
+    },
+    resolveGif: async (index: number, result: Result) => {
+      pendingGif[index]?.(result);
+      await Promise.resolve();
+    },
     history,
     location,
     resolve: async (index: number, result: Result) => {
@@ -296,4 +319,62 @@ it('a changed permission or collapsed viewer-filtered row permanently supersedes
   expect(f.render(stale, postId, 'NEWEST', true).pinned).toEqual([true, false]);
   expect(f.render(stale, postId, 'NEWEST', false).pinned).not.toContain(true);
   expect(f.render(stale, postId, 'NEWEST', true).pinned).not.toContain(true);
+});
+
+const confirmedGifRow = {
+  id: '33333333-3333-4333-8333-333333333333',
+  postId,
+  authorId: '11111111-1111-4111-8111-111111111111',
+  body: '',
+  gif: { id: '44444444-4444-4444-8444-444444444444' },
+  replies: [],
+} as unknown as CommentView;
+
+it('exact confirmed GIF callback reads current native thread, does not invent a local row before native receipt, then bridges stale RSC', async () => {
+  const f = fixture();
+  const operation = f.render([]).confirmedGif(confirmedGifRow);
+  expect(f.gifRead).toHaveBeenCalledExactlyOnceWith(
+    {
+      postId,
+      viewerId: '11111111-1111-4111-8111-111111111111',
+      commentId: confirmedGifRow.id,
+      parentCommentId: undefined,
+      body: '',
+      gifMediaId: confirmedGifRow.gif?.id,
+    },
+    'OLDEST',
+    50,
+  );
+  expect(f.render([]).ids).toEqual([]);
+  expect(f.render([]).gifNotice).toBeDefined();
+  expect(f.render([]).emptyNotice).toBe(false);
+  await f.resolveGif(0, { ok: true, sort: 'OLDEST', thread: [confirmedGifRow] });
+  await operation;
+  expect(f.render([]).ids).toEqual([confirmedGifRow.id]);
+  expect(f.render([]).gifNotice).toBeUndefined();
+  const actual = [confirmedGifRow];
+  expect(f.render(actual).ids).toEqual([confirmedGifRow.id]);
+  expect(f.render([]).ids).toEqual([]); // later genuine changed current projection retires helper
+});
+it('missing current native row remains confirmed review, no optimistic row and no replay', async () => {
+  const f = fixture();
+  const operation = f.render([]).confirmedGif(confirmedGifRow);
+  await f.resolveGif(0, { ok: false });
+  await operation;
+  expect(f.render([]).ids).toEqual([]);
+  expect(f.render([]).gifNotice).toBeDefined();
+  expect(f.render([]).emptyNotice).toBe(false);
+  expect(f.gifRead).toHaveBeenCalledTimes(1);
+});
+it('old owner and late native read cannot disclose GIF after scope retirement, even if actor changes back', async () => {
+  const f = fixture();
+  const operation = f.render([]).confirmedGif(confirmedGifRow);
+  f.viewer('66666666-6666-4666-8666-666666666666');
+  expect(f.render([]).gifNotice).toBeUndefined();
+  await f.resolveGif(0, { ok: true, sort: 'OLDEST', thread: [confirmedGifRow] });
+  await operation;
+  expect(f.render([]).ids).toEqual([]);
+  f.viewer('11111111-1111-4111-8111-111111111111');
+  expect(f.render([]).ids).toEqual([]);
+  expect(f.render([]).gifNotice).toBeUndefined();
 });

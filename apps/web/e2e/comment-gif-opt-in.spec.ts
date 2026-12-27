@@ -158,17 +158,18 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   const send = main.getByRole('button', { name: 'Comment', exact: true });
   await expect(send).toBeEnabled();
   await send.click();
-  markStage('CONFIRMED_ROW');
-  const rows = main
-    .getByRole('article')
-    .filter({ has: page.getByRole('button', { name: 'Play GIF', exact: true }) });
-  await expect(rows).toHaveCount(1);
   markStage('NATIVE_READ');
-  const current = await apiAs<CommentView[]>(
-    token,
-    'GET',
-    `/api/v1/posts/${post.id}/comments?sort=OLDEST`,
-  );
+  let current: CommentView[] = [];
+  await expect
+    .poll(async () => {
+      current = await apiAs<CommentView[]>(
+        token,
+        'GET',
+        `/api/v1/posts/${post.id}/comments?sort=OLDEST`,
+      );
+      return current.length;
+    })
+    .toBe(1);
   markStage('NATIVE_RECEIPT');
   expect(current).toHaveLength(1);
   const comment = current[0];
@@ -190,6 +191,11 @@ test('explicit synthetic GIF opt-in enables real upload, exact GIF-only comment 
   expect(['image/png', 'image/jpeg']).toContain(thumb?.contentType);
   if (!original || !thumb) throw Error('Expected actual sanitized original and static thumbnail');
   expect(new URL(original.url).pathname).not.toBe(new URL(thumb.url).pathname);
+  markStage('CONFIRMED_ROW');
+  const rows = main
+    .getByRole('article')
+    .filter({ has: page.getByRole('button', { name: 'Play GIF', exact: true }) });
+  await expect(rows).toHaveCount(1);
   // An independent current document must still display the actual viewer-authorized GIF,
   // without an animated source until the viewer explicitly asks it to play.
   markStage('RELOAD');

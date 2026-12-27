@@ -168,6 +168,7 @@ it('confirms GIF-only exact native own attachment, no caption substitution', asy
     rejectRedirect: true,
     noRetry: true,
   });
+  expect(revalidatePath).not.toHaveBeenCalled();
 });
 it.each([
   undefined,

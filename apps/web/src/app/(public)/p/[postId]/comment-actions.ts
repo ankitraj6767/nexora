@@ -88,7 +88,9 @@ export async function createComment(
     return { ok: false, code: 'COMMENT_WRITE_UNCONFIRMED' };
   }
 
-  revalidatePath(`/p/${postId}`);
+  // A GIF receipt is followed by a separate current scoped thread read. Coupling it to a
+  // second Flight render can lose the confirmed result while the draft is already committed.
+  if (!gifMediaId) revalidatePath(`/p/${postId}`);
   return { ok: true, comment: created };
 }
 
