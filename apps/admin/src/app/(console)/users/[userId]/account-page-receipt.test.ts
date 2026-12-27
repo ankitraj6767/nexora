@@ -63,7 +63,7 @@ function setup(
     Promise.resolve(checked(detail, (raw) => checkedAccountDetail(raw, selected))),
   );
   const readAccountSelf = vi.fn(() => Promise.resolve(checked(self, checkedSelfId)));
-  const apiOrForbidden = vi.fn().mockResolvedValue(null);
+  const readRoleMatrix = vi.fn().mockResolvedValue({ status: 'forbidden' });
   const readAccountAudit = vi.fn((selected: string) =>
     Promise.resolve(checked(audit, (raw) => checkedAccountAudit(raw, selected))),
   );
@@ -87,7 +87,7 @@ function setup(
         throw Error('NATIVE_404');
       },
     },
-    '@/lib/api': { apiOrForbidden },
+    '@/lib/role-matrix-read': { readRoleMatrix },
     '@/lib/format': format,
     '@/lib/read': { param, queryOf },
     '../../reports/report-read': { readAccountReports },
@@ -141,7 +141,7 @@ function setup(
     render,
     readAccountDetail,
     readAccountSelf,
-    apiOrForbidden,
+    readRoleMatrix,
     readAccountReports,
     readAccountAudit,
   };
@@ -157,14 +157,14 @@ it('withholds entire selected account and never reads dependent panels after mis
   expect(html).not.toContain('data-control=');
   expect(html).not.toContain('Synthetic account');
   expect(fixture.readAccountSelf).not.toHaveBeenCalled();
-  expect(fixture.apiOrForbidden).not.toHaveBeenCalled();
+  expect(fixture.readRoleMatrix).not.toHaveBeenCalled();
   expect(fixture.readAccountReports).not.toHaveBeenCalled();
   expect(fixture.readAccountAudit).not.toHaveBeenCalled();
 });
 it('native403/404 remain distinct and do not read dependent account data', async () => {
   const denied = setup({ status: 'forbidden' }, { status: 'forbidden' });
   expect(await denied.render()).toContain('forbidden');
-  expect(denied.apiOrForbidden).not.toHaveBeenCalled();
+  expect(denied.readRoleMatrix).not.toHaveBeenCalled();
   const missing = setup({ status: 'not-found' }, { status: 'forbidden' });
   await expect(missing.render()).rejects.toThrow('NATIVE_404');
   expect(missing.readAccountSelf).not.toHaveBeenCalled();

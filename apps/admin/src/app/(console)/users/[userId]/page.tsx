@@ -1,10 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { apiOrForbidden } from '@/lib/api';
 import { accountStatePill, humanise, shortId, timestamp } from '@/lib/format';
 import { param } from '@/lib/read';
-import type { RoleDescription } from '@/lib/types';
 import { Panel, Empty, ErrorState, ReadFailure } from '../../Panel';
 import { StaffAccessControls } from '../../staff/StaffAccessControls';
 import { activeStaffRoles } from '../../staff/standing';
@@ -16,6 +14,7 @@ import { SessionsPanel } from './SessionsPanel';
 import { readAccountDetail, readAccountSelf } from './account-detail-read';
 import { readAccountReports } from '../../reports/report-read';
 import { readAccountAudit } from './account-audit-read';
+import { readRoleMatrix } from '@/lib/role-matrix-read';
 
 export const metadata: Metadata = { title: 'Account' };
 
@@ -77,7 +76,7 @@ export default async function AccountPage({
   // Independently permissioned, so a 403 degrades each panel and not the page.
   const [history, matrix, me, reports] = await Promise.all([
     readAccountAudit(detail.account.userId),
-    apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
+    readRoleMatrix(),
     readAccountSelf(),
     showReports ? readAccountReports(detail.account.userId, reportsCursor) : Promise.resolve(null),
   ]);

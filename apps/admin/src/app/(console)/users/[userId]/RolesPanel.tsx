@@ -5,13 +5,14 @@ import { humanise, timestamp } from '@/lib/format';
 import { GRANT_MAX_DAYS, JUSTIFICATION_MIN, REASON_MAX } from '@/lib/limits';
 import type { ActionResult } from '@/lib/action-result';
 import type { Role, RoleDescription, RoleGrant } from '@/lib/types';
+import type { Read } from '@/lib/read';
 import {
   adoptRoleSnapshot,
   recordRoleChange,
   visibleRoleGrants,
   type RoleView,
 } from '@/lib/role-receipt';
-import { Empty } from '../../Panel';
+import { Empty, ErrorState } from '../../Panel';
 import { ConfirmButton, Feedback } from '../../Confirm';
 import { useStepUp } from '../../StepUp';
 import { grantRole, revokeRole } from './actions';
@@ -41,8 +42,8 @@ export function RolesPanel({
   userId: string;
   handle: string;
   grants: RoleGrant[];
-  /** `null` when the reviewer cannot read the permission matrix; the grant form then explains why. */
-  matrix: RoleDescription[] | null;
+  /** Only an exact native receipt supplies role suggestions; denial and unavailable are distinct. */
+  matrix: Read<RoleDescription[]>;
 }) {
   const [result, setResult] = useState<ActionResult | null>(null);
   const [role, setRole] = useState<Role | ''>('');
@@ -112,8 +113,8 @@ export function RolesPanel({
     }
   }
 
-  const grantable = (matrix ?? [])
-    .filter((description) => description.grantable)
+  const grantable = (matrix.status === 'ok' ? matrix.data : [])
+    .filter((description) => description.grantable === true)
     .sort((a, b) => a.rank - b.rank);
   const chosen = grantable.find((description) => description.role === role);
   const activeRoles = new Set(
@@ -226,11 +227,20 @@ export function RolesPanel({
 
       <div className="space-y-12 border-t border-border px-16 py-12">
         <h3 className="text-sm font-semibold text-text">Grant a role</h3>
-        {matrix === null ? (
+        {matrix.status === 'forbidden' ? (
           <p className="text-xs text-text-muted">
             The grantable roles come from the permission matrix, which needs{' '}
             <code>admin:permission:read</code>.
           </p>
+        ) : matrix.status !== 'ok' ? (
+          <ErrorState
+            message={
+              matrix.status === 'error'
+                ? matrix.message
+                : 'The permission matrix is unavailable. Reload before granting roles.'
+            }
+            requestId={matrix.status === 'error' ? matrix.requestId : undefined}
+          />
         ) : (
           <>
             <p className="text-xs text-text-muted">
@@ -314,12 +324,13 @@ export function RolesPanel({
               pendingLabel="Granting…"
               disabled={
                 writeLocked ||
+                !chosen ||
                 role === '' ||
                 activeRoles.has(role) ||
                 justification.trim().length < JUSTIFICATION_MIN
               }
               onConfirm={async () => {
-                if (role === '' || activeRoles.has(role)) return;
+                if (!chosen || role === '' || activeRoles.has(role)) return;
                 if (
                   await commit(role, () =>
                     guard(async () => {
