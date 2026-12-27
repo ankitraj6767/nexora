@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
-import type { PageMemberView, PageReconcileReceipt, PageRole, PageView } from '@/lib/types';
+import type { PageMemberView, PageReconcileReceipt, PageView, SearchResults } from '@/lib/types';
 import {
   PAGE_SETTINGS_FIELDS,
   pageSettingsValues,
@@ -14,6 +14,17 @@ import {
   type PageSettingsValues,
 } from '@/lib/page-settings-receipt';
 import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
+import {
+  currentRoleSearch,
+  exactMemberTarget,
+  exactRoleReceipt,
+  isAssignablePageRole,
+  pageRoleScope,
+  validPageRoleTarget,
+  visiblePageRoster,
+  type PageRoleScope,
+  type PageRoleTarget,
+} from '@/lib/page-role-receipt';
 import type { ActionResult } from '../../actions';
 
 /**
@@ -116,61 +127,92 @@ export async function updatePageSettings(
 
 // ------------------------------------------------------------------ roles
 
-/** Localised text for the roster refusals the server names with a field code. */
-async function roleFailure(error: unknown): Promise<ActionResult> {
+type PageRoleResult = ActionResult & { unconfirmed?: boolean };
+const ROLE_UNKNOWN = { ok: false, unconfirmed: true } as const;
+const ROLE_READ = { expectedStatus: 200, rejectRedirect: true, noRetry: true } as const;
+/** Current visible roster is proof of the selected member row, not a count or evidence of hidden absence. */
+async function currentPageRoleTarget(
+  scope: PageRoleScope,
+  target: PageRoleTarget,
+): Promise<boolean> {
+  if (
+    !validPageRoleTarget(scope, target) ||
+    !(await verifyCurrentPostOwner(scope.pageId, scope.viewerId))
+  )
+    return false;
+  try {
+    const page = await api<PageView>(`/api/v1/pages/${scope.pageId}`, ROLE_READ);
+    const current = pageRoleScope(page, scope.pageId, scope.viewerId);
+    if (current?.ownerId !== scope.ownerId) return false;
+    const roster = visiblePageRoster(
+      await api<PageMemberView[]>(`/api/v1/pages/${scope.pageId}/roles`, ROLE_READ),
+      current,
+    );
+    if (!roster) return false;
+    if (target.kind === 'member') return exactMemberTarget(roster, scope, target);
+    const results = await api<SearchResults>(
+      `/api/v1/search/users?q=${encodeURIComponent(target.query)}&limit=15`,
+      ROLE_READ,
+    );
+    return (
+      currentRoleSearch(results, scope, roster)?.some(
+        (row) => row.userId === target.userId && row.handle === target.handle,
+      ) === true
+    );
+  } catch {
+    return false;
+  }
+}
+async function roleFailure(error: unknown): Promise<PageRoleResult> {
   const t = await getT();
-  if (error instanceof ApiError) {
+  if (error instanceof ApiError && [400, 422, 429].includes(error.status)) {
     const code = error.fieldCode('userId') ?? error.fieldCode('role') ?? error.code;
     const known: Record<string, MessageKey> = {
       SELF: 'pages.roles.errors.self',
       OWNER: 'pages.roles.errors.owner',
       LAST_ADMIN: 'pages.roles.errors.lastAdmin',
-      CONFLICT: 'pages.roles.errors.full',
     };
     const key = known[code];
     return { ok: false, code, error: key ? t(key) : error.message };
   }
-  return { ok: false, error: t('pages.roles.errors.generic') };
+  return ROLE_UNKNOWN;
 }
-
-const ASSIGNABLE: readonly Exclude<PageRole, 'OWNER'>[] = ['ADMIN', 'EDITOR', 'ANALYST'];
-
-/** Grants a role, or changes an existing one — the server's POST does both. */
+/** Native POST is a desired-state upsert, never proof that a hidden or absent role did not exist. */
 export async function assignPageRole(
-  pageId: string,
-  userId: string,
+  scope: PageRoleScope,
+  target: PageRoleTarget,
   role: string,
-): Promise<ActionResult> {
-  if (
-    !UUID.test(pageId) ||
-    !UUID.test(userId) ||
-    !(ASSIGNABLE as readonly string[]).includes(role)
-  ) {
-    return roleFailure(null);
-  }
+): Promise<PageRoleResult> {
+  if (!isAssignablePageRole(role) || !(await currentPageRoleTarget(scope, target)))
+    return ROLE_UNKNOWN;
   try {
-    await api<PageMemberView[]>(`/api/v1/pages/${pageId}/roles`, {
+    const rows = await api<PageMemberView[]>(`/api/v1/pages/${scope.pageId}/roles`, {
       method: 'POST',
-      body: { userId, role },
+      body: { userId: target.userId, role },
+      ...ROLE_READ,
     });
+    return exactRoleReceipt(rows, scope, target, role) ? { ok: true } : ROLE_UNKNOWN;
   } catch (error) {
     return roleFailure(error);
   }
-  revalidatePath(`/pages/${pageId}/roles`);
-  return { ok: true };
 }
-
-export async function removePageRole(pageId: string, userId: string): Promise<ActionResult> {
-  if (!UUID.test(pageId) || !UUID.test(userId)) {
-    return roleFailure(null);
-  }
+export async function removePageRole(
+  scope: PageRoleScope,
+  target: PageRoleTarget,
+): Promise<PageRoleResult> {
+  if (target?.kind !== 'member' || !(await currentPageRoleTarget(scope, target)))
+    return ROLE_UNKNOWN;
   try {
-    await api<void>(`/api/v1/pages/${pageId}/roles/${userId}`, { method: 'DELETE' });
+    await api<void>(`/api/v1/pages/${scope.pageId}/roles/${target.userId}`, {
+      method: 'DELETE',
+      expectedStatus: 204,
+      rejectRedirect: true,
+      noRetry: true,
+    });
+    return { ok: true };
   } catch (error) {
     return roleFailure(error);
   }
-  revalidatePath(`/pages/${pageId}/roles`);
-  return { ok: true };
 }
 
 // ------------------------------------------------------------------ insights

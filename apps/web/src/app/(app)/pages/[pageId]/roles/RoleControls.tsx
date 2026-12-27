@@ -1,12 +1,16 @@
 'use client';
 
-import { useId, useState, useTransition } from 'react';
-import { useRouter } from 'next/navigation';
+import { useId, useState } from 'react';
+import { usePageRoleControls } from './PageRoleControlsScope';
+import {
+  PAGE_ROLES as ROLES,
+  isAssignablePageRole,
+  type AssignablePageRole as AssignableRole,
+  type PageRoleTarget,
+  type PageRoleScope,
+} from '@/lib/page-role-receipt';
 import { useT } from '@/i18n/client';
 import { assignPageRole, removePageRole } from '../page-manage-actions';
-
-const ROLES = ['ADMIN', 'EDITOR', 'ANALYST'] as const;
-type AssignableRole = (typeof ROLES)[number];
 
 function useRoleLabel() {
   const t = useT();
@@ -26,49 +30,50 @@ function useRoleLabel() {
  * (`LAST_ADMIN`) depending on who else holds the role at that moment.
  */
 export function RoleControls({
-  pageId,
-  userId,
+  scope,
+  target,
   name,
   role,
 }: {
-  pageId: string;
-  userId: string;
+  scope: PageRoleScope;
+  target: Extract<PageRoleTarget, { kind: 'member' }>;
   name: string;
   role: AssignableRole;
 }) {
   const t = useT();
   const roleLabel = useRoleLabel();
-  const router = useRouter();
+  const controls = usePageRoleControls();
   const selectId = useId();
   const [selected, setSelected] = useState<AssignableRole>(role);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
-
-  const change = () => {
+  const [pending, setPending] = useState(false);
+  const disabled = !controls?.ready || pending;
+  const run = async (remove: boolean) => {
+    if (!controls?.begin()) return;
     setError(null);
-    startTransition(async () => {
-      const result = await assignPageRole(pageId, userId, selected);
-      if (!result.ok) {
-        setError(result.error ?? t('pages.roles.errors.generic'));
-        setSelected(role);
+    setPending(true);
+    try {
+      const result = remove
+        ? await removePageRole(scope, target)
+        : await assignPageRole(scope, target, selected);
+      if (result.ok || result.unconfirmed) {
+        controls.retire(result.ok);
         return;
       }
-      router.refresh();
-    });
+      setError(result.error ?? t('pages.roles.errors.generic'));
+      controls.release();
+    } catch {
+      controls.retire(false);
+    } finally {
+      setPending(false);
+    }
   };
-
+  const change = () => {
+    if (isAssignablePageRole(selected) && selected !== role) void run(false);
+  };
   const remove = () => {
-    setError(null);
-    startTransition(async () => {
-      const result = await removePageRole(pageId, userId);
-      if (!result.ok) {
-        setError(result.error ?? t('pages.roles.errors.generic'));
-        return;
-      }
-      setConfirming(false);
-      router.refresh();
-    });
+    void run(true);
   };
 
   return (
@@ -80,7 +85,7 @@ export function RoleControls({
             <button
               type="button"
               onClick={remove}
-              disabled={pending}
+              disabled={disabled}
               className="nx-btn-danger px-8 text-2xs"
             >
               {pending ? t('pages.roles.removing') : t('common.remove')}
@@ -88,7 +93,7 @@ export function RoleControls({
             <button
               type="button"
               onClick={() => setConfirming(false)}
-              disabled={pending}
+              disabled={disabled}
               className="nx-btn-ghost px-8 text-2xs"
             >
               {t('pages.roles.keep')}
@@ -104,7 +109,7 @@ export function RoleControls({
             id={selectId}
             value={selected}
             onChange={(event) => setSelected(event.target.value as AssignableRole)}
-            disabled={pending}
+            disabled={disabled}
             className="nx-input w-auto py-4 text-xs"
           >
             {ROLES.map((option) => (
@@ -117,7 +122,7 @@ export function RoleControls({
             <button
               type="button"
               onClick={change}
-              disabled={pending}
+              disabled={disabled}
               className="nx-btn-primary px-8 text-2xs"
             >
               <span aria-live="polite">
@@ -128,7 +133,7 @@ export function RoleControls({
           <button
             type="button"
             onClick={() => setConfirming(true)}
-            disabled={pending}
+            disabled={disabled}
             aria-label={t('pages.roles.removeLabel', { name })}
             className="nx-btn-ghost px-8 text-2xs text-danger"
           >
@@ -145,33 +150,42 @@ export function RoleControls({
   );
 }
 
-/** Grant a role to somebody found through search. Defaults to the least powerful role. */
+/** Set a desired role for a currently visible search candidate. The native upsert can also change a role. */
 export function AddRoleButton({
-  pageId,
-  userId,
+  scope,
+  target,
   name,
 }: {
-  pageId: string;
-  userId: string;
+  scope: PageRoleScope;
+  target: Extract<PageRoleTarget, { kind: 'search' }>;
   name: string;
 }) {
   const t = useT();
   const roleLabel = useRoleLabel();
-  const router = useRouter();
+  const controls = usePageRoleControls();
   const selectId = useId();
   const [selected, setSelected] = useState<AssignableRole>('ANALYST');
   const [error, setError] = useState<string | null>(null);
-  const [added, setAdded] = useState(false);
-  const [pending, startTransition] = useTransition();
-
-  if (added) {
-    return (
-      <p aria-live="polite" className="text-xs text-text-muted">
-        {t('pages.roles.granted', { name, role: roleLabel(selected) })}
-      </p>
-    );
-  }
-
+  const [pending, setPending] = useState(false);
+  const disabled = !controls?.ready || pending;
+  const run = async () => {
+    if (!isAssignablePageRole(selected) || !controls?.begin()) return;
+    setError(null);
+    setPending(true);
+    try {
+      const result = await assignPageRole(scope, target, selected);
+      if (result.ok || result.unconfirmed) {
+        controls.retire(result.ok);
+        return;
+      }
+      setError(result.error ?? t('pages.roles.errors.generic'));
+      controls.release();
+    } catch {
+      controls.retire(false);
+    } finally {
+      setPending(false);
+    }
+  };
   return (
     <div className="flex flex-col items-end gap-4">
       <div className="flex items-center gap-4">
@@ -182,7 +196,7 @@ export function AddRoleButton({
           id={selectId}
           value={selected}
           onChange={(event) => setSelected(event.target.value as AssignableRole)}
-          disabled={pending}
+          disabled={disabled}
           className="nx-input w-auto py-4 text-xs"
         >
           {ROLES.map((option) => (
@@ -193,20 +207,11 @@ export function AddRoleButton({
         </select>
         <button
           type="button"
-          disabled={pending}
+          disabled={disabled}
           aria-label={t('pages.roles.addLabel', { name })}
           className="nx-btn-primary px-8 text-2xs"
           onClick={() => {
-            setError(null);
-            startTransition(async () => {
-              const result = await assignPageRole(pageId, userId, selected);
-              if (!result.ok) {
-                setError(result.error ?? t('pages.roles.errors.generic'));
-                return;
-              }
-              setAdded(true);
-              router.refresh();
-            });
+            void run();
           }}
         >
           <span aria-live="polite">{pending ? t('pages.roles.adding') : t('pages.roles.add')}</span>
