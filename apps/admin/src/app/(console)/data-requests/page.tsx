@@ -1,23 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { humanise, shortId, shortTimestamp, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { DataRequest, DataRequestStatus, DataRequestType, Page } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
+import { param } from '@/lib/read';
+import type { DataRequestStatus } from '@/lib/types';
+import { Empty, Panel, ReadFailure } from '../Panel';
 import { RequestControls } from './RequestControls';
+import { eligible } from './request-receipt';
+import { readRequestList, REQUEST_TYPES, REQUEST_STATUSES } from './request-list-read';
 
 export const metadata: Metadata = { title: 'Data requests' };
-
-const TYPES: DataRequestType[] = ['EXPORT', 'DELETION', 'CORRECTION', 'RESTRICTION', 'OBJECTION'];
-const STATUSES: DataRequestStatus[] = [
-  'RECEIVED',
-  'VERIFIED',
-  'IN_PROGRESS',
-  'COMPLETED',
-  'PARTIALLY_FULFILLED',
-  'REJECTED',
-  'CANCELLED',
-];
 
 function statusPill(status: DataRequestStatus): string {
   switch (status) {
@@ -50,9 +41,8 @@ export default async function DataRequestsPage({
   const status = param(raw.status);
   const userId = param(raw.userId);
   const cursor = param(raw.cursor);
-  const list = await read<Page<DataRequest>>(
-    `/api/v1/admin/data-requests${queryOf({ type, status, userId, cursor, limit: '50' })}`,
-  );
+  const filters = { type, status, userId };
+  const list = await readRequestList(filters, cursor);
 
   return (
     <>
@@ -69,7 +59,12 @@ export default async function DataRequestsPage({
               </label>
               <select id="type" name="type" className="nx-input" defaultValue={type ?? ''}>
                 <option value="">Any</option>
-                {TYPES.map((value) => (
+                {type && !(REQUEST_TYPES as readonly string[]).includes(type) ? (
+                  <option value={type} disabled>
+                    Invalid type
+                  </option>
+                ) : null}
+                {REQUEST_TYPES.map((value) => (
                   <option key={value} value={value}>
                     {humanise(value)}
                   </option>
@@ -82,7 +77,12 @@ export default async function DataRequestsPage({
               </label>
               <select id="status" name="status" className="nx-input" defaultValue={status ?? ''}>
                 <option value="">Any</option>
-                {STATUSES.map((value) => (
+                {status && !(REQUEST_STATUSES as readonly string[]).includes(status) ? (
+                  <option value={status} disabled>
+                    Invalid status
+                  </option>
+                ) : null}
+                {REQUEST_STATUSES.map((value) => (
                   <option key={value} value={value}>
                     {humanise(value)}
                   </option>
@@ -111,7 +111,7 @@ export default async function DataRequestsPage({
           <ReadFailure result={list} permission="admin:data-request:execute" />
         ) : list.data.items.length === 0 ? (
           <Empty hint="Requests are made by account holders from their privacy settings.">
-            No requests match.
+            No requests available on this page.
           </Empty>
         ) : (
           <>
@@ -125,6 +125,7 @@ export default async function DataRequestsPage({
                       for{' '}
                       <Link
                         href={`/users/${request.userId}`}
+                        prefetch={false}
                         className="nx-focusable rounded-sm text-accent-text underline"
                         title={request.userId}
                       >
@@ -158,7 +159,9 @@ export default async function DataRequestsPage({
                       {request.failureReason}
                     </p>
                   ) : null}
-                  {request.canCancel || request.canExpedite || request.canRerun ? (
+                  {eligible(request, 'cancel') ||
+                  eligible(request, 'expedite') ||
+                  eligible(request, 'rerun') ? (
                     <details>
                       <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
                         Actions
@@ -171,15 +174,55 @@ export default async function DataRequestsPage({
                 </li>
               ))}
             </ul>
-            <CursorPager
-              path="/data-requests"
-              params={{ type, status, userId, cursor }}
-              nextCursor={list.data.nextCursor}
-            />
           </>
         )}
+        {list.status !== 'forbidden' ? (
+          <RequestPager
+            filters={filters}
+            cursor={cursor}
+            next={list.status === 'ok' ? list.data.nextCursor : null}
+          />
+        ) : null}
       </Panel>
     </>
+  );
+}
+function RequestPager({
+  filters,
+  cursor,
+  next,
+}: {
+  filters: Record<string, string | undefined>;
+  cursor?: string;
+  next: string | null;
+}) {
+  if (!cursor && !next) return null;
+  const fields = Object.entries(filters)
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />);
+  return (
+    <nav
+      aria-label="Request pagination"
+      className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+    >
+      {cursor ? (
+        <form action="/data-requests" method="get">
+          {fields}
+          <button type="submit" className="nx-btn-ghost">
+            Back to the first page
+          </button>
+        </form>
+      ) : null}
+      {next ? (
+        <form action="/data-requests" method="get" className="ml-auto">
+          {fields}
+          <input type="hidden" name="cursor" value={next} />
+          <button type="submit" className="nx-btn-secondary">
+            Next page
+          </button>
+        </form>
+      ) : null}
+    </nav>
   );
 }
 
