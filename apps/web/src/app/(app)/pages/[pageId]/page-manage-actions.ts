@@ -1,6 +1,5 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
 import { api, ApiError } from '@/lib/api';
 import { getT } from '@/i18n/server';
 import type { MessageKey } from '@/i18n/translate';
@@ -25,6 +24,12 @@ import {
   type PageRoleScope,
   type PageRoleTarget,
 } from '@/lib/page-role-receipt';
+import {
+  exactReconcileReceipt,
+  pageInsightsScope,
+  validPageInsightsScope,
+  type PageInsightsScope,
+} from '@/lib/page-insights-receipt';
 import type { ActionResult } from '../../actions';
 
 /**
@@ -217,24 +222,31 @@ export async function removePageRole(
 
 // ------------------------------------------------------------------ insights
 
-/** Recounts followers from the follow rows. Admin only. `drift` is how far the stored total was off. */
+/** Native current admin correction receipt; no inferred follower count and no replay. */
 export async function reconcilePageFollowers(
-  pageId: string,
-): Promise<ActionResult & { receipt?: PageReconcileReceipt }> {
-  if (!UUID.test(pageId)) {
-    return { ok: false };
-  }
+  scope: PageInsightsScope,
+): Promise<ActionResult & { receipt?: PageReconcileReceipt; unconfirmed?: boolean }> {
+  const unknown = { ok: false, unconfirmed: true } as const;
+  if (
+    !validPageInsightsScope(scope) ||
+    scope.role !== 'ADMIN' ||
+    !(await verifyCurrentPostOwner(scope.pageId, scope.viewerId))
+  )
+    return unknown;
   try {
-    const receipt = await api<PageReconcileReceipt>(`/api/v1/pages/${pageId}/insights/reconcile`, {
-      method: 'POST',
-    });
-    revalidatePath(`/pages/${pageId}/insights`);
-    revalidatePath(`/pages/${pageId}`);
-    return { ok: true, receipt };
+    const page = await api<PageView>(`/api/v1/pages/${scope.pageId}`, ROLE_READ);
+    const current = pageInsightsScope(page, scope.pageId, scope.viewerId, scope.days);
+    if (current?.ownerId !== scope.ownerId || current.role !== 'ADMIN') return unknown;
+    const receipt = exactReconcileReceipt(
+      await api<PageReconcileReceipt>(`/api/v1/pages/${scope.pageId}/insights/reconcile`, {
+        method: 'POST',
+        ...ROLE_READ,
+      }),
+    );
+    return receipt ? { ok: true, receipt } : unknown;
   } catch (error) {
-    if (error instanceof ApiError) {
-      return { ok: false, error: error.message, code: error.code };
-    }
-    return { ok: false };
+    if (error instanceof ApiError && [400, 422, 429].includes(error.status))
+      return { ok: false, error: error.message };
+    return unknown;
   }
 }

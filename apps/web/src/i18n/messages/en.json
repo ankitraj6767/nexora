@@ -3427,6 +3427,8 @@
         "one": "The follower count was off by {count} and has been corrected.",
         "other": "The follower count was off by {count} and has been corrected."
       },
+      "reconcileUnconfirmed": "We couldn’t confirm this recount. Review the current insights before trying again.",
+      "reviewInsights": "Review current insights",
       "reconcileError": "We could not recount followers. Try again."
     },
     "allPages": "All pages"

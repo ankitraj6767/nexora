@@ -1,24 +1,24 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { getFormatLocale, getT } from '@/i18n/server';
 import { api, ApiError } from '@/lib/api';
 import { NOINDEX } from '@/lib/seo';
 import type { PageInsights } from '@/lib/types';
-import {
-  ManageHeader,
-  ManageRefused,
-  canReadPageInsights,
-  isPageAdmin,
-  loadManagedPage,
-} from '../manage';
+import { ManageHeader, ManageRefused, loadManagedPage } from '../manage';
 import { ReconcileButton } from './ReconcileButton';
+import { PageInsightsScope } from './PageInsightsScope';
+import { getViewer } from '@/lib/viewer';
+import { pageSettingsId } from '@/lib/page-settings-receipt';
+import {
+  exactPageInsights,
+  pageInsightsScope,
+  PAGE_INSIGHT_WINDOWS as WINDOWS,
+} from '@/lib/page-insights-receipt';
 
 export async function generateMetadata(): Promise<Metadata> {
   return { title: (await getT())('pages.insights.title'), robots: NOINDEX };
 }
 
 /** The windows offered. The server accepts 1–90 days and defaults to 28. */
-const WINDOWS = [7, 28, 90] as const;
 const DEFAULT_WINDOW = 28;
 
 /**
@@ -41,11 +41,29 @@ export default async function PageInsightsPage({
   searchParams: Promise<{ days?: string }>;
 }) {
   const [{ pageId }, { days: rawDays }] = await Promise.all([params, searchParams]);
-  const [page, t, locale] = await Promise.all([loadManagedPage(pageId), getT(), getFormatLocale()]);
+  const [page, t, locale, viewer] = await Promise.all([
+    loadManagedPage(pageId),
+    getT(),
+    getFormatLocale(),
+    getViewer().catch(() => null),
+  ]);
   const count = new Intl.NumberFormat(locale);
   const days = WINDOWS.find((option) => String(option) === rawDays) ?? DEFAULT_WINDOW;
 
-  if (!canReadPageInsights(page.viewerRole)) {
+  const scope = pageInsightsScope(
+    page,
+    pageId,
+    viewer?.kind === 'signed-in' ? viewer.me.userId : null,
+    days,
+  );
+  if (
+    !scope &&
+    viewer?.kind === 'signed-in' &&
+    pageSettingsId(viewer.me.userId) &&
+    page.id === pageId &&
+    pageSettingsId(page.ownerUserId) &&
+    page.viewerRole == null
+  ) {
     return (
       <div className="space-y-16">
         <ManageHeader page={page} title={t('pages.insights.title')} />
@@ -57,7 +75,16 @@ export default async function PageInsightsPage({
   let insights: PageInsights | null = null;
   let refused = false;
   try {
-    insights = await api<PageInsights>(`/api/v1/pages/${page.id}/insights?days=${days}`);
+    if (scope)
+      insights = exactPageInsights(
+        await api<PageInsights>(`/api/v1/pages/${page.id}/insights?days=${days}`, {
+          expectedStatus: 200,
+          rejectRedirect: true,
+          noRetry: true,
+        }),
+        pageId,
+        days,
+      );
   } catch (error) {
     if (error instanceof ApiError && error.status === 403) {
       refused = true;
@@ -81,7 +108,7 @@ export default async function PageInsightsPage({
 
       <nav aria-label={t('pages.insights.window')} className="flex flex-wrap gap-8">
         {WINDOWS.map((option) => (
-          <Link
+          <a
             key={option}
             href={`/pages/${page.id}/insights?days=${option}`}
             aria-current={option === days ? 'page' : undefined}
@@ -90,19 +117,19 @@ export default async function PageInsightsPage({
             }
           >
             {t('pages.insights.days', { count: option })}
-          </Link>
+          </a>
         ))}
       </nav>
 
-      {insights === null ? (
+      {insights === null || !scope ? (
         <div role="alert" className="nx-card p-24 text-center">
           <p className="text-sm text-text">{t('pages.insights.loadError')}</p>
-          <Link href={`/pages/${page.id}/insights?days=${days}`} className="nx-btn-secondary mt-12">
+          <a href={`/pages/${page.id}/insights?days=${days}`} className="nx-btn-secondary mt-12">
             {t('common.retry')}
-          </Link>
+          </a>
         </div>
       ) : (
-        <>
+        <PageInsightsScope scope={scope} key={JSON.stringify(scope)}>
           <dl className="grid gap-8 sm:grid-cols-2">
             <div className="nx-card p-16">
               <dt className="text-xs text-text-muted">{t('pages.insights.followersNow')}</dt>
@@ -193,16 +220,16 @@ export default async function PageInsightsPage({
             </ul>
           </section>
 
-          {isPageAdmin(page.viewerRole) ? (
+          {scope.role === 'ADMIN' ? (
             <section aria-labelledby="reconcile-heading" className="nx-card space-y-8 p-16">
               <h2 id="reconcile-heading" className="text-sm font-semibold text-text">
                 {t('pages.insights.reconcileTitle')}
               </h2>
               <p className="text-xs text-text-muted">{t('pages.insights.reconcileHint')}</p>
-              <ReconcileButton pageId={page.id} />
+              <ReconcileButton scope={scope} />
             </section>
           ) : null}
-        </>
+        </PageInsightsScope>
       )}
     </div>
   );
