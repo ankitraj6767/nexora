@@ -9,6 +9,8 @@ import type { AnnouncementActionResult } from './actions';
 import * as formats from '@/lib/format';
 import * as display from './display';
 import * as receipt from './receipt';
+import * as listRead from './list-read';
+import * as validate from '@/lib/validate';
 import { ApiError } from '@/lib/api';
 type Props = {
   children?: ReactNode;
@@ -265,6 +267,12 @@ it('shared detail uses exact read for viewer preview and withdrawal; unknown hid
 
 it('detail page requires native200 exact route id and offers no controls for another or refused snapshot', async () => {
   const api = vi.fn();
+  const detailRead = loadModule('./[announcementId]/detail-read.ts', {
+    '@/lib/api': { api, ApiError, redirectUnauthenticated: vi.fn() },
+    '@/lib/validate': validate,
+    '../receipt': receipt,
+    '../list-read': listRead,
+  });
   const page = loadModule('./[announcementId]/page.tsx', {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/navigation': { notFound: vi.fn() },
@@ -275,11 +283,11 @@ it('detail page requires native200 exact route id and offers no controls for ano
       ErrorState: 'fixture-error',
     },
     '../AnnouncementDetail': { AnnouncementDetail: 'fixture-detail' },
-    '../receipt': receipt,
+    './detail-read': detailRead,
   }).default as typeof import('./[announcementId]/page').default;
   const render = async () =>
     elements(await page({ params: Promise.resolve({ announcementId: item.id }) }));
-  api.mockResolvedValueOnce({ ...item, id: item.createdBy });
+  api.mockResolvedValueOnce({ ...item, id: item.createdBy, dismissals: 0 });
   expect((await render()).some((n) => n.type === 'fixture-error')).toBe(true);
   expect(api).toHaveBeenNthCalledWith(1, `/api/v1/admin/announcements/${item.id}`, {
     expectedStatus: 200,
@@ -289,6 +297,6 @@ it('detail page requires native200 exact route id and offers no controls for ano
     new ApiError(403, { error: { code: 'FORBIDDEN', message: 'Denied' } }, ''),
   );
   expect((await render()).some((n) => n.type === 'fixture-denied')).toBe(true);
-  api.mockResolvedValueOnce(item);
+  api.mockResolvedValueOnce({ ...item, dismissals: 0 });
   expect((await render()).some((n) => n.type === 'fixture-detail')).toBe(true);
 });

@@ -1,9 +1,8 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { ApiError, api, redirectUnauthenticated } from '@/lib/api';
 import { Panel, NoAccess, ErrorState } from '../../Panel';
 import { AnnouncementDetail } from '../AnnouncementDetail';
-import { announcementView } from '../receipt';
+import { readSelectedAnnouncement } from './detail-read';
 
 export const metadata: Metadata = { title: 'Announcement' };
 
@@ -20,43 +19,18 @@ export default async function AnnouncementPage({
   params: Promise<{ announcementId: string }>;
 }) {
   const { announcementId } = await params;
-  let item;
-  try {
-    item = announcementView(
-      await api<unknown>(`/api/v1/admin/announcements/${encodeURIComponent(announcementId)}`, {
-        expectedStatus: 200,
-        cache: 'no-store',
-      }),
-    );
-  } catch (error) {
-    if (error instanceof ApiError) {
-      if (error.isUnauthenticated) await redirectUnauthenticated();
-      if (error.status === 404) notFound();
-      if (error.isForbidden) {
-        return (
-          <Panel title="Announcement">
-            <NoAccess permission="admin:announcement:write" />
-          </Panel>
-        );
-      }
-      return (
-        <Panel title="Announcement">
-          <ErrorState message={error.message} requestId={error.requestId} />
-        </Panel>
-      );
-    }
+  const result = await readSelectedAnnouncement(announcementId);
+  if (result.status === 'not-found') notFound();
+  if (result.status !== 'ok')
     return (
       <Panel title="Announcement">
-        <ErrorState message="This announcement could not be read. Try again." />
+        {result.status === 'forbidden' ? (
+          <NoAccess permission="admin:announcement:write" />
+        ) : (
+          <ErrorState message={result.message} requestId={result.requestId} />
+        )}
       </Panel>
     );
-  }
-  if (item?.id !== announcementId) {
-    return (
-      <Panel title="Announcement">
-        <ErrorState message="This announcement could not be confirmed." />
-      </Panel>
-    );
-  }
+  const item = result.data;
   return <AnnouncementDetail key={item.id} initial={item} />;
 }
