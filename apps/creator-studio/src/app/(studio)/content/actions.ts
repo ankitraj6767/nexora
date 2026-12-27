@@ -4,6 +4,7 @@ import { api, ApiError } from '@/lib/api';
 import { formString } from '@/lib/form';
 import type { Audience } from '@/lib/types';
 import { checkedPostReceipt, isUuid, ownAuthorId, type ExpectedPost } from './post-receipt';
+import { pollFormValue, pollOptionsLimit } from './poll-draft';
 import { SCHEDULE_FORBIDDEN } from './schedule-copy';
 import {
   MEDIA_PAGE_LIMIT,
@@ -160,7 +161,28 @@ export async function createPost(
   const media = readRequestedMedia(formData);
   if (!media) return { error: 'Choose valid, distinct files from your media library.' };
   const mediaIds = media.map((choice) => choice.assetId);
-  if (!body && mediaIds.length === 0) {
+  const requestedPoll = pollFormValue(formData);
+  if (requestedPoll.status === 'invalid')
+    return { error: 'Choose a valid poll with distinct options. No post was attempted.' };
+  const poll = requestedPoll.status === 'ready' ? requestedPoll.poll : undefined;
+  if (poll && (scheduledFor || mediaIds.length > 0))
+    return { error: 'A poll must be published now without media. No post was attempted.' };
+  if (poll) {
+    try {
+      const cap = pollOptionsLimit(
+        await api<unknown>('/api/v1/meta/config', {
+          anonymous: true,
+          expectedStatus: 200,
+          cache: 'no-store',
+        }),
+      );
+      if (!cap || poll.options.length > cap)
+        return { error: 'We could not confirm this poll option limit. Your draft is still here.' };
+    } catch {
+      return { error: 'We could not confirm this poll option limit. Your draft is still here.' };
+    }
+  }
+  if (!body && mediaIds.length === 0 && !poll) {
     return { error: 'Write something or choose media to post.' };
   }
   const mediaError = await verifyReadyMedia(media);
@@ -168,7 +190,7 @@ export async function createPost(
 
   let expected: ExpectedPost;
   if (identity === 'page') {
-    expected = { body, audience, authorPageId, mediaIds };
+    expected = { body, audience, authorPageId, mediaIds, ...(poll ? { poll } : {}) };
   } else {
     // Use the authenticated profile rather than a client-controlled account identifier to check
     // the create response. A failed identity read has not attempted a post.
@@ -178,7 +200,14 @@ export async function createPost(
         return {
           error: 'We could not confirm your publishing identity. Your draft is still here.',
         };
-      expected = { body, audience, authorId, mediaIds, ...(scheduledFor ? { scheduledFor } : {}) };
+      expected = {
+        body,
+        audience,
+        authorId,
+        mediaIds,
+        ...(scheduledFor ? { scheduledFor } : {}),
+        ...(poll ? { poll } : {}),
+      };
     } catch (error) {
       return {
         error:
@@ -193,6 +222,7 @@ export async function createPost(
   try {
     created = await api<unknown>('/api/v1/posts', {
       method: 'POST',
+      ...(poll ? { expectedStatus: 201 } : {}),
       body:
         identity === 'page'
           ? // A page post is always PUBLIC and the server refuses anything else rather than reconciling it,
@@ -202,11 +232,13 @@ export async function createPost(
               ...(body ? { body } : {}),
               authorPageId,
               ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
+              ...(poll ? { poll } : {}),
             }
           : {
               ...(body ? { body } : {}),
               audience,
               ...(mediaIds.length ? { mediaAssetIds: mediaIds } : {}),
+              ...(poll ? { poll } : {}),
               ...(scheduledFor ? { scheduledFor } : {}),
             },
     });

@@ -5,6 +5,7 @@ import { useActionState, useCallback, useEffect, useRef, useState } from 'react'
 import { createPost, type ComposerState } from './actions';
 import { OwnedMediaPicker } from './OwnedMediaPicker';
 import { useComposerSuggestions } from './useComposerSuggestions';
+import { finalizedPoll, newPollDraft, pollOptionsLimit, type PollDraft } from './poll-draft';
 import type { OwnedMediaChoice } from './owned-media';
 import {
   createDraft,
@@ -66,12 +67,14 @@ export function Composer({
   pages = [],
   canSchedule = false,
   maxMedia = 0,
+  maxPollOptions = 0,
   draftOwner,
 }: {
   maxChars: number;
   pages?: PublishablePage[];
   canSchedule?: boolean;
   maxMedia?: number;
+  maxPollOptions?: number;
   /** Exact current actor; absence means an in-memory draft only. */
   draftOwner?: string;
 }) {
@@ -83,6 +86,7 @@ export function Composer({
   const [when, setWhen] = useState('');
   const [readbackChecked, setReadbackChecked] = useState(false);
   const [selectedMedia, setSelectedMedia] = useState<OwnedMediaChoice[]>([]);
+  const [poll, setPoll] = useState<PollDraft | null>(null);
   const [pickerEpoch, setPickerEpoch] = useState('draft');
   const storageKey = draftStorageKey(draftOwner);
   const [restoredKey, setRestoredKey] = useState<string | null>(null);
@@ -129,6 +133,9 @@ export function Composer({
   );
   const suggestionListId = 'studio-composer-suggestions';
   const mediaMax = Number.isSafeInteger(maxMedia) && maxMedia > 0 ? maxMedia : 0;
+  const pollLimit = pollOptionsLimit({ pollOptionsMax: maxPollOptions });
+  const pollAvailable =
+    !poll || (!scheduling && selectedMedia.length === 0 && Boolean(finalizedPoll(poll, pollLimit)));
   const remaining = maxChars - [...body].length;
   const over = remaining < 0;
   const blocked =
@@ -140,7 +147,8 @@ export function Composer({
     mediaNeedsReview ||
     timeNeedsReview ||
     over ||
-    (body.trim().length === 0 && selectedMedia.length === 0) ||
+    !pollAvailable ||
+    (body.trim().length === 0 && selectedMedia.length === 0 && !poll) ||
     selectedMedia.length > mediaMax ||
     (schedule && !scheduleInstant) ||
     (reviewRequired && !readbackChecked);
@@ -152,6 +160,7 @@ export function Composer({
       const d = result.draft,
         t = restoredTime(d);
       setBody(d.body);
+      setPoll(d.poll ?? null);
       setAudience(d.audience);
       setAuthorPageId(d.authorPageId);
       setScheduling(d.scheduling);
@@ -188,6 +197,7 @@ export function Composer({
         when,
         selectedMedia,
         false,
+        poll,
       );
       if (
         !attempted ||
@@ -197,6 +207,7 @@ export function Composer({
         if (storageKey && !storageDisabled && !discardDraft(tabDraftStorage(), storageKey))
           setStorageProblem(true);
         setBody('');
+        setPoll(null);
         setSelectedMedia([]);
         setPickerEpoch(state.createdId);
         setAudience('PUBLIC');
@@ -215,6 +226,7 @@ export function Composer({
     scheduling,
     when,
     selectedMedia,
+    poll,
     storageKey,
     storageDisabled,
   ]);
@@ -222,7 +234,7 @@ export function Composer({
   useEffect(() => {
     if (!storageKey || restoredKey !== storageKey || invalidDraft || storageDisabled) return;
     if (clearing.current) {
-      if (body !== '' || selectedMedia.length > 0) return;
+      if (body !== '' || selectedMedia.length > 0 || poll) return;
       clearing.current = false;
     }
     const draft = createDraft(
@@ -233,6 +245,7 @@ export function Composer({
       when,
       selectedMedia,
       reviewRequired || submitGate.current,
+      poll,
     );
     const retained =
       draft && timeNeedsReview ? { ...draft, scheduledFor: savedInstant.current } : draft;
@@ -250,6 +263,7 @@ export function Composer({
     scheduling,
     when,
     selectedMedia,
+    poll,
     reviewRequired,
   ]);
 
@@ -258,6 +272,7 @@ export function Composer({
     if (storageKey && !storageDisabled && !discardDraft(tabDraftStorage(), storageKey))
       setStorageProblem(true);
     setBody('');
+    setPoll(null);
     setAudience('PUBLIC');
     setAuthorPageId('');
     setScheduling(false);
@@ -289,6 +304,7 @@ export function Composer({
           when,
           selectedMedia,
           true,
+          poll,
         );
         submitted.current = draft;
         if (storageKey && !storageDisabled && !saveDraft(tabDraftStorage(), storageKey, draft))
@@ -311,7 +327,8 @@ export function Composer({
           The saved draft could not be confirmed. Discard it explicitly to start again.
         </p>
       ) : null}
-      {storageKey && (invalidDraft || body !== '' || selectedMedia.length > 0 || restoredReview) ? (
+      {storageKey &&
+      (invalidDraft || body !== '' || selectedMedia.length > 0 || poll || restoredReview) ? (
         <button
           type="button"
           className="nx-btn-ghost text-xs"
@@ -389,6 +406,7 @@ export function Composer({
           </label>
         </div>
       ) : null}
+      {poll ? <input type="hidden" name="pollDraft" value={JSON.stringify(poll)} /> : null}
       {selectedMedia.map((choice) => (
         <div key={choice.assetId}>
           <input type="hidden" name="mediaAssetIds" value={choice.assetId} />
@@ -517,10 +535,125 @@ export function Composer({
           selected={selectedMedia}
           max={mediaMax}
           onChange={setSelectedMedia}
-          disabled={editingBlocked || mediaNeedsReview}
+          disabled={editingBlocked || mediaNeedsReview || Boolean(poll)}
         />
       ) : null}
 
+      {poll ? (
+        <fieldset
+          className="space-y-8 rounded-md border border-border p-12"
+          disabled={editingBlocked}
+        >
+          <legend className="nx-label">Poll</legend>
+          <p className="text-sm text-text-muted">
+            Polls publish immediately without media. The post text and poll question are optional.
+          </p>
+          <label className="block">
+            <span className="nx-label">Poll question (optional)</span>
+            <input
+              className="nx-input"
+              id="studio-poll-question"
+              value={poll.question}
+              maxLength={300}
+              onChange={(event) => setPoll({ ...poll, question: event.target.value })}
+            />
+          </label>
+          {poll.options.map((option, index) => (
+            <div className="flex items-end gap-8" key={index}>
+              <label className="flex-1">
+                <span className="nx-label">Option {index + 1}</span>
+                <input
+                  className="nx-input"
+                  id={`studio-poll-option-${index}`}
+                  value={option}
+                  maxLength={120}
+                  onChange={(event) =>
+                    setPoll({
+                      ...poll,
+                      options: poll.options.map((value, i) =>
+                        i === index ? event.target.value : value,
+                      ),
+                    })
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                className="nx-btn-ghost"
+                disabled={poll.options.length <= 2}
+                aria-label={`Remove poll option ${index + 1}`}
+                onClick={() =>
+                  setPoll({ ...poll, options: poll.options.filter((_, i) => i !== index) })
+                }
+              >
+                Remove
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            disabled={poll.options.length >= pollLimit}
+            onClick={() => setPoll({ ...poll, options: [...poll.options, ''] })}
+          >
+            Add poll option
+          </button>
+          <label className="flex items-center gap-8 text-sm">
+            <input
+              type="checkbox"
+              id="studio-poll-multiple"
+              checked={poll.multipleChoice}
+              onChange={(event) => setPoll({ ...poll, multipleChoice: event.target.checked })}
+            />{' '}
+            Allow multiple choices
+          </label>
+          <label className="block">
+            <span className="nx-label">Voting duration</span>
+            <select
+              className="nx-input"
+              id="studio-poll-duration"
+              value={poll.durationSeconds}
+              onChange={(event) =>
+                setPoll({ ...poll, durationSeconds: Number(event.target.value) })
+              }
+            >
+              {![300, 3600, 86400, 259200, 604800].includes(poll.durationSeconds) ? (
+                <option value={poll.durationSeconds}>{poll.durationSeconds} seconds</option>
+              ) : null}
+              <option value={300}>5 minutes</option>
+              <option value={3600}>1 hour</option>
+              <option value={86400}>1 day</option>
+              <option value={259200}>3 days</option>
+              <option value={604800}>7 days</option>
+            </select>
+          </label>
+          {!pollAvailable ? (
+            <p className="text-xs text-text-muted">
+              Use distinct, non-empty options within the current option limit, and remove media or
+              scheduling before posting.
+            </p>
+          ) : null}
+          <button type="button" className="nx-btn-ghost" onClick={() => setPoll(null)}>
+            Remove poll
+          </button>
+        </fieldset>
+      ) : pollLimit >= 2 ? (
+        <div className="space-y-4">
+          <button
+            type="button"
+            className="nx-btn-secondary"
+            disabled={editingBlocked || scheduling || selectedMedia.length > 0}
+            onClick={() => setPoll(newPollDraft())}
+          >
+            Add poll
+          </button>
+          {scheduling || selectedMedia.length > 0 ? (
+            <p className="text-xs text-text-muted">
+              Remove scheduling and attachments to add a poll.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-12">
         {pages.length > 0 || asPage ? (
           <div>
@@ -592,7 +725,7 @@ export function Composer({
               type="checkbox"
               className="nx-focusable"
               checked={scheduling}
-              disabled={editingBlocked}
+              disabled={editingBlocked || Boolean(poll)}
               onChange={(event) => {
                 setScheduling(event.target.checked);
                 if (!event.target.checked) setTimeNeedsReview(false);

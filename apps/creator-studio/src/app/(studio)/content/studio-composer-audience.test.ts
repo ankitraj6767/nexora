@@ -8,6 +8,7 @@ import { ApiError, api } from '@/lib/api';
 import { createPost, type ComposerState } from './actions';
 import * as scheduleCopy from './schedule-copy';
 import * as storageHelpers from './draft-storage';
+import * as pollHelpers from './poll-draft';
 import type { OwnedMediaChoice } from './owned-media';
 
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -137,6 +138,7 @@ function fixture(owner?: string, storage?: Storage) {
     './actions': { createPost },
     './OwnedMediaPicker': { OwnedMediaPicker: 'fixture-media-picker' },
     './schedule-copy': scheduleCopy,
+    './poll-draft': pollHelpers,
     './draft-storage': { ...storageHelpers, tabDraftStorage: () => storage ?? null },
     './useComposerSuggestions': {
       useComposerSuggestions: () => ({
@@ -164,6 +166,7 @@ function fixture(owner?: string, storage?: Storage) {
         maxChars: 500,
         draftOwner: owner,
         maxMedia: 10,
+        maxPollOptions: 6,
         canSchedule,
         pages: [{ name: 'Fixture page', pageId: PAGE_ID }],
       }),
@@ -204,6 +207,15 @@ function fixture(owner?: string, storage?: Storage) {
     };
     return {
       beginSubmit,
+      poll: nodes.find(({ props }) => props.name === 'pollDraft')?.props.value,
+      addPoll: () => nodes.find(({ props }) => props.children === 'Add poll')?.props.onClick?.(),
+      removePoll: () =>
+        nodes.find(({ props }) => props.children === 'Remove poll')?.props.onClick?.(),
+      pollAddDisabled: nodes.find(({ props }) => props.children === 'Add poll')?.props.disabled,
+      pollField: (id: string, value: string, checked?: boolean) =>
+        nodes
+          .find(({ props }) => props.id === id)
+          ?.props.onChange?.({ target: { value, checked } }),
       discardSaved: () =>
         nodes.find(({ props }) => props.children === 'Discard saved draft')?.props.onClick?.(),
       removeRestoredMedia: () =>
@@ -654,4 +666,31 @@ describe('Owner-scoped tab draft restoration and review', () => {
     expect(reload.render().submitDisabled).toBe(false);
     expect(api).not.toHaveBeenCalled();
   });
+});
+
+it('enables publication only for a deliberate valid immediate poll and retains private draft', () => {
+  const store = tabStorage();
+  const f = fixture(ACCOUNT_ID, store);
+  f.setCanSchedule(true);
+  f.render().choose('PRIVATE');
+  f.render().addPoll();
+  expect(f.render().submitDisabled).toBe(true);
+  f.render().pollField('studio-poll-question', 'Synthetic question');
+  f.render().pollField('studio-poll-option-0', 'First');
+  f.render().pollField('studio-poll-option-1', 'Second');
+  f.render().pollField('studio-poll-multiple', '', true);
+  expect(f.render().submitDisabled).toBe(false);
+  const stored = JSON.parse(
+    store.getItem(storageHelpers.draftStorageKey(ACCOUNT_ID)!)!,
+  ) as storageHelpers.StudioDraft;
+  expect(stored.poll?.options).toEqual(['First', 'Second']);
+  expect(stored.audience).toBe('PRIVATE');
+  const restored = fixture(ACCOUNT_ID, store);
+  expect(JSON.parse(restored.render().poll ?? '{}')).toEqual(stored.poll);
+  restored.render().removePoll();
+  expect(restored.render().poll).toBeUndefined();
+  expect(restored.render().submitDisabled).toBe(true);
+  restored.setCanSchedule(true);
+  restored.render().schedule(true);
+  expect(restored.render().pollAddDisabled).toBe(true);
 });

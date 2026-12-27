@@ -82,6 +82,7 @@ export default async function ContentPage() {
         pages={publishable.status === 'ready' ? publishable.pages : []}
         canSchedule={canSchedule}
         maxMedia={config.mediaPerPostMax}
+        maxPollOptions={config.pollOptionsMax}
       />
 
       {pending === null ? (

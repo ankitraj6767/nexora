@@ -338,6 +338,7 @@ export interface MetaConfig {
   postBodyMaxChars: number;
   commentBodyMaxChars: number;
   mediaPerPostMax: number;
+  pollOptionsMax?: number;
   pageSizeMax: number;
   /** Whether this deployment can send the SMS codes used by account phone verification. */
   capabilities?: { phoneSignIn?: boolean };
