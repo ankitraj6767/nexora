@@ -117,18 +117,17 @@ public class ReceiptService {
             return 0;
         }
 
-        // A restricted account does not see the restrictor's read receipts. In a direct conversation the only other
-        // reader is the restricted one, so the receipt is not written at all — exactly what "receipts off" does, which
-        // is also all they can observe. (It is never back-filled on unrestrict, the same as turning the setting on.)
-        // In a group the receipt is written for everyone else and withheld from the restricted member at read time
-        // by ConversationProjector.visibleReaders.
+        // A direct pair with a current block in either direction shares no read state; a reader also shares no
+        // receipt with someone they restrict. The private marker above still advances. In a group the receipt is
+        // written for other members and the current block/restriction is applied by the read-time projector.
         if (resolved.conversation().isDirect()) {
-            boolean restrictsOther = participants.findActiveMembers(conversationId).stream()
+            boolean withholdFromOther = participants.findActiveMembers(conversationId).stream()
                     .map(ParticipantEntity::getUserId)
                     .filter(id -> !id.equals(actor.userId()))
-                    .anyMatch(other -> socialGraph.restricts(actor.userId(), other));
-            if (restrictsOther) {
-                log.debug("Read marker advanced for {} without receipts: they restrict the other participant",
+                    .anyMatch(other -> socialGraph.blockedEitherWay(actor.userId(), other)
+                            || socialGraph.restricts(actor.userId(), other));
+            if (withholdFromOther) {
+                log.debug("Read marker advanced for {} without sharing a direct receipt",
                         actor.userId());
                 return 0;
             }

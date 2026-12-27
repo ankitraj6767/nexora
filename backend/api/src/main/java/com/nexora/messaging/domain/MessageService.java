@@ -645,7 +645,8 @@ public class MessageService {
      * @throws NexoraException {@code VALIDATION_FAILED} for an empty or over-long query, {@code INVALID_CURSOR},
      *         {@code RATE_LIMITED}
      */
-    @Transactional(readOnly = true)
+    // Current receipt/block projection must not depend on a lagging replica.
+    @Transactional
     public com.nexora.platform.pagination.Page<MessageView> search(NexoraPrincipal actor, String rawQuery,
                                                                    UUID conversationId, String cursor,
                                                                    int limit) {
@@ -889,7 +890,8 @@ public class MessageService {
      * Messages the caller has hidden for themselves are removed after the page is fetched rather than joined out,
      * which keeps the page a predictable size — see {@link HiddenMessageStore#hiddenIn}.
      */
-    @Transactional(readOnly = true)
+    // Current receipt/block projection must not depend on a lagging replica.
+    @Transactional
     public List<MessageView> history(NexoraPrincipal actor, UUID conversationId, Instant before,
                                     int limit) {
         ParticipantEntity self = membership.require(actor, conversationId);
@@ -913,7 +915,8 @@ public class MessageService {
      * Cursor-based counterpart to the legacy timestamp history, with exact hidden exclusion
      * and an independent last-mile membership and visibility check.
      */
-    @Transactional(readOnly = true)
+    // Current receipt/block projection must not depend on a lagging replica.
+    @Transactional
     public com.nexora.platform.pagination.Page<MessageView> historyPage(NexoraPrincipal actor,
             UUID conversationId, String encodedCursor, int limit) {
         ParticipantEntity self = membership.require(actor, conversationId);
@@ -961,7 +964,8 @@ public class MessageService {
      *
      * @throws NexoraException {@code CONVERSATION_NOT_FOUND} when the caller is not an active participant
      */
-    @Transactional(readOnly = true)
+    // Current receipt/block projection must not depend on a lagging replica.
+    @Transactional
     public Optional<MessageView> one(NexoraPrincipal actor, UUID conversationId, UUID messageId) {
         ParticipantEntity self = membership.require(actor, conversationId);
 

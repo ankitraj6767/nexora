@@ -692,8 +692,14 @@ public class ConversationProjector {
                 sharing.add(readerId);
             }
         }
-        // A reader who restricts the viewer does not show the viewer that they have read. One query for the page;
-        // to the viewer it is indistinguishable from that reader having receipts off.
+        // Read state is private across a current block in either direction, even in a group whose message history
+        // remains readable. Unlike collapsed group message bodies, the block rule for receipts is symmetric.
+        if (!sharing.isEmpty()) {
+            Set<UUID> blocked = socialGraph.blockedAmong(viewerId, sharing);
+            if (blocked == null) return Map.of();
+            sharing.removeAll(blocked);
+        }
+        // A reader who restricts the viewer does not show the viewer that they have read.
         if (!sharing.isEmpty()) {
             sharing.removeAll(socialGraph.restrictingAmong(viewerId, sharing));
         }
