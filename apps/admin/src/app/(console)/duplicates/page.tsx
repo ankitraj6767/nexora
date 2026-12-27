@@ -1,44 +1,12 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { humanise, shortId, timestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
+import { queryOf } from '@/lib/read';
+import { duplicateFilters, readClusters, readMembers, WINDOWS } from './duplicate-read';
 import { Empty, Panel, ReadFailure } from '../Panel';
 
 export const metadata: Metadata = { title: 'Duplicate clusters' };
 
-interface Cluster {
-  /** Decimal text: a 64-bit hash does not fit a JavaScript number. */
-  simhash: string;
-  distinctAuthors: number;
-  posts: number;
-  firstSeenAt: string;
-  lastSeenAt: string;
-}
-
-interface ClusterPage {
-  since: string;
-  windowHours: number;
-  minAuthors: number;
-  clusters: Cluster[];
-}
-
-interface Member {
-  postId: string;
-  authorId: string;
-  state: string;
-  deleted: boolean;
-  createdAt: string;
-}
-
-interface MemberPage {
-  simhash: string;
-  since: string;
-  members: Member[];
-  distinctAuthors: number;
-}
-
-const WINDOWS = [6, 24, 72, 168] as const;
-const SIMHASH = /^-?\d{1,20}$/;
 const link = 'nx-focusable rounded-sm text-accent-text underline';
 
 /**
@@ -57,30 +25,23 @@ export default async function DuplicatesPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const raw = await searchParams;
-  const windowParam = Number(param(raw.windowHours) ?? '24');
-  const windowHours = (WINDOWS as readonly number[]).includes(windowParam) ? windowParam : 24;
-  const minParam = Number(param(raw.minAuthors) ?? '3');
-  const minAuthors = Number.isInteger(minParam) && minParam >= 2 && minParam <= 1000 ? minParam : 3;
-  const simhashInput = param(raw.simhash);
-  const simhash = simhashInput && SIMHASH.test(simhashInput) ? simhashInput : undefined;
-
+  const filters = duplicateFilters(await searchParams);
+  if (!filters)
+    return (
+      <>
+        <h1 className="mb-4 text-xl">Duplicate clusters</h1>
+        <p role="alert" className="mb-16 text-sm text-danger">
+          The selected cluster or filters are invalid. No cluster information was requested.
+        </p>
+        <Link href="/duplicates" prefetch={false} className={link}>
+          Review default filters
+        </Link>
+      </>
+    );
+  const { windowHours, minAuthors, simhash } = filters;
   const [clusters, members] = await Promise.all([
-    read<ClusterPage>(
-      `/api/v1/moderation/duplicates${queryOf({
-        windowHours: String(windowHours),
-        minAuthors: String(minAuthors),
-        limit: '50',
-      })}`,
-    ),
-    simhash
-      ? read<MemberPage>(
-          `/api/v1/moderation/duplicates/${encodeURIComponent(simhash)}${queryOf({
-            windowHours: String(windowHours),
-            limit: '100',
-          })}`,
-        )
-      : null,
+    readClusters(filters),
+    simhash ? readMembers(filters) : null,
   ]);
 
   const here = (extra: Record<string, string | undefined>) =>
@@ -90,8 +51,8 @@ export default async function DuplicatesPage({
     <>
       <h1 className="mb-4 text-xl">Duplicate clusters</h1>
       <p className="mb-16 max-w-prose text-sm text-text-muted">
-        The same post text from several different accounts in a recent window. A cluster is a reason
-        to look, not a finding: common greetings cluster too.
+        Posts with matching text fingerprints from several different accounts in a recent window. A
+        cluster is a reason to look, not a finding: common greetings cluster too.
       </p>
 
       <Panel title="Filter" description="Windows are measured back from now.">
@@ -133,18 +94,12 @@ export default async function DuplicatesPage({
         </form>
       </Panel>
 
-      {simhashInput && !simhash ? (
-        <p role="alert" className="mb-16 text-sm text-danger">
-          That is not a cluster id.
-        </p>
-      ) : null}
-
       {members ? (
         <Panel
           title={`Cluster ${simhash ?? ''}`}
           description="Newest first. Open a post in the content lookup to read it or open a case."
           action={
-            <Link href={here({})} className="nx-btn-ghost px-12">
+            <Link href={here({})} prefetch={false} className="nx-btn-ghost px-12">
               Close
             </Link>
           }
@@ -152,11 +107,15 @@ export default async function DuplicatesPage({
           {members.status !== 'ok' ? (
             <ReadFailure result={members} permission="moderation:case:read" />
           ) : members.data.members.length === 0 ? (
-            <Empty>No posts in this cluster inside the window.</Empty>
+            <Empty>
+              No posts were returned for this cluster since {timestamp(members.data.since)}.
+            </Empty>
           ) : (
             <>
               <p className="px-16 pt-12 text-sm text-text-muted">
-                {members.data.members.length} post(s) from {members.data.distinctAuthors} account(s)
+                Showing {members.data.members.length} of up to 100 posts, from{' '}
+                {members.data.distinctAuthors} distinct accounts in these returned posts. Since{' '}
+                {timestamp(members.data.since)}. Not a cluster-wide total.
               </p>
               <table className="w-full text-sm">
                 <thead>
@@ -182,13 +141,14 @@ export default async function DuplicatesPage({
                       <td className="px-16 py-8 font-mono">
                         <Link
                           href={`/content${queryOf({ targetType: 'POST', targetId: member.postId })}`}
+                          prefetch={false}
                           className={link}
                         >
                           {shortId(member.postId)}
                         </Link>
                       </td>
                       <td className="px-16 py-8 font-mono">
-                        <Link href={`/users/${member.authorId}`} className={link}>
+                        <Link href={`/users/${member.authorId}`} prefetch={false} className={link}>
                           {shortId(member.authorId)}
                         </Link>
                       </td>
@@ -204,12 +164,16 @@ export default async function DuplicatesPage({
         </Panel>
       ) : null}
 
-      <Panel title="Clusters" description="Largest first by distinct accounts, then most recent.">
+      <Panel
+        title="Clusters"
+        description="Up to 50 clusters, largest first by distinct accounts, then most recent. The member view uses a separate current read."
+      >
         {clusters.status !== 'ok' ? (
           <ReadFailure result={clusters} permission="moderation:case:read" />
         ) : clusters.data.clusters.length === 0 ? (
           <Empty hint="Try a longer window or a lower account threshold.">
-            No text was posted by {minAuthors} or more different accounts in this window.
+            No clusters with at least {minAuthors} different accounts were returned since{' '}
+            {timestamp(clusters.data.since)}.
           </Empty>
         ) : (
           <table className="w-full text-sm">
@@ -244,7 +208,11 @@ export default async function DuplicatesPage({
                   <td className="px-16 py-8 text-text-muted">{timestamp(cluster.firstSeenAt)}</td>
                   <td className="px-16 py-8 text-text-muted">{timestamp(cluster.lastSeenAt)}</td>
                   <td className="px-16 py-8 text-right">
-                    <Link href={here({ simhash: cluster.simhash })} className={link}>
+                    <Link
+                      href={here({ simhash: cluster.simhash })}
+                      prefetch={false}
+                      className={link}
+                    >
                       View posts
                     </Link>
                   </td>
