@@ -21,10 +21,10 @@ import type {
   MetricPoint,
   MetricResponse,
   MetricSource,
-  QueueSummary,
 } from '@/lib/types';
 import { Panel, NoAccess, Empty, ErrorState, ReadFailure, Stat } from './Panel';
 import { SeriesChart } from './SeriesChart';
+import { checkedQueueTotals, readQueueSection } from './queues/queue-read';
 
 export const metadata: Metadata = { title: 'Overview' };
 
@@ -58,8 +58,8 @@ export const metadata: Metadata = { title: 'Overview' };
  * Posts, comments, short videos, messages, follows, friendships, reports and moderation decisions per day
  * are dashboard series counted by the owning modules from their own tables — counts only, never content,
  * and complete whatever anybody's analytics consent. The per-active-account ratios divide by DAU and so
- * carry the same 25-account refusal as DAU. The open-case count below is the queue depth summed, which is a
- * live figure rather than a daily one; open incidents come from the incident log (`admin:incident:read`).
+ * carry the same 25-account refusal as DAU. The queue depth below is live and scoped to cases available
+ * to this reviewer, not a platform total; open incidents come from the incident log (`admin:incident:read`).
  */
 const METRIC_WINDOW_DAYS = 30;
 
@@ -244,7 +244,7 @@ export default async function OverviewPage() {
     incidents,
   ] = await Promise.all([
     apiOrForbidden<DashboardOverview>('/api/v1/admin/dashboard'),
-    apiOrForbidden<QueueSummary[]>('/api/v1/moderation/queues'),
+    readQueueSection('/api/v1/moderation/queues', checkedQueueTotals),
     cohortsRead,
     Promise.all(AUDIENCE.map(labelled)),
     Promise.all(ENGAGEMENT.map(labelled)),
@@ -278,8 +278,6 @@ export default async function OverviewPage() {
   // Counter-metrics are attached to every primary response and are identical across them for one
   // window, so the first engagement response that answered supplies them.
   const counters = engagement.find((metric) => metric.result.status === 'ok')?.result;
-  const openCases = queues?.reduce((sum, queue) => sum + queue.depth, 0);
-  const overdueCases = queues?.reduce((sum, queue) => sum + queue.overdue, 0);
 
   return (
     <>
@@ -553,22 +551,24 @@ export default async function OverviewPage() {
       <Panel
         title="Moderation queues"
         description={
-          openCases === undefined
-            ? 'Depth, and how many have passed their SLA'
-            : `${exactCount(openCases)} open case(s) across all queues, ${exactCount(overdueCases)} past SLA`
+          queues.status === 'ok'
+            ? `${exactCount(queues.data.openCases)} open case(s) available to you, ${exactCount(queues.data.overdueCases)} past SLA. Not a platform total.`
+            : 'Cases available to you, under your current reviewer scope. Not a platform total.'
         }
         action={
-          queues !== null ? (
+          queues.status === 'ok' ? (
             <Link href="/queues" className="nx-btn-secondary">
               Open queues
             </Link>
           ) : null
         }
       >
-        {queues === null ? (
-          <NoAccess permission="moderation:queue:read" />
-        ) : queues.length === 0 ? (
-          <Empty hint="A queue with no open cases does not appear here.">Nothing is queued.</Empty>
+        {queues.status !== 'ok' ? (
+          <ReadFailure result={queues} permission="moderation:queue:read" />
+        ) : queues.data.rows.length === 0 ? (
+          <Empty hint="Only open cases available to you under your current reviewer scope are counted.">
+            No open cases available to you.
+          </Empty>
         ) : (
           <table className="nx-table">
             <thead>
@@ -580,7 +580,7 @@ export default async function OverviewPage() {
               </tr>
             </thead>
             <tbody>
-              {queues
+              {queues.data.rows
                 .slice()
                 .sort((a, b) => b.overdue - a.overdue || b.depth - a.depth)
                 .map((queue) => (

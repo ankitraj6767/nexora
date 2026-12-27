@@ -122,6 +122,21 @@ export function checkedQueues(raw: unknown): QueueSummary[] | null {
   }
   return rows;
 }
+/** The dashboard reports only the visible reviewer-scoped totals. Reject overflow, not round. */
+export function checkedQueueTotals(
+  raw: unknown,
+): { rows: QueueSummary[]; openCases: number; overdueCases: number } | null {
+  const rows = checkedQueues(raw);
+  if (rows === null) return null;
+  let openCases = 0;
+  let overdueCases = 0;
+  for (const row of rows) {
+    openCases += row.depth;
+    overdueCases += row.overdue;
+    if (!count(openCases) || !count(overdueCases)) return null;
+  }
+  return { rows, openCases, overdueCases };
+}
 export interface VisibleCase {
   caseId: string;
   reason: string;

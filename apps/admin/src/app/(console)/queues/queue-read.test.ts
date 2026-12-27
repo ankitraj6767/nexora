@@ -4,6 +4,7 @@ import {
   checkedCases,
   checkedPage,
   checkedQueues,
+  checkedQueueTotals,
   checkedReasons,
   readQueueSection,
 } from './queue-read';
@@ -110,4 +111,16 @@ it('preserves native permission and transport errors', async () => {
   expect(await readQueueSection('/api/v1/moderation/queues', checkedQueues)).toMatchObject({
     status: 'error',
   });
+});
+
+it('sums only validated current queue rows and distinguishes real zero from overflow', () => {
+  expect(checkedQueueTotals([])).toEqual({ rows: [], openCases: 0, overdueCases: 0 });
+  const other = { ...summary, queueName: 'SEV_LOW', depth: 5, overdue: 2 };
+  expect(checkedQueueTotals([summary, other])).toEqual({
+    rows: [summary, other],
+    openCases: 8,
+    overdueCases: 3,
+  });
+  expect(checkedQueueTotals([summary, { ...other, depth: Number.MAX_SAFE_INTEGER }])).toBeNull();
+  expect(checkedQueueTotals([summary, { ...other, overdue: 6 }])).toBeNull();
 });

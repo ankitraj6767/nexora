@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 import * as format from '@/lib/format';
 import type { Aggregate } from '@/lib/metrics';
 import type { DashboardSeries } from '@/lib/types';
+import { checkedQueueTotals } from './queues/queue-read';
 const source = ts.transpileModule(readFileSync(new URL('./page.tsx', import.meta.url), 'utf8'), {
   fileName: 'page.tsx',
   compilerOptions: {
@@ -21,7 +22,23 @@ const load = compileFunction(source, ['exports', 'require']) as (
   out: { default: Page },
   require: (name: string) => unknown,
 ) => void;
-async function render(foreground: Aggregate<DashboardSeries>) {
+async function render(
+  foreground: Aggregate<DashboardSeries>,
+  queue:
+    | { status: 'ok'; raw: unknown }
+    | { status: 'forbidden' }
+    | { status: 'error'; message: string } = { status: 'forbidden' },
+) {
+  const readQueueSection = vi.fn((_path: string, parse: typeof checkedQueueTotals) => {
+    if (queue.status !== 'ok') return Promise.resolve(queue);
+    const data = parse(queue.raw);
+    return Promise.resolve(
+      data === null
+        ? { status: 'error', message: 'Unconfirmed queue read' }
+        : { status: 'ok', data },
+    );
+  });
+
   const readDashboardSeries = vi.fn((key: string) =>
     Promise.resolve(key === 'time_spent_minutes_per_actor' ? foreground : { status: 'forbidden' }),
   );
@@ -34,6 +51,7 @@ async function render(foreground: Aggregate<DashboardSeries>) {
     '@/lib/api': { apiOrForbidden: vi.fn().mockResolvedValue(null) },
     '@/lib/read': { read: vi.fn().mockResolvedValue({ status: 'forbidden' }) },
     '@/lib/format': format,
+    './queues/queue-read': { checkedQueueTotals, readQueueSection },
     '@/lib/metrics': {
       readDashboardSeries,
       readMetric: vi.fn().mockResolvedValue({ status: 'forbidden' }),
@@ -54,7 +72,20 @@ async function render(foreground: Aggregate<DashboardSeries>) {
       Empty: ({ children }: { children: ReactNode }) => createElement('p', null, children),
       ErrorState: ({ message }: { message: string }) =>
         createElement('p', { role: 'alert' }, message),
-      ReadFailure: () => createElement('p', null, 'Denied fixture'),
+      ReadFailure: ({
+        result,
+        permission,
+      }: {
+        result: { status: string; message?: string };
+        permission: string;
+      }) =>
+        createElement(
+          'p',
+          null,
+          result.status === 'forbidden'
+            ? 'Denied fixture: ' + permission
+            : (result.message ?? 'Unavailable fixture'),
+        ),
       Stat: () => null,
     },
     './SeriesChart': {
@@ -74,7 +105,7 @@ async function render(foreground: Aggregate<DashboardSeries>) {
     if (!(name in deps)) throw Error(name);
     return deps[name];
   });
-  return { readDashboardSeries, html: renderToStaticMarkup(await out.default()) };
+  return { readDashboardSeries, readQueueSection, html: renderToStaticMarkup(await out.default()) };
 }
 it('actual time metric key unchanged, chart denominator and measured sample truthful', async () => {
   const actual: DashboardSeries = {
@@ -109,3 +140,39 @@ it('insufficient/no valid sample retains actual suppression and no zero chart', 
   expect(html).toContain('Not enough data to show safely');
   expect(html).not.toContain('data-chart="Reported foreground time"');
 });
+
+const noMetric = { status: 'forbidden' } as const;
+const sampleQueue = { queueName: 'SEV_HIGH', depth: 3, overdue: 1, hourlyCeiling: 12 };
+it('labels exact native validated queue counts as available to the current reviewer', async () => {
+  const { html, readQueueSection } = await render(noMetric, { status: 'ok', raw: [sampleQueue] });
+  expect(readQueueSection).toHaveBeenCalledWith('/api/v1/moderation/queues', checkedQueueTotals);
+  expect(html).toContain('3 open case(s) available to you, 1 past SLA. Not a platform total.');
+  expect(html).toContain('SEV_HIGH');
+  expect(html).not.toContain('across all queues');
+});
+it('shows a genuine zero with explicit reviewer scope and no invented global total', async () => {
+  const { html } = await render(noMetric, { status: 'ok', raw: [] });
+  expect(html).toContain('0 open case(s) available to you, 0 past SLA. Not a platform total.');
+  expect(html).toContain('No open cases available to you.');
+});
+it.each([
+  [{ status: 'forbidden' }, 'Denied fixture: moderation:queue:read'],
+  [{ status: 'error', message: 'Synthetic queue outage' }, 'Synthetic queue outage'],
+  [{ status: 'ok', raw: [{ ...sampleQueue, overdue: 4 }] }, 'Unconfirmed queue read'],
+  [
+    {
+      status: 'ok',
+      raw: [sampleQueue, { ...sampleQueue, queueName: 'SEV_LOW', depth: Number.MAX_SAFE_INTEGER }],
+    },
+    'Unconfirmed queue read',
+  ],
+] as const)(
+  'preserves independent queue failure without presenting zero',
+  async (queue, expected) => {
+    const { html } = await render(noMetric, queue);
+    expect(html).toContain(expected);
+    expect(html).toContain('Daily trends');
+    expect(html).not.toContain('0 open case(s)');
+    expect(html).not.toContain('No open cases available to you.');
+  },
+);
