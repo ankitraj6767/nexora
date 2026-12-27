@@ -1,22 +1,23 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { api, apiOrForbidden } from '@/lib/api';
+import { apiOrForbidden } from '@/lib/api';
 import { accountStatePill, humanise, timestamp } from '@/lib/format';
 import { INVITATION_TTL_DAYS } from '@/lib/limits';
 import { param, queryOf, read, type Read } from '@/lib/read';
 import type {
-  ProfileView,
   RoleDescription,
   RoleGrant,
   StaffInvitation,
   StaffInvitationStatus,
   StaffMember,
 } from '@/lib/types';
-import { Panel, NoAccess, Empty, ReadFailure } from '../Panel';
+import { Panel, NoAccess, Empty, ReadFailure, ErrorState } from '../Panel';
 import { InviteForm } from './InviteForm';
 import { InvitationList } from './InvitationList';
 import { StaffAccessControls } from './StaffAccessControls';
 import { activeStaffRoles, invitationStanding } from './standing';
+import { readRoleMatrix } from '@/lib/role-matrix-read';
+import { readAccountSelf, readOwnRoleGrants } from '../users/[userId]/account-detail-read';
 
 export const metadata: Metadata = { title: 'Staff & roles' };
 
@@ -60,13 +61,12 @@ export default async function StaffPage({
 
   const [roster, matrix, me, invitations] = await Promise.all([
     apiOrForbidden<StaffMember[]>('/api/v1/admin/staff'),
-    apiOrForbidden<RoleDescription[]>('/api/v1/admin/permissions'),
-    api<ProfileView>('/api/v1/users/me'),
+    readRoleMatrix(),
+    readAccountSelf(),
     read<StaffInvitation[]>(`/api/v1/admin/staff/invitations${queryOf({ status: serverStatus })}`),
   ]);
-  const ownGrants: Read<RoleGrant[]> = me.userId
-    ? await read<RoleGrant[]>(`/api/v1/admin/users/${encodeURIComponent(me.userId)}/roles`)
-    : { status: 'error', message: 'Your account id could not be read.' };
+  const ownGrants = await readOwnRoleGrants(me);
+  const meId = me.status === 'ok' ? me.data : undefined;
 
   // PENDING and EXPIRED are one server filter; the derived status separates them.
   const shown =
@@ -143,19 +143,23 @@ export default async function StaffPage({
                       </ul>
                     </td>
                     <td className="min-w-[16rem]">
-                      <details>
-                        <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
-                          {staffRoles.length > 0 ? 'Disable…' : 'Re-enable…'}
-                        </summary>
-                        <div className="mt-8">
-                          <StaffAccessControls
-                            userId={member.userId}
-                            handle={member.handle}
-                            activeStaffRoles={staffRoles}
-                            self={member.userId === me.userId}
-                          />
-                        </div>
-                      </details>
+                      {meId ? (
+                        <details>
+                          <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
+                            {staffRoles.length > 0 ? 'Disable…' : 'Re-enable…'}
+                          </summary>
+                          <div className="mt-8">
+                            <StaffAccessControls
+                              userId={member.userId}
+                              handle={member.handle}
+                              activeStaffRoles={staffRoles}
+                              self={member.userId === meId}
+                            />
+                          </div>
+                        </details>
+                      ) : (
+                        <ErrorState message="Current reviewer identity is not confirmed. Reload before managing staff access." />
+                      )}
                     </td>
                   </tr>
                 );
@@ -205,7 +209,7 @@ export default async function StaffPage({
           <ReadFailure result={invitations} permission="admin:staff:read" />
         ) : (
           <InvitationList
-            key={`${me.userId ?? ''}:${filter ?? ''}`}
+            key={`${meId ?? ''}:${filter ?? ''}`}
             rows={shown.map((invitation) => ({
               ...invitation,
               dates: {
@@ -217,7 +221,7 @@ export default async function StaffPage({
               },
             }))}
             filter={filter}
-            meId={me.userId}
+            meId={meId}
           />
         )}
       </Panel>
@@ -232,11 +236,11 @@ export default async function StaffPage({
         title="What each role confers"
         description="The compiled table. Changing it is a code change, not a setting."
       >
-        {matrix === null ? (
-          <NoAccess permission="admin:permission:read" />
+        {matrix.status !== 'ok' ? (
+          <ReadFailure result={matrix} permission="admin:permission:read" />
         ) : (
           <div className="divide-y divide-border">
-            {matrix.map((role) => (
+            {matrix.data.map((role) => (
               <details key={role.role} className="px-16 py-12">
                 <summary className="nx-focusable cursor-pointer rounded-sm">
                   <span className="font-medium text-text">{role.role}</span>
@@ -287,16 +291,16 @@ function InvitePanel({
   matrix,
   ownGrants,
 }: {
-  matrix: RoleDescription[] | null;
+  matrix: Read<RoleDescription[]>;
   ownGrants: Read<RoleGrant[]>;
 }) {
-  if (matrix === null) {
-    return <NoAccess permission="admin:permission:read" />;
+  if (matrix.status !== 'ok') {
+    return <ReadFailure result={matrix} permission="admin:permission:read" />;
   }
   if (ownGrants.status !== 'ok') {
     return <ReadFailure result={ownGrants} permission="admin:staff:read" />;
   }
-  const { canInvite, invitable } = invitationStanding(matrix, ownGrants.data);
+  const { canInvite, invitable } = invitationStanding(matrix.data, ownGrants.data);
   if (!canInvite) {
     return <NoAccess permission="admin:staff:create" />;
   }

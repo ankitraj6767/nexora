@@ -79,7 +79,7 @@ function checkedAccount(raw: unknown, userId: string): AdminAccount | null {
   };
 }
 
-function checkedRoles(raw: unknown): RoleGrant[] | null {
+export function checkedRoleGrants(raw: unknown): RoleGrant[] | null {
   if (!Array.isArray(raw)) return null;
   const seen = new Set<string>();
   const rows: RoleGrant[] = [];
@@ -119,7 +119,7 @@ export function checkedAccountDetail(raw: unknown, userId: string): AccountDetai
   if (!row) return null;
   const account = checkedAccount(row.account, userId);
   if (!account) return null;
-  const roles = checkedRoles(row.roles);
+  const roles = checkedRoleGrants(row.roles);
   const sessions = liveSessions(raw, account.userId);
   if (!roles || !sessions) return null;
   if (
@@ -164,4 +164,18 @@ export function readAccountDetail(userId: string): Promise<Read<AccountDetail>> 
 }
 export function readAccountSelf(): Promise<Read<string>> {
   return accountRead('/api/v1/users/me', checkedSelfId);
+}
+
+/** The bare grants list carries no user ID. Bind it to the current, exact native self receipt. */
+export function readOwnRoleGrants(self: Read<string>): Promise<Read<RoleGrant[]>> {
+  if (self.status !== 'ok') return Promise.resolve(self);
+  if (!uuid(self.data))
+    return Promise.resolve({
+      status: 'error',
+      message: 'Current reviewer identity is not confirmed.',
+    });
+  return accountRead(
+    `/api/v1/admin/users/${encodeURIComponent(self.data)}/roles`,
+    checkedRoleGrants,
+  );
 }

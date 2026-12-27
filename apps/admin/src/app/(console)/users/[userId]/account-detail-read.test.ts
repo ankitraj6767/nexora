@@ -5,6 +5,7 @@ import {
   checkedSelfId,
   readAccountDetail,
   readAccountSelf,
+  readOwnRoleGrants,
 } from './account-detail-read';
 vi.mock('@/lib/api', async (original) => ({
   ...(await original<typeof import('@/lib/api')>()),
@@ -140,4 +141,26 @@ it('retains native404 and403 distinctly and avoids reading malformed target valu
   expect(await readAccountDetail(id)).toEqual({ status: 'not-found' });
   expect(await readAccountDetail(id)).toEqual({ status: 'forbidden' });
   expect(await readAccountDetail(id)).toMatchObject({ status: 'error' });
+});
+
+it('reads bare own role grants only after exact current native identity, not an unconfirmed target', async () => {
+  const unavailable = { status: 'error', message: 'Synthetic unknown self' } as const;
+  expect(await readOwnRoleGrants(unavailable)).toEqual(unavailable);
+  expect(await readOwnRoleGrants({ status: 'forbidden' })).toEqual({ status: 'forbidden' });
+  expect(await readOwnRoleGrants({ status: 'ok', data: 'invalid' })).toMatchObject({
+    status: 'error',
+  });
+  expect(api).not.toHaveBeenCalled();
+  vi.mocked(api)
+    .mockResolvedValueOnce([grant, expired])
+    .mockResolvedValueOnce([{ ...grant, active: 'true' }]);
+  expect(await readOwnRoleGrants({ status: 'ok', data: other })).toMatchObject({
+    status: 'ok',
+    data: [grant, expired],
+  });
+  expect(api).toHaveBeenCalledWith('/api/v1/admin/users/' + other + '/roles', {
+    expectedStatus: 200,
+    cache: 'no-store',
+  });
+  expect(await readOwnRoleGrants({ status: 'ok', data: other })).toMatchObject({ status: 'error' });
 });
