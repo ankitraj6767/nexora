@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../core/api_exception.dart';
 import '../../l10n/generated/app_localizations.dart';
@@ -20,6 +21,7 @@ import '../../widgets/step_up.dart';
 import '../../widgets/video_view.dart';
 import '../moderation/report_sheet.dart';
 import 'story_interactions.dart';
+import 'story_playback_evidence.dart';
 import 'story_thumbnail.dart';
 
 /// The full-screen story viewer.
@@ -68,6 +70,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
   Object? _error;
   final _viewed = <String>{};
   final _confirmedViewed = <String>{};
+  final _completionAttempted = <String>{};
+  final _viewConsent = <String, int>{};
+  StoryPlaybackEvidence _videoEvidence = StoryPlaybackEvidence();
+  final Stopwatch _videoClock = Stopwatch();
   int _frameGeneration = 0;
   bool _contentReady = false,
       _foreground = true,
@@ -116,6 +122,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       _highlightTitle = null;
       _viewed.clear();
       _confirmedViewed.clear();
+      _completionAttempted.clear();
+      _viewConsent.clear();
+      _videoEvidence.suspend();
+      _videoClock.stop();
       _frameGeneration++;
       _contentReady = false;
       _index = 0;
@@ -176,6 +186,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       _stories = const [];
       _viewed.clear();
       _confirmedViewed.clear();
+      _completionAttempted.clear();
+      _viewConsent.clear();
+      _videoEvidence.suspend();
+      _videoClock.stop();
       _frameGeneration++;
       _contentReady = false;
       _index = 0;
@@ -198,6 +212,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     _services.session.removeListener(_retireIfScopeChanged);
     _scopeEpoch?.cancel();
     _lifecycle.dispose();
+    _videoClock.stop();
     _retireReport();
     _progress.dispose();
     super.dispose();
@@ -290,7 +305,12 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       return;
     }
     final story = _stories[_index];
-    if (!_visible(story) || !_contentReady || story.isVideo) {
+    if (!_visible(story)) {
+      _videoEvidence.suspend();
+      _progress.stop();
+      return;
+    }
+    if (!_contentReady || story.isVideo) {
       _progress.stop();
       return;
     }
@@ -309,6 +329,10 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     final story = _stories[_index];
     _frameGeneration++;
     _contentReady = false;
+    _videoEvidence = StoryPlaybackEvidence();
+    _videoClock
+      ..reset()
+      ..start();
     _overlayPaused = _pressPaused = _replyPaused = false;
     _progress
       ..stop()
@@ -357,6 +381,7 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         return;
       }
       _confirmedViewed.add(story.id);
+      if (consent != null) _viewConsent[story.id] = consent;
       if (consent != null &&
           analytics.mayCollectVideoTelemetry &&
           analytics.feedTelemetryEpoch == consent) {
@@ -372,6 +397,83 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
     }());
   }
 
+  void _registerCompletion(Story story, Duration watched) {
+    final owner = _scopeOwner;
+    if (owner == null ||
+        !_visible(story) ||
+        !_contentReady ||
+        watched <= Duration.zero ||
+        !_confirmedViewed.contains(story.id) ||
+        !StoryService.reportableStoryIdentity(story, owner) ||
+        !_completionAttempted.add(story.id)) {
+      return;
+    }
+    final routeGeneration = _loadGeneration,
+        position = _index,
+        analytics = _services.analytics;
+    final consent = _viewConsent[story.id];
+    unawaited(() async {
+      final received = await _services.stories.markViewedExact(
+        story,
+        owner,
+        completed: true,
+      );
+      // The completed event is frozen to a genuinely watched earlier frame.
+      // Advancing within the same current viewer is not reattribution; a
+      // retired route, owner, credential or changed consent refuses it.
+      if (!received ||
+          !_ownsScope ||
+          routeGeneration != _loadGeneration ||
+          consent == null ||
+          !analytics.mayCollectVideoTelemetry ||
+          analytics.feedTelemetryEpoch != consent) {
+        return;
+      }
+      analytics.record(
+        'story_completed',
+        properties: {
+          'storyId': story.id,
+          'watchedMs': watched.inMilliseconds,
+          'segmentIndex': position,
+        },
+      );
+    }());
+  }
+
+  void _onVideoEvidence(Story story, VideoPlayerValue value) {
+    if (!_ownsStory(story)) return;
+    final visible = _visible(story);
+    if (value.hasError || !value.isInitialized) {
+      _videoEvidence.suspend();
+      return;
+    }
+    final positive = _videoEvidence.observe(
+      position: value.position,
+      duration: value.duration,
+      elapsed: _videoClock.elapsed,
+      visible: visible,
+      playing: value.isPlaying,
+      buffering: value.isBuffering,
+    );
+    if (!visible) return;
+    if (value.duration > Duration.zero) {
+      _progress.value =
+          (value.position.inMicroseconds / value.duration.inMicroseconds).clamp(
+            0.0,
+            1.0,
+          );
+    }
+    if (positive) _scheduleVisible(story, playingVideo: true);
+  }
+
+  void _onVideoCompleted(Story story) {
+    if (!_visible(story)) return;
+    if (_videoEvidence.completeAtNativeEnd()) {
+      _registerCompletion(story, _videoEvidence.watched);
+    }
+    _advance();
+  }
+
   void _onProgressStatus(AnimationStatus status) {
     if (!_ownsScope ||
         _index < 0 ||
@@ -380,9 +482,11 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
       return;
     }
     final story = _stories[_index];
-    if (!story.isVideo && _contentReady && _visible(story)) _advance();
-    // No timer-based completion telemetry: the subsequent measured evidence
-    // path must distinguish real media playback from elapsed screen time.
+    if (!story.isVideo && _contentReady && _visible(story)) {
+      // Only the actual continuously visible text/photo display clock ran.
+      _registerCompletion(story, story.displayDuration);
+      _advance();
+    }
   }
 
   void _advance() {
@@ -952,10 +1056,8 @@ class _StoryViewerScreenState extends State<StoryViewerScreen>
         asset: media,
         interactive: false,
         autoplay: _visible(story),
-        onPlayingFrame: () => _scheduleVisible(story, playingVideo: true),
-        onCompleted: () {
-          if (_visible(story)) _advance();
-        },
+        onPlaybackEvidence: (value) => _onVideoEvidence(story, value),
+        onCompleted: () => _onVideoCompleted(story),
       );
     }
     final saveData = NexoraScope.of(context).dataSaver.active;

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:nexora_mobile/src/features/stories/story_viewer_screen.dart';
 import 'package:nexora_mobile/src/models/story.dart';
+import 'package:nexora_mobile/src/models/settings.dart';
 import 'package:nexora_mobile/src/services/settings_controller.dart';
 import 'package:nexora_mobile/src/widgets/video_view.dart';
 
@@ -214,12 +215,20 @@ void main() {
       addTearDown(resume);
       await t.pump(const Duration(seconds: 15));
       expect(h.backend.calls('POST', otherView), isEmpty);
+      expect(completed(h), isEmpty);
+      expect(h.backend.calls('POST', view), hasLength(1));
       resume();
       await t.pump(const Duration(milliseconds: 100));
       await t.pump(const Duration(seconds: 5));
       await t.pump(const Duration(milliseconds: 100));
       expect(h.backend.calls('POST', otherView), hasLength(1));
-      expect(completed(h), isEmpty);
+      expect(h.backend.calls('POST', view).map((r) => jsonDecode(r.body)), [
+        {'completed': false},
+        {'completed': true},
+      ]);
+      expect(completed(h), hasLength(1));
+      expect((completed(h).single['properties'] as Map)['storyId'], one);
+      expect((completed(h).single['properties'] as Map)['watchedMs'], 5000);
     },
   );
 
@@ -269,6 +278,160 @@ void main() {
       expect(find.text(l.storyUnavailableTitle), findsOneWidget);
       expect(viewed(h), isEmpty);
       expect(h.backend.calls('POST', view), hasLength(1));
+    },
+  );
+  testWidgets(
+    'early explicit swipe marks only actual visible initial view, never full completion',
+    (t) async {
+      final h = fixture();
+      h.backend.on(
+        'GET',
+        authorEndpoint,
+        (_) => [
+          fixtures.story(),
+          fixtures.story(id: two, text: 'Current second story'),
+        ],
+      );
+      await open(t, h, child: const StoryViewerScreen(userId: author));
+      expect(h.backend.calls('POST', view), hasLength(1));
+      await t.tapAt(const Offset(350, 300));
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(h.backend.calls('POST', otherView), hasLength(1));
+      expect(h.backend.calls('POST', view).map((r) => jsonDecode(r.body)), [
+        {'completed': false},
+      ]);
+      expect(completed(h), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'unconfirmed completed-view receipt is not acknowledged or automatically replayed',
+    (t) async {
+      final h = fixture();
+      h.backend
+        ..on(
+          'GET',
+          authorEndpoint,
+          (_) => [
+            fixtures.story(),
+            fixtures.story(id: two, text: 'Current second story'),
+          ],
+        )
+        ..on(
+          'POST',
+          view,
+          (r) => jsonDecode(r.body)['completed'] == true
+              ? http.Response('{}', 503)
+              : http.Response('', 204),
+        );
+      await open(t, h, child: const StoryViewerScreen(userId: author));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(milliseconds: 120));
+      expect(h.backend.calls('POST', view).map((r) => jsonDecode(r.body)), [
+        {'completed': false},
+        {'completed': true},
+      ]);
+      expect(completed(h), isEmpty);
+      await t.tapAt(const Offset(10, 300));
+      await t.pump(const Duration(milliseconds: 100));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(h.backend.calls('POST', view), hasLength(2));
+      expect(completed(h), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'consent change cannot recollect earlier visible completion; functional exact upgrade still honest',
+    (t) async {
+      final h = fixture();
+      h.backend.on(
+        'GET',
+        authorEndpoint,
+        (_) => [
+          fixtures.story(),
+          fixtures.story(id: two, text: 'Current second story'),
+        ],
+      );
+      await open(t, h, child: const StoryViewerScreen(userId: author));
+      h.services.analytics.applyPrivacySettings(
+        PrivacySettings.fromJson({
+          'minor': false,
+          'settings': [
+            {
+              'key': 'privacy.data.analytics_telemetry',
+              'kind': 'BOOLEAN',
+              'value': 'false',
+              'defaultValue': 'false',
+              'explicit': true,
+            },
+          ],
+        }),
+      );
+      h.services.analytics.applyPrivacySettings(
+        PrivacySettings.fromJson(consent()),
+      );
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(h.backend.calls('POST', view).map((r) => jsonDecode(r.body)), [
+        {'completed': false},
+        {'completed': true},
+      ]);
+      expect(completed(h), isEmpty);
+    },
+  );
+  testWidgets(
+    'late exact completed receipt from retired epoch never enters analytics',
+    (t) async {
+      final h = fixture(), held = Completer<Object?>(), l = await english();
+      h.backend
+        ..on(
+          'GET',
+          authorEndpoint,
+          (_) => [
+            fixtures.story(),
+            fixtures.story(id: two, text: 'Current second story'),
+          ],
+        )
+        ..on(
+          'POST',
+          view,
+          (r) => jsonDecode(r.body)['completed'] == true
+              ? held.future
+              : http.Response('', 204),
+        );
+      await open(t, h, child: const StoryViewerScreen(userId: author));
+      await t.pump(const Duration(seconds: 5));
+      await t.pump(const Duration(milliseconds: 100));
+      expect(h.backend.calls('POST', view).map((r) => jsonDecode(r.body)), [
+        {'completed': false},
+        {'completed': true},
+      ]);
+      expect(completed(h), isEmpty);
+      const count = '/api/v1/notifications/unread-count';
+      var reads = 0;
+      h.backend
+        ..on(
+          'GET',
+          count,
+          (_) => ++reads == 1
+              ? FakeBackend.json({
+                  'error': {'code': 'UNAUTHORIZED'},
+                }, 401)
+              : {'count': 2},
+        )
+        ..on(
+          'POST',
+          '/api/v1/auth/refresh',
+          (_) => {'accessToken': 'same-new', 'refreshToken': 'same-refresh'},
+        );
+      await h.services.api.get(count);
+      held.complete(http.Response('', 204));
+      await t.pumpAndSettle();
+      expect(find.text(l.storyUnavailableTitle), findsOneWidget);
+      expect(completed(h), isEmpty);
+      expect(h.backend.calls('POST', view), hasLength(2));
     },
   );
 }

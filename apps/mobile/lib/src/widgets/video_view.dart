@@ -37,7 +37,7 @@ class AssetVideoPlayer extends StatefulWidget {
     this.interactive = true,
     this.analyticsItemId,
     this.onStarted,
-    this.onPlayingFrame,
+    this.onPlaybackEvidence,
   });
 
   final MediaAsset asset;
@@ -61,9 +61,9 @@ class AssetVideoPlayer extends StatefulWidget {
   /// so a surrounding timer (the story progress bar) can wait for it.
   final VoidCallback? onStarted;
 
-  /// Optional actual playing positive-position witness, never a poster,
-  /// initialized-but-paused player, or buffering placeholder.
-  final VoidCallback? onPlayingFrame;
+  /// Optional scoped consumer of the player's real initialized position.
+  /// The caller owns its own visible/consent evidence and completion policy.
+  final ValueChanged<VideoPlayerValue>? onPlaybackEvidence;
 
   @override
   State<AssetVideoPlayer> createState() => _AssetVideoPlayerState();
@@ -170,12 +170,7 @@ class _AssetVideoPlayerState extends State<AssetVideoPlayer> {
   void _onTick() {
     final value = _player?.value;
     if (value != null && value.isInitialized) {
-      if (mounted &&
-          value.isPlaying &&
-          !value.isBuffering &&
-          value.position > Duration.zero) {
-        widget.onPlayingFrame?.call();
-      }
+      if (mounted) widget.onPlaybackEvidence?.call(value);
       _trackPlayback(value);
     }
     if (value == null || !value.isInitialized || widget.looping || _completed) {
