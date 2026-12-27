@@ -1,9 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { shortTimestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { Page, TransparencyReportSummary } from '@/lib/types';
-import { CursorPager, Empty, Panel, ReadFailure } from '../Panel';
+import { queryOf } from '@/lib/read';
+import { reportCursor, readReportList } from './list-read';
+import { Empty, Panel, ReadFailure } from '../Panel';
 import { GenerateReportForm } from './GenerateReportForm';
 import { periodDefaults, periodText, reportStatusLabel, reportStatusPill } from './display';
 
@@ -26,11 +26,8 @@ export default async function TransparencyReportsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const raw = await searchParams;
-  const cursor = param(raw.cursor);
-  const list = await read<Page<TransparencyReportSummary>>(
-    `/api/v1/admin/transparency-reports${queryOf({ cursor, limit: '50' })}`,
-  );
+  const cursor = reportCursor((await searchParams).cursor);
+  const list = await readReportList(cursor);
   const defaults = periodDefaults();
 
   return (
@@ -45,7 +42,7 @@ export default async function TransparencyReportsPage({
           <ReadFailure result={list} permission={PERMISSION} />
         ) : list.data.items.length === 0 ? (
           <Empty hint={cursor ? undefined : 'Generate a draft below for a completed period.'}>
-            {cursor ? 'No more reports.' : 'No transparency reports yet.'}
+            No transparency reports were returned on this page.
           </Empty>
         ) : (
           <>
@@ -66,6 +63,7 @@ export default async function TransparencyReportsPage({
                       <th scope="row" className="font-medium">
                         <Link
                           href={`/transparency-reports/${item.id}`}
+                          prefetch={false}
                           className="nx-focusable rounded-sm text-accent-text underline"
                         >
                           {periodText(item.periodStart, item.periodEnd)}
@@ -87,18 +85,33 @@ export default async function TransparencyReportsPage({
                 </tbody>
               </table>
             </div>
-            <CursorPager
-              path="/transparency-reports"
-              params={{ cursor }}
-              nextCursor={list.data.nextCursor}
-            />
           </>
         )}
+        {cursor !== undefined || (list.status === 'ok' && list.data.nextCursor) ? (
+          <nav
+            aria-label="Report pagination"
+            className="flex flex-wrap items-center gap-8 border-t border-border px-16 py-12"
+          >
+            {cursor !== undefined ? (
+              <Link href="/transparency-reports" prefetch={false} className="nx-btn-ghost">
+                Back to the first page
+              </Link>
+            ) : null}
+            {list.status === 'ok' && list.data.nextCursor ? (
+              <Link
+                href={`/transparency-reports${queryOf({ cursor: list.data.nextCursor })}`}
+                prefetch={false}
+                className="nx-btn-secondary ml-auto"
+              >
+                Next page
+              </Link>
+            ) : null}
+          </nav>
+        ) : null}
       </Panel>
 
-      {/* Not offered when the list was refused: the same permission gates generation, so the form could
-          only fail. */}
-      {list.status === 'forbidden' ? null : (
+      {/* The same native permission gates generation; unknown list state is not an authorization receipt. */}
+      {list.status !== 'ok' ? null : (
         <Panel
           title="Generate a draft"
           description="Both days are included, as UTC calendar days. The period must have finished and can cover at most 366 days. A draft is visible to staff only until it is published."
