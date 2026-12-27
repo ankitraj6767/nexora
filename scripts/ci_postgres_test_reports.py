@@ -33,6 +33,7 @@ REQUIRED = {
     "com.nexora.communities.domain.CommunityAdmissionAuthorityDbTest": 8,
     "com.nexora.communities.domain.CommunityAnnouncementWriteDbTest": 5,
     "com.nexora.communities.domain.CommunityCreateCapDbTest": 5,
+    "com.nexora.communities.domain.CommunityMinePageDbTest": 4,
     "com.nexora.communities.domain.CommunityOwnershipTransferDbTest": 9,
     "com.nexora.communities.domain.CommunityQuarantineGrowthDbTest": 2,
     "com.nexora.communities.domain.CommunityQuarantineProvenanceDbTest": 5,

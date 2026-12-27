@@ -163,6 +163,33 @@ public interface MembershipRepository
             """)
     List<MembershipEntity> findActiveMembershipsOf(@Param("userId") UUID userId, Limit limit);
 
+    /** Scalar own live membership keys: a projection must not reuse stale managed membership rows. */
+    interface OwnMineRow {
+        UUID getCommunityId();
+        Instant getJoinedAt();
+        String getRole();
+    }
+
+    String OWN_MINE_SELECT = """
+            SELECT m.communityId AS communityId, m.joinedAt AS joinedAt, m.communityRole AS role
+              FROM MembershipEntity m
+             WHERE m.userId=:userId AND m.status='ACTIVE'
+               AND EXISTS (SELECT 1 FROM CommunityEntity c WHERE c.id=m.communityId AND c.deletedAt IS NULL)
+            """;
+
+    @Query(OWN_MINE_SELECT + " ORDER BY m.joinedAt DESC,m.communityId DESC")
+    List<OwnMineRow> findOwnMineFirst(@Param("userId") UUID userId, Limit limit);
+
+    @Query(OWN_MINE_SELECT + """
+             AND (m.joinedAt<:before OR (m.joinedAt=:before AND m.communityId<:beforeId))
+            ORDER BY m.joinedAt DESC,m.communityId DESC
+            """)
+    List<OwnMineRow> findOwnMineAfter(@Param("userId") UUID userId, @Param("before") Instant before,
+                                     @Param("beforeId") UUID beforeId, Limit limit);
+
+    @Query(OWN_MINE_SELECT + " AND m.communityId IN :ids")
+    List<OwnMineRow> findOwnMineCurrentIn(@Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
+
     // ------------------------------------------------------------------ a profile's Communities tab
     //
     // Keyset on (joined_at, community_id), newest membership first, served by

@@ -11,6 +11,7 @@ import com.nexora.platform.error.NexoraException;
 import com.nexora.platform.event.DomainEventPublisher;
 import com.nexora.platform.id.Uuid7;
 import com.nexora.platform.pagination.Cursor;
+import com.nexora.platform.pagination.CursorKeys;
 import com.nexora.platform.pagination.Page;
 import com.nexora.platform.pagination.PageRequest;
 import com.nexora.platform.pagination.SignedCursor;
@@ -27,8 +28,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Creating, reading, changing and closing communities.
@@ -250,27 +254,55 @@ public class CommunityService {
         return projector.projectAll(actor, merged);
     }
 
-    /** The caller's own communities, newest membership first. */
-    @Transactional(readOnly = true)
+    /** The caller's own live communities, exact newest membership keyset. */
+    @Transactional
     public Page<CommunityView> mine(NexoraPrincipal actor, Integer limit, String cursor) {
         PageRequest request = PageRequest.of(limit, cursor, limits);
         int size = Math.min(request.limit(), DISCOVERY_PAGE_MAX);
         UUID viewerId = actor.userId();
         String filterHash = SignedCursor.filterHash(ENDPOINT_MINE);
 
-        // Membership order is the cursor's subject here, and the underlying query is bounded rather than keyset
-        // paged: an account's community count is small by construction (a person is in tens, not millions), so
-        // one bounded read is cheaper than a keyset walk and cannot skip a row.
-        cursors.decode(cursor, viewerId, ENDPOINT_MINE, filterHash);
+        // Use the primary transaction for the caller's current membership. The V1059 partial index
+        // already serves this order; no global community scan or inferred membership count is needed.
+        var decoded = cursors.decode(cursor, viewerId, ENDPOINT_MINE, filterHash);
+        var fetched = decoded.isEmpty()
+                ? memberships.findOwnMineFirst(viewerId, Limit.of(size + 1))
+                : memberships.findOwnMineAfter(viewerId, CursorKeys.instant(decoded.get().sortKey()),
+                        decoded.get().lastId(), Limit.of(size + 1));
+        boolean more = fetched.size() > size;
+        var rows = more ? fetched.subList(0, size) : fetched;
+        if (rows.isEmpty()) return Page.empty();
 
-        List<UUID> ids = memberships.findActiveMembershipsOf(viewerId, Limit.of(size))
-                .stream()
-                .map(MembershipEntity::getCommunityId)
-                .toList();
-        if (ids.isEmpty()) {
-            return Page.empty();
+        List<UUID> ids = rows.stream().map(MembershipRepository.OwnMineRow::getCommunityId).toList();
+        Map<UUID, CommunityEntity> byId = communities.findAllActiveByIdIn(ids).stream()
+                .collect(Collectors.toMap(CommunityEntity::getId, Function.identity()));
+        List<CommunityEntity> ordered = ids.stream().map(byId::get).filter(java.util.Objects::nonNull).toList();
+        var items = projector.projectAll(actor, ordered);
+
+        // A current leave/rejoin, role change or closure between reads must not create a cursor
+        // for a row that is no longer in this caller's own current list.
+        Map<UUID, MembershipRepository.OwnMineRow> current = memberships.findOwnMineCurrentIn(viewerId, ids)
+                .stream().collect(Collectors.toMap(MembershipRepository.OwnMineRow::getCommunityId, Function.identity()));
+        if (items.size() != rows.size() || current.size() != rows.size()) {
+            throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
         }
-        return Page.last(projector.projectAll(actor, communities.findAllActiveByIdIn(ids)));
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            var item = items.get(i);
+            var latest = current.get(row.getCommunityId());
+            if (latest == null || !row.getJoinedAt().equals(latest.getJoinedAt())
+                    || !row.getRole().equals(latest.getRole()) || !item.id().equals(row.getCommunityId())
+                    || item.viewerRole() == null || !item.viewerRole().name().equals(latest.getRole())) {
+                throw new NexoraException(ErrorCode.DEPENDENCY_UNAVAILABLE);
+            }
+        }
+        String next = null;
+        if (more) {
+            var last = rows.getLast();
+            next = cursors.encode(new Cursor(last.getJoinedAt().toString(), last.getCommunityId(), viewerId,
+                    ENDPOINT_MINE, filterHash, clock.instant()));
+        }
+        return Page.of(items, next);
     }
 
     // ------------------------------------------------------------------ update
