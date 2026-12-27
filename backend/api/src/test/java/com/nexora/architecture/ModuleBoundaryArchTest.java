@@ -247,9 +247,10 @@ class ModuleBoundaryArchTest {
             // (`comments.api.CommentActivity`, `reactions.api.ReactionActivity`): per-day counts and the held rows on the
             // caller's own posts. `identity`, `auth` and `moderation` for the monetization readiness checklist
             // (`AccountDirectory`, `auth.api.SecondFactorStatus`, `AccountStanding`): facts about the caller's own
-            // account. All read-only, all one-way — none of the five imports creators, which is still the leaf.
+            // account. The held-comment projection also imports the authorized `media.api.MediaView` DTO,
+            // without a separate media lookup. All read-only, all one-way; creators remains a leaf.
             Map.entry("creators", Set.of("pages", "posts", "socialgraph", "comments", "reactions", "identity",
-                    "auth", "moderation")),
+                    "auth", "moderation", "media")),
             // `translation` (brief §56) owns no tables and sits at the leaf like `creators`: nothing depends on it.
             // `posts` and `comments` for the gated text (`posts.api.PostText`, `comments.api.CommentText` — the read
             // gate first, then the body), `identity` for the default target language
