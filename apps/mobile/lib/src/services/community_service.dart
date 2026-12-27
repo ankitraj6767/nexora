@@ -306,6 +306,83 @@ class CommunityService {
     return Community.fromJson(json as Map<String, dynamic>);
   }
 
+  /// Exact current owner settings receipt. Sparse fields only; never replay.
+  Future<Community> updateSettingsExact(
+    Community baseline,
+    String owner,
+    Map<String, Object?> changes,
+  ) async {
+    if (baseline.ownerId != owner ||
+        !baseline.isOwner ||
+        baseline.viewerBanned ||
+        !baseline.canRead ||
+        changes.isEmpty ||
+        changes.keys.any(
+          (key) => !const {
+            'description',
+            'visibility',
+            'approvalRequired',
+            'postApprovalRequired',
+            'memberInviteEnabled',
+          }.contains(key),
+        )) {
+      throw const FormatException('Invalid community settings scope');
+    }
+    final visibility = changes['visibility'] ?? baseline.visibility;
+    if (!const {'PUBLIC', 'RESTRICTED', 'PRIVATE'}.contains(visibility) ||
+        (changes.containsKey('description') &&
+            changes['description'] is! String) ||
+        const [
+          'approvalRequired',
+          'postApprovalRequired',
+          'memberInviteEnabled',
+        ].any((key) => changes.containsKey(key) && changes[key] is! bool) ||
+        (visibility == 'PRIVATE' && changes['approvalRequired'] == false)) {
+      throw const FormatException('Invalid community settings changes');
+    }
+    var complete = false;
+    final raw = await _api.patchExactSession(
+      '/api/v1/communities/${Uri.encodeComponent(baseline.id)}',
+      body: changes,
+      onHeaders: (headers) => complete = _wholeCommunityJson(headers),
+    );
+    if (!complete) {
+      throw const FormatException('Unconfirmed community settings response');
+    }
+    final updated = _communityReceipt(raw, baseline.id);
+    final description = changes.containsKey('description')
+        ? (changes['description'] as String).trim()
+        : baseline.description;
+    final approval = visibility == 'PRIVATE'
+        ? true
+        : changes['approvalRequired'] ?? baseline.approvalRequired;
+    if (!updated.isOwner ||
+        updated.ownerId != owner ||
+        updated.viewerBanned ||
+        !updated.canRead ||
+        updated.visibility != visibility ||
+        updated.description != (description == '' ? null : description) ||
+        updated.approvalRequired != approval ||
+        updated.postApprovalRequired !=
+            (changes['postApprovalRequired'] ??
+                baseline.postApprovalRequired) ||
+        updated.memberInviteEnabled !=
+            (changes['memberInviteEnabled'] ?? baseline.memberInviteEnabled)) {
+      throw const FormatException('Unconfirmed community settings receipt');
+    }
+    return updated;
+  }
+
+  Future<void> deleteSettingsExact(String communityId) async {
+    if (communityId.isEmpty ||
+        !await _api.deleteExactSessionNoContent(
+          '/api/v1/communities/${Uri.encodeComponent(communityId)}',
+          requireEmptyBody: true,
+        )) {
+      throw const FormatException('Unconfirmed community deletion');
+    }
+  }
+
   Future<void> delete(String communityId) =>
       _api.delete('/api/v1/communities/${Uri.encodeComponent(communityId)}');
 

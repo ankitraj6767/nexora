@@ -2325,5 +2325,8 @@
   "pollClosedRefresh": "انتهى التصويت. حدّث لعرض النتائج النهائية.",
   "pollRefreshCurrent": "تحديث الاستطلاع",
   "splashStorageUnavailableTitle": "التخزين الآمن غير متاح",
-  "splashStorageUnavailableBody": "تعذر التحقق بأمان من تسجيل الدخول المحفوظ. لم يحذف التطبيق جلستك. افتح قفل جهازك وحاول مرة أخرى."
+  "splashStorageUnavailableBody": "تعذر التحقق بأمان من تسجيل الدخول المحفوظ. لم يحذف التطبيق جلستك. افتح قفل جهازك وحاول مرة أخرى.",
+  "communitySettingsReviewTitle": "راجع الإعدادات الحالية",
+  "communitySettingsReviewBody": "تعذر تأكيد التغيير. راجع المجتمع الحالي قبل إجراء تغيير آخر. لن يُعاد إرسال أي شيء تلقائيًا.",
+  "communitySettingsRulesUnavailable": "القواعد غير متاحة"
 }
