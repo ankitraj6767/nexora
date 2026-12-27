@@ -256,7 +256,7 @@ test.describe('runtime configuration', () => {
     ).toBeVisible();
     await expect(
       main
-        .getByText('Never changed.', { exact: true })
+        .getByText('No changes were returned on this history page.', { exact: true })
         .or(main.getByRole('table', { name: `Changes to ${settingKey}`, exact: true })),
     ).toBeVisible();
   });
