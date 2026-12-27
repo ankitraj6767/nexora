@@ -162,6 +162,10 @@ public interface PageRepository extends JpaRepository<PageEntity, UUID> {
             """, nativeQuery = true)
     int incrementPublishedFollowerCount(@Param("pageId") UUID pageId);
 
+    /** Serialize a recount before its own statement snapshot, without conflicting with follower FK key shares. */
+    @Query(value = "SELECT id FROM pages_page WHERE id = :id FOR NO KEY UPDATE", nativeQuery = true)
+    List<UUID> lockFollowerCountPage(@Param("id") UUID id);
+
     /**
      * Adjusts the follower count by a delta.
      *

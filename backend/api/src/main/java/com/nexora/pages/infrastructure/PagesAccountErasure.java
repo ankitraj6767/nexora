@@ -117,9 +117,13 @@ public class PagesAccountErasure implements AccountErasure {
         //    where the account has no role and still has rows attributable through one.
         removed += eraser.eraseBy("pages_role", "user_id", userId);
 
-        // 5. Recompute, never decrement.
-        for (UUID pageId : followed) {
-            pages.recountFollowers(pageId);
+        // 5. Recompute, never decrement. Acquire the counter row first so the recount statement's
+        // snapshot includes all earlier committed follower changes, rather than waiting with a stale count.
+        // Stable ordering for the existing bounded set avoids opposite-order recount locks.
+        for (UUID pageId : followed.stream().sorted().toList()) {
+            if (!pages.lockFollowerCountPage(pageId).isEmpty()) {
+                pages.recountFollowers(pageId);
+            }
         }
 
         if (handover.transferred() > 0) {
