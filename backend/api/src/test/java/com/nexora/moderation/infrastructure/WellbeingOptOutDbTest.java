@@ -348,6 +348,70 @@ class WellbeingOptOutDbTest {
         }
     }
 
+    @Test
+    void contentFactsUseWholeCaseExclusionsWithoutHidingOtherSafeCasesForTheSameTarget() {
+        var jdbc = new JdbcTemplate(ThrowawayPostgres.dataSource());
+        var ids = new ArrayList<UUID>();
+        var facts = new ContentBrowseStore(jdbc);
+        var browse = new ModerationQueryStore(jdbc);
+        Set<String> none = Set.of("__NONE__");
+        Set<String> opted = Set.of("__NONE__", "GRAPHIC_VIOLENCE");
+        UUID safe = UUID.randomUUID(), liveMixed = UUID.randomUUID(), withdrawnMixed = UUID.randomUUID();
+        try {
+            UUID safeCase = fixture(jdbc, ids, "SPAM", 20);
+            UUID liveCase = fixture(jdbc, ids, "SPAM", 20);
+            UUID withdrawnCase = fixture(jdbc, ids, "SPAM", 20);
+            UUID olderSafeCase = fixture(jdbc, ids, "SPAM", 20);
+            jdbc.update("UPDATE moderation_case SET target_type='POST', target_id=? WHERE id=?", safe, safeCase);
+            jdbc.update("UPDATE moderation_case SET target_type='POST', target_id=? WHERE id=?", liveMixed, liveCase);
+            jdbc.update("UPDATE moderation_case SET target_type='POST', target_id=? WHERE id=?", withdrawnMixed,
+                    withdrawnCase);
+            jdbc.update("UPDATE moderation_case SET target_type='POST', target_id=?, status='CLOSED' WHERE id=?",
+                    withdrawnMixed, olderSafeCase);
+
+            contentReport(jdbc, safeCase, safe, "SPAM", false);
+            contentReport(jdbc, safeCase, safe, "SPAM", true);
+            contentReport(jdbc, liveCase, liveMixed, "SPAM", false);
+            contentReport(jdbc, liveCase, liveMixed, "GRAPHIC_VIOLENCE", false);
+            contentReport(jdbc, withdrawnCase, withdrawnMixed, "SPAM", false);
+            contentReport(jdbc, withdrawnCase, withdrawnMixed, "GRAPHIC_VIOLENCE", true);
+            contentReport(jdbc, olderSafeCase, withdrawnMixed, "SPAM", false);
+            Set<UUID> targets = Set.of(safe, liveMixed, withdrawnMixed);
+
+            assertThat(browse.cases(none, opted, ModerationQueryStore.CaseFilter.forTarget("POST", liveMixed, null),
+                    null, null, 10)).isEmpty();
+            assertThat(browse.cases(none, opted,
+                    ModerationQueryStore.CaseFilter.forTarget("POST", withdrawnMixed, null), null, null, 10))
+                    .extracting(ModerationQueryStore.Keyed::id).containsExactly(olderSafeCase);
+            assertThat(facts.liveReportCounts(none, opted, "POST", targets))
+                    .isEqualTo(java.util.Map.of(safe, 1, withdrawnMixed, 1));
+            assertThat(facts.newestOpenCases(none, opted, "POST", targets))
+                    .containsOnlyKeys(safe).extractingByKey(safe)
+                    .satisfies(row -> assertThat(row.caseId()).isEqualTo(safeCase));
+
+            // The same native facts for an unaffected reviewer are unchanged; withdrawn reports
+            // never count as live, but their attached reason matters to the opt-out scope.
+            assertThat(facts.liveReportCounts(none, none, "POST", targets))
+                    .isEqualTo(java.util.Map.of(safe, 1, liveMixed, 2, withdrawnMixed, 2));
+            assertThat(facts.newestOpenCases(none, none, "POST", targets))
+                    .containsOnlyKeys(safe, liveMixed, withdrawnMixed);
+            Set<String> denied = Set.of("COMMUNITY_ESCALATION");
+            assertThat(facts.liveReportCounts(denied, none, "POST", targets)).isEmpty();
+            assertThat(facts.newestOpenCases(denied, none, "POST", targets)).isEmpty();
+        } finally {
+            for (UUID fixtureId : ids) jdbc.update("DELETE FROM moderation_case WHERE id=?", fixtureId);
+        }
+    }
+
+    private static void contentReport(JdbcTemplate jdbc, UUID caseId, UUID target, String reason, boolean withdrawn) {
+        jdbc.update("""
+                INSERT INTO moderation_report (id, case_id, reporter_id, reason, target_type, target_id,
+                                               created_at, withdrawn_at)
+                VALUES (?, ?, ?, ?, 'POST', ?, ?, ?)
+                """, UUID.randomUUID(), caseId, UUID.randomUUID(), reason, target, Timestamp.from(NOW),
+                withdrawn ? Timestamp.from(NOW) : null);
+    }
+
     private static void attachSecondary(CaseRepository cases, ReportRepository reports,
                                         UUID caseId, UUID targetId, boolean withdrawn) {
         // Real report intake uses the canonical target advisory lock followed by the existing open case lock.

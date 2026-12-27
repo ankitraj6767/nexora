@@ -31,7 +31,8 @@ public class ContentBrowseStore {
 
     /**
      * Live (not withdrawn) reports per target, counting only reports whose case — and whose own reason — the
-     * reviewer's exclusions admit. Targets with none are absent.
+     * reviewer's exclusions admit. The whole attached case must be visible even when an opted-out
+     * reason belongs to a withdrawn secondary report. Targets with none are absent.
      */
     public Map<UUID, Integer> liveReportCounts(Collection<String> deniedQueues, Collection<String> excludedReasons,
                                                String targetType, Collection<UUID> targetIds) {
@@ -46,18 +47,20 @@ public class ContentBrowseStore {
                           JOIN moderation_case c ON c.id = r.case_id
                          WHERE r.target_type = ? AND r.target_id = ANY (?) AND r.withdrawn_at IS NULL
                            AND NOT (c.queue_name = ANY (?)) AND NOT (c.reason = ANY (?)) AND NOT (r.reason = ANY (?))
+                           AND NOT EXISTS (SELECT 1 FROM moderation_report attached
+                                            WHERE attached.case_id = c.id AND attached.reason = ANY (?))
                          GROUP BY r.target_id
                         """,
                 rs -> {
                     out.put(rs.getObject("target_id", UUID.class), rs.getInt("n"));
                 },
-                targetType, targetIds.toArray(UUID[]::new), deniedQueues.toArray(String[]::new), excluded, excluded);
+                targetType, targetIds.toArray(UUID[]::new), deniedQueues.toArray(String[]::new), excluded, excluded, excluded);
         return out;
     }
 
     /**
      * The newest open case per target ({@link ModerationQueryStore#OPEN_STATUSES}) that the reviewer's exclusions
-     * admit. Targets with none are absent.
+     * admit, including every attached report's reason. Targets with none are absent.
      */
     public Map<UUID, OpenCase> newestOpenCases(Collection<String> deniedQueues, Collection<String> excludedReasons,
                                                String targetType, Collection<UUID> targetIds) {
@@ -70,6 +73,8 @@ public class ContentBrowseStore {
                           FROM moderation_case c
                          WHERE c.target_type = ? AND c.target_id = ANY (?) AND c.status = ANY (?)
                            AND NOT (c.queue_name = ANY (?)) AND NOT (c.reason = ANY (?))
+                           AND NOT EXISTS (SELECT 1 FROM moderation_report attached
+                                            WHERE attached.case_id = c.id AND attached.reason = ANY (?))
                          ORDER BY c.target_id, c.created_at DESC, c.id DESC
                         """,
                 rs -> {
@@ -78,7 +83,8 @@ public class ContentBrowseStore {
                 },
                 targetType, targetIds.toArray(UUID[]::new),
                 ModerationQueryStore.OPEN_STATUSES.toArray(String[]::new),
-                deniedQueues.toArray(String[]::new), excludedReasons.toArray(String[]::new));
+                deniedQueues.toArray(String[]::new), excludedReasons.toArray(String[]::new),
+                excludedReasons.toArray(String[]::new));
         return out;
     }
 
