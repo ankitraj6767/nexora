@@ -12,6 +12,8 @@ import '../../l10n/generated/app_localizations.dart';
 import '../../models/account_preferences.dart';
 import '../../models/app_config.dart';
 import '../../models/search.dart';
+import '../../models/profile.dart';
+import '../../models/media.dart';
 import '../../models/settings.dart';
 import '../../models/user_summary.dart';
 import '../../services/media_service.dart';
@@ -48,7 +50,10 @@ import 'onboarding_communities_step.dart';
 /// transition reports `onboarding_step_viewed` / `_completed` / `_skipped` (`step`, `stepKey`,
 /// `elapsedMs`), and the done step reports `onboarding_completed` once.
 class OnboardingScreen extends StatefulWidget {
-  const OnboardingScreen({super.key});
+  const OnboardingScreen({super.key, this.photoPicker});
+
+  /// Optional gallery adapter for deterministic native onboarding host tests.
+  final Future<XFile?> Function()? photoPicker;
 
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
@@ -61,6 +66,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool _syncing = false;
   bool _legacy = false;
   bool _serverKnown = false;
+  bool _photoApplying = false;
   late final Services _services;
   late final OnboardingService _onboarding;
   late final int _ownerGeneration;
@@ -140,7 +146,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     if (!_owns ||
         _finished ||
         _syncing ||
-        (skipped && !_progress.current.skippable)) {
+        (skipped &&
+            (!_progress.current.skippable ||
+                (_progress.current == OnboardingStep.photo &&
+                    _photoApplying)))) {
       return;
     }
     final number = _progress.current.canonicalNumber;
@@ -265,7 +274,26 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         onNext: _next,
         skip: notNow,
       ),
-      OnboardingStep.photo => _PhotoStep(onNext: _next, onSkip: _skip),
+      OnboardingStep.photo => _PhotoStep(
+        active: _progress.current == OnboardingStep.photo && !_syncing,
+        scopeCurrent: () =>
+            _owns &&
+            !_finished &&
+            !_syncing &&
+            _progress.current == OnboardingStep.photo,
+        onAttempting: (value) {
+          if (mounted &&
+              _owns &&
+              !_finished &&
+              _progress.current == OnboardingStep.photo &&
+              _photoApplying != value) {
+            setState(() => _photoApplying = value);
+          }
+        },
+        onNext: _next,
+        onSkip: _skip,
+        photoPicker: widget.photoPicker,
+      ),
       OnboardingStep.handle => _HandleStep(onNext: _next, onSkip: _skip),
       OnboardingStep.profile => _ProfileStep(onNext: _next),
       OnboardingStep.interests => OnboardingInterestsStep(
@@ -335,7 +363,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
           if (_progress.current.skippable)
             TextButton(
               key: const Key('onboarding-skip-step'),
-              onPressed: _syncing ? null : _skip,
+              onPressed:
+                  _syncing ||
+                      (_progress.current == OnboardingStep.photo &&
+                          _photoApplying)
+                  ? null
+                  : _skip,
               child: Text(l10n.actionSkip),
             ),
         ],
@@ -1388,177 +1421,552 @@ class _NotNow extends StatelessWidget {
   );
 }
 
-/// A profile photo: pick, upload straight to storage, then `PATCH /users/me/profile {avatarMediaId}`.
-///
-/// Next is only offered once the photo has actually been set, and "Not now" is always there. A failed
-/// upload keeps the chosen image on screen with a retry, rather than silently moving on without it.
+/// A current registration's selected photo. A processing upload is not a
+/// completed profile photo; only the exact own READY image and native
+/// current self-profile receipt permit Next.
 class _PhotoStep extends StatefulWidget {
-  const _PhotoStep({required this.onNext, required this.onSkip});
-
-  final VoidCallback onNext;
-  final VoidCallback onSkip;
-
+  const _PhotoStep({
+    required this.active,
+    required this.scopeCurrent,
+    required this.onAttempting,
+    required this.onNext,
+    required this.onSkip,
+    this.photoPicker,
+  });
+  final bool active;
+  final bool Function() scopeCurrent;
+  final ValueChanged<bool> onAttempting;
+  final VoidCallback onNext, onSkip;
+  final Future<XFile?> Function()? photoPicker;
   @override
   State<_PhotoStep> createState() => _PhotoStepState();
 }
 
 class _PhotoStepState extends State<_PhotoStep> {
+  late final Services _services;
+  late final String? _owner;
+  late final int _session;
+  late int _epoch;
+  StreamSubscription<void>? _credentials;
+  StreamSubscription<UploadProgress>? _upload;
+  int _operation = 0, _uploadSerial = 0;
+  bool _retired = false,
+      _preparing = false,
+      _prepared = false,
+      _picking = false,
+      _checking = false,
+      _finishedUpload = false,
+      _terminalFailure = false,
+      _attachAttempted = false,
+      _reviewOnly = false,
+      _applied = false;
   Uint8List? _bytes;
-  String _contentType = 'image/jpeg';
+  String? _contentType, _assetId, _previousAssetId, _error;
   UploadPhase? _phase;
   double _fraction = 0;
-  String? _error;
-  bool _applied = false;
-  StreamSubscription<UploadProgress>? _upload;
+  Profile? _profile;
+  MediaAsset? _previewAsset;
 
-  bool get _busy => _phase != null && _error == null && !_applied;
+  String? get _actor =>
+      _services.api.hasSession &&
+          _services.session.isValidated &&
+          _services.session.status == AuthStatus.signedIn
+      ? _services.session.profileCacheOwner
+      : null;
+  bool get _owns =>
+      mounted &&
+      !_retired &&
+      _owner != null &&
+      _owner == _actor &&
+      _session == _services.api.sessionGeneration &&
+      _epoch == _services.api.credentialEpoch;
+  bool get _active => _owns && widget.active && widget.scopeCurrent();
+  bool _current(int operation) => _active && operation == _operation;
+  bool get _busy =>
+      _preparing ||
+      _picking ||
+      _checking ||
+      (_phase != null && !_finishedUpload && _error == null && !_applied);
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _owner = _actor;
+    _session = _services.api.sessionGeneration;
+    _epoch = _services.api.credentialEpoch;
+    _services.session.addListener(_sync);
+    _credentials = _services.api.credentialEpochChanges.listen((_) => _sync());
+    if (_active) _prepare();
+  }
+
+  @override
+  void didUpdateWidget(_PhotoStep oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) {
+      _reset();
+      return;
+    }
+    if (!oldWidget.active && widget.active && _active) _prepare();
+  }
+
+  void _reset() {
+    final wasAttempting = _attachAttempted && _checking;
+    _operation++;
+    unawaited(_upload?.cancel());
+    _upload = null;
+    _bytes = null;
+    _contentType = null;
+    _assetId = null;
+    _previousAssetId = null;
+    _error = null;
+    _phase = null;
+    _fraction = 0;
+    _profile = null;
+    _previewAsset = null;
+    _preparing = false;
+    _prepared = false;
+    _picking = false;
+    _checking = false;
+    _finishedUpload = false;
+    _terminalFailure = false;
+    _attachAttempted = false;
+    _reviewOnly = false;
+    _applied = false;
+    if (wasAttempting) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onAttempting(false);
+      });
+    }
+  }
+
+  void _sync() {
+    if (!mounted || _retired) return;
+    final epoch = _services.api.credentialEpoch;
+    if (_actor != _owner || _session != _services.api.sessionGeneration) {
+      _reset();
+      setState(() => _retired = true);
+      return;
+    }
+    if (epoch != _epoch) {
+      _epoch = epoch;
+      _reset();
+      setState(() {});
+      if (_active) _prepare();
+    }
+  }
 
   @override
   void dispose() {
+    _services.session.removeListener(_sync);
+    _credentials?.cancel();
     _upload?.cancel();
     super.dispose();
   }
 
-  Future<void> _choose() async {
-    final l10n = L10n.of(context);
-    final config = NexoraScope.of(context).config.config;
-    final XFile? file;
+  bool _adopt(Profile profile, int operation) {
+    final owner = _owner;
+    return owner != null &&
+        _current(operation) &&
+        _services.session.adoptOwnProfileReceipt(
+          profile,
+          owner: owner,
+          generation: _session,
+          epoch: _epoch,
+        ) &&
+        _current(operation);
+  }
+
+  Future<void> _prepare() async {
+    if (!_active) return;
+    _reset();
+    final operation = _operation, owner = _owner!;
+    setState(() => _preparing = true);
     try {
-      // Resized on pick: an avatar is shown at 52 dp, and a 12-megapixel original is the upload budget
-      // spent on pixels nobody will see. Re-encoding to JPEG is fine for a still profile photo.
-      file = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1024,
-        maxHeight: 1024,
-      );
-    } catch (_) {
-      if (mounted) {
-        showMessage(context, l10n.composerCantOpenPhotos, isError: true);
+      final profile = await _services.profiles.ownExact(owner);
+      if (!_current(operation) || !_adopt(profile, operation)) return;
+      setState(() {
+        _profile = profile;
+        _previousAssetId = profile.avatarMediaId;
+        _prepared = true;
+      });
+      final existing = profile.avatarMediaId;
+      if (existing != null) {
+        try {
+          final asset = await _services.media.readOwnProfileImageExact(
+            existing,
+          );
+          if (_current(operation) && asset.isReady) {
+            setState(() {
+              _previewAsset = asset;
+              _applied = true;
+            });
+          }
+        } catch (_) {
+          /* Existing photo readiness is not confirmed. Choosing or skipping remains available. */
+        }
       }
+    } catch (_) {
+      if (_current(operation)) {
+        setState(() => _error = L10n.of(context).editProfileReviewChanged);
+      }
+    } finally {
+      if (_current(operation)) setState(() => _preparing = false);
+    }
+  }
+
+  String? _mime(XFile file) {
+    if (file.mimeType != null) return file.mimeType;
+    final name = file.name.toLowerCase();
+    if (name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'image/jpeg';
+    if (name.endsWith('.png')) return 'image/png';
+    if (name.endsWith('.webp')) return 'image/webp';
+    if (name.endsWith('.heic')) return 'image/heic';
+    if (name.endsWith('.heif')) return 'image/heif';
+    return null;
+  }
+
+  Future<void> _choose() async {
+    if (!_active || !_prepared || _busy || _reviewOnly || _attachAttempted) {
       return;
     }
-    if (file == null || !mounted) return;
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
-    final type = file.mimeType ?? 'image/jpeg';
-    if (!config.allowedImageTypes.contains(type)) {
-      showMessage(context, l10n.composerUnsupportedType, isError: true);
-      return;
+    final operation = ++_operation,
+        l = L10n.of(context),
+        config = _services.config.config;
+    unawaited(_upload?.cancel());
+    _upload = null;
+    setState(() => _picking = true);
+    try {
+      final picker = widget.photoPicker;
+      final file = picker != null
+          ? await picker()
+          : await ImagePicker().pickImage(
+              source: ImageSource.gallery,
+              maxWidth: 1024,
+              maxHeight: 1024,
+            );
+      if (file == null || !mounted || !_current(operation)) return;
+      final bytes = await file.readAsBytes();
+      if (!mounted || !_current(operation)) return;
+      final type = _mime(file);
+      if (type == null ||
+          !type.startsWith('image/') ||
+          type == 'image/gif' ||
+          !config.allowedImageTypes.contains(type) ||
+          bytes.isEmpty) {
+        showMessage(context, l.composerUnsupportedType, isError: true);
+        return;
+      }
+      if (bytes.length > config.maxImageBytes) {
+        showMessage(
+          context,
+          l.composerImageTooLarge(
+            (config.maxImageBytes / (1024 * 1024)).round(),
+          ),
+          isError: true,
+        );
+        return;
+      }
+      setState(() {
+        _bytes = bytes;
+        _contentType = type;
+        _assetId = null;
+        _phase = null;
+        _fraction = 0;
+        _error = null;
+        _applied = false;
+        _terminalFailure = false;
+        _finishedUpload = false;
+      });
+      _start();
+    } catch (_) {
+      if (mounted && _current(operation)) {
+        showMessage(context, l.composerCantOpenPhotos, isError: true);
+      }
+    } finally {
+      if (_current(operation)) setState(() => _picking = false);
     }
-    if (bytes.length > config.maxImageBytes) {
-      showMessage(
-        context,
-        l10n.composerImageTooLarge(
-          (config.maxImageBytes / (1024 * 1024)).round(),
-        ),
-        isError: true,
-      );
-      return;
-    }
-    setState(() {
-      _bytes = bytes;
-      _contentType = type;
-      _applied = false;
-    });
-    _start();
   }
 
   void _start() {
-    final bytes = _bytes;
-    if (bytes == null) return;
-    final services = NexoraScope.of(context);
-    _upload?.cancel();
+    final bytes = _bytes, type = _contentType;
+    if (!_active ||
+        !_prepared ||
+        bytes == null ||
+        type == null ||
+        _assetId != null ||
+        _checking ||
+        _attachAttempted) {
+      return;
+    }
+    final operation = _operation,
+        serial = ++_uploadSerial,
+        l = L10n.of(context);
+    bool current() => _current(operation) && _uploadSerial == serial;
+    unawaited(_upload?.cancel());
     setState(() {
       _phase = UploadPhase.requestingTicket;
       _fraction = 0;
       _error = null;
+      _finishedUpload = false;
     });
-    var applying = false;
-    _upload = services.media
-        .upload(bytes: bytes, contentType: _contentType)
-        .listen((progress) async {
-          if (!mounted) return;
-          setState(() {
-            _phase = progress.phase;
-            _fraction = progress.fraction;
-            _error = progress.phase == UploadPhase.failed
-                ? (progress.error ?? '')
-                : null;
-          });
-          final uploaded =
-              progress.phase == UploadPhase.processing ||
-              progress.phase == UploadPhase.ready;
-          final assetId = progress.assetId;
-          if (!uploaded || assetId == null || applying) return;
-          applying = true;
-          try {
-            await services.profiles.updateOwn(avatarMediaId: assetId);
-            await services.session.refreshProfile();
-            if (mounted) setState(() => _applied = true);
-          } catch (error) {
-            if (mounted) setState(() => _error = describeError(error));
-          }
+    _upload = _services.media
+        .upload(bytes: bytes, contentType: type)
+        .listen(
+          (progress) {
+            if (!current()) return;
+            final id = progress.assetId;
+            if (id != null && _assetId != null && id != _assetId) {
+              setState(() {
+                _error = l.editProfilePhotoCheckUnknown;
+                _terminalFailure = true;
+                _finishedUpload = true;
+              });
+              unawaited(_upload?.cancel());
+              return;
+            }
+            setState(() {
+              _assetId = id ?? _assetId;
+              _phase = progress.phase;
+              _fraction = progress.fraction;
+              _terminalFailure = progress.asset?.hasFailed == true;
+              _error = progress.phase == UploadPhase.failed
+                  ? l.composerUploadFailed
+                  : null;
+            });
+            if (progress.phase == UploadPhase.ready) {
+              if (id == null ||
+                  progress.asset?.id != id ||
+                  progress.asset?.kind != 'IMAGE' ||
+                  progress.asset?.isReady != true) {
+                setState(() {
+                  _error = l.editProfilePhotoCheckUnknown;
+                  _finishedUpload = true;
+                });
+                return;
+              }
+              unawaited(_checkAndApply(operation));
+            }
+          },
+          onError: (Object _) {
+            if (current()) {
+              setState(() {
+                _error = l.editProfilePhotoCheckUnknown;
+                _finishedUpload = true;
+              });
+            }
+          },
+          onDone: () {
+            if (current()) setState(() => _finishedUpload = true);
+          },
+        );
+  }
+
+  Future<void> _checkAndApply(int operation) async {
+    final id = _assetId, owner = _owner;
+    if (id == null ||
+        owner == null ||
+        !_current(operation) ||
+        _checking ||
+        _attachAttempted ||
+        _terminalFailure) {
+      return;
+    }
+    final l = L10n.of(context);
+    setState(() {
+      _checking = true;
+      _error = null;
+    });
+    try {
+      final asset = await _services.media.readOwnProfileImageExact(id);
+      if (!_current(operation)) return;
+      if (!asset.isReady) {
+        setState(() {
+          _checking = false;
+          _finishedUpload = true;
+          _phase = asset.hasFailed
+              ? UploadPhase.failed
+              : UploadPhase.processing;
+          _terminalFailure = asset.hasFailed;
+          _error = asset.hasFailed ? l.composerUploadFailed : null;
         });
+        return;
+      }
+      final fresh = await _services.profiles.ownExact(owner);
+      if (!_current(operation)) return;
+      if (fresh.avatarMediaId != _previousAssetId) {
+        if (_adopt(fresh, operation)) {
+          setState(() {
+            _profile = fresh;
+            _bytes = null;
+            _checking = false;
+            _reviewOnly = true;
+            _error = l.editProfileReviewChanged;
+          });
+        }
+        return;
+      }
+      _attachAttempted = true;
+      widget.onAttempting(true);
+      final receipt = await _services.profiles.updateOwnExact(owner, {
+        'avatarMediaId': id,
+      });
+      if (!_current(operation) || !_adopt(receipt, operation)) return;
+      setState(() {
+        _profile = receipt;
+        _previewAsset = asset;
+        _applied = true;
+        _checking = false;
+        _error = null;
+      });
+      widget.onAttempting(false);
+    } catch (_) {
+      if (!_current(operation)) return;
+      if (_attachAttempted) {
+        setState(() {
+          _bytes = null;
+          _checking = false;
+          _reviewOnly = true;
+          _error = l.editProfileReviewUnknown;
+        });
+        widget.onAttempting(false);
+      } else {
+        setState(() {
+          _checking = false;
+          _finishedUpload = true;
+          _error = l.editProfilePhotoCheckUnknown;
+        });
+      }
+    }
+  }
+
+  void _discard() {
+    if (!_active || (_attachAttempted && _checking)) return;
+    _operation++;
+    unawaited(_upload?.cancel());
+    _upload = null;
+    setState(() {
+      _bytes = null;
+      _contentType = null;
+      _assetId = null;
+      _phase = null;
+      _fraction = 0;
+      _error = null;
+      _checking = false;
+      _finishedUpload = false;
+      _terminalFailure = false;
+    });
+  }
+
+  void _skip() {
+    if (!_active || (_attachAttempted && _checking)) return;
+    _reset();
+    widget.onSkip();
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
-    final colors = context.colors;
-    final me = NexoraScope.of(context).session.me;
-    final bytes = _bytes;
-    final phase = _phase;
-
-    return Padding(
+    final l = L10n.of(context), colors = context.colors;
+    if (!_owns) {
+      return EmptyStateView(
+        title: l.editProfileScopeUnavailable,
+        message: l.editProfileScopeUnavailableBody,
+      );
+    }
+    final bytes = _bytes, phase = _phase;
+    final preview = MediaService.profileImageRendition(
+      _previewAsset ?? _profile?.avatar,
+      targetWidth: 112 * MediaQuery.devicePixelRatioOf(context),
+    );
+    final fallback = Avatar(
+      label: _profile?.title ?? '',
+      seed: _profile?.userId,
+      size: 112,
+    );
+    final Widget picture = bytes != null
+        ? ClipOval(
+            child: Image.memory(
+              bytes,
+              width: 112,
+              height: 112,
+              fit: BoxFit.cover,
+            ),
+          )
+        : preview == null
+        ? fallback
+        : ClipOval(
+            child: Image.network(
+              preview.url,
+              width: 112,
+              height: 112,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => fallback,
+            ),
+          );
+    final canCheck =
+        _finishedUpload &&
+        _assetId != null &&
+        !_checking &&
+        !_terminalFailure &&
+        !_attachAttempted &&
+        !_reviewOnly;
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(Space.x24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SizedBox(height: Space.x16),
           Text(
-            l10n.onboardingPhotoTitle,
+            l.onboardingPhotoTitle,
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: Space.x8),
           Text(
-            l10n.onboardingPhotoBody,
+            l.onboardingPhotoBody,
             style: TextStyle(color: colors.textMuted, height: 1.45),
           ),
           const SizedBox(height: Space.x32),
           Center(
             child: Semantics(
               image: true,
-              label: bytes == null
-                  ? l10n.onboardingPhotoNone
-                  : l10n.onboardingPhotoChosen,
-              child: bytes == null
-                  ? Avatar(label: me?.title ?? '', seed: me?.userId, size: 112)
-                  : ClipOval(
-                      child: Image.memory(
-                        bytes,
-                        width: 112,
-                        height: 112,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
+              label: bytes != null || _applied
+                  ? l.onboardingPhotoChosen
+                  : l.onboardingPhotoNone,
+              child: picture,
             ),
           ),
           const SizedBox(height: Space.x16),
-          if (phase != null && !_applied)
+          if (_preparing)
+            const LinearProgressIndicator()
+          else if (_reviewOnly || !_prepared) ...[
+            if (_error != null)
+              Text(_error!, style: TextStyle(color: colors.textMuted)),
+            const SizedBox(height: Space.x8),
+            OutlinedButton(
+              onPressed: _active && !_busy ? _prepare : null,
+              child: Text(l.editProfileReviewCurrent),
+            ),
+          ] else if (phase != null && !_applied) ...[
             UploadProgressRow(
-              label: _error != null
-                  ? l10n.composerUploadFailed
-                  : phase == UploadPhase.processing ||
-                        phase == UploadPhase.ready
-                  ? l10n.onboardingPhotoApplying
-                  : l10n.composerUploading,
+              label: _checking
+                  ? l.onboardingPhotoApplying
+                  : phase == UploadPhase.processing
+                  ? l.editProfilePhotoProcessing
+                  : l.composerUploading,
               fraction: _fraction,
-              error: _error == null
-                  ? null
-                  : (_error!.isEmpty ? l10n.composerUploadFailed : _error),
-              onRetry: _error != null ? _start : null,
-            )
-          else if (_applied)
+              error: _error,
+              onRetry: _error != null && _assetId == null && !_attachAttempted
+                  ? _start
+                  : null,
+              onCancel: _attachAttempted ? null : _discard,
+            ),
+            if (canCheck)
+              OutlinedButton(
+                key: const Key('onboarding-photo-check'),
+                onPressed: _active ? () => _checkAndApply(_operation) : null,
+                child: Text(l.editProfilePhotoCheckAction),
+              ),
+          ] else if (_applied)
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -1569,25 +1977,41 @@ class _PhotoStepState extends State<_PhotoStep> {
                 ),
                 const SizedBox(width: Space.x6),
                 Text(
-                  l10n.onboardingPhotoSet,
+                  l.onboardingPhotoSet,
                   style: TextStyle(color: colors.success),
                 ),
               ],
             ),
-          const Spacer(),
+          const SizedBox(height: Space.x24),
           if (_applied)
-            FilledButton(onPressed: widget.onNext, child: Text(l10n.actionNext))
+            FilledButton(
+              onPressed: _active && !_busy ? widget.onNext : null,
+              child: Text(l.actionNext),
+            )
           else
             FilledButton.icon(
-              onPressed: _busy ? null : _choose,
+              key: const Key('onboarding-photo-choose'),
+              onPressed:
+                  _active &&
+                      _prepared &&
+                      !_busy &&
+                      !_reviewOnly &&
+                      !_attachAttempted
+                  ? _choose
+                  : null,
               icon: const Icon(Icons.photo_library_outlined),
               label: Text(
                 bytes == null
-                    ? l10n.onboardingPhotoChoose
-                    : l10n.onboardingPhotoChooseAnother,
+                    ? l.onboardingPhotoChoose
+                    : l.onboardingPhotoChooseAnother,
               ),
             ),
-          if (!_applied) _NotNow(onPressed: widget.onSkip),
+          if (!_applied)
+            _NotNow(
+              onPressed: _active && !(_attachAttempted && _checking)
+                  ? _skip
+                  : null,
+            ),
         ],
       ),
     );
