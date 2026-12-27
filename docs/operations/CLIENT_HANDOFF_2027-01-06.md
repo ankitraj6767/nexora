@@ -691,6 +691,27 @@ The dated follow-ups below record V1085 and V1086 separately.
 - S1–S3 and other [staging load tests](../testing/TEST_STRATEGY.md#11-load-tests) have no committed
   capacity evidence in the reviewed baseline; no claim of millions of users.
 
+### V1098 notification group contributor ledger — default off
+
+- Additive `V1098__notification_group_actor_ledger.sql` adds an explicit incomplete legacy marker,
+  unique per-group actor contributions, cascading group ownership, and bounded retention/sample indexes.
+  Existing groups are not reconstructed or rewritten; a legacy or inconsistent total is unavailable.
+- Keep `NEXORA_NOTIFICATION_GROUP_LEDGER_ENABLED=false` on every deployed API/notification writer
+  until the exact migration and **all** compatible writer replicas have been qualified in staging.
+  After an explicit operator decision, restart every approved writer with the opt-in and verify
+  the startup marker `Notification group actor ledger writes enabled after verified schema`.
+  Do not enable on a mixed old/new writer fleet. Disabling the flag preserves previously proven
+  complete groups and starts separate incomplete groups. Missing schema proof preserves ungrouped
+  base notifications rather than mutating unknown group metadata.
+- Group detail returns only proven current visible distinct counts, latest sample and activity time.
+  Legacy/unknown detail returns 404 and the base tray row remains. Block purge retracts known
+  contributions in both directions; account erasure removes owned and contributed ledger rows.
+  Group metadata retention is bounded to 500 rows per sweep at 90 days from the first contribution;
+  base notification partition retention is unchanged. Export omits contributor IDs and unproven
+  grouped details with an explicit reason.
+- Fresh and upgrade evidence is from disposable PostgreSQL only. No production index build,
+  migration, feature activation, provider delivery or production-scale capacity has been verified.
+
 ## 4. Final acceptance evidence (fill at freeze, not before)
 
 | Evidence                                                | Final result |

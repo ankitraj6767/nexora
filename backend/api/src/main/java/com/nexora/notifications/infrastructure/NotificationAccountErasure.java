@@ -33,9 +33,11 @@ import java.util.UUID;
 public class NotificationAccountErasure implements AccountErasure {
 
     private final TableEraser eraser;
+    private final NotificationGroupStore groups;
 
-    public NotificationAccountErasure(TableEraser eraser) {
+    public NotificationAccountErasure(TableEraser eraser, NotificationGroupStore groups) {
         this.eraser = eraser;
+        this.groups = groups;
     }
 
     @Override
@@ -53,6 +55,7 @@ public class NotificationAccountErasure implements AccountErasure {
         return Set.of(
                 "notifications_notification",
                 "notifications_group",
+                "notifications_group_actor",
                 "notifications_pair_budget",
                 "notifications_device_token",
                 "notifications_delivery");
@@ -67,6 +70,7 @@ public class NotificationAccountErasure implements AccountErasure {
         removed += eraser.eraseBy("notifications_delivery", "recipient_id", userId);
         removed += eraser.eraseByAny("notifications_notification",
                 List.of("recipient_id", "actor_id"), userId);
+        removed += groups.eraseAccountContributions(userId);
         removed += eraser.eraseBy("notifications_group", "recipient_id", userId);
         removed += eraser.eraseByAny("notifications_pair_budget", List.of("actor_id", "target_id"), userId);
         removed += eraser.eraseBy("notifications_device_token", "user_id", userId);

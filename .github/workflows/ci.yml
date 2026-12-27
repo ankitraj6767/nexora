@@ -197,6 +197,9 @@ jobs:
       - name: Verify isolated browser fixture selection (offline)
         run: python3 scripts/test_ci_browser_fixture_plan.py -v
 
+      - name: Verify notification group smoke modes and guards (offline)
+        run: python3 scripts/test_notification_group_smoke.py -v
+
       - name: Verify installed iOS smoke guards (mock simulator only)
         run: python3 apps/mobile/tool/ios-artifact-smoke/test_verify.py -v
 
@@ -337,6 +340,8 @@ jobs:
           --health-retries 20
 
     env:
+      # The ordinary full runtime suite proves the default-off base behavior.
+      NEXORA_NOTIFICATION_GROUP_LEDGER_ENABLED: 'false'
       # scripts/lib/nexora-lib.sh prefers a direct client over docker exec, which is
       # what makes these suites runnable here: a service container has a generated
       # name, so the old hardcoded `docker exec nexora-postgres` could never work.
@@ -2038,6 +2043,174 @@ jobs:
             echo "::error::synthetic delivery API logged unhandled exceptions"
             exit 1
           fi
+
+  # The group ledger remains default-off in ordinary runtimes. This separate
+  # disposable synthetic job proves the exact positive group details without
+  # changing the full verification suite's default behavior or using real providers.
+  notification-group-ledger-positive:
+    name: Notification group actor ledger (synthetic positive)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [static, browser-api-package]
+    permissions:
+      contents: read
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexora
+          POSTGRES_PASSWORD: nexora_ci_only
+          POSTGRES_DB: nexora
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U nexora -d nexora"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+      redis:
+        image: redis:7
+        ports:
+          - 127.0.0.1:6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/nexora
+      SPRING_DATASOURCE_USERNAME: nexora
+      SPRING_DATASOURCE_PASSWORD: nexora_ci_only
+      REDIS_HOST: localhost
+      REDIS_PORT: '6379'
+      NEXORA_PG_HOST: localhost
+      NEXORA_PG_PORT: '5432'
+      NEXORA_PG_USER: nexora
+      NEXORA_PG_DB: nexora
+      NEXORA_PG_PASSWORD: nexora_ci_only
+      NEXORA_PG_MODE: direct
+      NEXORA_REDIS_HOST: localhost
+      NEXORA_REDIS_PORT: '6379'
+      NEXORA_NOTIFICATION_GROUP_LEDGER_ENABLED: 'true'
+      SERVER_ADDRESS: 127.0.0.1
+      NEXORA_MAIL_PROVIDER: log
+      NEXORA_SMS_PROVIDER: log
+      NEXORA_PUSH_PROVIDER: noop
+      NEXORA_STORAGE_PROVIDER: local
+      NEXORA_BOOTSTRAP_ADMIN_ENABLED: 'false'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+
+      - name: Install direct PostgreSQL and Redis clients
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client redis-tools
+
+      - name: Verify same-run API package selection
+        env:
+          BROWSER_API_ARTIFACT_ID: ${{ needs.browser-api-package.outputs.artifact-id }}
+          BROWSER_API_SOURCE: ${{ needs.browser-api-package.outputs.source-sha }}
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$BROWSER_API_ARTIFACT_ID" =~ ^[1-9][0-9]*$ &&
+             "$BROWSER_API_SOURCE" =~ ^[0-9a-f]{40}$ &&
+             "$BROWSER_API_SOURCE" == "$GITHUB_SHA" &&
+             "$BROWSER_API_SOURCE" == "$(git rev-parse HEAD)" &&
+             "$BROWSER_API_SHA256" =~ ^[0-9a-f]{64}$ ]]
+
+      - name: Download the exact API package from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.browser-api-package.outputs.artifact-id }}
+          path: ${{ runner.temp }}/nexora-notification-ledger-api
+          merge-multiple: true
+
+      - name: Run the strict isolated positive notification assertions
+        timeout-minutes: 7
+        env:
+          BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
+          NEXORA_REDIS_CONTAINER: ${{ job.services.redis.id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # Before any synthetic writes prove the exact job and service identities.
+          [[ "${GITHUB_ACTIONS:-}" == true && "${CI:-}" == true &&
+             "$GITHUB_JOB" == notification-group-ledger-positive &&
+             "$NEXORA_NOTIFICATION_GROUP_LEDGER_ENABLED" == true &&
+             "$NEXORA_PG_CONTAINER" =~ ^[a-f0-9]{64}$ &&
+             "$NEXORA_REDIS_CONTAINER" =~ ^[a-f0-9]{64}$ &&
+             "$NEXORA_PG_CONTAINER" != "$NEXORA_REDIS_CONTAINER" ]]
+          [[ "$(docker port "$NEXORA_PG_CONTAINER" 5432/tcp)" == 127.0.0.1:5432 ]]
+          [[ "$(docker port "$NEXORA_REDIS_CONTAINER" 6379/tcp)" == 127.0.0.1:6379 ]]
+          [[ "$(PGPASSWORD="$NEXORA_PG_PASSWORD" PGCONNECT_TIMEOUT=3 psql -X -h 127.0.0.1 -p 5432 -U "$NEXORA_PG_USER" -d "$NEXORA_PG_DB" -v ON_ERROR_STOP=1 -Atqc 'select current_database() || chr(58) || current_user')" == nexora:nexora ]]
+          [[ "$(redis-cli -h 127.0.0.1 -p 6379 PING)" == PONG ]]
+          jar="$RUNNER_TEMP/nexora-notification-ledger-api/nexora-api.jar"
+          [[ -f "$jar" && ! -L "$jar" && -s "$jar" ]]
+          printf '%s  %s\n' "$BROWSER_API_SHA256" "$jar" | sha256sum --check --status
+          scratch="$(mktemp -d "$RUNNER_TEMP/nexora-notification-ledger.XXXXXXXX")"
+          pid=''
+          cleanup() {
+            if [[ -n "$pid" ]]; then
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+            fi
+            rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          export TMPDIR="$scratch"
+          export NEXORA_STORAGE_LOCAL_PATH="$scratch/storage"
+          # No provider credentials or OAuth fixture are needed by this log-mail suite.
+          if curl --silent --noproxy '*' --output /dev/null --max-time 2 http://127.0.0.1:8080/actuator/health; then
+            echo "::error::a process already answered on the isolated API port"
+            exit 1
+          fi
+          cd backend/api
+          java -jar "$jar" >"$scratch/api.log" 2>&1 &
+          pid=$!
+          cd "$GITHUB_WORKSPACE"
+          ready=0
+          for _ in $(seq 1 90); do
+            if ! kill -0 "$pid" 2>/dev/null; then
+              echo "::error::the isolated notification API exited before readiness"
+              exit 1
+            fi
+            status="$(curl --silent --noproxy '*' --output /dev/null --write-out '%{http_code}' --max-time 3 http://127.0.0.1:8080/actuator/health || true)"
+            if [[ "$status" == 200 ]]; then ready=1; break; fi
+            sleep 1
+          done
+          [[ "$ready" == 1 ]] || { echo "::error::the isolated notification API did not become healthy"; exit 1; }
+          [[ "$(grep -cE 'Notification group actor ledger writes enabled after verified schema$' "$scratch/api.log" || true)" == 1 ]] || {
+            echo "::error::the exact notification ledger startup proof was not observed"; exit 1;
+          }
+          if ! bash scripts/smoke-notifications.sh http://localhost:8080 "$scratch/api.log" >"$scratch/smoke.log" 2>&1; then
+            echo "::error::isolated positive notification assertions failed"
+            exit 1
+          fi
+          summary="$(grep -aE '^passed:' "$scratch/smoke.log" || true)"
+          # The original 84 assertions remain; exact group actor/identity and
+          # current visibility proof add seven in the positive fixture.
+          [[ "$summary" =~ ^passed:\ 91\ +failed:\ 0$ ]] || {
+            echo "::error::missing exact positive notification assertion summary"; exit 1;
+          }
+          if grep -q 'Unhandled exception' "$scratch/api.log"; then
+            echo "::error::the isolated notification API logged an unhandled exception"
+            exit 1
+          fi
+          echo "Notification group actor ledger positive: passed=91 failed=0"
 
   browser-fixture-plan:
     name: Select isolated browser fixtures

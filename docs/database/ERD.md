@@ -67,6 +67,7 @@ profiles_interest                                                         ├ fr
      │            └── messaging_request
      │
      ├── notifications_notification ── notifications_group / notifications_delivery
+     │                               └── notifications_group_actor (V1098; distinct verified contributors)
      │   notifications_device_token
      │
      ├── communities_community ──┬── communities_membership

@@ -472,6 +472,17 @@ This is an exact-revision development observation, not a launch approval or free
 - This is exact synthetic native backend evidence, not browser/device playback, external
   storage/scanner/provider, ARM64, production deployment or migration qualification.
 
+## Interim V1098 notification group totals
+
+- The notification sample retains only three actor IDs; it cannot prove distinct counts or
+  the visibility of older contributions. V1098 adds an exact group/actor ledger for new
+  writes only after startup schema proof and explicit default-off rollout opt-in.
+- Complete groups expose only current-visible distinct contributors and last activity;
+  legacy or uncertain details are unavailable without removing an eligible base receipt.
+  Block/erasure retraction and bounded group metadata retention preserve data rights.
+  Synthetic fresh/upgrade and concurrency evidence does not qualify production scale,
+  external providers, or activation on a mixed writer fleet.
+
 ## Requirements-to-evidence matrix
 
 | Master section(s)                                                                                 | Priority and disposition                              | Historical starting evidence                                                                                                                                                                                                               | Required closure / verification                                                                                                                                                                                                                                                                                   |

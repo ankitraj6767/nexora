@@ -1353,6 +1353,15 @@ notifications remain eligible. Unread and mark-all require an exact current bloc
 `DEPENDENCY_UNAVAILABLE`, not an inaccurate number or a bulk mutation. This is not a limit on blocking.
 Individual notification reads remain available.
 
+Grouped detail is optional: `GET /notifications/groups/{groupId}` returns exact distinct current-visible
+contributors only for a recipient-owned, represented, proven complete V1098 group. Both directions of a
+block are excluded from the total, newest three actor IDs, and last contribution time. Legacy or inconsistent
+groups, withheld front rows, and unavailable authoritative visibility return 404 without revealing which
+condition applied; the permitted base notification remains readable. The default-off compatible writer
+continues base grouping without claiming a historical total. New complete groups require a verified schema
+and explicit operator opt-in; an unavailable schema proof preserves a base notification without group metadata.
+No API route or response shape changes.
+
 `DATA_REQUEST_READY` is written when a data export finishes (target `DATA_REQUEST`, opens `/settings/account`). It
 queues no generic activity email: `users` sends the dedicated `users.export-ready` mail from the same
 `users.DataExportReady` event, which links to the settings page and never to the archive. The mail is sent with the
@@ -1362,7 +1371,8 @@ queues no generic activity email: `users` sends the dedicated `users.export-read
 and target: the new account, target type `USER`). In-app and push by default, no email. Permitted by V1042.
 `EVENT_DISCUSSION` goes to an event's host and co-hosts (never the author, never a blocked pair) when somebody posts
 in its discussion thread (actor: the author; target type `EVENT`, target the event), grouped on the event so a busy
-thread is one row ("X and N others posted in …"; clients read the count from `/notifications/groups/{groupId}`).
+thread is one base row; clients may read a proven current-visible count from `/notifications/groups/{groupId}`
+when available, and otherwise render the base row alone.
 Restricted and `COMMENTS`-limited authors do not ping. In-app and push by default, no email; the push/email path is
 `/e/{eventId}?focus=discussion#discussion-heading` — the mobile route reads `focus=discussion` and scrolls to the
 thread, the web page follows the anchor. Permitted by V1075.

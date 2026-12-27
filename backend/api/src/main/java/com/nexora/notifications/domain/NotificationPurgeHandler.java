@@ -93,6 +93,7 @@ public class NotificationPurgeHandler implements DomainEventHandler {
 
         int removed = notifications.deleteBetween(blockerId, blockedId);
         // After the delete, which Hibernate executes immediately as a bulk statement, so the JDBC close sees it.
+        groups.retractBetween(blockerId, blockedId);
         groups.closeOrphanedOpen(java.util.List.of(blockerId, blockedId), clock.instant());
         // Both badges, loudly and unconditionally (a redelivery after a lost eviction must still evict). The count
         // just stopped including rows from somebody neither party can now see; a failed eviction throws, rolls the

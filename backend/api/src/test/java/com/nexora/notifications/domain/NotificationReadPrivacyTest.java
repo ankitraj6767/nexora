@@ -92,16 +92,17 @@ class NotificationReadPrivacyTest {
     void groupDetailCannotExposeBlockedActorIdsOrTheirActivityTimestamp() {
         var group = new NotificationGroup(UUID.randomUUID(), recipient, NotificationCategory.REACTION,
                 "POST", UUID.randomUUID(), 15, List.of(blocked, allowed), NOW);
-        when(groups.find(group.id())).thenReturn(Optional.of(group));
-        when(graph.blockedAmong(recipient, group.recentActorIds())).thenReturn(Set.of(blocked));
-
+        when(groups.lockOwnedComplete(group.id(), recipient)).thenReturn(Optional.of(group));
+        var snapshot = new SocialGraph.BlockSnapshot(Set.of(blocked), true);
+        when(graph.blockSnapshot(recipient)).thenReturn(snapshot);
+        when(groups.visibleAggregate(group, snapshot.accountIds())).thenReturn(Optional.empty());
         assertThat(service.group(viewer, group.id())).isEmpty();
 
-        // An unaffected group still renders with its own exact count, sample and time.
+        // An unaffected, proven group still renders its exact count, sample and time.
         var safe = new NotificationGroup(UUID.randomUUID(), recipient, NotificationCategory.REACTION,
                 "POST", UUID.randomUUID(), 8, List.of(allowed), NOW);
-        when(groups.find(safe.id())).thenReturn(Optional.of(safe));
-        when(graph.blockedAmong(recipient, safe.recentActorIds())).thenReturn(Set.of());
+        when(groups.lockOwnedComplete(safe.id(), recipient)).thenReturn(Optional.of(safe));
+        when(groups.visibleAggregate(safe, snapshot.accountIds())).thenReturn(Optional.of(safe));
         assertThat(service.group(viewer, safe.id())).contains(safe);
     }
 
@@ -109,7 +110,7 @@ class NotificationReadPrivacyTest {
     void foreignGroupDoesNotReachTheLiveGraph() {
         var foreign = new NotificationGroup(UUID.randomUUID(), other, NotificationCategory.REACTION,
                 "POST", UUID.randomUUID(), 1, List.of(blocked), NOW);
-        when(groups.find(foreign.id())).thenReturn(Optional.of(foreign));
+        when(groups.lockOwnedComplete(foreign.id(), recipient)).thenReturn(Optional.empty());
 
         assertThat(service.group(viewer, foreign.id())).isEmpty();
         verifyNoInteractions(graph);

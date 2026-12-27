@@ -30,7 +30,7 @@ class NotificationGroupOrphanDbTest {
     @BeforeEach
     void clean() {
         jdbc = ThrowawayPostgres.jdbc();
-        jdbc.execute("TRUNCATE notifications_group, notifications_notification");
+        jdbc.execute("TRUNCATE notifications_group_actor, notifications_group, notifications_notification");
         LocalDate month = LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1);
         jdbc.queryForObject("SELECT nexora_ensure_month_partition('notifications_notification', ?::date)",
                 String.class, month);

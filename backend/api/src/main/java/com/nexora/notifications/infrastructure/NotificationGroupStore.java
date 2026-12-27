@@ -3,10 +3,16 @@ package com.nexora.notifications.infrastructure;
 import com.nexora.notifications.api.NotificationCategory;
 import com.nexora.notifications.api.NotificationGroup;
 import com.nexora.platform.id.Uuid7;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
+import java.time.Duration;
+import java.util.Set;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.function.Consumer;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -38,8 +44,132 @@ public class NotificationGroupStore {
 
     private final JdbcTemplate jdbc;
 
-    public NotificationGroupStore(JdbcTemplate jdbc) {
+    private final NotificationGroupLedgerSupport ledger;
+    private static final Duration RETENTION = Duration.ofDays(90);
+
+    public NotificationGroupStore(JdbcTemplate jdbc) { this(jdbc, null); }
+
+    @Autowired
+    public NotificationGroupStore(JdbcTemplate jdbc, NotificationGroupLedgerSupport ledger) {
         this.jdbc = jdbc;
+        this.ledger = ledger;
+    }
+
+    private boolean ready() { return ledger != null && ledger.schemaReady(); }
+
+    public GroupResult record(UUID recipientId, NotificationCategory category, String targetType,
+                              UUID targetId, UUID actorId, Instant now) {
+        if (ledger == null) return recordLegacy(recipientId, category, targetType, targetId, actorId, now);
+        // Without a proven schema, a compatible writer must not use a legacy UPSERT that could mutate
+        // an already-complete group. Retain the ordinary base notification, without grouped metadata.
+        if (!ready()) return new GroupResult(null, true);
+        jdbc.queryForList("""
+                SELECT pg_advisory_xact_lock(hashtextextended(
+                    concat('nexora:notifications:group-write:v1:', ?::text, ':', ?::text,
+                       ':', coalesce(?::text,''), ':', ?::text), 0))
+                """, recipientId, category.name(), targetType, targetId);
+        var open = jdbc.query("""
+                SELECT id, actor_ledger_complete, actor_count, first_at, last_at
+                FROM notifications_group WHERE recipient_id=? AND category=?
+                  AND target_type IS NOT DISTINCT FROM ? AND target_id IS NOT DISTINCT FROM ?
+                  AND read_at IS NULL ORDER BY id FOR NO KEY UPDATE
+                """, (rs,n) -> state(rs), recipientId, category.name(), targetType, targetId);
+        for (var g : open) {
+            if (g.firstAt().compareTo(now.minus(RETENTION)) <= 0 || !hasFront(g.id(), recipientId)
+                    || g.complete() != ledger.writesEnabled() || (g.complete() && !consistent(g))) {
+                close(g.id(), now);
+            } else if (g.complete()) {
+                if (insertActor(g.id(), actorId, now) == 1) recompute(g.id());
+                return new GroupResult(g.id(), false);
+            }
+        }
+        if (!ledger.writesEnabled()) return recordLegacy(recipientId, category, targetType, targetId, actorId, now);
+        UUID id = Uuid7.generate();
+        jdbc.update("""
+                INSERT INTO notifications_group (id,recipient_id,category,target_type,target_id,actor_count,
+                    recent_actor_ids,first_at,last_at,actor_ledger_complete)
+                VALUES (?,?,?,?,?,1,ARRAY[?::uuid],?,?,true)
+                """,id,recipientId,category.name(),targetType,targetId,actorId,utc(now),utc(now));
+        insertActor(id,actorId,now);
+        return new GroupResult(id,true);
+    }
+
+    private int insertActor(UUID group, UUID actor, Instant now) {
+        return jdbc.update("""
+                INSERT INTO notifications_group_actor(group_id,actor_id,occurred_at) VALUES (?,?,?)
+                ON CONFLICT (group_id,actor_id) DO NOTHING
+                """,group,actor,utc(now));
+    }
+
+    private record State(UUID id, boolean complete, int count, Instant firstAt, Instant lastAt) {}
+    private static State state(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new State(rs.getObject("id",UUID.class),rs.getBoolean("actor_ledger_complete"),
+                rs.getInt("actor_count"),rs.getTimestamp("first_at").toInstant(),
+                rs.getTimestamp("last_at").toInstant());
+    }
+
+    private boolean hasFront(UUID id, UUID owner) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM notifications_notification WHERE group_id=? AND recipient_id=?)
+                """,Boolean.class,id,owner));
+    }
+
+    private boolean consistent(State state) {
+        return state.complete() && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT count(*)=? AND max(occurred_at)=?
+                FROM notifications_group_actor WHERE group_id=?
+                """,Boolean.class,state.count(),utc(state.lastAt()),state.id()));
+    }
+
+    private void recompute(UUID id) {
+        int total=jdbc.queryForObject("SELECT count(*) FROM notifications_group_actor WHERE group_id=?",Integer.class,id);
+        if (total==0) {
+            jdbc.update("DELETE FROM notifications_group WHERE id=?",id);
+            return;
+        }
+        jdbc.update("""
+                UPDATE notifications_group SET actor_count=?,
+                  last_at=(SELECT max(occurred_at) FROM notifications_group_actor WHERE group_id=?),
+                  recent_actor_ids=ARRAY(SELECT actor_id FROM notifications_group_actor WHERE group_id=?
+                       ORDER BY occurred_at DESC,actor_id DESC LIMIT 3)
+                WHERE id=?
+                """,total,id,id,id);
+    }
+
+    public Optional<NotificationGroup> lockOwnedComplete(UUID id, UUID owner) {
+        if (!ready()) return Optional.empty();
+        var states=jdbc.query("""
+                SELECT id,actor_ledger_complete,actor_count,first_at,last_at FROM notifications_group
+                WHERE id=? AND recipient_id=? AND actor_ledger_complete FOR NO KEY UPDATE
+                """,(rs,n)->state(rs),id,owner);
+        return states.stream().findFirst().filter(this::consistent).filter(g->hasFront(id,owner))
+                .flatMap(g->find(id));
+    }
+
+    public List<UUID> boundedActors(UUID id, int limit) {
+        return jdbc.query("SELECT actor_id FROM notifications_group_actor WHERE group_id=? ORDER BY actor_id LIMIT ?",
+                (rs,n)->rs.getObject(1,UUID.class),id,limit);
+    }
+
+    public Optional<NotificationGroup> visibleAggregate(NotificationGroup group, Set<UUID> excluded) {
+        return jdbc.query(con -> {
+            var ps=con.prepareStatement("""
+                    SELECT count(*) AS total,max(occurred_at) AS last_at,
+                       ARRAY(SELECT actor_id FROM notifications_group_actor
+                             WHERE group_id=? AND NOT actor_id=ANY(?)
+                             ORDER BY occurred_at DESC,actor_id DESC LIMIT 3) AS sample
+                      FROM notifications_group_actor WHERE group_id=? AND NOT actor_id=ANY(?)
+                    HAVING count(*)>0 AND EXISTS(SELECT 1 FROM notifications_notification
+                             WHERE group_id=? AND recipient_id=? AND (actor_id IS NULL OR NOT actor_id=ANY(?)))
+                    """);
+            var arr=con.createArrayOf("uuid",excluded.toArray(UUID[]::new));
+            ps.setObject(1,group.id());ps.setArray(2,arr);ps.setObject(3,group.id());ps.setArray(4,arr);
+            ps.setObject(5,group.id());ps.setObject(6,group.recipientId());ps.setArray(7,arr);
+            return ps;
+        },(rs,n)->new NotificationGroup(group.id(),group.recipientId(),group.category(),
+                group.targetType(),group.targetId(),rs.getInt("total"),
+                List.of((UUID[])rs.getArray("sample").getArray()),rs.getTimestamp("last_at").toInstant()))
+                .stream().findFirst();
     }
 
     /**
@@ -51,13 +181,12 @@ public class NotificationGroupStore {
      *
      * <p>Idempotent in the way that matters for at-least-once delivery — an actor already in
      * {@code recent_actor_ids} does not increment the count. It is not perfectly idempotent beyond three
-     * actors, because the array only remembers three; the caller's own duplicate check
-     * ({@code NotificationRepository.exists}) is what closes that gap, and this is the second line of defence
-     * rather than the first.
+     * actors, because the array only remembers three. Its count is therefore not presented as exact
+     * grouped detail. A compatible writer calls this only for a proven migrated incomplete group.
      *
      * @return the group id, and whether this call created it
      */
-    public GroupResult record(UUID recipientId, NotificationCategory category, String targetType,
+    private GroupResult recordLegacy(UUID recipientId, NotificationCategory category, String targetType,
                               UUID targetId, UUID actorId, Instant now) {
         UUID newId = Uuid7.generate();
 
@@ -95,6 +224,101 @@ public class NotificationGroupStore {
 
         UUID groupId = ids.isEmpty() ? newId : ids.get(0);
         return new GroupResult(groupId, groupId.equals(newId));
+    }
+
+    public int retractBetween(UUID first, UUID second) {
+        if (!ready()) return 0;
+        var states = jdbc.query("""
+                SELECT id,actor_ledger_complete,actor_count,first_at,last_at,recipient_id
+                FROM notifications_group g
+                WHERE ((recipient_id=? AND (recent_actor_ids @> ARRAY[?::uuid] OR EXISTS
+                    (SELECT 1 FROM notifications_group_actor a WHERE a.group_id=g.id AND a.actor_id=?)))
+                    OR (recipient_id=? AND (recent_actor_ids @> ARRAY[?::uuid] OR EXISTS
+                    (SELECT 1 FROM notifications_group_actor a WHERE a.group_id=g.id AND a.actor_id=?))))
+                ORDER BY id FOR NO KEY UPDATE
+                """, (rs,n)->new OwnedState(state(rs),rs.getObject("recipient_id",UUID.class)),
+                first,second,second,second,first,first);
+        int removed=0;
+        for(var row:states) removed+=retract(row.state(),row.owner().equals(first)?second:first);
+        return removed;
+    }
+
+    private record OwnedState(State state, UUID owner) {}
+
+    public int eraseAccountContributions(UUID actor) {
+        if (!ready()) return 0;
+        var states=jdbc.query("""
+                SELECT id,actor_ledger_complete,actor_count,first_at,last_at,recipient_id
+                FROM notifications_group g
+                WHERE recipient_id=? OR recent_actor_ids @> ARRAY[?::uuid] OR EXISTS
+                    (SELECT 1 FROM notifications_group_actor a WHERE a.group_id=g.id AND a.actor_id=?)
+                ORDER BY id FOR NO KEY UPDATE
+                """,(rs,n)->new OwnedState(state(rs),rs.getObject("recipient_id",UUID.class)),actor,actor,actor);
+        int removed=0;
+        for(var row:states) {
+            if(row.owner().equals(actor)) removed+=jdbc.update("DELETE FROM notifications_group_actor WHERE group_id=?",row.state().id());
+            else removed+=retract(row.state(),actor);
+        }
+        return removed;
+    }
+
+    private int retract(State state,UUID actor) {
+        boolean proven=consistent(state);
+        int removed=jdbc.update("DELETE FROM notifications_group_actor WHERE group_id=? AND actor_id=?",state.id(),actor);
+        if(proven) recompute(state.id());
+        else jdbc.update("""
+                UPDATE notifications_group SET actor_ledger_complete=false,
+                    recent_actor_ids=array_remove(recent_actor_ids,?::uuid) WHERE id=?
+                """,actor,state.id());
+        return removed;
+    }
+
+    public int pruneExpired(Instant now,int limit) {
+        if(!ready()) return 0;
+        return jdbc.update("""
+                DELETE FROM notifications_group WHERE id IN
+                    (SELECT id FROM notifications_group WHERE first_at<=?
+                     ORDER BY first_at,id LIMIT ? FOR UPDATE SKIP LOCKED)
+                """,utc(now.minus(RETENTION)),limit);
+    }
+
+    /** Read-only export: the worker runs on the primary. No contributor IDs are exported. */
+    public void exportVisibleComplete(UUID owner, Set<UUID> excluded, Consumer<Map<String,Object>> sink) {
+        if (!ready()) return;
+        jdbc.query(con -> {
+            var ps=con.prepareStatement("""
+                    SELECT g.id,g.category,g.target_type,g.target_id,g.read_at,v.total,v.first_at,v.last_at
+                    FROM notifications_group g
+                    CROSS JOIN LATERAL (
+                        SELECT count(*) AS all_count,max(occurred_at) AS all_last,
+                         count(*) FILTER (WHERE NOT actor_id=ANY(?)) AS total,
+                         min(occurred_at) FILTER (WHERE NOT actor_id=ANY(?)) AS first_at,
+                         max(occurred_at) FILTER (WHERE NOT actor_id=ANY(?)) AS last_at
+                         FROM notifications_group_actor WHERE group_id=g.id
+                    ) v
+                    WHERE g.recipient_id=? AND g.actor_ledger_complete
+                       AND v.all_count=g.actor_count AND v.all_last=g.last_at AND v.total>0
+                       AND EXISTS(SELECT 1 FROM notifications_notification n
+                           WHERE n.group_id=g.id AND n.recipient_id=g.recipient_id
+                             AND (n.actor_id IS NULL OR NOT n.actor_id=ANY(?)))
+                    ORDER BY v.first_at,g.id
+                    """);
+            var blocked=con.createArrayOf("uuid",excluded.toArray(UUID[]::new));
+            ps.setArray(1,blocked);ps.setArray(2,blocked);ps.setArray(3,blocked);
+            ps.setObject(4,owner);ps.setArray(5,blocked);ps.setFetchSize(500);
+            return ps;
+        },(org.springframework.jdbc.core.RowCallbackHandler) rs->{
+            Map<String,Object> row=new LinkedHashMap<>();
+            row.put("id",rs.getObject("id",UUID.class));
+            row.put("category",rs.getString("category"));
+            row.put("target_type",rs.getString("target_type"));
+            row.put("target_id",rs.getObject("target_id",UUID.class));
+            row.put("actor_count",rs.getLong("total"));
+            row.put("read_at",rs.getObject("read_at",java.time.OffsetDateTime.class));
+            row.put("first_at",rs.getObject("first_at",java.time.OffsetDateTime.class));
+            row.put("last_at",rs.getObject("last_at",java.time.OffsetDateTime.class));
+            sink.accept(row);
+        });
     }
 
     /** Loads a group for rendering. */
@@ -171,7 +395,7 @@ public class NotificationGroupStore {
     }
 
     /**
-     * @param groupId the open group this actor was added to
+     * @param groupId the open group this actor was added to, or null when schema proof is unavailable
      * @param created true when this call opened the group, which is what tells the caller whether to insert a
      *                notification row or leave the existing one to represent it
      */

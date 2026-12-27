@@ -27,6 +27,11 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/nexora-lib.sh"
 
 BASE="${1:-http://localhost:8080}"
 APP_LOG="${2:-/Users/ankitraj/nexora/.boot.log}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/notification-group-smoke.sh"
+GROUP_LEDGER_MODE="$(nexora_notification_group_mode)" || exit 1
+umask 077
+BODY_FILE="$(mktemp "${TMPDIR:-/tmp}/nexora-notif-body.XXXXXXXX")" || exit 1
+trap 'rm -f -- "$BODY_FILE"' EXIT
 SUFFIX="$(date +%s)"
 PASSWORD="notification-pipeline-${SUFFIX}"
 
@@ -62,7 +67,7 @@ for part in sys.argv[1].split('.'):
 print('' if d is None else d)" "$1"
 }
 
-body() { cat /tmp/nexora-notif-body.json 2>/dev/null; }
+body() { cat "$BODY_FILE" 2>/dev/null; }
 
 count() {
   python3 -c "
@@ -107,9 +112,10 @@ except Exception: pass" "$1" "$2" <<<"$(body)"
 
 request() {
   local method="$1" path="$2" data="${3:-}" token="${4:-}"
-  local args=(-s -m 20 -o /tmp/nexora-notif-body.json -w '%{http_code}'
+  local args=(-s -m 20 -o "$BODY_FILE" -w '%{http_code}'
               -X "$method" "$BASE$path" -H 'Content-Type: application/json'
               -H 'X-Nexora-Platform: web' -H 'X-Nexora-App-Version: 0.1.0')
+  [[ "$GROUP_LEDGER_MODE" == true ]] && args+=(--noproxy '*')
   [[ -n "$token" ]] && args+=(-H "Authorization: Bearer $token")
   [[ -n "$data" ]] && args+=(--data "$data")
   curl "${args[@]}"
@@ -238,10 +244,8 @@ GROUP_ID="$(field_of REACTION groupId)"
 [[ -n "$GROUP_ID" ]] && ok "  which carries a group id" || bad "  no groupId on a REACTION"
 REACTION_NOTIF="$(newest_of REACTION)"
 
-code="$(request GET "/api/v1/notifications/groups/$GROUP_ID" "" "$TOKEN_A")"
-check "A reads the group" 200 "$code" "$(body)"
-n="$(json actorCount <<<"$(body)")"
-check "  actorCount is 1" 1 "$n" "$(body)"
+nexora_check_notification_group_owner "$GROUP_LEDGER_MODE" "$GROUP_ID" "$TOKEN_A" "$POST_A" 1 \
+  "A reads the group after B's reaction" "$ID_B"
 
 code="$(request PUT "/api/v1/reactions/POST/$POST_A" '{"reactionType":"WOW"}' "$TOKEN_C")"
 check "C also reacts" 200 "$code" "$(body)"
@@ -249,9 +253,9 @@ sleep "$DRAIN_WAIT"
 
 code="$(tray "$TOKEN_A")"
 check "  A still has only ONE REACTION notification" 1 "$(count_of REACTION)" "$(body)"
-code="$(request GET "/api/v1/notifications/groups/$GROUP_ID" "" "$TOKEN_A")"
-n="$(json actorCount <<<"$(body)")"
-check "  but the group now counts 2 actors" 2 "$n" "$(body)"
+check "  same base notification group" "$GROUP_ID" "$(field_of REACTION groupId)" "$(body)"
+nexora_check_notification_group_owner "$GROUP_LEDGER_MODE" "$GROUP_ID" "$TOKEN_A" "$POST_A" 2 \
+  "A reads the group after C's reaction" "$ID_B" "$ID_C"
 
 code="$(request GET "/api/v1/notifications/groups/$GROUP_ID" "" "$TOKEN_B")"
 check "B cannot read A's notification group" 404 "$code" "$(body)"
@@ -260,9 +264,8 @@ check "B cannot read A's notification group" 404 "$code" "$(body)"
 code="$(request PUT "/api/v1/reactions/POST/$POST_A" '{"reactionType":"LAUGH"}' "$TOKEN_B")"
 check "B changes their reaction type" 200 "$code" "$(body)"
 sleep "$DRAIN_WAIT"
-code="$(request GET "/api/v1/notifications/groups/$GROUP_ID" "" "$TOKEN_A")"
-n="$(json actorCount <<<"$(body)")"
-check "  the actor count is unchanged" 2 "$n" "$(body)"
+nexora_check_notification_group_owner "$GROUP_LEDGER_MODE" "$GROUP_ID" "$TOKEN_A" "$POST_A" 2 \
+  "A reads the group after B's type change" "$ID_B" "$ID_C"
 
 # Un-reacting must not notify at all.
 code="$(request DELETE "/api/v1/reactions/POST/$POST_A" "" "$TOKEN_C")"
@@ -429,6 +432,8 @@ sleep "$DRAIN_WAIT"
 code="$(tray "$TOKEN_A")"
 check "  the block purged B's notification from A's tray" \
   "$((REACTIONS_BEFORE_BLOCK - 1))" "$(count_of REACTION)" "$(body)"
+code="$(request GET "/api/v1/notifications/groups/$GROUP_ID" "" "$TOKEN_A")"
+check "  removed front also withholds the old group's detail" 404 "$code" "$(body)"
 
 request DELETE "/api/v1/graph/blocks/$ID_B" "" "$TOKEN_A" >/dev/null
 ok "A unblocks B"
@@ -509,6 +514,14 @@ code="$(request GET "/api/v1/notifications?limit=50" "" "$TOKEN_C")"
 check "C's tray still reads normally" 200 "$code" "$(body)"
 
 # --- summary ------------------------------------------------------------
+
+# Both modes must execute every applicable assertion. Positive adds three exact
+# current contributor checks to the default-off proof, not a different subset.
+expected_pass=88
+[[ "$GROUP_LEDGER_MODE" == true ]] && expected_pass=91
+if [[ "$fail" -eq 0 && "$pass" -ne "$expected_pass" ]]; then
+  bad "unexpected notification assertion count"
+fi
 
 echo
 echo "----------------------------------------------"

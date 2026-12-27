@@ -599,18 +599,23 @@ public class NotificationService {
     /** Group detail, on the primary for the same current block guarantee as the tray. */
     @Transactional
     public Optional<NotificationGroup> group(NexoraPrincipal viewer, UUID groupId) {
-        return groups.find(groupId)
-                // Scoped to the caller. A group id is guessable in principle, and a group names the people who
-                // interacted with somebody's content.
-                .filter(group -> group.recipientId().equals(viewer.userId()))
-                .filter(group -> {
-                    // The store keeps only a recent actor sample, a total count and one last timestamp.
-                    // If a sampled actor is blocked, dropping just their UUID would still expose an
-                    // inaccurate total and possibly that actor's activity time. Withhold this detail
-                    // altogether; a permitted base tray row can still render without its group.
-                    List<UUID> actorIds = group.recentActorIds();
-                    return actorIds.isEmpty() || socialGraph.blockedAmong(viewer.userId(), actorIds).isEmpty();
-                });
+        var owned = groups.lockOwnedComplete(groupId, viewer.userId());
+        if (owned.isEmpty()) return Optional.empty();
+        try {
+            var snapshot = socialGraph.blockSnapshot(viewer.userId());
+            if (snapshot != null && snapshot.complete()) {
+                var result = groups.visibleAggregate(owned.get(), snapshot.accountIds());
+                return snapshot.equals(socialGraph.blockSnapshot(viewer.userId())) ? result : Optional.empty();
+            }
+            var actors = groups.boundedActors(groupId, 501);
+            if (actors.size() > 500) return Optional.empty();
+            var excluded = socialGraph.blockedAmong(viewer.userId(), actors);
+            if (excluded == null) return Optional.empty();
+            var result = groups.visibleAggregate(owned.get(), excluded);
+            return excluded.equals(socialGraph.blockedAmong(viewer.userId(), actors)) ? result : Optional.empty();
+        } catch (RuntimeException unavailable) {
+            return Optional.empty();
+        }
     }
 
     /**

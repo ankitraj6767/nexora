@@ -2,6 +2,7 @@ package com.nexora.notifications.infrastructure;
 
 import com.nexora.platform.persistence.TableExporter;
 import com.nexora.platform.account.AccountExport;
+import com.nexora.socialgraph.api.SocialGraph;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -37,9 +38,13 @@ public class NotificationAccountExport implements AccountExport {
             "first_at", "last_at");
 
     private final TableExporter exporter;
+    private final NotificationGroupStore groupStore;
+    private final SocialGraph graph;
 
-    public NotificationAccountExport(TableExporter exporter) {
+    public NotificationAccountExport(TableExporter exporter, NotificationGroupStore groupStore, SocialGraph graph) {
         this.exporter = exporter;
+        this.groupStore = groupStore;
+        this.graph = graph;
     }
 
     @Override
@@ -72,8 +77,17 @@ public class NotificationAccountExport implements AccountExport {
                 "Grouped notifications",
                 "Where several people did the same thing to one of your posts, the collapsed row we "
                         + "showed you instead of one per person.");
-        exporter.exportBy("notifications_group", GROUP_COLUMNS, "recipient_id", userId, "first_at",
-                groups::row);
+        var snapshot = graph.blockSnapshot(userId);
+        if (snapshot != null && snapshot.complete()) {
+            groupStore.exportVisibleComplete(userId, snapshot.accountIds(), groups::row);
+            if (!snapshot.equals(graph.blockSnapshot(userId))) {
+                throw new IllegalStateException("Notification group visibility changed during export");
+            }
+        }
+        sink.omit("Unproven grouped notification details and contributor identifiers",
+                "Older or inconsistent group totals cannot be reconstructed accurately. Current blocked "
+                        + "contributors are excluded; if the current block set cannot be verified, grouped "
+                        + "details are omitted. The base received records remain included.");
 
         sink.omit("Push notification tokens for your devices",
                 "A push token lets whoever holds it send notifications to your handset. It is a "
