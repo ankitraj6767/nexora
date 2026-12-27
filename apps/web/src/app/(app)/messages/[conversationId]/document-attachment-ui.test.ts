@@ -5,6 +5,7 @@ import { Children, isValidElement, type ReactNode, type ReactElement } from 'rea
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as receipt from '@/lib/message-document-receipt';
+import * as videoReceipt from '@/lib/message-video-receipt';
 import type { UploadTicket } from '@/lib/types';
 type Component = typeof import('./DocumentAttachment').DocumentAttachment;
 type Props = {
@@ -57,7 +58,7 @@ const ticket: UploadTicket = {
   headers: { 'Content-Type': 'text/plain', 'Content-Length': String(file.size) },
   expiresAt: new Date(Date.now() + 60000).toISOString(),
 };
-function mount() {
+function mount(mode: 'document' | 'video' = 'document', enabled = true) {
   let index = 0,
     actor = viewer,
     available: receipt.DocumentConfig | undefined = config;
@@ -124,13 +125,27 @@ function mount() {
     '@/app/_post/reactions': { useReactionViewer: () => actor },
     '@/lib/upload-client': { putToStorage: put },
     '@/lib/message-document-receipt': receipt,
-    './document-actions': {
-      beginDocumentUpload: begin,
-      completeDocumentUpload: complete,
-      readDocumentStatus: read,
-      sendDocumentMessage: send,
-      checkSentDocument: check,
-    },
+    '@/lib/message-video-receipt': videoReceipt,
+    './video-actions':
+      mode === 'video'
+        ? {
+            beginVideoUpload: begin,
+            completeVideoUpload: complete,
+            readVideoStatus: read,
+            sendVideoMessage: send,
+            checkSentVideo: check,
+          }
+        : {},
+    './document-actions':
+      mode === 'document'
+        ? {
+            beginDocumentUpload: begin,
+            completeDocumentUpload: complete,
+            readDocumentStatus: read,
+            sendDocumentMessage: send,
+            checkSentDocument: check,
+          }
+        : {},
   };
   const exports = {} as { DocumentAttachment: Component };
   const load = compileFunction(source, ['exports', 'require']) as (
@@ -147,6 +162,8 @@ function mount() {
       exports.DocumentAttachment({
         scope,
         config: available,
+        mode,
+        videoEnabled: enabled,
         disabled: false,
         onActiveChange: active,
       }),
@@ -260,4 +277,36 @@ it('invalid type and retired current actor never upload or send stale selection'
   expect(f.put).not.toHaveBeenCalled();
   expect(f.complete).not.toHaveBeenCalled();
   expect(f.send).not.toHaveBeenCalled();
+});
+
+it('video controls require exact true capability and keep immutable standalone media attempt', async () => {
+  const off = mount('video', false);
+  expect(off.render().tree).toHaveLength(0);
+  const f = mount('video', true),
+    clip = new File(['synthetic-video-fixture'], 'clip.mp4', { type: 'video/mp4' });
+  f.render().select(clip);
+  expect(f.active).toHaveBeenLastCalledWith(true);
+  f.render().button('messages.videoPrepare')?.onClick?.();
+  await settle();
+  expect(f.begin).toHaveBeenCalledExactlyOnceWith(scope, {
+    contentType: 'video/mp4',
+    byteSize: clip.size,
+  });
+  f.render().button('messages.videoCheckStatus')?.onClick?.();
+  await settle();
+  const send = f.render().button('messages.videoSend')?.onClick;
+  send?.();
+  send?.();
+  await settle();
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(f.render().button('messages.videoSend')).toBeUndefined();
+  expect(f.render().button('messages.videoRemoveSelection')).toBeUndefined();
+  const attempt = f.send.mock.calls[0]?.[1];
+  expect(attempt).toMatchObject({ assetId, contentType: 'video/mp4', byteSize: clip.size });
+  f.render().button('messages.videoCheckSent')?.onClick?.();
+  await settle();
+  expect(f.check).toHaveBeenCalledExactlyOnceWith(scope, attempt);
+  expect(f.put).toHaveBeenCalledTimes(1);
+  expect(f.send).toHaveBeenCalledTimes(1);
+  expect(f.active).toHaveBeenLastCalledWith(false);
 });

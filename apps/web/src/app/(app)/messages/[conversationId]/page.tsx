@@ -385,6 +385,7 @@ export default async function ConversationPage({
             maxAttachments={meta?.attachments?.maxPerMessage}
             gifSearch={meta?.capabilities?.gifSearch ?? false}
             gifProvider={meta?.gifProvider ?? null}
+            video={meta?.capabilities?.videoUpload === true}
             document={
               meta?.attachments
                 ? {

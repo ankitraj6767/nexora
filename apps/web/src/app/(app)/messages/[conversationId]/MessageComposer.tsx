@@ -62,6 +62,7 @@ export function MessageComposer({
   conversationId,
   voice,
   document,
+  video = false,
   maxAttachments,
   gifSearch = false,
   gifProvider = null,
@@ -71,6 +72,7 @@ export function MessageComposer({
   /** `MetaConfig.attachments` for voice notes. Absent hides recording. */
   voice?: { allowedTypes: string[]; maxSeconds: number; maxBytes: number };
   document?: DocumentConfig;
+  video?: boolean;
   /** `MetaConfig.attachments.maxPerMessage`: photos and GIFs one message may carry. Absent: one. */
   maxAttachments?: number;
   /** `MetaConfig.capabilities.gifSearch`. False: the GIF dialog offers file upload only. */
@@ -86,6 +88,8 @@ export function MessageComposer({
   const [busy, setBusy] = useState(false);
   const documentLock = useRef(false);
   const [documentActive, setDocumentActive] = useState(false);
+  const videoLock = useRef(false);
+  const [videoActive, setVideoActive] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -205,6 +209,7 @@ export function MessageComposer({
       (trimmed === '' && !attached) ||
       sending.current ||
       documentLock.current ||
+      videoLock.current ||
       pendingReceipt.current ||
       uploading ||
       photo.failed ||
@@ -382,23 +387,43 @@ export function MessageComposer({
         className="nx-input resize-none"
       />
 
-      <fieldset disabled={busy || unconfirmed || documentActive} className="min-w-0">
+      <fieldset disabled={busy || unconfirmed || documentActive || videoActive} className="min-w-0">
         <AttachmentTray
           items={photo.items}
           onRemove={(id) => {
-            if (!sending.current && !pendingReceipt.current && !documentLock.current)
+            if (
+              !sending.current &&
+              !pendingReceipt.current &&
+              !documentLock.current &&
+              !videoLock.current
+            )
               photo.remove(id);
           }}
           onRetry={(id) => {
-            if (!sending.current && !pendingReceipt.current && !documentLock.current)
+            if (
+              !sending.current &&
+              !pendingReceipt.current &&
+              !documentLock.current &&
+              !videoLock.current
+            )
               photo.retry(id);
           }}
           onMove={(id, delta) => {
-            if (!sending.current && !pendingReceipt.current && !documentLock.current)
+            if (
+              !sending.current &&
+              !pendingReceipt.current &&
+              !documentLock.current &&
+              !videoLock.current
+            )
               photo.move(id, delta);
           }}
           onAlt={(id, alt) => {
-            if (!sending.current && !pendingReceipt.current && !documentLock.current)
+            if (
+              !sending.current &&
+              !pendingReceipt.current &&
+              !documentLock.current &&
+              !videoLock.current
+            )
               photo.setAlt(id, alt);
           }}
         />
@@ -407,10 +432,26 @@ export function MessageComposer({
       <DocumentAttachment
         scope={{ viewerId, conversationId }}
         config={document}
-        disabled={photo.items.length > 0 || busy || unconfirmed || voiceActive || !online}
+        allowSelection={() => !videoLock.current}
+        disabled={
+          photo.items.length > 0 || busy || unconfirmed || voiceActive || videoActive || !online
+        }
         onActiveChange={(active) => {
           documentLock.current = active;
           setDocumentActive(active);
+        }}
+      />
+      <DocumentAttachment
+        mode="video"
+        scope={{ viewerId, conversationId }}
+        videoEnabled={video}
+        allowSelection={() => !documentLock.current}
+        disabled={
+          photo.items.length > 0 || busy || unconfirmed || voiceActive || documentActive || !online
+        }
+        onActiveChange={(active) => {
+          videoLock.current = active;
+          setVideoActive(active);
         }}
       />
       <div className="flex items-center gap-8">
@@ -426,6 +467,7 @@ export function MessageComposer({
               !sending.current &&
               !pendingReceipt.current &&
               !documentLock.current &&
+              !videoLock.current &&
               event.target.files
             ) {
               const problems = photo.add(event.target.files);
@@ -438,7 +480,7 @@ export function MessageComposer({
           type="button"
           className="nx-btn-ghost px-8 text-xs"
           onClick={() => fileRef.current?.click()}
-          disabled={full || busy || unconfirmed || documentActive}
+          disabled={full || busy || unconfirmed || documentActive || videoActive}
         >
           {t('onboarding.photo')}
         </button>
@@ -455,6 +497,7 @@ export function MessageComposer({
               !sending.current &&
               !pendingReceipt.current &&
               !documentLock.current &&
+              !videoLock.current &&
               event.target.files
             ) {
               const problems = photo.add(event.target.files);
@@ -467,7 +510,7 @@ export function MessageComposer({
           type="button"
           className="nx-btn-ghost px-8 text-xs"
           onClick={() => setGifOpen(true)}
-          disabled={full || busy || unconfirmed || documentActive}
+          disabled={full || busy || unconfirmed || documentActive || videoActive}
         >
           {t('composer.addGif')}
         </button>
@@ -480,7 +523,9 @@ export function MessageComposer({
             maxSeconds={voice.maxSeconds}
             maxBytes={voice.maxBytes}
             onActiveChange={setVoiceActive}
-            disabled={photo.items.length > 0 || busy || unconfirmed || documentActive}
+            disabled={
+              photo.items.length > 0 || busy || unconfirmed || documentActive || videoActive
+            }
             onSent={() => {
               router.refresh();
               inputRef.current?.focus();
@@ -513,6 +558,7 @@ export function MessageComposer({
             busy ||
             unconfirmed ||
             documentActive ||
+            videoActive ||
             uploading ||
             photo.failed ||
             !online ||
@@ -571,7 +617,13 @@ export function MessageComposer({
         onChooseFile={() => gifFileRef.current?.click()}
         onPick={(gif) => {
           // Same room rule as a file: refused with the reason when the message is already full.
-          if (sending.current || pendingReceipt.current || documentLock.current) return;
+          if (
+            sending.current ||
+            pendingReceipt.current ||
+            documentLock.current ||
+            videoLock.current
+          )
+            return;
           const problem = photo.addProviderGif(gif);
           setError(problem);
         }}

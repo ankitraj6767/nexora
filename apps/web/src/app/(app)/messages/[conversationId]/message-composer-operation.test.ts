@@ -13,6 +13,8 @@ type Props = {
   onChange?: (event: { currentTarget: { value: string } }) => void;
   onClick?: () => void;
   onActiveChange?: (active: boolean) => void;
+  mode?: 'document' | 'video';
+  allowSelection?: () => boolean;
   onSubmit?: (event: { preventDefault: () => void }) => void;
 };
 function nodes(node: ReactNode): ReactElement<Props>[] {
@@ -127,6 +129,7 @@ function mount() {
         viewerId: 'viewer',
         conversationId: 'chat',
         document: { allowedTypes: ['text/plain'], maxBytes: 1024 },
+        video: true,
       }),
     );
     const body = tree.find((item) => item.type === 'textarea')?.props;
@@ -135,7 +138,11 @@ function mount() {
     return {
       body,
       button,
-      document: tree.find((item) => item.type === documentPlaceholder)?.props,
+      document: tree.find(
+        (item) => item.type === documentPlaceholder && item.props.mode !== 'video',
+      )?.props,
+      video: tree.find((item) => item.type === documentPlaceholder && item.props.mode === 'video')
+        ?.props,
       fill: (value: string) => body?.onChange?.({ currentTarget: { value } }),
       submit: () =>
         tree.find((item) => item.type === 'form')?.props.onSubmit?.({ preventDefault: vi.fn() }),
@@ -245,4 +252,17 @@ it('selected document synchronously locks other send actions without losing the 
   expect(f.render().button('common.send')?.disabled).toBe(false);
   expect(f.render().body?.value).toBe('unrelated draft');
   expect(f.sendMessage).not.toHaveBeenCalled();
+});
+
+it('standalone video locks document and text until selection is retired; no mixed mutation', () => {
+  const f = mount();
+  f.render().fill('retained text');
+  f.render().video?.onActiveChange?.(true);
+  expect(f.render().button('common.send')?.disabled).toBe(true);
+  expect(f.render().document?.allowSelection?.()).toBe(false);
+  f.render().submit();
+  expect(f.sendMessage).not.toHaveBeenCalled();
+  expect(f.render().body?.value).toBe('retained text');
+  f.render().video?.onActiveChange?.(false);
+  expect(f.render().button('common.send')?.disabled).toBe(false);
 });
