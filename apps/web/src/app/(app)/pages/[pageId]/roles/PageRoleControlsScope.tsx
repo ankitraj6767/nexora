@@ -7,7 +7,7 @@ type Controls = {
   ready: boolean;
   begin: () => boolean;
   release: () => void;
-  retire: (confirmed: boolean) => void;
+  retire: (confirmed: boolean, kind?: 'role' | 'transfer') => void;
 };
 const Context = createContext<Controls | null>(null);
 export function usePageRoleControls() {
@@ -28,7 +28,7 @@ export function PageRoleControlsScope({
     mounted = useRef(false);
   const [ready, setReady] = useState(false),
     [pending, setPending] = useState(false),
-    [result, setResult] = useState<'confirmed' | 'unknown' | null>(null);
+    [result, setResult] = useState<{ kind: 'role' | 'transfer'; confirmed: boolean } | null>(null);
   if (active !== scope.viewerId || initial.current !== JSON.stringify(scope))
     retired.current = true;
   useEffect(() => {
@@ -50,24 +50,25 @@ export function PageRoleControlsScope({
       setPending(false);
     }
   };
-  const retire = (confirmed: boolean) => {
+  const retire = (confirmed: boolean, kind: 'role' | 'transfer' = 'role') => {
     if (!mounted.current || retired.current) return;
     retired.current = true;
     setPending(false);
-    setResult(confirmed ? 'confirmed' : 'unknown');
+    setResult({ kind, confirmed });
   };
   if (retired.current)
     return (
-      <section
-        role={result === 'confirmed' ? 'status' : 'alert'}
-        className="nx-card p-16 space-y-8"
-      >
+      <section role={result?.confirmed ? 'status' : 'alert'} className="nx-card p-16 space-y-8">
         <p>
           {t(
-            result === 'confirmed'
-              ? 'pages.roles.confirmed'
-              : result === 'unknown'
-                ? 'pages.roles.unconfirmed'
+            result?.kind === 'transfer'
+              ? result.confirmed
+                ? 'pages.roles.transferConfirmed'
+                : 'pages.roles.transferUnconfirmed'
+              : result
+                ? result.confirmed
+                  ? 'pages.roles.confirmed'
+                  : 'pages.roles.unconfirmed'
                 : 'pages.roles.loadError',
           )}
         </p>

@@ -16,6 +16,10 @@ import { verifyCurrentPostOwner } from '@/lib/post-owner-scope';
 import {
   currentRoleSearch,
   exactMemberTarget,
+  exactOwnershipTarget,
+  exactPageOwnerReceipt,
+  validOwnershipTransfer,
+  type PageOwnerTarget,
   exactRoleReceipt,
   isAssignablePageRole,
   pageRoleScope,
@@ -217,6 +221,44 @@ export async function removePageRole(
     return { ok: true };
   } catch (error) {
     return roleFailure(error);
+  }
+}
+
+/** Explicit owner transfer to an existing displayed admin. Global eligibility is checked by native authority. */
+export async function transferPageOwnership(
+  scope: PageRoleScope,
+  target: PageOwnerTarget,
+  typedHandle: string,
+): Promise<PageRoleResult> {
+  if (
+    !validOwnershipTransfer(scope, target, typedHandle) ||
+    !(await verifyCurrentPostOwner(scope.pageId, scope.viewerId))
+  )
+    return ROLE_UNKNOWN;
+  try {
+    const page = await api<PageView>(`/api/v1/pages/${scope.pageId}`, ROLE_READ),
+      current = pageRoleScope(page, scope.pageId, scope.viewerId);
+    if (current?.ownerId !== scope.ownerId || typeof page.slug !== 'string' || !page.slug)
+      return ROLE_UNKNOWN;
+    const roster = visiblePageRoster(
+      await api<PageMemberView[]>(`/api/v1/pages/${scope.pageId}/roles`, ROLE_READ),
+      current,
+    );
+    if (!roster || !exactOwnershipTarget(roster, scope, target, typedHandle)) return ROLE_UNKNOWN;
+    const receipt = await api<PageView>(`/api/v1/pages/${scope.pageId}/owner`, {
+      method: 'POST',
+      body: { newOwnerId: target.userId },
+      ...ROLE_READ,
+    });
+    return exactPageOwnerReceipt(receipt, scope, target, page.slug) ? { ok: true } : ROLE_UNKNOWN;
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      [400, 422].includes(error.status) &&
+      error.fieldCode('newOwnerId') === 'OWNER_NOT_ELIGIBLE'
+    )
+      return { ok: false, error: (await getT())('pages.roles.transferNotEligible') };
+    return ROLE_UNKNOWN;
   }
 }
 

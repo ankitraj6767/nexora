@@ -8,6 +8,7 @@ import type { PageMemberView, SearchResults } from '@/lib/types';
 import { Avatar } from '@/app/(app)/Avatar';
 import { ManageHeader, ManageRefused, isPageAdmin, loadManagedPage } from '../manage';
 import { RoleControls, AddRoleButton } from './RoleControls';
+import { TransferPageOwnership } from './TransferPageOwnership';
 import { PageRoleControlsScope } from './PageRoleControlsScope';
 import { getViewer } from '@/lib/viewer';
 import { currentRoleSearch, pageRoleScope, visiblePageRoster } from '@/lib/page-role-receipt';
@@ -167,18 +168,41 @@ export default async function PageRolesPage({
                   ) : isOwner ? (
                     <p className="text-2xs text-text-subtle">{t('pages.roles.ownerFixed')}</p>
                   ) : (
-                    <RoleControls
-                      key={JSON.stringify([member.userId, member.role, member.since])}
-                      scope={scope}
-                      target={{
-                        kind: 'member',
-                        userId: member.userId,
-                        role: member.role,
-                        since: member.since,
-                      }}
-                      name={name}
-                      role={member.role}
-                    />
+                    <div className="flex w-full min-w-0 flex-col items-end gap-8 sm:w-auto">
+                      <RoleControls
+                        key={JSON.stringify([member.userId, member.role, member.since])}
+                        scope={scope}
+                        target={{
+                          kind: 'member',
+                          userId: member.userId,
+                          role: member.role,
+                          since: member.since,
+                        }}
+                        name={name}
+                        role={member.role}
+                      />
+                      {scope.viewerId === scope.ownerId &&
+                      member.role === 'ADMIN' &&
+                      member.handle ? (
+                        <TransferPageOwnership
+                          key={JSON.stringify([
+                            member.userId,
+                            member.role,
+                            member.since,
+                            member.handle,
+                          ])}
+                          scope={scope}
+                          target={{
+                            kind: 'member',
+                            userId: member.userId,
+                            role: 'ADMIN',
+                            since: member.since,
+                            handle: member.handle,
+                          }}
+                          name={name}
+                        />
+                      ) : null}
+                    </div>
                   )}
                 </li>
               );

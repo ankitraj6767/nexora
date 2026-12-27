@@ -137,3 +137,53 @@ export function exactRoleReceipt(
     )
   );
 }
+
+export type PageOwnerTarget = Extract<PageRoleTarget, { kind: 'member' }> & {
+  role: 'ADMIN';
+  handle: string;
+};
+/** Local ADMIN is a selected role, never proof of global ownership eligibility. Native checks it. */
+export function validOwnershipTransfer(
+  scope: PageRoleScope,
+  target: PageOwnerTarget,
+  typedHandle: unknown,
+): boolean {
+  return (
+    validPageRoleTarget(scope, target) &&
+    scope.viewerId === scope.ownerId &&
+    target.role === 'ADMIN' &&
+    typeof target.handle === 'string' &&
+    target.handle.length > 0 &&
+    target.handle.length <= 64 &&
+    typeof typedHandle === 'string' &&
+    typedHandle === `@${target.handle}`
+  );
+}
+export function exactOwnershipTarget(
+  roster: PageMemberView[],
+  scope: PageRoleScope,
+  target: PageOwnerTarget,
+  typedHandle: string,
+): boolean {
+  return (
+    validOwnershipTransfer(scope, target, typedHandle) &&
+    exactMemberTarget(roster, scope, target) &&
+    roster.some((row) => row.userId === target.userId && row.handle === target.handle)
+  );
+}
+export function exactPageOwnerReceipt(
+  receipt: PageView | undefined,
+  scope: PageRoleScope,
+  target: PageOwnerTarget,
+  slug: string,
+): boolean {
+  return (
+    pageSettingsId(scope.pageId) &&
+    receipt?.id === scope.pageId &&
+    receipt.ownerUserId === target.userId &&
+    receipt.viewerRole === 'ADMIN' &&
+    typeof slug === 'string' &&
+    slug.length > 0 &&
+    receipt.slug === slug
+  );
+}
