@@ -307,7 +307,7 @@ export default async function NotificationsPage({
 
   return (
     <div className="space-y-16">
-      <div className="flex items-center justify-between gap-16">
+      <div className="flex flex-wrap items-center justify-between gap-16">
         <h1 className="text-xl">
           {t('notifications.title')}
           {unread !== null && unread > 0 ? (

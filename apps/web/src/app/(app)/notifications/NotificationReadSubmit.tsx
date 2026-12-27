@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import type { NotificationReadReceipt } from './notification-read-actions';
 
 import { freshNotificationDocument } from './read-navigation';
@@ -21,9 +21,13 @@ export function NotificationReadSubmit({
   className: string;
 }) {
   const lock = useRef(false);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
   const [pending, startTransition] = useTransition();
   function submit() {
-    if (lock.current) return;
+    if (!mounted || lock.current) return;
     lock.current = true;
     startTransition(async () => {
       try {
@@ -38,7 +42,7 @@ export function NotificationReadSubmit({
     <button
       type="button"
       onClick={submit}
-      disabled={pending}
+      disabled={!mounted || pending}
       aria-describedby={describedBy}
       className={className}
     >
