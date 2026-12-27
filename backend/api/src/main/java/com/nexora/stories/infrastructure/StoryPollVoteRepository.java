@@ -16,6 +16,13 @@ import java.util.UUID;
 public interface StoryPollVoteRepository
         extends JpaRepository<StoryPollVoteEntity, StoryPollVoteEntity.Key> {
 
+    /** Serialize the caller's choice for one poll, without blocking unrelated voters. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(
+                concat('nexora:stories:poll-voter:v1:', CAST(:stickerId AS text), ':', CAST(:voterId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockVoter(@Param("stickerId") UUID stickerId, @Param("voterId") UUID voterId);
+
     @Query("SELECT v FROM StoryPollVoteEntity v WHERE v.stickerId = :stickerId AND v.voterId = :voterId")
     Optional<StoryPollVoteEntity> find(@Param("stickerId") UUID stickerId, @Param("voterId") UUID voterId);
 

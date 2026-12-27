@@ -3,6 +3,7 @@ package com.nexora.stories.infrastructure;
 import com.nexora.stories.domain.StoryViewEntity;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -24,6 +25,20 @@ public interface StoryViewRepository extends JpaRepository<StoryViewEntity, Stor
 
     @Query("SELECT v FROM StoryViewEntity v WHERE v.storyId = :storyId AND v.viewerId = :viewerId")
     Optional<StoryViewEntity> find(@Param("storyId") UUID storyId, @Param("viewerId") UUID viewerId);
+
+    /**
+     * A first watch owns the timestamp; a later or concurrent completed watch only upgrades completion.
+     * No constraint error or duplicate count for the same viewer.
+     */
+    @Modifying(flushAutomatically = true)
+    @Query(value = """
+            INSERT INTO stories_view (story_id, viewer_id, completed, viewed_at)
+            VALUES (:storyId, :viewerId, :completed, :now)
+            ON CONFLICT (story_id, viewer_id) DO UPDATE SET completed = true
+             WHERE EXCLUDED.completed AND NOT stories_view.completed
+            """, nativeQuery = true)
+    int upsertWatch(@Param("storyId") UUID storyId, @Param("viewerId") UUID viewerId,
+                    @Param("completed") boolean completed, @Param("now") Instant now);
 
     /**
      * The viewer list, newest watch first.

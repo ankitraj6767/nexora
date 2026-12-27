@@ -156,26 +156,32 @@ public interface StoryRepository extends JpaRepository<StoryEntity, UUID> {
     long countLiveByAuthor(@Param("authorId") UUID authorId, @Param("now") Instant now);
 
     /**
-     * Recomputes the denormalised view count from {@code stories_view}.
-     *
-     * <p>SET from the source rather than an increment, so it is idempotent — see
-     * {@code StoryEntity#setViewCount}. Native because the subquery is over a table this entity graph does
-     * not map as a relation, deliberately: mapping views as a collection on the story would let a careless
-     * read load every viewer of a popular story into memory.
+     * Recount in a fresh statement after acquiring the story row lock. Waiting inside the same UPDATE can
+     * otherwise retain a pre-commit aggregate snapshot from a concurrent legitimate view or eviction.
+     * The lock mode is compatible with the foreign-key key-share locks on view rows.
      */
+    default void recountViews(UUID storyId) {
+        if (lockViewRecount(storyId).isPresent()) {
+            recountLockedViews(storyId);
+        }
+    }
+
+    @Query(value = "SELECT id FROM stories_story WHERE id = :storyId FOR NO KEY UPDATE", nativeQuery = true)
+    Optional<UUID> lockViewRecount(@Param("storyId") UUID storyId);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query(value = """
             UPDATE stories_story
                SET view_count = (SELECT COUNT(*) FROM stories_view v WHERE v.story_id = :storyId)
              WHERE id = :storyId
             """, nativeQuery = true)
-    void recountViews(@Param("storyId") UUID storyId);
+    void recountLockedViews(@Param("storyId") UUID storyId);
 
     /**
      * Applies a delta to the denormalised reaction count.
      *
      * <h2>An increment, and not a recount</h2>
-     * The opposite choice from {@link #recountViews} directly above, which is worth explaining because the two
+     * The opposite choice from {@link #recountViews(UUID)} directly above, which is worth explaining because the two
      * sit next to each other and look like they should match.
      *
      * <p>{@code recountViews} can read its own source: {@code stories_view} is a table this module owns. The

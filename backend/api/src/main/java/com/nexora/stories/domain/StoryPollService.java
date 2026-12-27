@@ -80,6 +80,7 @@ public class StoryPollService {
      */
     @Transactional
     public StoryPollResults vote(NexoraPrincipal voter, UUID storyId, UUID stickerId, Integer optionIndex) {
+        votes.lockVoter(stickerId, voter.userId());
         StoryEntity story = stories.findAnyById(storyId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.STORY_NOT_FOUND));
         visibility.enforce(voter, story);

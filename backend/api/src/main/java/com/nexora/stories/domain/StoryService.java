@@ -524,18 +524,10 @@ public class StoryService implements StoryAccess {
             return;
         }
 
-        Optional<StoryViewEntity> existing = views.find(storyId, viewerId);
-        if (existing.isPresent()) {
-            if (completed && !existing.get().isCompleted()) {
-                existing.get().markCompleted();
-                views.save(existing.get());
-            }
-            return;
+        if (views.upsertWatch(storyId, viewerId, completed, clock.instant()) > 0) {
+            // Fresh recount on a genuine new or upgraded view; repeated unchanged watches are no-ops.
+            stories.recountViews(storyId);
         }
-
-        views.save(StoryViewEntity.of(storyId, viewerId, completed, clock.instant()));
-        // Recomputed from the view table rather than incremented, so a retry cannot inflate it.
-        stories.recountViews(storyId);
     }
 
     /**
