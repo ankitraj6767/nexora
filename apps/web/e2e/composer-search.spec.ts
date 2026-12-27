@@ -59,13 +59,24 @@ test.describe('composer and search suggestions', () => {
 
     // The tag page, reached from the search box's own suggestions.
     await page.goto('/search');
-    const box = page.getByRole('combobox', { name: /search/i });
-    await box.fill(`#${tag.slice(0, 8)}`);
+    const box = page.locator('main#main').getByRole('combobox', { name: /search/i });
+    await expect(box).toBeEnabled();
+    const prefix = `#${tag.slice(0, 8)}`;
+    const recent = () =>
+      apiAs<{ query: string; searchedAt: string }[]>(token, 'GET', '/api/v1/search/recent');
+    const originalHistory = await recent();
+    expect(originalHistory.some((row) => row.query === prefix || row.query === tag)).toBe(false);
+    await box.fill(prefix);
     await expect(box).toHaveAttribute('aria-expanded', 'true', { timeout: 10_000 });
+    await expect(
+      page.locator('main#main').getByRole('option', { name: new RegExp(`#${tag}`) }),
+    ).toBeVisible();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(new RegExp(`/tags/${tag}$`));
     await expect(page.getByRole('heading', { level: 1, name: `#${tag}` })).toBeVisible();
+    // A selected type-ahead suggestion opens its known tag route, not a results search.
+    expect(await recent()).toEqual(originalHistory);
     await expect(async () => {
       await page.reload();
       await expect(page.getByText(body)).toBeVisible({ timeout: 2_000 });

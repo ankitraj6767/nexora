@@ -1074,6 +1074,8 @@
     "noResultsBody": "Try a different spelling or fewer words. Some accounts choose not to be findable, and posts only appear to people who can see them.",
     "partial": "Showing partial results — part of the search index was unavailable.",
     "moreExist": "More results exist than are shown here. Add more words to narrow the search.",
+    "suggestionScopeChanged": "This search belongs to an earlier account. Review the current search page.",
+    "suggestionsUnavailable": "Some search suggestions are unavailable. You can still submit your search.",
     "suggestions": "Search suggestions",
     "suggestPeople": "People",
     "suggestTags": "Hashtags",

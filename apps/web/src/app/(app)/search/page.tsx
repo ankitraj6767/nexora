@@ -246,7 +246,12 @@ export default async function SearchPage({
         <h1 className="sr-only">{t('search.title')}</h1>
 
         {origin ? <BackToOnboarding t={t} /> : null}
-        <SearchBox initialQuery="" tab={active.key} origin={origin} />
+        <SearchBox
+          key={JSON.stringify([query, active.key, origin])}
+          initialQuery=""
+          tab={active.key}
+          origin={origin}
+        />
 
         {recent.kind === 'ready' ? (
           <RecentHistory
@@ -392,7 +397,12 @@ export default async function SearchPage({
       <h1 className="sr-only">{t('search.resultsFor', { query })}</h1>
 
       {origin ? <BackToOnboarding t={t} /> : null}
-      <SearchBox initialQuery={query} tab={active.key} origin={origin} />
+      <SearchBox
+        key={JSON.stringify([query, active.key, origin])}
+        initialQuery={query}
+        tab={active.key}
+        origin={origin}
+      />
 
       {outcome && !cursor ? (
         // The query's length and the result count, never the query. Only the first page: paging through

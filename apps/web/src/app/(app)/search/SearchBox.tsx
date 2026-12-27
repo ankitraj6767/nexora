@@ -6,7 +6,9 @@ import { brand } from '@nexora/design-tokens';
 import { useT } from '@/i18n/client';
 import { tagPath } from '@/lib/hashtags';
 import { searchPath, type SearchOrigin } from '@/lib/search-origin';
-import { suggestTags, suggestUsers, type Suggestion } from '../../_ui/suggest-actions';
+import type { Suggestion } from '../../_ui/suggest-actions';
+import { suggestSearchBox } from './search-suggest-actions';
+import { useReactionViewer } from '@/app/_post/reactions';
 import { SuggestionList, optionId } from '../../_ui/SuggestionList';
 
 /**
@@ -30,6 +32,7 @@ import { SuggestionList, optionId } from '../../_ui/SuggestionList';
  * `type="search"` gets the platform's clear button for free.
  */
 const DEBOUNCE_MS = 200;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export function SearchBox({
   initialQuery,
@@ -42,6 +45,28 @@ export function SearchBox({
 }) {
   const t = useT();
   const router = useRouter();
+  const activeOwner = useReactionViewer();
+  const initialOwner = useRef(activeOwner);
+  const retired = useRef(false);
+  const owner = initialOwner.current;
+  if (activeOwner !== owner) retired.current = true;
+  const ownerMatches =
+    typeof owner === 'string' && UUID.test(owner) && activeOwner === owner && !retired.current;
+  const alive = useRef(false);
+  const [mounted, setMounted] = useState(false);
+  const [scopeChanged, setScopeChanged] = useState(false);
+  const [suggestionUnavailable, setSuggestionUnavailable] = useState(false);
+  const focused = useRef(false);
+  const allowedSelection = useRef<Suggestion[]>([]);
+  if (!ownerMatches || scopeChanged) allowedSelection.current = [];
+  useEffect(() => {
+    alive.current = true;
+    setMounted(true);
+    return () => {
+      alive.current = false;
+      allowedSelection.current = [];
+    };
+  }, []);
   const [value, setValue] = useState(initialQuery);
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [open, setOpen] = useState(false);
@@ -52,35 +77,68 @@ export function SearchBox({
   useEffect(() => {
     const current = ++sequence.current;
     const query = value.trim();
-    if (Array.from(query.replace(/^[@#]/, '')).length < 2 || query === initialQuery.trim()) {
+    if (
+      !mounted ||
+      !ownerMatches ||
+      !owner ||
+      scopeChanged ||
+      Array.from(query.replace(/^[@#]/, '')).length < 2 ||
+      query === initialQuery.trim()
+    ) {
+      allowedSelection.current = [];
       setSuggestions([]);
+      setSuggestionUnavailable(false);
       return;
     }
     let cancelled = false;
+    const valid = () =>
+      !cancelled && alive.current && !retired.current && current === sequence.current;
     const timer = setTimeout(() => {
-      // A leading # asks for tags only and @ for people only; otherwise both, people first.
-      const wantsTags = !query.startsWith('@');
-      const wantsPeople = !query.startsWith('#');
-      void Promise.all([
-        wantsPeople ? suggestUsers(query, 5) : Promise.resolve([]),
-        wantsTags ? suggestTags(query, 4) : Promise.resolve([]),
-      ]).then(([people, tags]) => {
-        if (!cancelled && current === sequence.current) {
-          setSuggestions([...people, ...tags]);
+      void (async () => {
+        try {
+          const reply = await suggestSearchBox(query, owner);
+          if (!valid()) return;
+          if (reply.kind === 'scope-changed') {
+            retired.current = true;
+            allowedSelection.current = [];
+            setSuggestions([]);
+            setScopeChanged(true);
+            setOpen(false);
+            return;
+          }
+          if (reply.kind !== 'ready' || reply.owner !== owner || reply.query !== query) {
+            allowedSelection.current = [];
+            setSuggestions([]);
+            setSuggestionUnavailable(true);
+            setOpen(false);
+            return;
+          }
+          allowedSelection.current = reply.suggestions;
+          setSuggestions(reply.suggestions);
+          setSuggestionUnavailable(reply.partial);
           setActive(-1);
-          setOpen(true);
+          setOpen(focused.current && reply.suggestions.length > 0);
+        } catch {
+          if (valid()) {
+            allowedSelection.current = [];
+            setSuggestions([]);
+            setSuggestionUnavailable(true);
+            setOpen(false);
+          }
         }
-      });
+      })();
     }, DEBOUNCE_MS);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [value, initialQuery]);
+  }, [value, initialQuery, mounted, ownerMatches, owner, scopeChanged]);
 
-  const expanded = open && suggestions.length > 0;
+  const available = mounted && ownerMatches && !scopeChanged;
+  const expanded = available && open && suggestions.length > 0;
 
   const go = (suggestion: Suggestion) => {
+    if (!available || retired.current || !allowedSelection.current.includes(suggestion)) return;
     setOpen(false);
     router.push(suggestion.kind === 'user' ? `/u/${suggestion.handle}` : tagPath(suggestion.tag));
   };
@@ -90,6 +148,7 @@ export function SearchBox({
       role="search"
       onSubmit={(event) => {
         event.preventDefault();
+        if (!available || retired.current) return;
         const chosen = expanded && active >= 0 ? suggestions[active] : undefined;
         if (chosen) {
           go(chosen);
@@ -120,16 +179,21 @@ export function SearchBox({
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={expanded && active >= 0 ? optionId(listId, active) : undefined}
-          value={value}
+          value={ownerMatches && !scopeChanged ? value : ''}
+          disabled={!available}
           onChange={(event) => {
             // A late response or highlighted option from the old value must not steer this input.
+            if (!available || retired.current) return;
             sequence.current++;
+            allowedSelection.current = [];
             setSuggestions([]);
+            setSuggestionUnavailable(false);
             setActive(-1);
             setOpen(false);
             setValue(event.target.value);
           }}
           onKeyDown={(event) => {
+            if (!available || retired.current) return;
             if (!expanded) {
               if (event.key === 'ArrowDown' && suggestions.length > 0) {
                 event.preventDefault();
@@ -148,8 +212,16 @@ export function SearchBox({
               setActive(-1);
             }
           }}
-          onBlur={() => setTimeout(() => setOpen(false), 100)}
-          onFocus={() => suggestions.length > 0 && setOpen(true)}
+          onBlur={() => {
+            focused.current = false;
+            setTimeout(() => {
+              if (alive.current && !focused.current) setOpen(false);
+            }, 100);
+          }}
+          onFocus={() => {
+            focused.current = true;
+            if (available && suggestions.length > 0) setOpen(true);
+          }}
           placeholder={t('search.placeholder')}
           // enterKeyHint makes the mobile keyboard's action key say "Search" rather than "Go".
           enterKeyHint="search"
@@ -170,11 +242,21 @@ export function SearchBox({
         ) : (
           <ul id={listId} role="listbox" aria-label={t('search.suggestions')} hidden />
         )}
-        <p className="sr-only" aria-live="polite">
-          {expanded ? t('composer.suggestionsAvailable', { count: suggestions.length }) : ''}
-        </p>
+        {!ownerMatches || scopeChanged ? (
+          <div role="alert" className="mt-4 space-y-4 text-xs text-text-muted">
+            <p>{t('search.suggestionScopeChanged')}</p>
+            <a href={searchPath(new URLSearchParams(), origin)} className="nx-focusable underline">
+              {t('search.startOver')}
+            </a>
+          </div>
+        ) : (
+          <p className="sr-only" aria-live="polite">
+            {expanded ? t('composer.suggestionsAvailable', { count: suggestions.length }) : ''}
+            {suggestionUnavailable ? ' ' + t('search.suggestionsUnavailable') : ''}
+          </p>
+        )}
       </div>
-      <button type="submit" className="nx-btn-primary px-20">
+      <button type="submit" disabled={!available} className="nx-btn-primary px-20">
         {t('common.search')}
       </button>
     </form>
