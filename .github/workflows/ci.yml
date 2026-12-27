@@ -194,6 +194,9 @@ jobs:
       - name: Verify Playwright discovery and execution evidence checker
         run: python3 -m unittest discover -s scripts -p 'test_ci_playwright*.py'
 
+      - name: Verify isolated browser fixture selection (offline)
+        run: python3 scripts/test_ci_browser_fixture_plan.py -v
+
       - name: Verify installed iOS smoke guards (mock simulator only)
         run: python3 apps/mobile/tool/ios-artifact-smoke/test_verify.py -v
 
@@ -2036,17 +2039,47 @@ jobs:
             exit 1
           fi
 
+  browser-fixture-plan:
+    name: Select isolated browser fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        # Checkout uncertainty selects every fixture, not a smaller matrix.
+        continue-on-error: true
+      - name: Select fixtures conservatively
+        id: plan
+        if: always()
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          full='{"include":[{"project":"chromium","fixture":"ordinary"},{"project":"mobile","fixture":"ordinary"},{"project":"chromium","fixture":"gif-positive"}]}'
+          ordinary='{"include":[{"project":"chromium","fixture":"ordinary"},{"project":"mobile","fixture":"ordinary"}]}'
+          selected="$full"
+          if candidate="$(python3 scripts/ci_browser_fixture_plan.py 2>/dev/null)"; then
+            if [[ "$candidate" == "$ordinary" ]]; then
+              selected="$ordinary"
+            fi
+          fi
+          printf 'matrix=%s\n' "$selected" >> "$GITHUB_OUTPUT"
+
   browser-projects:
-    name: Browser end-to-end (${{ matrix.project }})
+    name: Browser end-to-end (${{ matrix.fixture == 'gif-positive' && 'gif-positive' || matrix.project }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [static, browser-api-package]
+    needs: [static, browser-api-package, browser-fixture-plan]
     strategy:
       # Each project gets its own database, Redis limiter and object store.
       # Keep one Playwright worker per project; don't multiply writers inside a runner.
       fail-fast: false
-      matrix:
-        project: [chromium, mobile]
+      matrix: ${{ fromJSON(needs.browser-fixture-plan.outputs.matrix) }}
 
     services:
       postgres:
@@ -2225,6 +2258,8 @@ jobs:
 
       - name: Start the API
         env:
+          # Only the disposable positive fixture enables this otherwise default-off capability.
+          NEXORA_GIF_COMMENTS_ENABLED: ${{ matrix.fixture == 'gif-positive' && 'true' || 'false' }}
           BROWSER_API_SHA256: ${{ needs.browser-api-package.outputs.jar-sha256 }}
         run: |
           set -euo pipefail
@@ -2250,7 +2285,9 @@ jobs:
             sleep 1
           done
           echo "::error::the API did not become healthy within 90s"
-          tail -120 /tmp/boot.log
+          if [[ "${{ matrix.fixture }}" == ordinary ]]; then
+            tail -120 /tmp/boot.log
+          fi
           exit 1
 
       - name: Start the exact realtime gateway for the browser suite
@@ -2317,20 +2354,9 @@ jobs:
         # not on the runner image by default.
         run: pnpm --filter @nexora/web exec playwright install --with-deps chromium
 
-      - name: Run the browser suite
-        # playwright.config.ts owns starting the web app: it runs `pnpm build &&
-        # pnpm start`, a production build rather than `next dev`, so the bundle under
-        # test is the one that would ship.
-        #
-        # Accessibility: e2e/accessibility.spec.ts (skip link, labels, focus ring,
-        # headings) and e2e/a11y.spec.ts (axe, WCAG 2.0/2.1 A and AA, failing on serious
-        # or critical findings) both run here, because testDir is ./e2e.
+      - name: Verify the isolated browser PostgreSQL fixture
         env:
-          NEXORA_BROWSER_PROJECT: ${{ matrix.project }}
-          # Only this job's disposable PostgreSQL service may be used by synthetic fixtures.
           NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
-          # A missing gateway must fail mandatory CI, never silently skip its browser journey.
-          NEXORA_REQUIRE_REALTIME: '1'
         run: |
           set -euo pipefail
           if [[ "${GITHUB_ACTIONS:-}" != true || -n "${PLAYWRIGHT_BASE_URL:-}" ||
@@ -2348,11 +2374,35 @@ jobs:
             echo "::error::browser PostgreSQL fixture identity did not match"
             exit 1
           fi
-          bash scripts/ci-playwright-evidence.sh web "$NEXORA_BROWSER_PROJECT"
+
+      - name: Run the browser suite
+        if: matrix.fixture == 'ordinary'
+        # playwright.config.ts owns starting the web app: it runs `pnpm build &&
+        # pnpm start`, a production build rather than `next dev`, so the bundle under
+        # test is the one that would ship.
+        #
+        # Accessibility: e2e/accessibility.spec.ts (skip link, labels, focus ring,
+        # headings) and e2e/a11y.spec.ts (axe, WCAG 2.0/2.1 A and AA, failing on serious
+        # or critical findings) both run here, because testDir is ./e2e.
+        env:
+          NEXORA_BROWSER_PROJECT: ${{ matrix.project }}
+          NEXORA_GIF_COMMENTS_E2E: '0'
+          # Only this job's disposable PostgreSQL service may be used by synthetic fixtures.
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
+          # A missing gateway must fail mandatory CI, never silently skip its browser journey.
+          NEXORA_REQUIRE_REALTIME: '1'
+        run: bash scripts/ci-playwright-evidence.sh web "$NEXORA_BROWSER_PROJECT"
+
+      - name: Run the isolated positive GIF browser witness
+        if: matrix.fixture == 'gif-positive'
+        env:
+          NEXORA_GIF_COMMENTS_E2E: '1'
+          NEXORA_PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: bash scripts/ci-gif-positive-evidence.sh
 
       - name: Verify candidate comment recovery on disposable loopback
         if: >-
-          ${{ matrix.project == 'chromium' && (github.event_name == 'push' ||
+          ${{ matrix.fixture == 'ordinary' && matrix.project == 'chromium' && (github.event_name == 'push' ||
               (github.event_name == 'pull_request' &&
                github.event.pull_request.head.repo.full_name == github.repository)) }}
         # Reuse only the mandatory browser job's candidate output, never a deployed site.
@@ -2384,7 +2434,7 @@ jobs:
           fi
 
       - name: Core Web Vitals (LCP, CLS, TBT, INP proxy)
-        if: ${{ success() && matrix.project == 'chromium' }}
+        if: ${{ success() && matrix.fixture == 'ordinary' && matrix.project == 'chromium' }}
         # scripts/check-web-vitals.mjs against the production build the suite above just
         # made, budgets from scripts/web-budgets.json#vitals. After the suite so the
         # public-post page has a post to load (the suite creates public posts). Its own
@@ -2399,7 +2449,7 @@ jobs:
           node scripts/check-web-vitals.mjs --base-url http://localhost:3110
 
       - name: Upload the Playwright report
-        if: always()
+        if: always() && matrix.fixture == 'ordinary'
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report-${{ matrix.project }}
@@ -2410,7 +2460,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload the application log
-        if: always()
+        if: always() && matrix.fixture == 'ordinary'
         uses: actions/upload-artifact@v4
         with:
           name: e2e-api-log-${{ matrix.project }}
