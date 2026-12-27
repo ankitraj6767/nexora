@@ -2,8 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { shortId, timestamp } from '@/lib/format';
-import { read } from '@/lib/read';
-import type { DeadLetterDetail } from '@/lib/types';
+import { readSelectedDeadLetter } from './detail-read';
 import { Empty, Panel, ReadFailure } from '../../Panel';
 import { ResolveControls } from '../ResolveControls';
 
@@ -17,9 +16,7 @@ export const metadata: Metadata = { title: 'Dead letter' };
  */
 export default async function DeadLetterPage({ params }: { params: Promise<{ entryId: string }> }) {
   const { entryId } = await params;
-  const result = await read<DeadLetterDetail>(
-    `/api/v1/admin/dead-letters/${encodeURIComponent(entryId)}`,
-  );
+  const result = await readSelectedDeadLetter(entryId);
   if (result.status === 'not-found') {
     notFound();
   }
@@ -44,7 +41,7 @@ export default async function DeadLetterPage({ params }: { params: Promise<{ ent
         ) : (
           <span className="nx-pill-warning">unresolved</span>
         )}
-        <Link href="/dead-letters" className="nx-btn-ghost ml-auto">
+        <Link href="/dead-letters" prefetch={false} className="nx-btn-ghost ml-auto">
           Back to the queue
         </Link>
       </div>
