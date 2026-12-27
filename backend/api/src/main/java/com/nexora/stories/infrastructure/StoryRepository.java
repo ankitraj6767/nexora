@@ -100,11 +100,34 @@ public interface StoryRepository extends JpaRepository<StoryEntity, UUID> {
      * oldest batch, so a backlog drains rather than the same rows being re-read.
      */
     @Query("""
-            SELECT s FROM StoryEntity s
+            SELECT s.id AS id, s.authorId AS authorId FROM StoryEntity s
              WHERE s.deletedAt IS NULL AND s.archivedAt IS NULL AND s.expiresAt < :threshold
-             ORDER BY s.expiresAt ASC
+             ORDER BY s.expiresAt ASC, s.id ASC
             """)
-    List<StoryEntity> findArchivable(@Param("threshold") Instant threshold, Limit limit);
+    List<ArchiveCandidate> findArchivable(@Param("threshold") Instant threshold, Limit limit);
+
+    /** Only immutable candidate identity crosses the owner-lock boundary. */
+    interface ArchiveCandidate {
+        UUID getId();
+        UUID getAuthorId();
+    }
+
+    /** Archive only this still-due row; never write back a stale entity snapshot. */
+    @Modifying(flushAutomatically = true)
+    @Query("""
+            UPDATE StoryEntity s SET s.archivedAt = :now
+             WHERE s.id = :id AND s.authorId = :authorId
+               AND s.deletedAt IS NULL AND s.archivedAt IS NULL AND s.expiresAt < :threshold
+            """)
+    int archiveIfDue(@Param("id") UUID id, @Param("authorId") UUID authorId,
+                     @Param("threshold") Instant threshold, @Param("now") Instant now);
+
+    /** Serialize owner highlight mutations, deletion and archival with the same transaction lock. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(
+                hashtextextended(concat('nexora:stories:highlight-owner:v1:', CAST(:ownerId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockLifecycleOwner(@Param("ownerId") UUID ownerId);
 
     /**
      * Live stories that have just expired, for the removal event.

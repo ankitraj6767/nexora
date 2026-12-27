@@ -601,6 +601,7 @@ public class StoryService implements StoryAccess {
      */
     @Transactional
     public void delete(NexoraPrincipal actor, UUID storyId) {
+        stories.lockLifecycleOwner(actor.userId());
         StoryEntity story = stories.findAnyById(storyId)
                 .orElseThrow(() -> NexoraException.notFound(ErrorCode.STORY_NOT_FOUND));
         if (!story.getAuthorId().equals(actor.userId())) {

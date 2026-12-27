@@ -165,38 +165,39 @@ public class StoryExpiryWorker {
     /**
      * Archives stories whose author-only window has closed, releasing their media.
      *
-     * <p>One transaction per batch rather than per story: the batch is bounded and each row is two writes, so
-     * a batch transaction is short. A per-story transaction would be 200 commits a minute for no isolation
-     * benefit — nothing else writes these rows.
-     *
-     * <p>The media detach comes before the archive flag, so a crash between them leaves a story that is
-     * detached and not flagged. The next pass re-detaches (idempotent) and flags it. The other order would
-     * leave a flagged story whose asset is claimed forever, which no pass would revisit.
-     *
-     * <p>The transaction comes from {@link #run} through {@link #passTransaction}. Until it did, the detach and the
-     * flag were separate auto-commits, so the ordering this comment relies on was a sequence rather than an atom.
+     * <p>One bounded transaction per batch. Candidate identities are selected before the owner locks;
+     * current stories and highlight associations are read only after all candidate owners are locked in
+     * deterministic order. The attachment release and state-only archive update commit together.
      */
     public void archiveOld() {
         Instant now = clock.instant();
         Instant threshold = now.minus(StoryEntity.AUTHOR_WINDOW);
 
-        List<StoryEntity> archivable = stories.findArchivable(threshold, ARCHIVE_BATCH);
+        List<StoryRepository.ArchiveCandidate> candidates = stories.findArchivable(threshold, ARCHIVE_BATCH);
+        if (candidates.isEmpty()) {
+            return;
+        }
+        candidates.stream().map(StoryRepository.ArchiveCandidate::getAuthorId).distinct().sorted()
+                .forEach(stories::lockLifecycleOwner);
+        var candidateOwners = new java.util.HashMap<UUID, UUID>();
+        candidates.forEach(candidate -> candidateOwners.put(candidate.getId(), candidate.getAuthorId()));
+        List<StoryEntity> archivable = stories.findAllById(candidateOwners.keySet()).stream()
+                .filter(story -> story.getAuthorId().equals(candidateOwners.get(story.getId())))
+                .filter(story -> !story.isDeleted() && !story.isArchived() && story.getExpiresAt().isBefore(threshold))
+                .toList();
         if (archivable.isEmpty()) {
             return;
         }
-        // A highlighted story is still being shown on its author's profile, so its media stays claimed. It is
-        // flagged archived like any other; StoryHighlightService releases the asset when the story leaves its
-        // last highlight.
-        java.util.Set<UUID> highlighted = new java.util.HashSet<>(highlightItems.findHighlightedAmong(
+        // Highlighted stories keep their media; removing the last highlight after archival releases it.
+        var highlighted = new java.util.HashSet<>(highlightItems.findHighlightedAmong(
                 archivable.stream().map(StoryEntity::getId).toList()));
+        int archived = 0;
         for (StoryEntity story : archivable) {
             if (story.getMediaAssetId() != null && !highlighted.contains(story.getId())) {
                 media.detachAll(MediaAccess.AttachmentTarget.STORY, story.getId());
             }
-            story.archive(now);
+            archived += stories.archiveIfDue(story.getId(), story.getAuthorId(), threshold, now);
         }
-        stories.saveAll(archivable);
-        log.info("Archived {} stor{} past the author window", archivable.size(),
-                archivable.size() == 1 ? "y" : "ies");
+        log.info("Archived {} stor{} past the author window", archived, archived == 1 ? "y" : "ies");
     }
 }
