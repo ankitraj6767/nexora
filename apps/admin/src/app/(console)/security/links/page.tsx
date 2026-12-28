@@ -1,8 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { shortId, shortTimestamp } from '@/lib/format';
-import { param, queryOf, read } from '@/lib/read';
-import type { LinkReputationEntry, Page } from '@/lib/types';
+import { checkedLinkFilters, readLinkList } from './link-list-read';
 import { CursorPager, Empty, Panel, ReadFailure } from '../../Panel';
 import { AddLinkEntry, EditLinkEntry, LinkCheck } from './LinkTools';
 
@@ -29,12 +28,9 @@ export default async function LinkReputationPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const raw = await searchParams;
-  const verdict = param(raw.verdict);
-  const q = param(raw.q);
-  const cursor = param(raw.cursor);
-  const list = await read<Page<LinkReputationEntry>>(
-    `/api/v1/admin/security/link-reputation${queryOf({ verdict, q, cursor, limit: '50' })}`,
-  );
+  const filters = checkedLinkFilters(raw);
+  const { verdict, q, cursor } = filters ?? {};
+  const list = filters ? await readLinkList(filters) : null;
 
   return (
     <>
@@ -45,12 +41,15 @@ export default async function LinkReputationPage({
         </Link>
       </div>
 
-      <Panel title="Check a link" description="What a link would be judged as right now.">
-        <LinkCheck />
-      </Panel>
+      {list?.status === 'ok' ? (
+        <Panel title="Check a link" description="What a link would be judged as right now.">
+          <LinkCheck />
+        </Panel>
+      ) : null}
 
       <Panel
         title="Entries"
+        description="Stored entries, including expired ones. Use Check a link for a current decision."
         action={
           <form method="GET" className="flex flex-wrap items-end gap-8">
             <div>
@@ -68,7 +67,7 @@ export default async function LinkReputationPage({
               <label htmlFor="q" className="nx-label">
                 Domain contains
               </label>
-              <input id="q" name="q" className="nx-input" defaultValue={q ?? ''} />
+              <input id="q" name="q" className="nx-input" defaultValue={q ?? ''} maxLength={253} />
             </div>
             <button type="submit" className="nx-btn-secondary">
               Filter
@@ -76,38 +75,58 @@ export default async function LinkReputationPage({
           </form>
         }
       >
-        {list.status !== 'ok' ? (
-          <ReadFailure result={list} permission="security:blocklist:write" />
-        ) : list.data.items.length === 0 ? (
-          <Empty>No entries match.</Empty>
+        {!list ? (
+          <>
+            <p role="alert" className="p-16 text-sm">
+              Choose valid link entry filters.
+            </p>
+            <Link href="/security/links" className="nx-btn-secondary m-16">
+              Back to first page
+            </Link>
+          </>
+        ) : list.status !== 'ok' ? (
+          <>
+            <ReadFailure result={list} permission="security:blocklist:write" />
+            {cursor ? (
+              <Link href="/security/links" className="nx-btn-secondary m-16">
+                Back to first page
+              </Link>
+            ) : null}
+          </>
         ) : (
           <>
-            <ul className="divide-y divide-border">
-              {list.data.items.map((entry) => (
-                <li key={entry.id} className="px-16 py-12 text-sm">
-                  <div className="flex flex-wrap items-center gap-8">
-                    <code className="font-medium text-text">{entry.domain}</code>
-                    <span className={verdictPill(entry.verdict)}>
-                      {entry.verdict.toLowerCase()}
-                    </span>
-                    <span className="text-text-muted">{entry.reason}</span>
-                    <span className="ml-auto text-xs text-text-subtle">
-                      {entry.expiresAt ? `expires ${shortTimestamp(entry.expiresAt)} · ` : ''}
-                      added {shortTimestamp(entry.createdAt)} by{' '}
-                      <span title={entry.createdBy}>{shortId(entry.createdBy)}</span>
-                    </span>
-                  </div>
-                  <details className="mt-8">
-                    <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
-                      Edit {entry.domain}
-                    </summary>
-                    <div className="mt-8 rounded-md border border-border p-12">
-                      <EditLinkEntry entry={entry} />
+            {list.data.items.length === 0 ? (
+              <Empty>
+                {cursor ? 'No entries on this page.' : 'No entries match these filters.'}
+              </Empty>
+            ) : (
+              <ul className="divide-y divide-border">
+                {list.data.items.map((entry) => (
+                  <li key={entry.id} className="px-16 py-12 text-sm">
+                    <div className="flex flex-wrap items-center gap-8">
+                      <code className="font-medium text-text">{entry.domain}</code>
+                      <span className={verdictPill(entry.verdict)}>
+                        Stored: {entry.verdict.toLowerCase()}
+                      </span>
+                      <span className="text-text-muted">{entry.reason}</span>
+                      <span className="ml-auto text-xs text-text-subtle">
+                        {entry.expiresAt ? `expiry ${shortTimestamp(entry.expiresAt)} · ` : ''}
+                        added {shortTimestamp(entry.createdAt)} by{' '}
+                        <span title={entry.createdBy}>{shortId(entry.createdBy)}</span>
+                      </span>
                     </div>
-                  </details>
-                </li>
-              ))}
-            </ul>
+                    <details className="mt-8">
+                      <summary className="nx-focusable cursor-pointer rounded-sm text-xs font-medium text-accent-text">
+                        Edit {entry.domain}
+                      </summary>
+                      <div className="mt-8 rounded-md border border-border p-12">
+                        <EditLinkEntry entry={entry} />
+                      </div>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            )}
             <CursorPager
               path="/security/links"
               params={{ verdict, q, cursor }}
@@ -117,12 +136,14 @@ export default async function LinkReputationPage({
         )}
       </Panel>
 
-      <Panel
-        title="Add an entry"
-        description="Audited. An existing domain is refused — edit it instead."
-      >
-        <AddLinkEntry />
-      </Panel>
+      {list?.status === 'ok' ? (
+        <Panel
+          title="Add an entry"
+          description="Audited. An existing domain is refused — edit it instead."
+        >
+          <AddLinkEntry />
+        </Panel>
+      ) : null}
     </>
   );
 }
