@@ -3,7 +3,6 @@ import type { Metadata } from 'next';
 import { getT } from '@/i18n/server';
 import { getViewer } from '@/lib/viewer';
 import { PostCard } from '../PostCard';
-import { UnsaveButton } from './UnsaveButton';
 import { SavedOwnerScope } from './SavedOwnerScope';
 import { SavedCollectionRenameScope } from './SavedCollectionRenameScope';
 import { SavedPostFilingScope } from './SavedPostFilingScope';
@@ -157,19 +156,13 @@ export default async function SavedPage({
             <li key={post.id} className="space-y-4">
               {viewerId ? (
                 <SavedPostFilingScope
-                  key={`${viewerId}:${post.id}`}
+                  key={JSON.stringify([viewerId, post.id, collection ?? null])}
                   viewerId={viewerId}
                   postId={post.id}
                   names={namedCollections.map((row) => row.name)}
+                  collection={collection}
                 >
                   <PostCard post={post} />
-                  <div className="flex justify-end px-4">
-                    <UnsaveButton
-                      key={`${viewerId}:${post.id}`}
-                      postId={post.id}
-                      viewerId={viewerId}
-                    />
-                  </div>
                 </SavedPostFilingScope>
               ) : null}
             </li>

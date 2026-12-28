@@ -82,6 +82,7 @@ function fixture({
   const calls: string[] = [];
   const links: { href: string; prefetch: boolean | undefined }[] = [];
   const removed: string[] = [];
+  const rowFilters: (string | undefined)[] = [];
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     'next/link': {
@@ -132,18 +133,29 @@ function fixture({
       PostCard: ({ post }: { post: typeof knownPost }) => createElement('p', null, post.body),
     },
     './SavedPostFilingScope': {
-      SavedPostFilingScope: ({ children }: { children: ReactNode }) => children,
+      SavedPostFilingScope: ({
+        children,
+        postId,
+        collection,
+      }: {
+        children: ReactNode;
+        postId: string;
+        collection?: string;
+      }) => {
+        removed.push(postId);
+        rowFilters.push(collection);
+        return createElement(
+          Fragment,
+          null,
+          children,
+          createElement('button', null, 'Synthetic remove control'),
+        );
+      },
     },
     './SavedCollectionRenameScope': {
       SavedCollectionRenameScope: ({ children }: { children: ReactNode }) => children,
     },
     './SavedOwnerScope': { SavedOwnerScope: ({ children }: { children: ReactNode }) => children },
-    './UnsaveButton': {
-      UnsaveButton: ({ postId }: { postId: string }) => {
-        removed.push(postId);
-        return createElement('button', null, 'Synthetic remove control');
-      },
-    },
   };
   const helper = {} as typeof import('@/lib/saved-page');
   loadHelper(helper, (name) => {
@@ -163,6 +175,7 @@ function fixture({
     calls,
     links,
     removed,
+    rowFilters,
     async render() {
       return renderToStaticMarkup(
         await exports.default({ searchParams: Promise.resolve(requested ?? {}) }),
@@ -207,6 +220,7 @@ it('keeps continuation and existing controls on a page with visible posts', asyn
   const html = await f.render();
   expect(html).toContain(knownPost.body);
   expect(f.removed).toEqual([knownPost.id]);
+  expect(f.rowFilters).toEqual([undefined]);
   expect(f.links).toContainEqual({
     href: '/saved?' + new URLSearchParams({ cursor: nextCursor }).toString(),
     prefetch: undefined,
@@ -370,6 +384,7 @@ it.each(['en', 'hi'] as const)(
     expect(html).toContain(unsorted.body);
     expect(html).not.toContain(named.body);
     expect(f.removed).toEqual([unsorted.id]);
+    expect(f.rowFilters).toEqual(['']);
     expect(html).toMatch(/href="\/saved\?collection=" aria-current="page"/);
     expect(html).not.toContain('href="/saved" aria-current="page"');
     expect(html).toContain(f.dict.saved.unsorted);
@@ -391,6 +406,8 @@ it('retains All and named-only filtering as before, with an explicit Unsorted ro
   const label = fixture({ requested: { collection }, page: project, collectionRows: collections });
   const namedHtml = await label.render();
   expect(namedHtml).toContain(named.body);
+  expect(label.rowFilters).toEqual([collection]);
+  expect(global.rowFilters).toEqual([undefined, undefined]);
   expect(namedHtml).not.toContain(unsorted.body);
   expect(namedHtml).toContain(
     `href="/saved?collection=${encodeURIComponent(collection)}" aria-current="page"`,

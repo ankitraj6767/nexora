@@ -6,7 +6,21 @@ import { useReactionViewer } from '@/app/_post/reactions';
 import { unsavePost } from '../bookmark-actions';
 
 /** Exact own removal acknowledgment; a lost receipt leaves the row for read-only review. */
-export function UnsaveButton({ postId, viewerId }: { postId: string; viewerId: string }) {
+export type SavedRowRemovalControl = {
+  disabled: boolean;
+  begin: () => boolean;
+  settle: (outcome: 'confirmed' | 'review') => void;
+};
+
+export function UnsaveButton({
+  postId,
+  viewerId,
+  control,
+}: {
+  postId: string;
+  viewerId: string;
+  control?: SavedRowRemovalControl;
+}) {
   const t = useT();
   const activeViewer = useReactionViewer();
   const retired = useRef(false);
@@ -33,7 +47,8 @@ export function UnsaveButton({ postId, viewerId }: { postId: string; viewerId: s
     );
   }
   function remove() {
-    if (!ownerMatches || lock.current || unknown || isPending) return;
+    if (!ownerMatches || lock.current || unknown || isPending || control?.disabled) return;
+    if (control && !control.begin()) return;
     lock.current = true;
     const visit = generation.current;
     setError(null);
@@ -41,6 +56,10 @@ export function UnsaveButton({ postId, viewerId }: { postId: string; viewerId: s
       try {
         const result = await unsavePost(postId, viewerId);
         if (generation.current !== visit || retired.current) return;
+        if (control) {
+          control.settle(result?.ok === true ? 'confirmed' : 'review');
+          return;
+        }
         if (result.ok) {
           setRemoved(true);
           return;
@@ -54,6 +73,10 @@ export function UnsaveButton({ postId, viewerId }: { postId: string; viewerId: s
         setError(result.error ?? t('saved.removeFailed'));
       } catch {
         if (generation.current !== visit || retired.current) return;
+        if (control) {
+          control.settle('review');
+          return;
+        }
         setUnknown(true);
         setError(t('saved.changeUnconfirmed'));
       }
@@ -78,7 +101,7 @@ export function UnsaveButton({ postId, viewerId }: { postId: string; viewerId: s
       <button
         type="button"
         onClick={remove}
-        disabled={isPending || unknown || !ownerMatches}
+        disabled={isPending || unknown || !ownerMatches || control?.disabled}
         className="nx-btn-ghost px-12 text-xs"
       >
         {isPending ? t('saved.removing') : t('common.remove')}

@@ -4,32 +4,46 @@ import { useReactionViewer } from '@/app/_post/reactions';
 import { useT } from '@/i18n/client';
 import { canonicalCollectionDraft } from '@/lib/saved-collection-name';
 import { Dialog } from '../../_ui/Dialog';
+import { UnsaveButton } from './UnsaveButton';
 import { fileOwnSavedPost, type FilingDestination } from './collection-file-action';
 const REVIEW = '/saved';
-type Stage = 'idle' | 'editing' | 'confirm' | 'pending' | 'confirmed' | 'review';
+type Stage =
+  | 'idle'
+  | 'editing'
+  | 'confirm'
+  | 'pending'
+  | 'confirmed'
+  | 'review'
+  | 'removing'
+  | 'removed'
+  | 'removalReview';
 export function SavedPostFilingScope({
   viewerId,
   postId,
   names,
+  collection,
   children,
 }: {
   viewerId: string;
   postId: string;
   names: string[];
+  collection?: string;
   children: ReactNode;
 }) {
   const t = useT(),
     active = useReactionViewer();
-  const original = useRef({ viewerId, postId }),
+  const original = useRef({ viewerId, postId, collection }),
     retired = useRef(false),
     activeRef = useRef(active);
   activeRef.current = active;
   if (
     original.current.viewerId !== viewerId ||
     original.current.postId !== postId ||
+    original.current.collection !== collection ||
     active !== viewerId
   )
     retired.current = true;
+  const editing = useRef(false);
   const [mounted, setMounted] = useState(false),
     [stage, setStage] = useState<Stage>('idle'),
     [mode, setMode] = useState<'' | 'default' | 'existing' | 'new'>(''),
@@ -50,6 +64,21 @@ export function SavedPostFilingScope({
   }, []);
   const current = () => alive.current && !retired.current && activeRef.current === viewerId;
   const canEdit = mounted && !retired.current && active === viewerId && !lock.current;
+  const currentFilter =
+    collection === undefined ? REVIEW : `/saved?${new URLSearchParams({ collection })}`;
+  const removalVisit = useRef<number | null>(null);
+  function beginRemoval() {
+    if (!current() || !canEdit || stage !== 'idle' || lock.current || editing.current) return false;
+    lock.current = true;
+    removalVisit.current = generation.current;
+    setStage('removing');
+    return true;
+  }
+  function settleRemoval(outcome: 'confirmed' | 'review') {
+    if (!current() || removalVisit.current !== generation.current) return;
+    removalVisit.current = null;
+    setStage(outcome === 'confirmed' ? 'removed' : 'removalReview');
+  }
   const canonical = canonicalCollectionDraft(name);
   const valid =
     mode === 'default' ||
@@ -58,13 +87,15 @@ export function SavedPostFilingScope({
   const label = (destination: FilingDestination) =>
     destination.mode === 'default' ? t('saved.unsorted') : destination.name;
   function open() {
-    if (!current() || !canEdit || stage !== 'idle') return;
+    if (!current() || !canEdit || stage !== 'idle' || lock.current || editing.current) return;
+    editing.current = true;
     setMode('');
     setName('');
     setStage('editing');
   }
   function close() {
     if (lock.current) return;
+    editing.current = false;
     selected.current = null;
     setSelection(null);
     setStage('idle');
@@ -119,6 +150,22 @@ export function SavedPostFilingScope({
         {t('saved.statusUnavailable')}
       </p>
     );
+  if (stage === 'removed' || stage === 'removalReview') {
+    return (
+      <div className="space-y-4">
+        {stage === 'removalReview' ? children : null}
+        <section
+          role={stage === 'removed' ? 'status' : 'alert'}
+          className="nx-card space-y-8 p-16 text-center"
+        >
+          <p>{t(stage === 'removed' ? 'saved.removed' : 'saved.changeUnconfirmed')}</p>
+          <a href={currentFilter} className="nx-btn-secondary">
+            {t('saved.reviewSaved')}
+          </a>
+        </section>
+      </div>
+    );
+  }
   if (stage === 'pending' || stage === 'confirmed' || stage === 'review') {
     const confirmed = stage === 'confirmed';
     return (
@@ -158,7 +205,16 @@ export function SavedPostFilingScope({
   return (
     <div className="space-y-4">
       {children}
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-4 px-4">
+        <UnsaveButton
+          postId={postId}
+          viewerId={viewerId}
+          control={{
+            disabled: !canEdit || stage !== 'idle',
+            begin: beginRemoval,
+            settle: settleRemoval,
+          }}
+        />
         <button
           type="button"
           className="nx-btn-ghost px-12 text-xs"

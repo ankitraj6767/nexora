@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/lib/api';
 import { savePost, unsavePost } from './bookmark-actions';
+import type { SavedRowRemovalControl } from './saved/UnsaveButton';
 import en from '@/i18n/messages/en.json';
 import { createTranslator } from '@/i18n/translate';
 
@@ -111,6 +112,7 @@ function fixture(kind: 'detail' | 'list' | 'scope') {
       postId: string;
       viewerId: string;
       initialSaved?: boolean;
+      control?: SavedRowRemovalControl;
       children?: ReactNode;
     }) => ReactNode
   > = {};
@@ -128,7 +130,7 @@ function fixture(kind: 'detail' | 'list' | 'scope') {
     { location },
   );
   return {
-    render(initialSaved?: boolean, owner = viewer) {
+    render(initialSaved?: boolean, owner = viewer, control?: SavedRowRemovalControl) {
       i = 0;
       const component =
         exports[
@@ -139,6 +141,7 @@ function fixture(kind: 'detail' | 'list' | 'scope') {
         postId,
         viewerId: owner,
         initialSaved,
+        control,
         children: jsx('p', { children: 'PRIVATE SAVED LIST FIXTURE' }),
       });
     },
@@ -261,4 +264,32 @@ it('a stale saved-page owner scope does not keep any previous private saved rows
   expect(renderToStaticMarkup(f.render())).not.toContain('PRIVATE SAVED LIST FIXTURE');
   button(f.render(), 'Review saved posts').props.onClick();
   expect(f.reload).toHaveBeenCalledOnce();
+});
+
+it('controlled saved-row removal receives exact receipt once and refuses a sibling filing lock', async () => {
+  const f = fixture('list');
+  const blocked = { disabled: false, begin: vi.fn(() => false), settle: vi.fn() };
+  button(f.render(undefined, viewer, blocked), 'Remove').props.onClick();
+  expect(api).not.toHaveBeenCalled();
+  expect(blocked.begin).toHaveBeenCalledOnce();
+  const control = { disabled: false, begin: vi.fn(() => true), settle: vi.fn() };
+  vi.mocked(api).mockResolvedValueOnce({ userId: viewer }).mockResolvedValueOnce(undefined);
+  const remove = button(f.render(undefined, viewer, control), 'Remove');
+  remove.props.onClick();
+  remove.props.onClick();
+  await f.wait();
+  expect(control.begin).toHaveBeenCalledOnce();
+  expect(control.settle).toHaveBeenCalledExactlyOnceWith('confirmed');
+  expect(api).toHaveBeenCalledTimes(2);
+});
+it('controlled saved-row uncertainty never claims confirmed removal or repeats', async () => {
+  const f = fixture('list');
+  const control = { disabled: false, begin: vi.fn(() => true), settle: vi.fn() };
+  vi.mocked(api).mockResolvedValueOnce({ userId: viewer }).mockRejectedValueOnce(new Error('lost'));
+  const remove = button(f.render(undefined, viewer, control), 'Remove');
+  remove.props.onClick();
+  await f.wait();
+  expect(control.settle).toHaveBeenCalledExactlyOnceWith('review');
+  remove.props.onClick();
+  expect(api).toHaveBeenCalledTimes(2);
 });

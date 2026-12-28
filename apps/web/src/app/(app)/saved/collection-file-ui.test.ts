@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { canonicalCollectionDraft } from '@/lib/saved-collection-name';
 import type { FilingReceipt } from './collection-file-action';
+import type { SavedRowRemovalControl } from './UnsaveButton';
 const viewerId = '11111111-1111-4111-8111-111111111111',
   other = '22222222-2222-4222-8222-222222222222',
   postId = '33333333-3333-4333-8333-333333333333',
@@ -27,6 +28,7 @@ type Props = {
   onClick?: () => void;
   onChange?: (event: { target: { value: string } }) => void;
   disabled?: boolean;
+  control?: SavedRowRemovalControl;
 };
 function find(
   node: ReactNode,
@@ -41,13 +43,15 @@ function find(
     if (match) return match;
   }
 }
-function fixture() {
+function fixture(collection?: string) {
   let active = viewerId,
     cursor = 0;
   const slots: unknown[] = [],
     effects: (() => void)[] = [];
   type Effect = { deps: unknown[]; cleanup?: () => void };
   const action = vi.fn<typeof import('./collection-file-action').fileOwnSavedPost>();
+  const Removal = ({ control }: { control: SavedRowRemovalControl }) =>
+    jsx('button', { disabled: control.disabled, children: 'Synthetic remove control' });
   const dependencies: Record<string, unknown> = {
     'react/jsx-runtime': { Fragment, jsx, jsxs },
     react: {
@@ -88,6 +92,7 @@ function fixture() {
         open ? jsx('section', { children }) : null,
     },
     './collection-file-action': { fileOwnSavedPost: action },
+    './UnsaveButton': { UnsaveButton: Removal },
   };
   const mod = {} as typeof import('./SavedPostFilingScope');
   (
@@ -105,6 +110,7 @@ function fixture() {
       viewerId,
       postId,
       names: [from, to],
+      collection,
       children: jsx('article', { children: 'Original private list' }),
     });
     effects.splice(0).forEach((run) => run());
@@ -112,6 +118,7 @@ function fixture() {
   }
   return {
     action,
+    removal: () => find(render(), (el) => el.type === Removal)?.props.control,
     render,
     html: () => renderToStaticMarkup(render()),
     button: (label: string) =>
@@ -200,4 +207,61 @@ it('cancel and stale current owner no mutation or private previous row', () => {
   f.actor(viewerId);
   expect(f.html()).toContain('saved.statusUnavailable');
   expect(f.action).not.toHaveBeenCalled();
+});
+
+it('confirmed selected removal retires card and filing together, preserves the exact named filter review', () => {
+  const f = fixture(from);
+  void f.render();
+  const filing = f.button('saved.filing.open');
+  const removal = f.removal();
+  expect(removal?.disabled).toBe(false);
+  expect(removal?.begin()).toBe(true);
+  expect(removal?.begin()).toBe(false);
+  filing?.onClick?.();
+  expect(f.html()).toContain('Original private list');
+  expect(f.button('saved.filing.open')?.disabled).toBe(true);
+  expect(f.removal()?.disabled).toBe(true);
+  expect(f.action).not.toHaveBeenCalled();
+  removal?.settle('confirmed');
+  expect(f.html()).toContain('saved.removed');
+  expect(f.html()).toContain('href="/saved?collection=Fixture+source"');
+  expect(f.html()).not.toContain('Original private list');
+  expect(f.button('saved.filing.open')).toBeUndefined();
+  expect(f.removal()).toBeUndefined();
+  removal?.settle('review');
+  expect(f.html()).toContain('saved.removed');
+});
+it('unknown selected removal retains row but retires both controls, preserving explicit default filter', () => {
+  const f = fixture('');
+  void f.render();
+  const removal = f.removal();
+  const staleFiling = f.button('saved.filing.open');
+  expect(removal?.begin()).toBe(true);
+  removal?.settle('review');
+  expect(f.html()).toContain('Original private list');
+  expect(f.html()).toContain('saved.changeUnconfirmed');
+  expect(f.html()).toContain('href="/saved?collection="');
+  expect(f.html()).not.toContain('saved.removed');
+  expect(f.button('saved.filing.open')).toBeUndefined();
+  expect(f.removal()).toBeUndefined();
+  staleFiling?.onClick?.();
+  expect(removal?.begin()).toBe(false);
+  expect(f.action).not.toHaveBeenCalled();
+});
+it('filing dialog and removal cannot overlap, even stale same-render events; cancel unlocks removal', () => {
+  const f = fixture();
+  void f.render();
+  const removal = f.removal();
+  f.button('saved.filing.open')?.onClick?.();
+  expect(removal?.begin()).toBe(false);
+  expect(f.removal()?.disabled).toBe(true);
+  f.button('common.cancel')?.onClick?.();
+  const next = f.removal();
+  expect(next?.begin()).toBe(true);
+  f.actor(other);
+  expect(f.html()).not.toContain('Original private list');
+  next?.settle('confirmed');
+  f.actor(viewerId);
+  expect(f.html()).toContain('saved.statusUnavailable');
+  expect(f.html()).not.toContain('saved.removed');
 });
