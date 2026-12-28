@@ -37,6 +37,16 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const LIMIT = 50;
 
+/** A failed or non-array response is unavailable, not an empty request list. */
+async function requestList<T>(result: Promise<T[]>): Promise<T[] | null> {
+  try {
+    const rows = await result;
+    return Array.isArray(rows) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function RequestsPage() {
   const t = await getT();
   /*
@@ -46,13 +56,9 @@ export default async function RequestsPage() {
    * has follow approval switched on, which most accounts will not.
    */
   const [incoming, outgoing, followRequests] = await Promise.all([
-    api<FriendRequestView[]>(`/api/v1/graph/friend-requests/incoming?limit=${LIMIT}`).catch(
-      () => null,
-    ),
-    api<FriendRequestView[]>(`/api/v1/graph/friend-requests/outgoing?limit=${LIMIT}`).catch(
-      () => null,
-    ),
-    api<PendingFollowView[]>(`/api/v1/graph/follow-requests?limit=${LIMIT}`).catch(() => null),
+    requestList(api<FriendRequestView[]>(`/api/v1/graph/friend-requests/incoming?limit=${LIMIT}`)),
+    requestList(api<FriendRequestView[]>(`/api/v1/graph/friend-requests/outgoing?limit=${LIMIT}`)),
+    requestList(api<PendingFollowView[]>(`/api/v1/graph/follow-requests?limit=${LIMIT}`)),
   ]);
 
   // One hydration call for every id on the page rather than one per list, so a viewer who has both a
@@ -64,9 +70,7 @@ export default async function RequestsPage() {
   ]);
 
   const nothingAtAll =
-    (incoming?.length ?? 0) === 0 &&
-    (outgoing?.length ?? 0) === 0 &&
-    (followRequests?.length ?? 0) === 0;
+    incoming?.length === 0 && outgoing?.length === 0 && followRequests?.length === 0;
 
   return (
     <div className="space-y-24">
@@ -188,9 +192,9 @@ export default async function RequestsPage() {
       {incoming === null || outgoing === null || followRequests === null ? (
         <p role="alert" className="nx-card p-16 text-sm text-danger">
           {t('requests.partial')}{' '}
-          <Link href="/requests" className="underline">
+          <a href="/requests" className="underline">
             {t('common.retry')}
-          </Link>
+          </a>
           .
         </p>
       ) : null}

@@ -30,7 +30,7 @@ const follow = {
 const incomingPath = '/api/v1/graph/friend-requests/incoming?limit=50';
 const outgoingPath = '/api/v1/graph/friend-requests/outgoing?limit=50';
 const followPath = '/api/v1/graph/follow-requests?limit=50';
-const read = vi.fn((path: string) => {
+const read = vi.fn((path: string): Promise<unknown> => {
   if (path === incomingPath) return Promise.resolve([inbound]);
   if (path === outgoingPath) return Promise.resolve([outbound]);
   if (path === followPath) return Promise.resolve([follow]);
@@ -89,7 +89,7 @@ const { default: RequestsPage } = compile<{ default: Page }>(
 );
 
 beforeEach(() => {
-  read.mockClear();
+  read.mockReset();
   hydrate.mockReset();
 });
 
@@ -137,4 +137,44 @@ it('a generic unavailable row never renders its ordinary action or an unidentifi
   expect(html).not.toContain('Unowned profile action');
   expect(html).not.toContain('<button');
   expect(html).not.toContain('/u/');
+});
+
+it('only three successful empty native arrays show the known-empty tray', async () => {
+  read.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = renderToStaticMarkup(await RequestsPage());
+  expect(read.mock.calls).toEqual([[incomingPath], [outgoingPath], [followPath]]);
+  expect(hydrate).toHaveBeenCalledExactlyOnceWith([]);
+  expect(html).toContain(t('requests.emptyTitle'));
+  expect(html).not.toContain(t('requests.partial'));
+});
+
+it('unavailable lists never fabricate an empty requests tray', async () => {
+  read
+    .mockRejectedValueOnce(new Error('Unavailable'))
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce({ items: [] });
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = renderToStaticMarkup(await RequestsPage());
+  expect(read.mock.calls).toEqual([[incomingPath], [outgoingPath], [followPath]]);
+  expect(hydrate).toHaveBeenCalledExactlyOnceWith([]);
+  expect(html).toContain(t('requests.partial'));
+  expect(html).toContain('href="/requests"');
+  expect(html).not.toContain(t('requests.emptyTitle'));
+});
+
+it('one unavailable list retains only the other successful ordinary request rows and their decisions', async () => {
+  read
+    .mockRejectedValueOnce(new Error('Unavailable'))
+    .mockResolvedValueOnce([outbound])
+    .mockResolvedValueOnce([follow]);
+  hydrate.mockResolvedValueOnce(new Map());
+  const html = renderToStaticMarkup(await RequestsPage());
+  expect(read.mock.calls).toEqual([[incomingPath], [outgoingPath], [followPath]]);
+  expect(hydrate).toHaveBeenCalledExactlyOnceWith([outbound.userId, follow.userId]);
+  expect(html).toContain(t('requests.partial'));
+  expect(html).not.toContain(t('requests.emptyTitle'));
+  expect(html).toContain(`data-fixture-id="${outbound.requestId}"`);
+  expect(html).toContain(`data-fixture-id="${follow.followId}"`);
+  expect(html).not.toContain(inbound.requestId);
 });
