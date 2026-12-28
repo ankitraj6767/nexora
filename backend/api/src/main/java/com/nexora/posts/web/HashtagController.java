@@ -17,7 +17,8 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>Separate from {@link HashtagFollowController}, which is the caller's own follow state; these are reads about
  * the tag. The tag in the path is normalised exactly as it is there — without its {@code #} (a leading {@code %23}
- * is tolerated), lower-cased, letters, digits and underscores — so {@code /hashtags/Cricket} and
+ * is tolerated), lower-cased, letters, decimal digits and underscores, with non-spacing or spacing combining
+ * marks attached to a letter or another accepted mark. At least one letter is required, so {@code /hashtags/Cricket} and
  * {@code /hashtags/cricket} are the same page. A tag T&amp;S has blocked is {@code 404} on both routes.
  */
 @RestController

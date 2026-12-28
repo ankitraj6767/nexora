@@ -21,7 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
  * has to guess which way a double tap resolved.
  *
  * <p>The tag in the path is the tag without its {@code #}, URL-encoded; a leading {@code %23} is tolerated. It is
- * normalised exactly as post text is scanned (lower-cased, letters, digits and underscores, at least one letter),
+ * normalised exactly as post text is scanned (lower-cased, letters, decimal digits and underscores, with
+ * non-spacing or spacing combining marks attached to a letter or another accepted mark, at least one letter),
  * so following {@code #Cricket} follows the tag posts are counted under.
  */
 @RestController
