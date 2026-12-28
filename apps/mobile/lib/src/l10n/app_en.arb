@@ -2533,10 +2533,10 @@
   "editProfileWorkplace": "Workplace",
   "editProfileEducation": "Education",
   "editProfilePrivacyNote": "Who can see each of these is controlled in Settings → Privacy.",
-  "peopleListEmptyTitle": "Nobody yet",
-  "peopleListNoFollowers": "No followers to show.",
-  "peopleListNoFollowing": "Not following anyone yet.",
-  "peopleListNoFriends": "No friends to show.",
+  "peopleListEmptyTitle": "No people returned",
+  "peopleListNoFollowers": "No visible followers were returned for this view.",
+  "peopleListNoFollowing": "No visible followed accounts were returned for this view.",
+  "peopleListNoFriends": "No visible friends were returned for this view.",
   "savedScreenTitle": "Saved",
   "requestsRecentOnly": "Showing recent requests. Older requests may not appear here.",
   "followRequestsEmptyBody": "Friend and follow requests will appear here.",
@@ -4555,5 +4555,6 @@
   "accountDataScreenRequestUnconfirmed": "The export request was not confirmed. Review current requests; no new request will be sent from this screen.",
   "accountDataScreenRequestNotListed": "The export request was confirmed, but its current history entry is unavailable. Review current requests.",
   "accountDataScreenReviewRequests": "Review current requests",
-  "hashtagReloadPosts": "Reload posts from the start"
+  "hashtagReloadPosts": "Reload posts from the start",
+  "peopleListCurrentEnd": "No more visible people were returned."
 }

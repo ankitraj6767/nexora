@@ -31,12 +31,12 @@ class UserSummary {
       : (handle != null && handle!.isNotEmpty ? '@$handle' : 'Someone');
 
   factory UserSummary.fromJson(Map<String, dynamic> json) => UserSummary(
-        userId: json['userId'] as String,
-        handle: json['handle'] as String?,
-        displayName: json['displayName'] as String?,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        verified: json['verified'] as bool? ?? false,
-      );
+    userId: json['userId'] as String,
+    handle: json['handle'] as String?,
+    displayName: json['displayName'] as String?,
+    avatarMediaId: json['avatarMediaId'] as String?,
+    verified: json['verified'] as bool? ?? false,
+  );
 
   static Map<String, UserSummary> indexById(Object? json) {
     final result = <String, UserSummary>{};
@@ -67,9 +67,11 @@ class GraphMember {
   }
 
   factory GraphMember.fromJson(Map<String, dynamic> json) => GraphMember(
-        person: UserSummary.fromJson(json),
-        since: json['since'] is String ? DateTime.tryParse(json['since'] as String) : null,
-      );
+    person: UserSummary.fromJson(json),
+    since: json['since'] is String
+        ? DateTime.tryParse(json['since'] as String)
+        : null,
+  );
 }
 
 /// The `before` + `beforeId` keyset the graph lists page on. `before` alone would skip a row sharing the
@@ -81,10 +83,14 @@ class GraphCursor {
   final String beforeId;
 
   Map<String, Object?> toQuery() => {
-        'before': before.toUtc().toIso8601String(),
-        'beforeId': beforeId,
-      };
+    'before': before.toUtc().toIso8601String(),
+    'beforeId': beforeId,
+  };
 }
+
+/// Exact native graph continuation retains all server Instant digits;
+/// Dart DateTime alone truncates nanoseconds and can shift the boundary.
+typedef ExactGraphKey = ({String before, String beforeId});
 
 /// The viewer's relationship with another account — the API's answer to
 /// `GET /graph/relationship/{targetId}`.
@@ -132,14 +138,18 @@ class Relationship {
     final requestId = json['outgoingFriendRequestId'];
     final isFriend = json['friends'];
     final uuid = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
-    if ((friendPending != null && (friendPending is! bool || isFriend is! bool)) ||
-        (requestId != null && (requestId is! String || !uuid.hasMatch(requestId))) ||
+    if ((friendPending != null &&
+            (friendPending is! bool || isFriend is! bool)) ||
+        (requestId != null &&
+            (requestId is! String || !uuid.hasMatch(requestId))) ||
         (friendPending == true && (requestId == null || isFriend != false)) ||
         (friendPending != true && requestId != null) ||
-        (friendPending == false && !json.containsKey('outgoingFriendRequestId'))) {
+        (friendPending == false &&
+            !json.containsKey('outgoingFriendRequestId'))) {
       throw const FormatException('Unconfirmed friend relationship.');
     }
-    if (following is! bool || (pending != null && pending is! bool) ||
+    if (following is! bool ||
+        (pending != null && pending is! bool) ||
         (following && pending == true)) {
       throw const FormatException('Unconfirmed follow relationship.');
     }
@@ -162,17 +172,16 @@ class Relationship {
     bool? friends,
     bool? closeFriend,
     bool? muted,
-  }) =>
-      Relationship(
-        following: following ?? this.following,
-        followPending: followPending ?? this.followPending,
-        friendRequestPending: friendRequestPending,
-        outgoingFriendRequestId: outgoingFriendRequestId,
-        followedBy: followedBy ?? this.followedBy,
-        friends: friends ?? this.friends,
-        closeFriend: closeFriend ?? this.closeFriend,
-        muted: muted ?? this.muted,
-      );
+  }) => Relationship(
+    following: following ?? this.following,
+    followPending: followPending ?? this.followPending,
+    friendRequestPending: friendRequestPending,
+    outgoingFriendRequestId: outgoingFriendRequestId,
+    followedBy: followedBy ?? this.followedBy,
+    friends: friends ?? this.friends,
+    closeFriend: closeFriend ?? this.closeFriend,
+    muted: muted ?? this.muted,
+  );
 }
 
 /// An incoming or outgoing friend request.
@@ -200,17 +209,19 @@ class FriendRequest {
       : (handle != null && handle!.isNotEmpty ? '@$handle' : 'Someone');
 
   factory FriendRequest.fromJson(Map<String, dynamic> json) => FriendRequest(
-        // The server names this differently across the incoming and outgoing projections; both are
-        // accepted rather than making the caller pick, because a wrong guess here produces an accept
-        // button wired to an empty id, which fails as a 404 that looks like a server fault.
-        requestId: (json['requestId'] ?? json['id'] ?? '') as String,
-        userId: (json['userId'] ?? json['requesterId'] ?? json['addresseeId'] ?? '') as String,
-        handle: json['handle'] as String?,
-        displayName: json['displayName'] as String?,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        createdAt: _date(json['createdAt']),
-        note: json['message'] as String?,
-      );
+    // The server names this differently across the incoming and outgoing projections; both are
+    // accepted rather than making the caller pick, because a wrong guess here produces an accept
+    // button wired to an empty id, which fails as a 404 that looks like a server fault.
+    requestId: (json['requestId'] ?? json['id'] ?? '') as String,
+    userId:
+        (json['userId'] ?? json['requesterId'] ?? json['addresseeId'] ?? '')
+            as String,
+    handle: json['handle'] as String?,
+    displayName: json['displayName'] as String?,
+    avatarMediaId: json['avatarMediaId'] as String?,
+    createdAt: _date(json['createdAt']),
+    note: json['message'] as String?,
+  );
 }
 
 /// A pending follow request, for accounts that require approval.
@@ -236,13 +247,13 @@ class FollowRequest {
       : (handle != null && handle!.isNotEmpty ? '@$handle' : 'Someone');
 
   factory FollowRequest.fromJson(Map<String, dynamic> json) => FollowRequest(
-        followId: (json['followId'] ?? json['id'] ?? '') as String,
-        userId: (json['userId'] ?? json['followerId'] ?? '') as String,
-        handle: json['handle'] as String?,
-        displayName: json['displayName'] as String?,
-        avatarMediaId: json['avatarMediaId'] as String?,
-        createdAt: _date(json['createdAt']),
-      );
+    followId: (json['followId'] ?? json['id'] ?? '') as String,
+    userId: (json['userId'] ?? json['followerId'] ?? '') as String,
+    handle: json['handle'] as String?,
+    displayName: json['displayName'] as String?,
+    avatarMediaId: json['avatarMediaId'] as String?,
+    createdAt: _date(json['createdAt']),
+  );
 }
 
 DateTime? _date(Object? value) =>

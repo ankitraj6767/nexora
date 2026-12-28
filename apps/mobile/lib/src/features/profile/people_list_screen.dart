@@ -1,9 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../l10n/generated/app_localizations.dart';
 import '../../models/user_summary.dart';
 import '../../services/services.dart';
+import '../../services/session_controller.dart';
+import '../../core/api_exception.dart';
+import '../../widgets/states.dart';
 import '../../theme/theme.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/avatar.dart';
@@ -18,10 +23,9 @@ enum PeopleListKind { followers, following, friends }
 /// decides whether the viewer may see the list at all — a refusal surfaces as an ordinary error state
 /// rather than being pre-empted here, because the client cannot evaluate somebody else's privacy setting.
 ///
-/// Pages on the graph's keyset: each request after the first sends the last row's `since` as `before` and
-/// its `userId` as `beforeId`, and scrolling near the end loads the next page. The lists are bare arrays,
-/// so an empty page is the end; a short one is not, because unresolvable accounts are dropped after the
-/// fetch.
+/// Native legacy keyset: preserve every raw timestamp digit and last row ID,
+/// even when current profile hydration omits every returned identity. A bare
+/// empty response has no next key, not proof of a complete graph.
 class PeopleListScreen extends StatefulWidget {
   const PeopleListScreen({super.key, required this.handle, required this.kind});
 
@@ -33,43 +37,160 @@ class PeopleListScreen extends StatefulWidget {
   State<PeopleListScreen> createState() => _PeopleListScreenState();
 }
 
+typedef _PeopleScope = ({
+  String owner,
+  int session,
+  int epoch,
+  String target,
+  PeopleListKind kind,
+});
+
 class _PeopleListScreenState extends State<PeopleListScreen> {
   static const _pageSize = 30;
-  static final _uuid = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
-
-  /// The graph routes take a user id only, so a handle from the route is resolved once, through the
-  /// profile read that the gate already applies.
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+  static final _handle = RegExp(r'^[a-z0-9][a-z0-9_.]{1,22}[a-z0-9]$');
+  late final Services _services;
+  StreamSubscription<void>? _epochChanges;
+  _PeopleScope? _scope;
+  int _generation = 0, _listRead = 0;
   String? _userId;
+  Object? _denied;
+  final _seen = <String>{};
+  GlobalKey<PagedListViewState<UserSummary>> _listKey = GlobalKey();
 
-  Future<String> _resolveUserId() async {
-    final known = _userId;
-    if (known != null) return known;
-    final key = widget.handle.replaceFirst(RegExp(r'^@'), '');
-    if (_uuid.hasMatch(key)) return _userId = key;
-    final profile = await NexoraScope.of(context).profiles.byHandle(key);
-    return _userId = profile['userId'] as String;
+  _PeopleScope? _readScope() {
+    final owner = _services.session.profileCacheOwner;
+    final target = widget.handle.replaceFirst(RegExp(r'^@'), '').toLowerCase();
+    if (owner == null ||
+        !_services.api.hasSession ||
+        !_services.session.isValidated ||
+        _services.session.status != AuthStatus.signedIn ||
+        (!_uuid.hasMatch(target) && !_handle.hasMatch(target))) {
+      return null;
+    }
+    return (
+      owner: owner,
+      session: _services.api.sessionGeneration,
+      epoch: _services.api.credentialEpoch,
+      target: target,
+      kind: widget.kind,
+    );
   }
 
-  Future<PageResult<UserSummary>> _load(Object? cursor) async {
-    final services = NexoraScope.of(context);
-    final userId = await _resolveUserId();
-    final after = cursor is GraphCursor ? cursor : null;
-    final rows = switch (widget.kind) {
-      PeopleListKind.followers => await services.social.followers(userId, after: after, limit: _pageSize),
-      PeopleListKind.following => await services.social.following(userId, after: after, limit: _pageSize),
-      PeopleListKind.friends => await services.social.friends(userId, after: after, limit: _pageSize),
-    };
-    // Friends rows carry only an id; followers and following carry a name but no avatar or badge. Either
-    // way one batched read fills them in, and an id the viewer may not see keeps what the row had.
-    final summaries = rows.isEmpty ? const <String, UserSummary>{} : await services.profiles.summaries(
-        rows.map((row) => row.person.userId));
-    final people = [for (final row in rows) summaries[row.person.userId] ?? row.person];
-    return PageResult(people, nextCursor: rows.isEmpty ? null : rows.last.cursor);
+  bool _current(_PeopleScope scope, int generation) =>
+      mounted &&
+      _scope == scope &&
+      _readScope() == scope &&
+      generation == _generation &&
+      _denied == null;
+
+  void _resetList() {
+    _userId = null;
+    _listRead++;
+    _seen.clear();
+    _listKey = GlobalKey();
+  }
+
+  void _scopeChanged() {
+    if (!mounted) return;
+    final scope = _readScope();
+    if (scope == _scope) return;
+    setState(() {
+      _scope = scope;
+      _generation++;
+      _denied = null;
+      _resetList();
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _services = NexoraScope.of(context);
+    _scope = _readScope();
+    _services.session.addListener(_scopeChanged);
+    _epochChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _scopeChanged(),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant PeopleListScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _scopeChanged();
+  }
+
+  @override
+  void dispose() {
+    _services.session.removeListener(_scopeChanged);
+    unawaited(_epochChanges?.cancel());
+    super.dispose();
+  }
+
+  Future<PageResult<UserSummary>> _load(
+    _PeopleScope scope,
+    int generation,
+    Object? cursor,
+  ) async {
+    if (!_current(scope, generation) ||
+        (cursor != null && cursor is! ExactGraphKey)) {
+      throw const FormatException('Graph scope retired');
+    }
+    final read = cursor == null ? ++_listRead : _listRead;
+    bool current() => _current(scope, generation) && read == _listRead;
+    try {
+      final known = _userId;
+      final userId =
+          known ??
+          (_uuid.hasMatch(scope.target)
+              ? scope.target
+              : await _services.profiles.graphTargetIdExact(
+                  scope.owner,
+                  scope.target,
+                ));
+      if (!current()) throw const FormatException('Graph scope retired');
+      _userId = userId;
+      final rows = await _services.social.graphRowsExact(
+        userId,
+        kind: scope.kind.name,
+        after: cursor as ExactGraphKey?,
+        limit: _pageSize,
+      );
+      if (!current()) throw const FormatException('Graph scope retired');
+      final ids = rows.map((row) => row.beforeId).toSet();
+      if (cursor != null && ids.any(_seen.contains)) {
+        throw const FormatException('Duplicate graph continuation');
+      }
+      final summaries = await _services.profiles.graphSummariesExact(
+        scope.owner,
+        ids,
+      );
+      if (!current()) throw const FormatException('Graph scope retired');
+      if (cursor == null) _seen.clear();
+      _seen.addAll(ids);
+      final people = [
+        for (final row in rows)
+          if (summaries[row.beforeId] != null) summaries[row.beforeId]!,
+      ];
+      return PageResult(people, nextCursor: rows.isEmpty ? null : rows.last);
+    } catch (error) {
+      if (current() &&
+          error is ApiException &&
+          (error.isForbidden || error.isNotFound)) {
+        setState(() {
+          _denied = error;
+          _resetList();
+        });
+      }
+      rethrow;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final l10n = L10n.of(context);
+    final l10n = L10n.of(context), scope = _scope, generation = _generation;
     final title = switch (widget.kind) {
       PeopleListKind.followers => l10n.profileFollowers,
       PeopleListKind.following => l10n.profileFollowing,
@@ -77,35 +198,70 @@ class _PeopleListScreenState extends State<PeopleListScreen> {
     };
     return Scaffold(
       appBar: AppBar(title: Text(title)),
-      body: PagedListView<UserSummary>(
-        loader: _load,
-        pageSize: _pageSize,
-        emptyTitle: l10n.peopleListEmptyTitle,
-        emptyMessage: switch (widget.kind) {
-          PeopleListKind.followers => l10n.peopleListNoFollowers,
-          PeopleListKind.following => l10n.peopleListNoFollowing,
-          PeopleListKind.friends => l10n.peopleListNoFriends,
-        },
-        emptyIcon: Icons.people_outline,
-        itemBuilder: (context, person, index) => PersonTile(person: person),
-      ),
+      body: _denied != null
+          ? ErrorStateView(
+              error: _denied!,
+              onRetry: () {
+                if (_scope == scope && generation == _generation) {
+                  setState(() {
+                    _denied = null;
+                    _resetList();
+                  });
+                }
+              },
+            )
+          : scope == null || !_current(scope, generation)
+          ? ErrorStateView(error: const FormatException())
+          : PagedListView<UserSummary>(
+              key: _listKey,
+              loader: (cursor) => _load(scope, generation, cursor),
+              pageSize: _pageSize,
+              emptyTitle: l10n.peopleListEmptyTitle,
+              emptyMessage: switch (scope.kind) {
+                PeopleListKind.followers => l10n.peopleListNoFollowers,
+                PeopleListKind.following => l10n.peopleListNoFollowing,
+                PeopleListKind.friends => l10n.peopleListNoFriends,
+              },
+              emptyIcon: Icons.people_outline,
+              emptyContinuationLabel: l10n.ownListLoadMore,
+              endLabel: l10n.peopleListCurrentEnd,
+              itemBuilder: (context, person, index) => PersonTile(
+                person: person,
+                scopeCurrent: () => _current(scope, generation),
+                preferUserId: true,
+              ),
+            ),
     );
   }
 }
 
 /// One account in a list, tappable through to their profile.
 class PersonTile extends StatelessWidget {
-  const PersonTile({super.key, required this.person, this.trailing, this.subtitle});
+  const PersonTile({
+    super.key,
+    required this.person,
+    this.trailing,
+    this.subtitle,
+    this.scopeCurrent,
+    this.preferUserId = false,
+  });
 
   final UserSummary person;
   final Widget? trailing;
   final String? subtitle;
+  final bool Function()? scopeCurrent;
+  final bool preferUserId;
 
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
     return ListTile(
-      onTap: () => context.push('/u/${person.handle ?? person.userId}'),
+      onTap: () {
+        if (scopeCurrent?.call() == false) return;
+        context.push(
+          '/u/${preferUserId ? person.userId : person.handle ?? person.userId}',
+        );
+      },
       leading: Avatar(label: person.title, seed: person.userId),
       title: Row(
         children: [

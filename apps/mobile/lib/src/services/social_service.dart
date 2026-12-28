@@ -99,6 +99,94 @@ class SocialService {
     limit,
   );
 
+  /// Current graph list's actual legacy keyset, not an invented signed
+  /// cursor. Raw returned rows advance even if later summary hydration
+  /// withholds every identity. A bare empty array has no next key to use.
+  Future<List<ExactGraphKey>> graphRowsExact(
+    String targetId, {
+    required String kind,
+    ExactGraphKey? after,
+    int limit = 30,
+  }) async {
+    if (!_ownListId.hasMatch(targetId) ||
+        !const {'followers', 'following', 'friends'}.contains(kind) ||
+        limit < 1 ||
+        limit > 100 ||
+        (after != null &&
+            (!_ownListId.hasMatch(after.beforeId) ||
+                _graphInstantKey(after.before) == null))) {
+      throw const FormatException('Invalid graph list request');
+    }
+    var whole = false;
+    final uri = Uri(
+      path: '/api/v1/graph/$kind/${Uri.encodeComponent(targetId)}',
+      queryParameters: {
+        'limit': '$limit',
+        'before': ?after?.before,
+        'beforeId': ?after?.beforeId,
+      },
+    );
+    final raw = await _api.readExactSession(
+      uri.toString(),
+      fresh: true,
+      onHeaders: (h) => whole = _wholeFollowRequestJson(h),
+    );
+    if (!whole || raw is! List || raw.length > limit) {
+      throw const FormatException('Unconfirmed graph list');
+    }
+    final rows = <ExactGraphKey>[], ids = <String>{};
+    ExactGraphKey? prior = after;
+    for (final row in raw) {
+      if (row is! Map<String, dynamic>) {
+        throw const FormatException('Invalid graph row');
+      }
+      final id = row['userId'], since = row['since'];
+      if (id is! String ||
+          !_ownListId.hasMatch(id) ||
+          !ids.add(id) ||
+          since is! String ||
+          _graphInstantKey(since) == null ||
+          (kind != 'friends' &&
+              (row['handle'] is! String ||
+                  !_ownListHandle.hasMatch(row['handle'] as String) ||
+                  (row['displayName'] != null &&
+                      row['displayName'] is! String)))) {
+        throw const FormatException('Invalid graph row');
+      }
+      if (prior != null) {
+        final order = _graphInstantKey(
+          since,
+        )!.compareTo(_graphInstantKey(prior.before)!);
+        if (order > 0 ||
+            (order == 0 &&
+                id.toLowerCase().compareTo(prior.beforeId.toLowerCase()) >=
+                    0)) {
+          throw const FormatException('Invalid graph continuation order');
+        }
+      }
+      prior = (before: since, beforeId: id);
+      rows.add(prior);
+    }
+    return List.unmodifiable(rows);
+  }
+
+  static String? _graphInstantKey(String raw) {
+    if (!RegExp(
+      r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$',
+    ).hasMatch(raw)) {
+      return null;
+    }
+    final date = DateTime.tryParse(raw);
+    if (date == null ||
+        !date.isUtc ||
+        date.toIso8601String().substring(0, 19) != raw.substring(0, 19)) {
+      return null;
+    }
+    final dot = raw.indexOf('.');
+    final fraction = dot < 0 ? '' : raw.substring(dot + 1, raw.length - 1);
+    return raw.substring(0, 19) + fraction.padRight(9, '0');
+  }
+
   /// Follower, following and friend counts for one account, subject to that account's privacy.
   ///
   /// A hidden list is **absent, never zero**, so a null count renders as "hidden" rather than "0".
@@ -1542,6 +1630,94 @@ class ProfileService {
       }
     }
     return result;
+  }
+
+  /// Exact current owner resolution of a route handle; no profile cache
+  /// or guessed target on an unavailable result.
+  Future<String> graphTargetIdExact(String owner, String handle) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() || !SocialService._ownListHandle.hasMatch(handle)) {
+      throw const FormatException('Graph target unavailable');
+    }
+    var whole = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/users/${Uri.encodeComponent(handle)}',
+      fresh: true,
+      onHeaders: (h) => whole = _wholeOwnProfile(h),
+    );
+    if (!current() ||
+        !whole ||
+        raw is! Map<String, dynamic> ||
+        raw['userId'] is! String ||
+        !SocialService._ownListId.hasMatch(raw['userId'] as String) ||
+        raw['handle'] != handle ||
+        raw['isSelf'] is! bool ||
+        raw['isSelf'] != (raw['userId'] == owner)) {
+      throw const FormatException('Unconfirmed graph target');
+    }
+    return raw['userId'] as String;
+  }
+
+  /// Whole current bounded summary response, omitted IDs remain withheld.
+  Future<Map<String, UserSummary>> graphSummariesExact(
+    String owner,
+    Set<String> users,
+  ) async {
+    final generation = _api.sessionGeneration, epoch = _api.credentialEpoch;
+    bool current() =>
+        owner.isNotEmpty &&
+        _viewerId?.call() == owner &&
+        _api.hasSession &&
+        generation == _api.sessionGeneration &&
+        epoch == _api.credentialEpoch;
+    if (!current() ||
+        users.length > 100 ||
+        !users.every(SocialService._ownListId.hasMatch)) {
+      throw const FormatException('Graph summaries unavailable');
+    }
+    if (users.isEmpty) return const {};
+    final uri = Uri(
+      path: '/api/v1/users/summaries',
+      queryParameters: {'ids': users.toList(growable: false)},
+    );
+    var whole = false;
+    final raw = await _api.readExactSession(
+      uri.toString(),
+      fresh: true,
+      onHeaders: (h) => whole = _wholeOwnProfile(h),
+    );
+    if (!current() || !whole || raw is! List || raw.length > users.length) {
+      throw const FormatException('Unconfirmed graph summaries');
+    }
+    final result = <String, UserSummary>{};
+    for (final row in raw) {
+      if (row is! Map<String, dynamic>) {
+        throw const FormatException('Invalid graph summary');
+      }
+      final id = row['userId'],
+          handle = row['handle'],
+          name = row['displayName'],
+          avatar = row['avatarMediaId'];
+      if (id is! String ||
+          !users.contains(id) ||
+          result.containsKey(id) ||
+          handle is! String ||
+          !SocialService._ownListHandle.hasMatch(handle) ||
+          (name != null && name is! String) ||
+          row['verified'] is! bool ||
+          (avatar != null &&
+              (avatar is! String || !_profileImageId.hasMatch(avatar)))) {
+        throw const FormatException('Invalid graph summary');
+      }
+      result[id] = UserSummary.fromJson(row);
+    }
+    return Map.unmodifiable(result);
   }
 
   /// Exact current-owner hydration of a bounded authorized people suggestion

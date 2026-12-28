@@ -1417,10 +1417,10 @@
   "editProfileWorkplace": "कार्यस्थल",
   "editProfileEducation": "शिक्षा",
   "editProfilePrivacyNote": "इनमें से हर चीज़ कौन देख सकता है, यह सेटिंग्स → प्राइवेसी में तय होता है।",
-  "peopleListEmptyTitle": "अभी कोई नहीं",
-  "peopleListNoFollowers": "दिखाने के लिए कोई फ़ॉलोअर नहीं।",
-  "peopleListNoFollowing": "अभी किसी को फ़ॉलो नहीं कर रहे।",
-  "peopleListNoFriends": "दिखाने के लिए कोई फ़्रेंड नहीं।",
+  "peopleListEmptyTitle": "कोई व्यक्ति नहीं मिला",
+  "peopleListNoFollowers": "इस दृश्य में कोई दिखने वाला फ़ॉलोअर नहीं मिला।",
+  "peopleListNoFollowing": "इस दृश्य में कोई दिखने वाला फ़ॉलो किया गया खाता नहीं मिला।",
+  "peopleListNoFriends": "इस दृश्य में कोई दिखने वाला मित्र नहीं मिला।",
   "savedScreenTitle": "सेव किए गए",
   "requestsRecentOnly": "हाल के अनुरोध दिखाए जा रहे हैं। पुराने अनुरोध यहाँ शायद न दिखें।",
   "followRequestsEmptyBody": "फ़्रेंड और फ़ॉलो रिक्वेस्ट यहाँ दिखेंगी।",
@@ -2463,5 +2463,6 @@
   "accountDataScreenRequestUnconfirmed": "निर्यात अनुरोध की पुष्टि नहीं हुई। मौजूदा अनुरोध देखें; इस स्क्रीन से नया अनुरोध नहीं भेजा जाएगा।",
   "accountDataScreenRequestNotListed": "निर्यात अनुरोध की पुष्टि हुई, लेकिन वर्तमान इतिहास में उसका विवरण उपलब्ध नहीं है। मौजूदा अनुरोध देखें।",
   "accountDataScreenReviewRequests": "मौजूदा अनुरोध देखें",
-  "hashtagReloadPosts": "पोस्ट शुरुआत से फिर लोड करें"
+  "hashtagReloadPosts": "पोस्ट शुरुआत से फिर लोड करें",
+  "peopleListCurrentEnd": "कोई और दिखने वाला व्यक्ति नहीं मिला।"
 }

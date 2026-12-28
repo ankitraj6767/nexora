@@ -1416,10 +1416,10 @@
   "editProfileWorkplace": "مكان العمل",
   "editProfileEducation": "التعليم",
   "editProfilePrivacyNote": "يمكنك التحكم في من يرى كلًّا منها من الإعدادات ← الخصوصية.",
-  "peopleListEmptyTitle": "لا أحد بعد",
-  "peopleListNoFollowers": "لا يوجد متابعون لعرضهم.",
-  "peopleListNoFollowing": "لا تتابع أحدًا بعد.",
-  "peopleListNoFriends": "لا يوجد أصدقاء لعرضهم.",
+  "peopleListEmptyTitle": "لم يتم إرجاع أشخاص",
+  "peopleListNoFollowers": "لم يتم إرجاع متابعين مرئيين في هذا العرض.",
+  "peopleListNoFollowing": "لم يتم إرجاع حسابات متابعة مرئية في هذا العرض.",
+  "peopleListNoFriends": "لم يتم إرجاع أصدقاء مرئيين في هذا العرض.",
   "savedScreenTitle": "المحفوظات",
   "requestsRecentOnly": "عرض الطلبات الحديثة. قد لا تظهر الطلبات الأقدم هنا.",
   "followRequestsEmptyBody": "ستظهر هنا طلبات الصداقة والمتابعة.",
@@ -2462,5 +2462,6 @@
   "accountDataScreenRequestUnconfirmed": "لم يُؤكَّد طلب التصدير. راجع الطلبات الحالية؛ لن يُرسل طلب جديد من هذه الشاشة.",
   "accountDataScreenRequestNotListed": "تأكد طلب التصدير، لكن إدخاله في السجل الحالي غير متاح. راجع الطلبات الحالية.",
   "accountDataScreenReviewRequests": "مراجعة الطلبات الحالية",
-  "hashtagReloadPosts": "إعادة تحميل المنشورات من البداية"
+  "hashtagReloadPosts": "إعادة تحميل المنشورات من البداية",
+  "peopleListCurrentEnd": "لم يتم إرجاع مزيد من الأشخاص المرئيين."
 }

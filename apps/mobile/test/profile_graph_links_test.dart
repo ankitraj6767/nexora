@@ -14,11 +14,15 @@ import 'package:nexora_mobile/src/services/push_service.dart';
 import 'support/harness.dart';
 import 'support/own_profile_fixture.dart';
 
-/// Follower rows `f{start}`…, one minute apart and newest first, as `GraphMemberView`.
+/// Native UUID follower rows one minute apart, newest first, and their authorized summaries.
+String followerId(int i) =>
+    '10000000-0000-4000-8000-${i.toString().padLeft(12, '0')}';
+const graphTarget = '20000000-0000-4000-8000-000000000001';
+const asha = '30000000-0000-4000-8000-000000000001';
 List<Map<String, Object?>> members(int start, int count) => [
   for (var i = start; i < start + count; i++)
     {
-      'userId': 'f$i',
+      'userId': followerId(i),
       'handle': 'follower$i',
       'displayName': 'Follower $i',
       'since': DateTime.utc(
@@ -40,15 +44,28 @@ void main() {
         ..on(
           'GET',
           '/api/v1/users/priya',
-          (_) => {'userId': 'u-priya', 'handle': 'priya', 'isSelf': false},
+          (_) => {'userId': graphTarget, 'handle': 'priya', 'isSelf': false},
         )
-        ..on('GET', '/api/v1/users/summaries', (_) => <Object>[])
+        ..on('GET', '/api/v1/users/summaries', (r) {
+          final ids = r.url.queryParametersAll['ids'] ?? const <String>[];
+          return [
+            for (final row in members(0, 31))
+              if (ids.contains(row['userId']))
+                {
+                  'userId': row['userId'],
+                  'handle': row['handle'],
+                  'displayName': row['displayName'],
+                  'verified': false,
+                },
+          ];
+        })
         ..on(
           'GET',
-          '/api/v1/graph/followers/u-priya',
+          '/api/v1/graph/followers/$graphTarget',
           (request) => switch (request.url.queryParameters['beforeId']) {
             null => members(0, 30),
-            'f29' => members(30, 1),
+            _ when request.url.queryParameters['beforeId'] == followerId(29) =>
+              members(30, 1),
             // An empty page is the end of a graph list.
             _ => <Object>[],
           },
@@ -62,7 +79,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final first = harness.backend
-          .calls('GET', '/api/v1/graph/followers/u-priya')
+          .calls('GET', '/api/v1/graph/followers/$graphTarget')
           .single
           .url
           .queryParameters;
@@ -78,7 +95,7 @@ void main() {
       await tester.pumpAndSettle();
       final calls = harness.backend.calls(
         'GET',
-        '/api/v1/graph/followers/u-priya',
+        '/api/v1/graph/followers/$graphTarget',
       );
       expect(
         calls,
@@ -90,8 +107,8 @@ void main() {
         calls[1].url.queryParameters['before'],
         '2026-03-01T11:31:00.000Z',
       );
-      expect(calls[1].url.queryParameters['beforeId'], 'f29');
-      expect(calls[2].url.queryParameters['beforeId'], 'f30');
+      expect(calls[1].url.queryParameters['beforeId'], followerId(29));
+      expect(calls[2].url.queryParameters['beforeId'], followerId(30));
     });
 
     testWidgets(
@@ -103,16 +120,18 @@ void main() {
           ..on(
             'GET',
             '/api/v1/graph/friends/$id',
-            (_) => [
-              {'userId': 'u-asha', 'since': '2026-03-01T12:00:00Z'},
-            ],
+            (r) => r.url.queryParameters['beforeId'] != null
+                ? <Object>[]
+                : [
+                    {'userId': asha, 'since': '2026-03-01T12:00:00Z'},
+                  ],
           )
           ..on(
             'GET',
             '/api/v1/users/summaries',
             (_) => [
               {
-                'userId': 'u-asha',
+                'userId': asha,
                 'handle': 'asha',
                 'displayName': 'Asha',
                 'verified': false,
