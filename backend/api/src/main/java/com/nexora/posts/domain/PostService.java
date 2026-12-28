@@ -1012,6 +1012,7 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         }
 
         if (!isQuote) {
+            posts.lockPlainRepost(author.userId(), originalId);
             Optional<PostEntity> existing = posts.findRepostBy(author.userId(), originalId);
             if (existing.isPresent()) {
                 // Idempotent. A second tap returns the repost already made rather than a 409, because the
@@ -1100,7 +1101,8 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                         : target.getId())
                 .orElse(targetPostId);
 
-        posts.findRepostBy(author.userId(), originalId).ifPresent(repost -> {
+        posts.lockPlainRepost(author.userId(), originalId);
+        posts.findRepostByForUpdate(author.userId(), originalId).ifPresent(repost -> {
             repost.softDelete(clock.instant());
             posts.save(repost);
             posts.adjustShareCount(originalId, -1);

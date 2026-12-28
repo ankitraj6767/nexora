@@ -764,10 +764,8 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
      * <p>Scoped to {@code REPOST} on purpose: it is what makes reposting idempotent, and quotes must be
      * excluded because two quotes of the same post are two different posts — they carry different words.
      *
-     * <p>There is no unique index behind this, so it is a check-then-act and two simultaneous reposts could
-     * both pass. The consequence is a duplicate row and a share count of 2, not corruption, and adding the
-     * index would need a migration for a race a single user cannot realistically lose against themselves.
-     * Recorded in {@code TODO.md}.
+     * <p>Plain share/unshare acquire the same owner/original transaction lock before this lookup.
+     * Existing historical duplicate rows are not reconstructed or rewritten by these methods.
      */
     @Query("""
             SELECT p FROM PostEntity p
@@ -778,6 +776,25 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             """)
     Optional<PostEntity> findRepostBy(@Param("authorId") UUID authorId,
                                       @Param("originalPostId") UUID originalPostId);
+
+    /** Serialize a single owner's plain repost desired-state writes for this canonical original. */
+    @Query(value = """
+            SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(
+                concat('nexora:posts:plain-repost:v1:', CAST(:authorId AS text), ':', CAST(:originalPostId AS text)), 0))
+            """, nativeQuery = true)
+    Integer lockPlainRepost(@Param("authorId") UUID authorId, @Param("originalPostId") UUID originalPostId);
+
+    /** Same current live owned row lock as generic owner deletion, after the plain-repost lock. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT p FROM PostEntity p
+             WHERE p.authorId = :authorId
+               AND p.originalPostId = :originalPostId
+               AND p.kind = 'REPOST'
+               AND p.deletedAt IS NULL
+            """)
+    Optional<PostEntity> findRepostByForUpdate(@Param("authorId") UUID authorId,
+                                               @Param("originalPostId") UUID originalPostId);
 
     /** Live originals for a page of shares, so the embedded view costs one query for the page. */
     @Query("""
