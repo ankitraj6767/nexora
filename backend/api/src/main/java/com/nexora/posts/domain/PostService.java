@@ -1989,6 +1989,13 @@ public class PostService implements com.nexora.posts.api.PostComposition,
         post.softDelete(deletedAt);
         posts.save(post);
 
+        // The current live owned repost is already row-locked. Generic owner deletion
+        // retires the same contribution as unshare; no second owner/original advisory lock
+        // here (unshare takes that lock before acquiring this row).
+        if (post.getKind() == PostEntity.Kind.REPOST && post.getOriginalPostId() != null) {
+            posts.adjustShareCount(post.getOriginalPostId(), -1);
+        }
+
         // Release the media so the reaper can collect it. The link rows stay: they are what lets a successful
         // appeal restore the post with its images in the right order, and a soft delete that destroyed the
         // ordering would restore a scrambled gallery.
