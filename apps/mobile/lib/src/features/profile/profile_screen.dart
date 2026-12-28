@@ -445,9 +445,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
         if (!_ownsAction(owner, session, revision)) {
           return const SizedBox.shrink();
         }
-        opened = ModalRoute.of(context);
-        _dialog = opened;
-        _dialogNavigator = Navigator.of(context);
+        // The closing sheet may rebuild after its result is delivered.
+        // Register ownership once, never reattach a retired modal route.
+        final route = ModalRoute.of(context);
+        if (opened == null && route != null && route.isActive) {
+          opened = route;
+          _dialog = route;
+          _dialogNavigator = Navigator.of(context);
+        }
         return SafeArea(
           child: SingleChildScrollView(
             child: Column(
