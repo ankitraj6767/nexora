@@ -4544,5 +4544,7 @@
   "onboardingPrivacyReviewUnknown": "Your requested default audience is unconfirmed. Review the current choice; no request is automatically repeated.",
   "onboardingPrivacyReviewCurrent": "Review current default audience",
   "savedReloadPosts": "Reload saved posts",
-  "pageListReloadPages": "Reload pages from the start"
+  "pageListReloadPages": "Reload pages from the start",
+  "interactionLimitsReviewUnknown": "The requested limits are unconfirmed. Review the current status before changing them again; no request is repeated automatically.",
+  "interactionLimitsReviewCurrent": "Review current limits"
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/api_exception.dart';
@@ -25,17 +27,24 @@ class InteractionLimitsScreen extends StatefulWidget {
   static const durations = [1, 3, 7, 14, 21, 28];
 
   @override
-  State<InteractionLimitsScreen> createState() => _InteractionLimitsScreenState();
+  State<InteractionLimitsScreen> createState() =>
+      _InteractionLimitsScreenState();
 }
 
-typedef _LimitsReadScope = ({Services services, String actor, int epoch});
+typedef _LimitsReadScope = ({String actor, int session, int epoch});
 
 class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
   InteractionLimits _limits = InteractionLimits.off;
   Object? _error;
   bool _loading = true;
   bool _reading = false;
-  _LimitsReadScope? _readScope;
+  _LimitsReadScope? _readScope, _readingScope;
+  late final Services _services;
+  StreamSubscription<void>? _scopeChanges;
+  int _generation = 0;
+  DialogRoute<bool>? _confirmation;
+  NavigatorState? _confirmationNavigator;
+  bool _reviewRequired = false;
   bool _saving = false;
   String? _formError;
 
@@ -47,149 +56,258 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
   @override
   void initState() {
     super.initState();
+    _services = NexoraScope.of(context);
+    _services.session.addListener(_syncScope);
+    _scopeChanges = _services.api.credentialEpochChanges.listen(
+      (_) => _syncScope(),
+    );
     _load();
   }
 
-  static final _unavailable = StateError('Interaction limits status could not be confirmed');
+  @override
+  void dispose() {
+    _services.session.removeListener(_syncScope);
+    unawaited(_scopeChanges?.cancel());
+    _retireConfirmation();
+    super.dispose();
+  }
 
-  _LimitsReadScope? _currentReadScope(Services services) {
-    final actor = services.session.me?.userId;
+  static final _unavailable = StateError(
+    'Interaction limits status could not be confirmed',
+  );
+
+  _LimitsReadScope? _currentReadScope() {
+    final actor = _services.session.profileCacheOwner;
     if (actor == null ||
-        services.session.status != AuthStatus.signedIn ||
-        !services.session.isValidated ||
-        !services.api.hasSession) {
+        _services.session.status != AuthStatus.signedIn ||
+        !_services.session.isValidated ||
+        !_services.api.hasSession) {
       return null;
     }
-    return (services: services, actor: actor, epoch: services.api.credentialEpoch);
+    return (
+      actor: actor,
+      session: _services.api.sessionGeneration,
+      epoch: _services.api.credentialEpoch,
+    );
+  }
+
+  bool _owns(_LimitsReadScope scope, int generation) =>
+      mounted && generation == _generation && scope == _currentReadScope();
+  bool get _formCurrent =>
+      !_saving &&
+      !_reviewRequired &&
+      _readScope != null &&
+      _owns(_readScope!, _generation);
+
+  void _retireConfirmation() {
+    final route = _confirmation, navigator = _confirmationNavigator;
+    _confirmation = null;
+    _confirmationNavigator = null;
+    if (route == null || navigator == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+    });
+  }
+
+  void _resetForm() {
+    _days = InteractionLimits.defaultDays;
+    _surfaces = InteractionSurface.values.toSet();
+    _nonFollowers = true;
+    _recentFollowers = true;
+    _formError = null;
+  }
+
+  void _syncScope() {
+    final captured = _readScope ?? _readingScope;
+    if (!mounted || captured == null || captured == _currentReadScope()) return;
+    _generation++;
+    _retireConfirmation();
+    setState(() {
+      _readScope = _readingScope = null;
+      _limits = InteractionLimits.off;
+      _reading = _loading = _saving = _reviewRequired = false;
+      _error = _unavailable;
+      _resetForm();
+    });
   }
 
   Future<void> _load() async {
-    if (_reading) return;
-    final services = NexoraScope.of(context);
-    final scope = _currentReadScope(services);
-    final previousScope = _readScope;
-    _reading = true;
+    if (_reading || _saving) return;
+    final scope = _currentReadScope(), previousScope = _readScope;
+    final generation = ++_generation;
+    final resetting = _reviewRequired || previousScope != scope;
     setState(() {
-      _loading = true;
-      _error = null;
+      _loading = scope != null;
+      _error = scope == null ? _unavailable : null;
       _readScope = null;
+      _readingScope = scope;
+      _reading = scope != null;
     });
+    if (scope == null) return;
     try {
-      final limits = scope == null ? null : await services.social.interactionLimits();
-      if (!mounted) return;
-      if (limits == null || scope != _currentReadScope(NexoraScope.of(context))) {
-        setState(() {
-          _error = _unavailable;
-          _loading = false;
-        });
-        return;
-      }
+      final limits = await _services.social.interactionLimits();
+      if (!_owns(scope, generation)) return;
       setState(() {
+        _loading = false;
+        if (limits == null) {
+          _error = _unavailable;
+          return;
+        }
         _readScope = scope;
         _limits = limits;
-        if (scope != previousScope) {
-          // A different verified session must not inherit a prior form.
-          _days = InteractionLimits.defaultDays;
-          _surfaces = InteractionSurface.values.toSet();
-          _nonFollowers = true;
-          _recentFollowers = true;
-          _formError = null;
-        }
+        _reviewRequired = false;
+        if (resetting) _resetForm();
         if (limits.active) {
-          // Editing starts from what is in force, so "update" changes one thing rather than resetting the rest.
           _surfaces = {...limits.surfaces};
           _nonFollowers = limits.nonFollowers;
           _recentFollowers = limits.recentFollowers;
         }
-        _loading = false;
       });
     } catch (error) {
-      if (!mounted) return;
-      final stillCurrent = scope != null && scope == _currentReadScope(NexoraScope.of(context));
-      setState(() {
-        _error = stillCurrent && error is ApiException && error.isNetwork ? error : _unavailable;
-        _loading = false;
-      });
+      if (_owns(scope, generation)) {
+        setState(() {
+          _loading = false;
+          _error = error is ApiException && error.isNetwork
+              ? error
+              : _unavailable;
+        });
+      }
     } finally {
-      _reading = false;
+      if (_owns(scope, generation)) {
+        _reading = false;
+        _readingScope = null;
+      }
     }
   }
 
   String _describe(L10n l10n, Object error) {
     if (error is ApiException) {
-      if (error.fieldCode('durationDays') == 'OUT_OF_RANGE') return l10n.interactionLimitsErrorRange;
-      if (error.fieldCode('nonFollowers') == 'REQUIRED') return l10n.interactionLimitsErrorAudience;
-      return error.fieldMessage('durationDays') ?? error.fieldMessage('nonFollowers') ?? error.message;
+      if (error.fieldCode('durationDays') == 'OUT_OF_RANGE') {
+        return l10n.interactionLimitsErrorRange;
+      }
+      if (error.fieldCode('nonFollowers') == 'REQUIRED') {
+        return l10n.interactionLimitsErrorAudience;
+      }
+      return error.fieldMessage('durationDays') ??
+          error.fieldMessage('nonFollowers') ??
+          error.message;
     }
     return describeError(error);
   }
 
+  void _requireReview() {
+    setState(() {
+      _saving = false;
+      _reviewRequired = true;
+      _formError = null;
+    });
+  }
+
   Future<void> _save() async {
+    final scope = _readScope, generation = _generation;
+    if (scope == null || !_formCurrent) return;
     final l10n = L10n.of(context);
     if (_surfaces.isEmpty) {
-      // The server reads an empty list as "all three"; refusing here is the only honest option.
       setState(() => _formError = l10n.interactionLimitsErrorSurface);
       return;
     }
+    final days = _days,
+        surfaces = Set<InteractionSurface>.unmodifiable(_surfaces);
+    final nonFollowers = _nonFollowers, recentFollowers = _recentFollowers;
     setState(() {
       _saving = true;
       _formError = null;
     });
     try {
-      final limits = await NexoraScope.of(context).social.setInteractionLimits(
-            durationDays: _days,
-            surfaces: _surfaces,
-            nonFollowers: _nonFollowers,
-            recentFollowers: _recentFollowers,
-          );
-      if (!mounted) return;
+      final limits = await _services.social.setInteractionLimits(
+        durationDays: days,
+        surfaces: surfaces,
+        nonFollowers: nonFollowers,
+        recentFollowers: recentFollowers,
+      );
+      if (!mounted || !_owns(scope, generation)) return;
       setState(() {
         _limits = limits;
         _saving = false;
       });
       showMessage(context, l10n.interactionLimitsSaved);
     } catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _saving = false;
-        _formError = _describe(l10n, error);
-      });
+      if (!_owns(scope, generation)) return;
+      if (error is ApiException &&
+          error.code == 'VALIDATION_FAILED' &&
+          error.status == 400) {
+        setState(() {
+          _saving = false;
+          _formError = _describe(l10n, error);
+        });
+      } else {
+        _requireReview();
+      }
     }
   }
 
   Future<void> _remove() async {
-    final l10n = L10n.of(context);
-    final ok = await confirmDestructive(
-      context,
-      title: l10n.interactionLimitsRemoveTitle,
-      message: l10n.interactionLimitsRemoveBody,
-      confirmLabel: l10n.interactionLimitsRemove,
-      cancelLabel: l10n.interactionLimitsKeepOn,
-    );
-    if (!ok || !mounted) return;
+    final scope = _readScope, generation = _generation;
+    if (scope == null || !_formCurrent || !_limits.active) return;
+    final l10n = L10n.of(context), colors = context.colors;
+    final navigator = Navigator.of(context, rootNavigator: true);
     setState(() => _saving = true);
+    final route = DialogRoute<bool>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      builder: (ctx) => !_owns(scope, generation)
+          ? const SizedBox.shrink()
+          : AlertDialog(
+              title: Text(l10n.interactionLimitsRemoveTitle),
+              content: Text(l10n.interactionLimitsRemoveBody),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: Text(l10n.interactionLimitsKeepOn),
+                ),
+                TextButton(
+                  onPressed: () =>
+                      Navigator.of(ctx).pop(_owns(scope, generation)),
+                  style: TextButton.styleFrom(foregroundColor: colors.danger),
+                  child: Text(l10n.interactionLimitsRemove),
+                ),
+              ],
+            ),
+    );
+    _confirmation = route;
+    _confirmationNavigator = navigator;
+    final confirmed = await navigator.push(route);
+    if (_confirmation == route) {
+      _confirmation = null;
+      _confirmationNavigator = null;
+    }
+    if (!_owns(scope, generation)) return;
+    if (confirmed != true) {
+      setState(() => _saving = false);
+      return;
+    }
     try {
-      await NexoraScope.of(context).social.clearInteractionLimits();
-      if (!mounted) return;
+      await _services.social.clearInteractionLimits();
+      if (!mounted || !_owns(scope, generation)) return;
       setState(() {
         _limits = InteractionLimits.off;
         _saving = false;
       });
       showMessage(context, l10n.interactionLimitsRemoved);
-    } catch (error) {
-      if (!mounted) return;
-      setState(() => _saving = false);
-      showMessage(context, _describe(l10n, error), isError: true);
+    } catch (_) {
+      if (_owns(scope, generation)) _requireReview();
     }
   }
 
-  String _surfaceLabel(L10n l10n, InteractionSurface surface) => switch (surface) {
+  String _surfaceLabel(L10n l10n, InteractionSurface surface) =>
+      switch (surface) {
         InteractionSurface.comments => l10n.interactionLimitsComments,
         InteractionSurface.messages => l10n.interactionLimitsMessages,
         InteractionSurface.mentions => l10n.interactionLimitsMentions,
       };
 
-  String _surfaceHelp(L10n l10n, InteractionSurface surface) => switch (surface) {
+  String _surfaceHelp(L10n l10n, InteractionSurface surface) =>
+      switch (surface) {
         InteractionSurface.comments => l10n.interactionLimitsCommentsHelp,
         InteractionSurface.messages => l10n.interactionLimitsMessagesHelp,
         InteractionSurface.mentions => l10n.interactionLimitsMentionsHelp,
@@ -198,7 +316,7 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
   Widget _status(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final limits = _limits;
+    final limits = _limits, generation = _generation;
     final audience = [
       if (limits.nonFollowers) l10n.interactionLimitsNonFollowers,
       if (limits.recentFollowers) l10n.interactionLimitsRecentFollowers,
@@ -220,17 +338,22 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
           ),
           const SizedBox(height: Space.x6),
           if (!limits.active)
-            Text(l10n.interactionLimitsStatusOff, style: TextStyle(color: colors.textMuted))
+            Text(
+              l10n.interactionLimitsStatusOff,
+              style: TextStyle(color: colors.textMuted),
+            )
           else ...[
-            Text(limits.expiresAt == null
-                ? l10n.interactionLimitsStatusOnOpen
-                : l10n.interactionLimitsStatusOn(dateTimeOf(context, limits.expiresAt!))),
+            Text(
+              limits.expiresAt == null
+                  ? l10n.interactionLimitsStatusOnOpen
+                  : l10n.interactionLimitsStatusOn(
+                      dateTimeOf(context, limits.expiresAt!),
+                    ),
+            ),
             const SizedBox(height: Space.x6),
             Text(
-              '${l10n.interactionLimitsWhatLabel}: ${[
-                for (final surface in InteractionSurface.values)
-                  if (limits.surfaces.contains(surface)) _surfaceLabel(l10n, surface),
-              ].join(', ')}',
+              '${l10n.interactionLimitsWhatLabel}: ${[for (final surface in InteractionSurface.values)
+                if (limits.surfaces.contains(surface)) _surfaceLabel(l10n, surface)].join(', ')}',
               style: TextStyle(color: colors.textMuted, fontSize: 13),
             ),
             Text(
@@ -239,7 +362,9 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
             ),
             if (limits.enabledAt != null)
               Text(
-                l10n.interactionLimitsSince(dateTimeOf(context, limits.enabledAt!)),
+                l10n.interactionLimitsSince(
+                  dateTimeOf(context, limits.enabledAt!),
+                ),
                 style: TextStyle(color: colors.textMuted, fontSize: 13),
               ),
             const SizedBox(height: Space.x8),
@@ -247,7 +372,11 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
               alignment: AlignmentDirectional.centerEnd,
               child: OutlinedButton(
                 key: const Key('interaction-limits-remove'),
-                onPressed: _saving ? null : _remove,
+                onPressed: _formCurrent
+                    ? () {
+                        if (generation == _generation) _remove();
+                      }
+                    : null,
                 child: Text(l10n.interactionLimitsRemove),
               ),
             ),
@@ -261,113 +390,186 @@ class _InteractionLimitsScreenState extends State<InteractionLimitsScreen> {
   Widget build(BuildContext context) {
     final l10n = L10n.of(context);
     final colors = context.colors;
-    final current = _currentReadScope(NexoraScope.of(context));
-    final verified = _readScope != null && _readScope == current;
+    final generation = _generation;
+    final verified = _readScope != null && _owns(_readScope!, generation);
 
     return Scaffold(
       appBar: AppBar(title: Text(l10n.interactionLimitsTitle)),
       body: _loading
           ? const LoadingState()
           : _error != null || !verified
-              ? ErrorStateView(error: _error ?? _unavailable, onRetry: _load)
-              : ListView(
-                  padding: const EdgeInsets.all(Space.x16),
-                  children: [
-                    Text(
-                      l10n.interactionLimitsLead,
-                      style: TextStyle(color: colors.textMuted, fontSize: 13, height: 1.45),
-                    ),
-                    const SizedBox(height: Space.x16),
-                    _status(context),
-                    const SizedBox(height: Space.x24),
-                    DropdownButtonFormField<int>(
-                      key: const Key('interaction-limits-duration'),
-                      initialValue: _days,
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: l10n.interactionLimitsDurationLabel,
-                        helperText: l10n.interactionLimitsDurationHint,
-                        helperMaxLines: 3,
-                      ),
-                      items: [
-                        for (final days in InteractionLimitsScreen.durations)
-                          DropdownMenuItem(value: days, child: Text(l10n.interactionLimitsDays(days))),
-                      ],
-                      onChanged: (value) =>
-                          setState(() => _days = value ?? InteractionLimits.defaultDays),
-                    ),
-                    const SizedBox(height: Space.x24),
-                    Text(l10n.interactionLimitsWhatLabel,
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                    for (final surface in InteractionSurface.values)
-                      CheckboxListTile(
-                        key: Key('interaction-limits-${surface.wire}'),
-                        contentPadding: EdgeInsets.zero,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        value: _surfaces.contains(surface),
-                        title: Text(_surfaceLabel(l10n, surface)),
-                        subtitle: Text(_surfaceHelp(l10n, surface),
-                            style: TextStyle(color: colors.textMuted, fontSize: 12)),
-                        onChanged: (on) => setState(() {
-                          _formError = null;
-                          _surfaces = on == true
-                              ? {..._surfaces, surface}
-                              : _surfaces.where((s) => s != surface).toSet();
-                        }),
-                      ),
-                    const SizedBox(height: Space.x16),
-                    Text(l10n.interactionLimitsWhoLabel,
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                    SwitchListTile(
-                      key: const Key('interaction-limits-non-followers'),
-                      contentPadding: EdgeInsets.zero,
-                      value: _nonFollowers,
-                      title: Text(l10n.interactionLimitsNonFollowers),
-                      subtitle: Text(l10n.interactionLimitsNonFollowersHelp,
-                          style: TextStyle(color: colors.textMuted, fontSize: 12)),
-                      onChanged: (on) => setState(() => _nonFollowers = on),
-                    ),
-                    SwitchListTile(
-                      key: const Key('interaction-limits-recent-followers'),
-                      contentPadding: EdgeInsets.zero,
-                      value: _recentFollowers,
-                      title: Text(l10n.interactionLimitsRecentFollowers),
-                      subtitle: Text(l10n.interactionLimitsRecentFollowersHelp,
-                          style: TextStyle(color: colors.textMuted, fontSize: 12)),
-                      onChanged: (on) => setState(() => _recentFollowers = on),
-                    ),
-                    const SizedBox(height: Space.x12),
-                    Text(
-                      l10n.interactionLimitsSilentNote,
-                      style: TextStyle(color: colors.textMuted, fontSize: 12, height: 1.4),
-                    ),
-                    if (_formError != null) ...[
-                      const SizedBox(height: Space.x12),
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          _formError!,
-                          key: const Key('interaction-limits-error'),
-                          style: TextStyle(color: colors.danger, fontSize: 13),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: Space.x16),
-                    Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: FilledButton(
-                        key: const Key('interaction-limits-save'),
-                        onPressed: _saving ? null : _save,
-                        child: Text(_saving
-                            ? l10n.interactionLimitsSaving
-                            : _limits.active
-                                ? l10n.interactionLimitsUpdate
-                                : l10n.interactionLimitsTurnOn),
-                      ),
-                    ),
-                    const SizedBox(height: Space.x24),
-                  ],
+          ? ErrorStateView(error: _error ?? _unavailable, onRetry: _load)
+          : _reviewRequired
+          ? EmptyStateView(
+              title: l10n.interactionLimitsTitle,
+              message: l10n.interactionLimitsReviewUnknown,
+              icon: Icons.sync_problem,
+              action: OutlinedButton(
+                onPressed: _load,
+                child: Text(l10n.interactionLimitsReviewCurrent),
+              ),
+            )
+          : ListView(
+              key: ValueKey(_generation),
+              padding: const EdgeInsets.all(Space.x16),
+              children: [
+                Text(
+                  l10n.interactionLimitsLead,
+                  style: TextStyle(
+                    color: colors.textMuted,
+                    fontSize: 13,
+                    height: 1.45,
+                  ),
                 ),
+                const SizedBox(height: Space.x16),
+                _status(context),
+                const SizedBox(height: Space.x24),
+                DropdownButtonFormField<int>(
+                  key: const Key('interaction-limits-duration'),
+                  initialValue: _days,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: l10n.interactionLimitsDurationLabel,
+                    helperText: l10n.interactionLimitsDurationHint,
+                    helperMaxLines: 3,
+                  ),
+                  items: [
+                    for (final days in InteractionLimitsScreen.durations)
+                      DropdownMenuItem(
+                        value: days,
+                        child: Text(l10n.interactionLimitsDays(days)),
+                      ),
+                  ],
+                  onChanged: !_formCurrent
+                      ? null
+                      : (value) {
+                          if (_formCurrent && generation == _generation) {
+                            setState(
+                              () => _days =
+                                  value ?? InteractionLimits.defaultDays,
+                            );
+                          }
+                        },
+                ),
+                const SizedBox(height: Space.x24),
+                Text(
+                  l10n.interactionLimitsWhatLabel,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+                for (final surface in InteractionSurface.values)
+                  CheckboxListTile(
+                    key: Key('interaction-limits-${surface.wire}'),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: _surfaces.contains(surface),
+                    title: Text(_surfaceLabel(l10n, surface)),
+                    subtitle: Text(
+                      _surfaceHelp(l10n, surface),
+                      style: TextStyle(color: colors.textMuted, fontSize: 12),
+                    ),
+                    onChanged: !_formCurrent
+                        ? null
+                        : (on) {
+                            if (!_formCurrent || generation != _generation) {
+                              return;
+                            }
+                            setState(() {
+                              _formError = null;
+                              _surfaces = on == true
+                                  ? {..._surfaces, surface}
+                                  : _surfaces
+                                        .where((s) => s != surface)
+                                        .toSet();
+                            });
+                          },
+                  ),
+                const SizedBox(height: Space.x16),
+                Text(
+                  l10n.interactionLimitsWhoLabel,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+                SwitchListTile(
+                  key: const Key('interaction-limits-non-followers'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _nonFollowers,
+                  title: Text(l10n.interactionLimitsNonFollowers),
+                  subtitle: Text(
+                    l10n.interactionLimitsNonFollowersHelp,
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
+                  onChanged: !_formCurrent
+                      ? null
+                      : (on) {
+                          if (_formCurrent && generation == _generation) {
+                            setState(() => _nonFollowers = on);
+                          }
+                        },
+                ),
+                SwitchListTile(
+                  key: const Key('interaction-limits-recent-followers'),
+                  contentPadding: EdgeInsets.zero,
+                  value: _recentFollowers,
+                  title: Text(l10n.interactionLimitsRecentFollowers),
+                  subtitle: Text(
+                    l10n.interactionLimitsRecentFollowersHelp,
+                    style: TextStyle(color: colors.textMuted, fontSize: 12),
+                  ),
+                  onChanged: !_formCurrent
+                      ? null
+                      : (on) {
+                          if (_formCurrent && generation == _generation) {
+                            setState(() => _recentFollowers = on);
+                          }
+                        },
+                ),
+                const SizedBox(height: Space.x12),
+                Text(
+                  l10n.interactionLimitsSilentNote,
+                  style: TextStyle(
+                    color: colors.textMuted,
+                    fontSize: 12,
+                    height: 1.4,
+                  ),
+                ),
+                if (_formError != null) ...[
+                  const SizedBox(height: Space.x12),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      _formError!,
+                      key: const Key('interaction-limits-error'),
+                      style: TextStyle(color: colors.danger, fontSize: 13),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: Space.x16),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: FilledButton(
+                    key: const Key('interaction-limits-save'),
+                    onPressed: _formCurrent
+                        ? () {
+                            if (generation == _generation) _save();
+                          }
+                        : null,
+                    child: Text(
+                      _saving
+                          ? l10n.interactionLimitsSaving
+                          : _limits.active
+                          ? l10n.interactionLimitsUpdate
+                          : l10n.interactionLimitsTurnOn,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: Space.x24),
+              ],
+            ),
     );
   }
 }

@@ -658,6 +658,7 @@ class SocialService {
       var completeJson = false;
       final result = await _api.readExactSession(
         '/api/v1/users/me/interaction-limits',
+        fresh: true,
         onHeaders: (headers) {
           final type = headers['content-type'];
           completeJson =
@@ -667,56 +668,58 @@ class SocialService {
               type.split(';').first.trim().toLowerCase() == 'application/json';
         },
       );
-      if (!completeJson || result is! Map<String, dynamic>) return null;
-      final active = result['active'];
-      final nonFollowers = result['nonFollowers'];
-      final recentFollowers = result['recentFollowers'];
-      final wire = result['surfaces'];
-      if (active is! bool ||
-          nonFollowers is! bool ||
-          recentFollowers is! bool ||
-          wire is! List) {
-        return null;
-      }
-      if (!active) {
-        // The native OFF tuple includes its false flags and empty list. Null
-        // timestamps may be omitted by Jackson; absence of other keys is not OFF.
-        return wire.isEmpty &&
-                !nonFollowers &&
-                !recentFollowers &&
-                result['enabledAt'] == null &&
-                result['expiresAt'] == null
-            ? InteractionLimits.off
-            : null;
-      }
-
-      final enabled = _interactionLimitInstant(result['enabledAt']);
-      final expiry = _interactionLimitInstant(result['expiresAt']);
-      if (enabled == null ||
-          expiry == null ||
-          !expiry.isAfter(enabled) ||
-          wire.isEmpty ||
-          (!nonFollowers && !recentFollowers)) {
-        return null;
-      }
-      final surfaces = <InteractionSurface>{};
-      for (final value in wire) {
-        final item = value is String
-            ? InteractionSurface.fromWire(value)
-            : null;
-        if (item == null || !surfaces.add(item)) return null;
-      }
-      return InteractionLimits(
-        active: true,
-        enabledAt: enabled,
-        expiresAt: expiry,
-        surfaces: surfaces,
-        nonFollowers: nonFollowers,
-        recentFollowers: recentFollowers,
-      );
+      return completeJson ? _parseInteractionLimits(result) : null;
     } on FormatException {
       return null;
     }
+  }
+
+  static InteractionLimits? _parseInteractionLimits(Object? result) {
+    if (result is! Map<String, dynamic>) return null;
+    final active = result['active'];
+    final nonFollowers = result['nonFollowers'];
+    final recentFollowers = result['recentFollowers'];
+    final wire = result['surfaces'];
+    if (active is! bool ||
+        nonFollowers is! bool ||
+        recentFollowers is! bool ||
+        wire is! List) {
+      return null;
+    }
+    if (!active) {
+      // The native OFF tuple includes its false flags and empty list. Null
+      // timestamps may be omitted by Jackson; absence of other keys is not OFF.
+      return wire.isEmpty &&
+              !nonFollowers &&
+              !recentFollowers &&
+              result['enabledAt'] == null &&
+              result['expiresAt'] == null
+          ? InteractionLimits.off
+          : null;
+    }
+
+    final enabled = _interactionLimitInstant(result['enabledAt']);
+    final expiry = _interactionLimitInstant(result['expiresAt']);
+    if (enabled == null ||
+        expiry == null ||
+        !expiry.isAfter(enabled) ||
+        wire.isEmpty ||
+        (!nonFollowers && !recentFollowers)) {
+      return null;
+    }
+    final surfaces = <InteractionSurface>{};
+    for (final value in wire) {
+      final item = value is String ? InteractionSurface.fromWire(value) : null;
+      if (item == null || !surfaces.add(item)) return null;
+    }
+    return InteractionLimits(
+      active: true,
+      enabledAt: enabled,
+      expiresAt: expiry,
+      surfaces: surfaces,
+      nonFollowers: nonFollowers,
+      recentFollowers: recentFollowers,
+    );
   }
 
   static final _interactionLimitUtc = RegExp(
@@ -742,28 +745,58 @@ class SocialService {
     required bool nonFollowers,
     required bool recentFollowers,
   }) async {
-    assert(
-      surfaces.isNotEmpty,
-      'an empty surface list means all three server-side',
-    );
-    final json = await _api.put(
+    if (durationDays < 1 || durationDays > 28 || surfaces.isEmpty) {
+      throw const FormatException('Invalid interaction limits request');
+    }
+    final intended = Set<InteractionSurface>.unmodifiable(surfaces);
+    var whole = false;
+    final raw = await _api.putExactSession(
       '/api/v1/users/me/interaction-limits',
       body: {
         'durationDays': durationDays,
         'surfaces': [
           for (final surface in InteractionSurface.values)
-            if (surfaces.contains(surface)) surface.wire,
+            if (intended.contains(surface)) surface.wire,
         ],
         'nonFollowers': nonFollowers,
         'recentFollowers': recentFollowers,
       },
+      onHeaders: (h) => whole = _wholeFollowRequestJson(h),
     );
-    return InteractionLimits.fromJson(json as Map<String, dynamic>);
+    final limits = whole ? _parseInteractionLimits(raw) : null;
+    if (limits == null ||
+        !limits.active ||
+        limits.surfaces.length != intended.length ||
+        !limits.surfaces.containsAll(intended) ||
+        limits.nonFollowers != nonFollowers ||
+        limits.recentFollowers != recentFollowers ||
+        limits.expiresAt!.difference(limits.enabledAt!) !=
+            Duration(days: durationDays) ||
+        raw is! Map<String, dynamic> ||
+        _interactionSubmicros(raw['enabledAt'] as String) !=
+            _interactionSubmicros(raw['expiresAt'] as String)) {
+      throw const FormatException('Unconfirmed interaction limits receipt');
+    }
+    return limits;
   }
 
-  /// Turns limits off now. Idempotent.
-  Future<void> clearInteractionLimits() =>
-      _api.delete('/api/v1/users/me/interaction-limits');
+  // Java Instant supports nanoseconds beyond Dart DateTime precision.
+  static String _interactionSubmicros(String instant) {
+    final dot = instant.indexOf('.');
+    return (dot == -1 ? '' : instant.substring(dot + 1, instant.length - 1))
+        .padRight(9, '0')
+        .substring(6);
+  }
+
+  /// Exact empty HTTP204 in this authenticated credential scope only.
+  Future<void> clearInteractionLimits() async {
+    if (!await _api.deleteExactSessionNoContent(
+      '/api/v1/users/me/interaction-limits',
+      requireEmptyBody: true,
+    )) {
+      throw const FormatException('Unconfirmed interaction limits removal');
+    }
+  }
 
   /// Blocks an account. Destructive to the follow graph in both directions and **not reversible by
   /// unblocking**, so any UI calling this must confirm first and say so.

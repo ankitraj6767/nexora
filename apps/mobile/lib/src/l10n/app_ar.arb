@@ -2451,5 +2451,7 @@
   "onboardingPrivacyReviewUnknown": "لم يُؤكَّد الجمهور الافتراضي المطلوب. راجع الاختيار الحالي؛ لن يتكرر أي طلب تلقائيًا.",
   "onboardingPrivacyReviewCurrent": "مراجعة الجمهور الافتراضي الحالي",
   "savedReloadPosts": "إعادة تحميل المنشورات المحفوظة",
-  "pageListReloadPages": "إعادة تحميل الصفحات من البداية"
+  "pageListReloadPages": "إعادة تحميل الصفحات من البداية",
+  "interactionLimitsReviewUnknown": "لم تُؤكَّد الحدود المطلوبة. راجع الحالة الحالية قبل تغييرها مجددًا؛ لن يتكرر أي طلب تلقائيًا.",
+  "interactionLimitsReviewCurrent": "مراجعة الحدود الحالية"
 }
