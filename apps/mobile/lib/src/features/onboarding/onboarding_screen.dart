@@ -63,6 +63,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool _syncing = false;
   bool _legacy = false;
   bool _serverKnown = false;
+  final _confirmedCompleted = <int>{};
+  final _confirmedSkipped = <int>{};
+
   bool _profileMutationPending = false;
   bool _wizardRetired = false;
   StreamSubscription<void>? _wizardScopeChanges;
@@ -132,6 +135,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         return;
       }
       if (receipt.state == 'IN_PROGRESS') {
+        _rememberConfirmed(receipt);
         _progress.restore(receipt.completed, receipt.skipped);
         setState(() {});
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -157,6 +161,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     super.dispose();
   }
 
+  void _rememberConfirmed(OnboardingReceipt receipt) {
+    _confirmedCompleted.addAll(receipt.completed);
+    _confirmedSkipped.addAll(receipt.skipped);
+    _confirmedSkipped.removeAll(_confirmedCompleted);
+  }
+
   void _record(String name) {
     if (_owns) {
       _services.analytics.record(name, properties: _progress.stepProperties());
@@ -177,8 +187,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
             (!_progress.current.skippable || _profileMutationPending))) {
       return;
     }
-    final number = _progress.current.canonicalNumber;
-    if (number == null) {
+    final numbers = _progress.current.canonicalNumbers;
+    final combined = _progress.current == OnboardingStep.profile;
+    if (numbers.isEmpty) {
       _progress.complete();
       await _finish();
       return;
@@ -186,16 +197,28 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     if (!_legacy) {
       setState(() => _syncing = true);
       try {
-        final receipt = await _onboarding.step(number, skipped: skipped);
-        if (!_owns || _finished) return;
-        _serverKnown = true;
-        if (receipt.state == 'COMPLETED') {
-          await _dismissCompleted();
-          return;
-        }
-        if (receipt.state != 'IN_PROGRESS' ||
-            !(skipped ? receipt.skipped : receipt.completed).contains(number)) {
-          throw const FormatException('Onboarding step was not confirmed.');
+        for (final number in numbers) {
+          if (!_owns || _finished) return;
+          // Explicitly skipping an already reviewed part never rewrites it.
+          // A later explicit Next may upgrade a previously skipped part.
+          if (combined &&
+              (_confirmedCompleted.contains(number) ||
+                  (skipped && _confirmedSkipped.contains(number)))) {
+            continue;
+          }
+          final receipt = await _onboarding.step(number, skipped: skipped);
+          if (!_owns || _finished) return;
+          _serverKnown = true;
+          if (receipt.state == 'COMPLETED') {
+            await _dismissCompleted();
+            return;
+          }
+          if (receipt.state != 'IN_PROGRESS' ||
+              !(receipt.completed.contains(number) && (!skipped || combined) ||
+                  skipped && receipt.skipped.contains(number))) {
+            throw const FormatException('Onboarding step was not confirmed.');
+          }
+          _rememberConfirmed(receipt);
         }
       } on ApiException catch (error) {
         if (!mounted || !_owns) return;

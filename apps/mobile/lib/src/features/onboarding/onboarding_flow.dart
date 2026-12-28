@@ -41,6 +41,11 @@ enum OnboardingStep {
     done => null,
   };
 
+  /// The combined profile screen reviews both bio and location, exactly as
+  /// the web guide does. They remain separate persistent server decisions.
+  List<int> get canonicalNumbers =>
+      this == profile ? const [7, 10] : [?canonicalNumber];
+
   /// Every step but the last may be left without doing it: onboarding is never a prerequisite for reading,
   /// and the account already has a handle and a name from registration.
   final bool skippable;
@@ -48,8 +53,10 @@ enum OnboardingStep {
 
 /// Where the person is, and what they did at each step.
 class OnboardingProgress {
-  OnboardingProgress({this.steps = OnboardingStep.values, DateTime Function()? clock})
-      : _clock = clock ?? DateTime.now {
+  OnboardingProgress({
+    this.steps = OnboardingStep.values,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now {
     _startedAt = _clock();
     _stepStartedAt = _startedAt;
   }
@@ -72,11 +79,28 @@ class OnboardingProgress {
   void restore(Set<int> completedNumbers, Set<int> skippedNumbers) {
     completed
       ..clear()
-      ..addAll(steps.where((step) => completedNumbers.contains(step.canonicalNumber)));
+      ..addAll(
+        steps.where((step) {
+          final numbers = step.canonicalNumbers;
+          return numbers.isNotEmpty &&
+              numbers.every(
+                (n) =>
+                    completedNumbers.contains(n) || skippedNumbers.contains(n),
+              ) &&
+              numbers.any(completedNumbers.contains);
+        }),
+      );
     skipped
       ..clear()
-      ..addAll(steps.where((step) => skippedNumbers.contains(step.canonicalNumber)));
-    final undecided = steps.indexWhere((step) => !completed.contains(step) && !skipped.contains(step));
+      ..addAll(
+        steps.where((step) {
+          final numbers = step.canonicalNumbers;
+          return numbers.isNotEmpty && numbers.every(skippedNumbers.contains);
+        }),
+      );
+    final undecided = steps.indexWhere(
+      (step) => !completed.contains(step) && !skipped.contains(step),
+    );
     _index = undecided < 0 ? steps.length - 1 : undecided;
     _stepStartedAt = _clock();
   }
@@ -109,17 +133,17 @@ class OnboardingProgress {
   /// `onboarding_step_viewed` / `_completed` / `_skipped` properties for the current step: `step` is
   /// 1-based, `elapsedMs` is the time spent on it so far.
   Map<String, Object?> stepProperties() => {
-        'step': _index + 1,
-        'stepKey': current.key,
-        'elapsedMs': _clock().difference(_stepStartedAt).inMilliseconds,
-      };
+    'step': _index + 1,
+    'stepKey': current.key,
+    'elapsedMs': _clock().difference(_stepStartedAt).inMilliseconds,
+  };
 
   /// `onboarding_completed` properties.
   Map<String, Object?> completedProperties() => {
-        'stepsCompleted': completed.length,
-        'stepsSkipped': [for (final step in skipped) step.key],
-        'totalElapsedMs': _clock().difference(_startedAt).inMilliseconds,
-        'connectionsMade': connectionsMade,
-        'communitiesJoined': communitiesJoined,
-      };
+    'stepsCompleted': completed.length,
+    'stepsSkipped': [for (final step in skipped) step.key],
+    'totalElapsedMs': _clock().difference(_startedAt).inMilliseconds,
+    'connectionsMade': connectionsMade,
+    'communitiesJoined': communitiesJoined,
+  };
 }

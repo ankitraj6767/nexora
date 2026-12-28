@@ -21,7 +21,7 @@ const public = ValueKey('onboarding-audience-PUBLIC'),
     private = ValueKey('onboarding-audience-PRIVATE');
 const start = '/api/v1/users/me/onboarding/start',
     step = '/api/v1/users/me/onboarding/steps/14';
-const previous = [1, 5, 6, 4, 7, 8, 9, 12, 13, 15];
+const previous = [1, 5, 6, 4, 7, 10, 8, 9, 12, 13, 15];
 
 Map<String, Object?> row(
   String key,

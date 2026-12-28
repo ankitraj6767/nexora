@@ -14,6 +14,7 @@ import 'support/own_profile_fixture.dart';
 const start = '/api/v1/users/me/onboarding/start';
 const nameStep = '/api/v1/users/me/onboarding/steps/5';
 const detailsStep = '/api/v1/users/me/onboarding/steps/7';
+const locationStep = '/api/v1/users/me/onboarding/steps/10';
 const nameKey = Key('onboarding-display-name');
 const nameNext = Key('onboarding-name-next');
 const bioKey = Key('onboarding-profile-bio');
@@ -36,6 +37,20 @@ Future<owner.Fixture> fixture({
         skipped: [if (skipped) n],
       );
     });
+  if (details) {
+    f.h.backend.on('POST', locationStep, (r) {
+      final skipped = jsonDecode(r.body)['skipped'] as bool;
+      return durable.receipt(
+        completed: [
+          ...previous,
+          if (!skipped) ...[7, 10],
+        ],
+        skipped: [
+          if (skipped) ...[7, 10],
+        ],
+      );
+    });
+  }
   return f;
 }
 
@@ -51,6 +66,58 @@ Future<void> tap(WidgetTester t, Key key) async {
 }
 
 void main() {
+  testWidgets(
+    'partial reviewed profile resumes remaining location decision without rewriting bio',
+    (t) async {
+      final f = await fixture(details: true, fields: {'bio': 'Existing bio'});
+      f.h.backend
+        ..on('POST', start, (_) => durable.receipt(completed: [1, 4, 5, 6, 7]))
+        ..on(
+          'POST',
+          locationStep,
+          (_) => durable.receipt(completed: [1, 4, 5, 6, 7], skipped: [10]),
+        );
+      await open(t, f);
+      expect(find.byKey(bioKey), findsOneWidget);
+      await tap(t, skipKey);
+      await t.pumpAndSettle();
+      expect(f.h.backend.calls('POST', detailsStep), isEmpty);
+      expect(jsonDecode(f.h.backend.calls('POST', locationStep).single.body), {
+        'skipped': true,
+      });
+      expect(f.h.backend.calls('PATCH', owner.patch), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'partial exact progress retains first review while second is unavailable',
+    (t) async {
+      final f = await fixture(details: true, fields: {'bio': 'Existing bio'});
+      f.h.backend.on(
+        'POST',
+        locationStep,
+        (_) => FakeBackend.json({
+          'error': {'code': 'DEPENDENCY_UNAVAILABLE'},
+        }, 503),
+      );
+      await open(t, f);
+      await tap(t, detailsNext);
+      await t.pumpAndSettle();
+      expect(f.h.backend.calls('POST', detailsStep), hasLength(1));
+      expect(f.h.backend.calls('POST', locationStep), hasLength(1));
+      expect(find.byKey(bioKey), findsOneWidget);
+      f.h.backend.on(
+        'POST',
+        locationStep,
+        (_) => durable.receipt(completed: [1, 4, 5, 6, 7, 10]),
+      );
+      await tap(t, detailsNext);
+      await t.pumpAndSettle();
+      expect(f.h.backend.calls('POST', detailsStep), hasLength(1));
+      expect(f.h.backend.calls('POST', locationStep), hasLength(2));
+      expect(f.h.backend.calls('PATCH', owner.patch), isEmpty);
+    },
+  );
   testWidgets('name step completes only after exact current profile receipt', (
     t,
   ) async {
@@ -93,6 +160,9 @@ void main() {
     expect(jsonDecode(f.h.backend.calls('POST', detailsStep).single.body), {
       'skipped': false,
     });
+    expect(jsonDecode(f.h.backend.calls('POST', locationStep).single.body), {
+      'skipped': false,
+    });
   });
 
   testWidgets(
@@ -105,6 +175,9 @@ void main() {
       await t.pumpAndSettle();
       expect(f.h.backend.calls('PATCH', owner.patch), isEmpty);
       expect(jsonDecode(f.h.backend.calls('POST', detailsStep).single.body), {
+        'skipped': true,
+      });
+      expect(jsonDecode(f.h.backend.calls('POST', locationStep).single.body), {
         'skipped': true,
       });
     },

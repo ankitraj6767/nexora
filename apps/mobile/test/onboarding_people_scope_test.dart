@@ -320,12 +320,12 @@ void main() {
         ..on(
           'POST',
           '/api/v1/users/me/onboarding/start',
-          (_) => durable.receipt(completed: [1, 4, 5, 6, 7, 8, 9]),
+          (_) => durable.receipt(completed: [1, 4, 5, 6, 7, 8, 9, 10]),
         )
         ..on(
           'POST',
           step,
-          (_) => durable.receipt(completed: [1, 4, 5, 6, 7, 8, 9, 12]),
+          (_) => durable.receipt(completed: [1, 4, 5, 6, 7, 8, 9, 10, 12]),
         )
         ..on('POST', follow, (_) => held.future);
       await pumpScreen(t, f.h, const OnboardingScreen());

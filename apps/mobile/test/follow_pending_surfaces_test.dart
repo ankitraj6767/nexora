@@ -120,7 +120,7 @@ void main() {
         'nx_pending_onboarding_owner': 'u-me',
       },
     );
-    final completed = <int>[1, 4, 5, 6, 7, 8, 9];
+    final completed = <int>[1, 4, 5, 6, 7, 8, 9, 10];
     final skipped = <int>[];
     Map<String, Object?> receipt({bool done = false}) => {
       'state': done ? 'COMPLETED' : 'IN_PROGRESS',

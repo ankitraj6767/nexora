@@ -20,7 +20,7 @@ const next = Key('onboarding-notifications-next'),
 const message = Key('onboarding-notification-MESSAGE'),
     reply = Key('onboarding-notification-REPLY');
 const appbarSkip = Key('onboarding-skip-step');
-const previous = [1, 5, 6, 4, 7, 8, 9, 12, 13];
+const previous = [1, 5, 6, 4, 7, 10, 8, 9, 12, 13];
 
 Map<String, Object?> category(
   String name, {

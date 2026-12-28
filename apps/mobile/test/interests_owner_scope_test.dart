@@ -21,7 +21,7 @@ const music = Key('interest-music'),
 const save = Key('interests-save'),
     next = Key('interests-next'),
     skip = Key('onboarding-skip-step');
-const previous = [1, 5, 6, 4, 7];
+const previous = [1, 5, 6, 4, 7, 10];
 
 class Fixture {
   Fixture(this.actor, this.keys);

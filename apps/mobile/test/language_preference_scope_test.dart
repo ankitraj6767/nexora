@@ -21,7 +21,7 @@ const translateKey = Key('language-translate');
 const addKey = Key('content-languages-add');
 const nextKey = Key('onboarding-languages-next');
 const skipKey = Key('onboarding-skip-step');
-const previous = [1, 5, 6, 4, 7, 8];
+const previous = [1, 5, 6, 4, 7, 10, 8];
 
 Map<String, Object?> preferences([Map<String, Object?> fields = const {}]) => {
   'locale': 'en-IN',
