@@ -45,7 +45,13 @@ export function ProfileForm({ profile }: { profile: ProfileText }) {
     setState({});
     try {
       const result = await updateProfile(base, draft);
-      if (result.saved) accepted(result.saved);
+      if (result.saved?.userId === base.userId) accepted(result.saved);
+      else if (result.saved)
+        setState({
+          check: true,
+          error:
+            'The original profile account could not be confirmed. Review your session before continuing.',
+        });
       else setState(result);
     } catch {
       setState({
@@ -63,7 +69,7 @@ export function ProfileForm({ profile }: { profile: ProfileText }) {
     gate.current = true;
     setPending(true);
     try {
-      const result = await readProfileText();
+      const result = await readProfileText(base.userId);
       if (result.saved?.userId === base.userId) {
         if (matchesTextMutation(base, changedText(base, draft), result.saved))
           accepted(result.saved);

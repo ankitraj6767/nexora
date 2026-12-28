@@ -119,6 +119,7 @@ it('retains draft through ambiguous write; blocks repeat, confirms exact current
   view.render().check();
   await settle();
   expect(view.render().status).toBe('Profile saved.');
+  expect(read).toHaveBeenCalledExactlyOnceWith(userId);
   expect(save).toHaveBeenCalledTimes(1);
 });
 it('readback mismatch retains dirty fields but refreshes unaffected profile values', async () => {
@@ -139,5 +140,28 @@ it('readback mismatch retains dirty fields but refreshes unaffected profile valu
   expect(view.render().value('bio')).toBe('Draft');
   expect(view.render().value('displayName')).toBe('Renamed remotely');
   expect(view.render().hasSave).toBe(true);
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
+it('wrong-account save and readback preserve original draft and explicit review without replay', async () => {
+  const view = fixture();
+  const other = {
+    ...profile,
+    userId: '00000000-0000-4000-8000-000000000002',
+    values: { ...profile.values, bio: 'Other profile' },
+  };
+  view.render().type('bio', 'Original draft');
+  save.mockResolvedValue({ saved: other });
+  view.render().submit();
+  await settle();
+  expect(view.render().status).not.toBe('Profile saved.');
+  expect(view.render().value('bio')).toBe('Original draft');
+  expect(view.render().hasSave).toBe(false);
+  read.mockResolvedValue({ saved: other });
+  view.render().check();
+  await settle();
+  expect(read).toHaveBeenCalledExactlyOnceWith(userId);
+  expect(view.render().value('bio')).toBe('Original draft');
+  expect(view.render().hasSave).toBe(false);
   expect(save).toHaveBeenCalledTimes(1);
 });

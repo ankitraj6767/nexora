@@ -75,7 +75,7 @@ it('ambiguous write performs no retry; exact current self-read is independent', 
     .mockRejectedValueOnce(Error('transport'))
     .mockResolvedValueOnce({ ...full, bio: 'New' });
   expect((await updateProfile(base, { ...base.values, bio: 'New' })).check).toBe(true);
-  expect((await readProfileText()).saved?.values.bio).toBe('New');
+  expect((await readProfileText(userId)).saved?.values.bio).toBe('New');
   expect(
     vi.mocked(api).mock.calls.filter(([, options]) => options?.method === 'PATCH'),
   ).toHaveLength(1);
@@ -88,4 +88,19 @@ it('blank name or malformed baseline cannot touch profile', async () => {
     await updateProfile({ ...base, userId: 'bad' }, { ...base.values, bio: 'new' }),
   ).toHaveProperty('error');
   expect(api).not.toHaveBeenCalled();
+});
+
+it('readback returns no other current profile even when it is a valid self receipt; invalid origin no request', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ ...full, userId: other })
+    .mockResolvedValueOnce({ ...full, isSelf: false });
+  expect(await readProfileText(userId)).not.toHaveProperty('saved');
+  expect(await readProfileText(userId)).not.toHaveProperty('saved');
+  expect(await readProfileText('invalid')).not.toHaveProperty('saved');
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(api).toHaveBeenNthCalledWith(1, '/api/v1/users/me', {
+    method: 'GET',
+    cache: 'no-store',
+    expectedStatus: 200,
+  });
 });

@@ -38,10 +38,11 @@ const READ = { method: 'GET', cache: 'no-store', expectedStatus: 200 } as const;
 async function ownText(): Promise<ProfileText | null> {
   return profileText(await api<unknown>('/api/v1/users/me', READ));
 }
-export async function readProfileText(): Promise<ProfileFormState> {
+export async function readProfileText(owner: string): Promise<ProfileFormState> {
+  if (!isUuid(owner)) return { error: 'Your current profile could not be confirmed.' };
   try {
     const saved = await ownText();
-    if (saved) return { saved };
+    if (saved?.userId === owner) return { saved };
   } catch {
     /* no fallback to blank profile */
   }

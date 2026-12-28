@@ -115,7 +115,7 @@ export default async function ProfilePage() {
         Details
       </h2>
       {editable ? (
-        <ProfileForm profile={editable} />
+        <ProfileForm key={ownerId} profile={editable} />
       ) : (
         <p role="alert">Your own profile details could not be confirmed. Refresh before editing.</p>
       )}
