@@ -119,6 +119,7 @@ REQUIRED = {
     "com.nexora.posts.domain.PollLifecycleDbTest": 8,
     "com.nexora.posts.domain.PostReceiptPrecisionDbTest": 7,
     "com.nexora.posts.domain.ScheduledCaptionReceiptDbTest": 1,
+    "com.nexora.posts.domain.ScheduledTimingDbTest": 6,
     "com.nexora.posts.domain.TextPostCreateOnceDbTest": 3,
     "com.nexora.posts.infrastructure.DuplicateClusterStoreDbTest": 3,
     "com.nexora.privacy.domain.PrivacySettingsWriteDbTest": 2,

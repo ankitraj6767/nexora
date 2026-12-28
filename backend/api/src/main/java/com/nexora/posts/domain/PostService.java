@@ -1458,7 +1458,10 @@ public class PostService implements com.nexora.posts.api.PostComposition,
      */
     @Transactional
     public void deferAfterFailure(UUID postId) {
-        posts.deferScheduled(postId, clock.instant().plus(scheduling.restrictionRetry()));
+        Instant now = clock.instant();
+        // The failed publication transaction has already released its lock. An author may
+        // have moved the post into the future, or another publisher may already have deferred it.
+        posts.deferDueScheduledAfterFailure(postId, now, now.plus(scheduling.restrictionRetry()));
     }
 
     /** @param claimed rows locked this pass; fewer than the batch means the queue is drained */
@@ -1523,14 +1526,15 @@ public class PostService implements com.nexora.posts.api.PostComposition,
                 .distinct()
                 .toList();
 
-        if (posts.publishScheduled(postId, now) == 0) {
+        Instant publishedAt = persistedTransitionTime(now);
+        if (posts.publishScheduled(postId, publishedAt) == 0) {
             return false;
         }
         hashtags.registerUsage(postId, now);
         // Community and page posts cannot be scheduled (requireSchedulable), so both ids are null here and there
         // is no container counter to move.
         events.publish(new PostCreated(
-                Uuid7.generate(), postId, authorId, audience, notifiable, null, null, now, now));
+                Uuid7.generate(), postId, authorId, audience, notifiable, null, null, publishedAt, now));
         log.info("Scheduled post {} by {} published", postId, authorId);
         return true;
     }

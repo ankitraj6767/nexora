@@ -624,6 +624,15 @@ public interface PostRepository extends JpaRepository<PostEntity, UUID> {
             """, nativeQuery = true)
     int deferScheduled(@Param("id") UUID id, @Param("until") Instant until);
 
+    /** A failed, unlocked attempt may postpone only a post still due when this update gets the row. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query(value = """
+            UPDATE posts_post SET scheduled_for = :until
+             WHERE id = :id AND state = 'SCHEDULED' AND deleted_at IS NULL AND scheduled_for <= :now
+            """, nativeQuery = true)
+    int deferDueScheduledAfterFailure(@Param("id") UUID id, @Param("now") Instant now,
+                                       @Param("until") Instant until);
+
     // ------------------------------------------------------------------ feed candidates
 
     /**
