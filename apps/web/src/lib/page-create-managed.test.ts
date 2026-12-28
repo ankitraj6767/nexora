@@ -100,8 +100,8 @@ it('expected permission refusal is native denial, no inferred role; lost receipt
   expect(api).toHaveBeenCalledTimes(4);
 });
 const list = { items: [page], nextCursor: null, totalCount: null };
-it('bounded native roleholder rows project only explicit managed fields, including draft', () => {
-  expect(exactManagedPages(list)).toEqual([
+it('native roleholder rows project only explicit managed fields and signed continuation, including draft', () => {
+  const items = [
     {
       id: pageId,
       name: page.name,
@@ -110,13 +110,22 @@ it('bounded native roleholder rows project only explicit managed fields, includi
       role: 'ADMIN',
       state: 'DRAFT',
     },
-  ]);
-  expect(exactManagedPages({ ...list, items: [] })).toEqual([]);
+  ];
+  expect(exactManagedPages(list)).toEqual({ items, nextCursor: null });
+  expect(exactManagedPages({ ...list, items: [] })).toEqual({ items: [], nextCursor: null });
+  expect(exactManagedPages({ ...list, nextCursor: 'cursor' })).toEqual({
+    items,
+    nextCursor: 'cursor',
+  });
+  expect(exactManagedPages({ ...list, items: [], nextCursor: 'cursor' })).toEqual({
+    items: [],
+    nextCursor: 'cursor',
+  });
 });
 it.each([
   null,
   {},
-  { ...list, nextCursor: 'cursor' },
+  { ...list, nextCursor: 'bad?cursor' },
   { ...list, totalCount: 0 },
   { ...list, items: [page, page] },
   { ...list, items: [{ ...page, viewerRole: null }] },
@@ -129,6 +138,8 @@ it('current actor exact mine200, no anonymous fallback or unbounded paging', asy
   expect(await readManagedPages(viewer)).toMatchObject({
     kind: 'ready',
     items: [{ id: pageId, state: 'DRAFT', role: 'ADMIN' }],
+    nextCursor: null,
+    older: false,
   });
   expect(api).toHaveBeenNthCalledWith(2, '/api/v1/pages/mine?limit=50', read);
   vi.mocked(api).mockResolvedValueOnce({ userId: other });
@@ -141,7 +152,7 @@ it('denied native read distinct from dependency/malformed', async () => {
     .mockRejectedValueOnce(new ApiError(403, undefined, 'Forbidden'));
   expect(await readManagedPages(viewer)).toEqual({ kind: 'denied' });
   vi.mocked(api).mockResolvedValueOnce(actor).mockRejectedValueOnce(new Error('offline'));
-  expect(await readManagedPages(viewer)).toEqual({ kind: 'unavailable' });
+  expect(await readManagedPages(viewer)).toEqual({ kind: 'unavailable', retry: true });
   vi.mocked(api).mockResolvedValueOnce(actor).mockResolvedValueOnce({ items: [] });
-  expect(await readManagedPages(viewer)).toEqual({ kind: 'unavailable' });
+  expect(await readManagedPages(viewer)).toEqual({ kind: 'unavailable', retry: true });
 });
