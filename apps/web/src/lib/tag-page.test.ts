@@ -53,11 +53,13 @@ beforeEach(() => vi.resetAllMocks());
 function actor() {
   vi.mocked(api).mockResolvedValueOnce({ userId: viewer });
 }
-it('retains existing normalization policy but malformed percent paths never throw', () => {
+it('uses native multilingual grammar and malformed percent paths never throw', () => {
   expect(routeTag('FiXtUrEtAg')).toBe(tag);
   expect(routeTag(encodeURIComponent('नमस्ते'))).toBe('नमस्ते');
   expect(routeTag('%ZZ')).toBeNull();
-  expect(routeTag('2026')).toBe('2026');
+  expect(routeTag('2026')).toBeNull();
+  expect(routeTag(encodeURIComponent('नमस्ते_२०२६'))).toBe('नमस्ते_२०२६');
+  expect(routeTag(encodeURIComponent('a_\u093e'))).toBeNull();
 });
 it('exact signed summary requires current tag, boolean owner state and safe lifetime aggregate', () => {
   expect(exactTagSummary(summary, tag)).toEqual(summary);
