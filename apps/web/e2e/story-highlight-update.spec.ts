@@ -63,7 +63,9 @@ test('sparse confirmed highlight audience and cover preserve unrelated rename dr
   const status = main.locator('section[aria-labelledby=archive-stories]').getByRole('status');
   await expect(title).toBeEnabled();
   const unsaved = 'Unsubmitted rename draft';
-  await title.fill(unsaved);
+  await title.clear();
+  await title.pressSequentially(unsaved);
+  await expect(title).toHaveValue(unsaved);
   await audience.selectOption('FOLLOWERS');
   await expect(status.getByText('Highlight saved.', { exact: true })).toBeVisible();
   await expect(title).toBeEnabled();
