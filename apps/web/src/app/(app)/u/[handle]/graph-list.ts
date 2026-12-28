@@ -1,4 +1,4 @@
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { hydratePeople } from '@/lib/people';
 import type { FriendView, GraphMemberView, ProfileSummary } from '@/lib/types';
 
@@ -43,6 +43,8 @@ export interface GraphPage {
   rows: GraphRow[];
   /** Where the next page starts, or null at the end. */
   next: GraphCursor | null;
+  /** The known rows loaded, but the existing one-row continuation check was unavailable. */
+  probeUnavailable?: true;
 }
 
 /** The size the friends route caps at (`page-size-max`), and what the other two default to. */
@@ -123,11 +125,25 @@ export async function fetchGraphPage(
   if (raw.length >= GRAPH_PAGE_SIZE) {
     return { rows, next };
   }
-  // A short page: ask for one more row past it. A failed probe is treated as the end rather than as an
-  // error, because the page itself loaded and the reader can reload for a second look.
-  const probe: { userId: string }[] =
-    list === 'friends'
-      ? await fetchFriends(userId, 1, next).catch(() => [])
-      : await fetchMembers(list, userId, 1, next).catch(() => []);
-  return { rows, next: probe.length > 0 ? next : null };
+  // Keep the exact known page and its existing last-row continuation if the one-row
+  // check fails transiently. Only a successful empty probe is evidence of exhaustion.
+  // Privacy and not-found refusals retain the endpoint's ordinary error behavior.
+  try {
+    const probe =
+      list === 'friends'
+        ? await fetchFriends(userId, 1, next)
+        : await fetchMembers(list, userId, 1, next);
+    return { rows, next: probe.length > 0 ? next : null };
+  } catch (error) {
+    if (
+      error instanceof ApiError &&
+      error.status >= 400 &&
+      error.status < 500 &&
+      error.status !== 408 &&
+      error.status !== 429
+    ) {
+      throw error;
+    }
+    return { rows, next, probeUnavailable: true };
+  }
 }

@@ -23,18 +23,22 @@ export function GraphListRows({
   userId,
   initialRows,
   initialNext,
+  initialProbeUnavailable = false,
   sinceLabel,
 }: {
   list: GraphListKind;
   userId: string;
   initialRows: GraphRow[];
   initialNext: GraphCursor | null;
+  initialProbeUnavailable?: boolean;
   sinceLabel: string;
 }) {
   const t = useT();
   const [rows, setRows] = useState(initialRows);
   const [next, setNext] = useState(initialNext);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    initialProbeUnavailable ? t('graphList.loadMoreFailed') : null,
+  );
   const [status, setStatus] = useState('');
   const [pending, startTransition] = useTransition();
   const listRef = useRef<HTMLUListElement>(null);
@@ -73,12 +77,15 @@ export function GraphListRows({
         setRows([...rows, ...fresh]);
       }
       setNext(result.page.next);
+      if (result.page.probeUnavailable) setError(t('graphList.loadMoreFailed'));
       setStatus(
         fresh.length > 0
           ? t(result.page.next ? 'graphList.loaded' : 'graphList.loadedEnd', {
               count: fresh.length,
             })
-          : t('graphList.end'),
+          : result.page.next
+            ? ''
+            : t('graphList.end'),
       );
     });
   }

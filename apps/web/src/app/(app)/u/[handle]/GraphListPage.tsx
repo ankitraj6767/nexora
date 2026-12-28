@@ -173,6 +173,7 @@ export async function GraphListPage({ handle, list }: { handle: string; list: Gr
           userId={userId}
           initialRows={page.rows}
           initialNext={page.next}
+          initialProbeUnavailable={page.probeUnavailable === true}
           sinceLabel={copy.sinceLabel}
         />
       ) : null}
