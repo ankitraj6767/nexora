@@ -1945,7 +1945,7 @@
   "passkeyUnsupported": "यह डिवाइस पासकी नहीं बना सकता।",
   "passkeyFailed": "पासकी नहीं जुड़ी। फिर से कोशिश करें।",
   "securityScreenPasskeysEnrolFootnote": "पासकी इस फ़ोन के पासवर्ड मैनेजर में रहती है और आपके स्क्रीन लॉक से खुलती है। आप वेब ऐप से भी जोड़ सकते हैं।",
-  "hashtagPostCount": "{count, plural, =1{1 पोस्ट} other{{count} पोस्ट}}",
+  "hashtagPostCount": "{count, plural, =1{लगभग 1 पोस्ट} other{लगभग {count} पोस्ट}}",
   "editProfileDisplayName": "नाम",
   "editProfileDisplayNameBlank": "अपनी प्रोफ़ाइल पर दिखाने के लिए एक नाम डालें।",
   "editProfileDisplayNameTooLong": "नाम में ज़्यादा से ज़्यादा {max} अक्षर हो सकते हैं।",
@@ -2462,5 +2462,6 @@
   "accountDataScreenExistingRequest": "आपका मौजूदा निर्यात अनुरोध अभी खुला है।",
   "accountDataScreenRequestUnconfirmed": "निर्यात अनुरोध की पुष्टि नहीं हुई। मौजूदा अनुरोध देखें; इस स्क्रीन से नया अनुरोध नहीं भेजा जाएगा।",
   "accountDataScreenRequestNotListed": "निर्यात अनुरोध की पुष्टि हुई, लेकिन वर्तमान इतिहास में उसका विवरण उपलब्ध नहीं है। मौजूदा अनुरोध देखें।",
-  "accountDataScreenReviewRequests": "मौजूदा अनुरोध देखें"
+  "accountDataScreenReviewRequests": "मौजूदा अनुरोध देखें",
+  "hashtagReloadPosts": "पोस्ट शुरुआत से फिर लोड करें"
 }

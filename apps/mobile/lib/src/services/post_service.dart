@@ -1436,26 +1436,45 @@ class PostService {
 
   // ----------------------------------------------------------------- hashtags
 
-  /// Follows a hashtag. [tag] without the `#`; the server lower-cases and normalises it. A blocked tag
-  /// answers 404, and the follow cap 422, each with a message written for the user.
-  Future<bool> followHashtag(String tag) async {
-    final json = await _api.put(
-      '/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow',
-    );
-    return json is Map<String, dynamic>
-        ? json['following'] as bool? ?? true
-        : true;
+  /// Canonical tag matching the native full scanner: only an optional
+  /// single leading sigil, letters/digits/underscore, at least one letter.
+  static String? canonicalHashtag(String raw) {
+    const whitespace =
+        r'[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]';
+    var value = raw
+        .replaceFirst(RegExp('^$whitespace+'), '')
+        .replaceFirst(RegExp('$whitespace+\$'), '');
+    if (value.startsWith('#')) value = value.substring(1);
+    if (value.isEmpty ||
+        value.length > 100 ||
+        !RegExp(r'^[\p{L}\p{Nd}_]+$', unicode: true).hasMatch(value) ||
+        !RegExp(r'\p{L}', unicode: true).hasMatch(value)) {
+      return null;
+    }
+    return value.toLowerCase();
   }
 
-  /// Unfollows a hashtag. Idempotent.
-  Future<bool> unfollowHashtag(String tag) async {
-    final json = await _api.delete(
-      '/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow',
-    );
-    return json is Map<String, dynamic>
-        ? json['following'] as bool? ?? false
-        : false;
+  Future<bool> _setHashtagFollowing(String tag, bool desired) async {
+    if (canonicalHashtag(tag) != tag) {
+      throw const FormatException('Invalid hashtag target');
+    }
+    final path = '/api/v1/hashtags/${Uri.encodeComponent(tag)}/follow';
+    var complete = false;
+    void headers(Map<String, String> h) => complete = _wholeDiscussionJson(h);
+    final raw = desired
+        ? await _api.putExactSession(path, onHeaders: headers)
+        : await _api.deleteExactSessionJson(path, onHeaders: headers);
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['tag'] != tag ||
+        raw['following'] != desired) {
+      throw const FormatException('Unconfirmed hashtag follow receipt');
+    }
+    return desired;
   }
+
+  Future<bool> followHashtag(String tag) => _setHashtagFollowing(tag, true);
+  Future<bool> unfollowHashtag(String tag) => _setHashtagFollowing(tag, false);
 
   /// One page of the tags the caller follows (`{tag, followedAt}`), newest first.
   Future<CursorPage<String>> followedHashtags({
@@ -1472,26 +1491,138 @@ class PostService {
     return const CursorPage(items: []);
   }
 
-  /// A tag's header: `GET /hashtags/{tag}` → `{tag, following, postCount}`. `following` is absent for an
-  /// anonymous caller. A tag Trust & Safety has blocked answers 404.
+  /// Current signed-in header. Unknown is never false or a zero count.
   Future<HashtagSummary> hashtag(String tag) async {
-    final json = await _api.get('/api/v1/hashtags/${Uri.encodeComponent(tag)}');
-    return json is Map<String, dynamic>
-        ? HashtagSummary.fromJson(json, fallbackTag: tag)
-        : HashtagSummary(tag: tag, postCount: 0);
+    if (canonicalHashtag(tag) != tag) {
+      throw const FormatException('Invalid hashtag target');
+    }
+    var complete = false;
+    final raw = await _api.readExactSession(
+      '/api/v1/hashtags/${Uri.encodeComponent(tag)}',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeDiscussionJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        raw['tag'] != tag ||
+        raw['following'] is! bool ||
+        raw['postCount'] is! int ||
+        (raw['postCount'] as int) < 0) {
+      throw const FormatException('Unconfirmed hashtag summary');
+    }
+    return HashtagSummary(
+      tag: tag,
+      following: raw['following'] as bool,
+      postCount: raw['postCount'] as int,
+    );
   }
 
-  /// Posts carrying [tag], newest first: `GET /hashtags/{tag}/posts`, a cursor page of `PostView`, each
-  /// gated per viewer like every other post list.
+  /// Signed current viewer/tag timeline. Gate-trimmed short/empty pages
+  /// may continue; never derive an unsigned timestamp cursor.
   Future<CursorPage<Post>> hashtagPosts(
     String tag, {
     String? cursor,
     int limit = 20,
-  }) => _page(
-    '/api/v1/hashtags/${Uri.encodeComponent(tag)}/posts',
-    cursor: cursor,
-    limit: limit,
-  );
+  }) async {
+    if (canonicalHashtag(tag) != tag ||
+        limit < 1 ||
+        limit > 50 ||
+        (cursor != null && cursor.trim().isEmpty)) {
+      throw const FormatException('Invalid hashtag page request');
+    }
+    var complete = false;
+    final query = Uri(
+      queryParameters: {'limit': '$limit', 'cursor': ?cursor},
+    ).query;
+    final raw = await _api.readExactSession(
+      '/api/v1/hashtags/${Uri.encodeComponent(tag)}/posts?$query',
+      fresh: true,
+      onHeaders: (h) => complete = _wholeDiscussionJson(h),
+    );
+    if (!complete ||
+        raw is! Map<String, dynamic> ||
+        !raw.containsKey('nextCursor') ||
+        !raw.containsKey('totalCount') ||
+        raw['totalCount'] != null ||
+        raw['items'] is! List ||
+        (raw['items'] as List).length > limit) {
+      throw const FormatException('Unconfirmed hashtag page');
+    }
+    final next = raw['nextCursor'];
+    if (next != null &&
+        (next is! String || next.trim().isEmpty || next == cursor)) {
+      throw const FormatException('Invalid hashtag continuation');
+    }
+    final posts = <Post>[], ids = <String>{};
+    for (final row in raw['items'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['id'] is! String ||
+          !_scheduledId.hasMatch(row['id'] as String) ||
+          !ids.add(row['id'] as String) ||
+          row['state'] != 'PUBLISHED' ||
+          row['pendingApproval'] != false ||
+          row['archivedAt'] != null ||
+          row['scheduledFor'] != null ||
+          !const {'POST', 'REPOST', 'QUOTE'}.contains(row['kind']) ||
+          !const {
+            'PUBLIC',
+            'FOLLOWERS',
+            'FRIENDS',
+            'CLOSE_FRIENDS',
+            'PRIVATE',
+            'CUSTOM',
+          }.contains(row['audience']) ||
+          (row['body'] != null && row['body'] is! String) ||
+          row['createdAt'] is! String ||
+          !_scheduledInstant.hasMatch(row['createdAt'] as String) ||
+          DateTime.tryParse(row['createdAt'] as String)?.isUtc != true ||
+          row['media'] is! List ||
+          (row['media'] as List).any(
+            (asset) => asset is! Map<String, dynamic>,
+          ) ||
+          row['entities'] is! List ||
+          !(row['entities'] as List).any(
+            (e) =>
+                e is Map<String, dynamic> &&
+                e['kind'] == 'HASHTAG' &&
+                e['hashtag'] == tag,
+          ) ||
+          const [
+            'reactionCount',
+            'commentCount',
+            'shareCount',
+          ].any((k) => row[k] is! int || (row[k] as int) < 0) ||
+          const [
+            'viewerBookmarked',
+            'canReply',
+            'allowReshare',
+            'isOwn',
+          ].any((k) => row[k] is! bool)) {
+        throw const FormatException('Unconfirmed hashtag page row');
+      }
+      final page = row['authorPage'], author = row['authorId'];
+      if (page == null
+          ? author is! String || !_scheduledId.hasMatch(author)
+          : author != null ||
+                page is! Map<String, dynamic> ||
+                page['pageId'] is! String ||
+                !_scheduledId.hasMatch(page['pageId'] as String) ||
+                page['slug'] is! String ||
+                (page['slug'] as String).isEmpty ||
+                page['name'] is! String ||
+                (page['name'] as String).trim().isEmpty ||
+                page['verified'] is! bool ||
+                row['authorHandle'] != null ||
+                row['authorDisplayName'] != null) {
+        throw const FormatException('Unconfirmed hashtag post author');
+      }
+      posts.add(Post.fromJson(row));
+    }
+    return CursorPage(
+      items: List.unmodifiable(posts),
+      nextCursor: next as String?,
+    );
+  }
 
   // ------------------------------------------------------------------- shares
 

@@ -3698,7 +3698,7 @@
   "passkeyUnsupported": "This device can’t create passkeys.",
   "passkeyFailed": "The passkey wasn’t added. Try again.",
   "securityScreenPasskeysEnrolFootnote": "A passkey lives in this phone’s password manager and unlocks with your screen lock. You can also add one from the web app.",
-  "hashtagPostCount": "{count, plural, =1{1 post} other{{count} posts}}",
+  "hashtagPostCount": "{count, plural, =1{About 1 post} other{About {count} posts}}",
   "@hashtagPostCount": {
     "placeholders": {
       "count": {
@@ -4554,5 +4554,6 @@
   "accountDataScreenExistingRequest": "Your existing export request is still open.",
   "accountDataScreenRequestUnconfirmed": "The export request was not confirmed. Review current requests; no new request will be sent from this screen.",
   "accountDataScreenRequestNotListed": "The export request was confirmed, but its current history entry is unavailable. Review current requests.",
-  "accountDataScreenReviewRequests": "Review current requests"
+  "accountDataScreenReviewRequests": "Review current requests",
+  "hashtagReloadPosts": "Reload posts from the start"
 }

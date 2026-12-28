@@ -1944,7 +1944,7 @@
   "passkeyUnsupported": "لا يمكن لهذا الجهاز إنشاء مفاتيح مرور.",
   "passkeyFailed": "لم تتم إضافة مفتاح المرور. حاول مرة أخرى.",
   "securityScreenPasskeysEnrolFootnote": "يُحفظ مفتاح المرور في مدير كلمات المرور على هذا الهاتف ويُفتح بقفل الشاشة. يمكنك أيضًا إضافة مفتاح من تطبيق الويب.",
-  "hashtagPostCount": "{count, plural, =0{لا منشورات} =1{منشور واحد} =2{منشوران} few{{count} منشورات} many{{count} منشورًا} other{{count} منشور}}",
+  "hashtagPostCount": "{count, plural, =1{نحو منشور واحد} other{نحو {count} منشورات}}",
   "editProfileDisplayName": "الاسم",
   "editProfileDisplayNameBlank": "أدخل اسمًا لعرضه في ملفك الشخصي.",
   "editProfileDisplayNameTooLong": "يمكن أن يصل الاسم إلى {max} حرفًا.",
@@ -2461,5 +2461,6 @@
   "accountDataScreenExistingRequest": "لا يزال طلب التصدير الحالي مفتوحًا.",
   "accountDataScreenRequestUnconfirmed": "لم يُؤكَّد طلب التصدير. راجع الطلبات الحالية؛ لن يُرسل طلب جديد من هذه الشاشة.",
   "accountDataScreenRequestNotListed": "تأكد طلب التصدير، لكن إدخاله في السجل الحالي غير متاح. راجع الطلبات الحالية.",
-  "accountDataScreenReviewRequests": "مراجعة الطلبات الحالية"
+  "accountDataScreenReviewRequests": "مراجعة الطلبات الحالية",
+  "hashtagReloadPosts": "إعادة تحميل المنشورات من البداية"
 }
